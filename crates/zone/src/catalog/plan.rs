@@ -26,10 +26,13 @@
 //!    5.4), unless the new label gives the id that the member already has and its stored label
 //!    does not. That is a hand edit of `member_label`, and the plan writes the label back.
 //! 7. A member of another secondary catalog zone X that is valid, fresh and on, where X lists the
-//!    name with a `coo` to this catalog: where the member, X and this catalog have one label, a
-//!    change of its `member_of`, and the member keeps its id and its copy. Else a replacement
-//!    (section 4.3.1).
-//! 8. Any other zone at the name: `clash` (section 5.2).
+//!    name with a `coo` to this catalog, and this catalog gives it no `coo` of its own: where the
+//!    member, X and this catalog have one label, a change of its `member_of`, and the member keeps
+//!    its id and its copy. Else a replacement (section 4.3.1). A catalog that gives the member a
+//!    `coo` takes no move of it, so a ring of `coo` between catalogs moves nothing at all.
+//! 8. A member of another catalog zone C, where this catalog lists the name with a `coo` to the
+//!    apex of C: nothing, because the move to C is done. Any other zone at the name: `clash`
+//!    (section 5.2).
 //! 9. A name below a zone of the operator that is no member of a catalog: `below-zone`.
 //! 10. A name at or below the suffix of a forward: `below-forward`.
 //! 11. A name above the suffix of a forward or the apex of a stub: `above-forward`,
@@ -49,6 +52,10 @@
 //! make the member fresh: the sync of a reset must drop the held copy, its files and its timers,
 //! and give the id a new generation, in the same revision. That is the reset of sections 4.3.1 and
 //! 5.4.
+//!
+//! Each member that this catalog keeps or adds, and that it lists with a `coo`, is moving: row 5,
+//! the hand edit of row 6, a replacement of row 6 and an add of row 15. The moves of row 7 that the
+//! plan takes are in [`Planned::arrived`], which the digest of the plan leaves out.
 //!
 //! Then the removals: each member of the catalog in force that it does not list by its name and
 //! label. Then the bounds on the revision that the plan gives, `max_members` and
@@ -196,6 +203,7 @@ pub struct Planned {
     change: Vec<MemberChange>,
     refused: Vec<Refused>,
     moving: Vec<Moving>,
+    arrived: Vec<Arrived>,
     new_names: usize,
     digest: PlanDigest,
     after: Vec<(ZoneId, MembersDigest)>,
@@ -234,6 +242,18 @@ pub struct Moving {
     id: ZoneId,
     name: Name<'static>,
     to: Name<'static>,
+}
+
+/// A member of another catalog zone that a `coo` of row 7 brings to this catalog: its name, the
+/// catalog that it leaves, its id there, and its id here. `kept` says whether it keeps its id and
+/// its copy. A replacement keeps neither, and a reset at one id has `was` and `id` equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrived {
+    name: Name<'static>,
+    from: ZoneId,
+    was: ZoneId,
+    id: ZoneId,
+    kept: bool,
 }
 
 /// Why a plan waits for the operator.
@@ -509,6 +529,12 @@ impl Planned {
         &self.moving
     }
 
+    /// The members of other catalogs that the `coo` of row 7 brings here, in the order of their
+    /// labels. The digest of the plan leaves them out: its adds, removals and changes hold them.
+    pub fn arrived(&self) -> &[Arrived] {
+        &self.arrived
+    }
+
     /// The adds of names that are new to the set and have no row, which the budget paid.
     pub fn new_names(&self) -> usize {
         self.new_names
@@ -597,6 +623,33 @@ impl Moving {
     /// The apex of the catalog zone that the `coo` names.
     pub fn to(&self) -> &Name<'static> {
         &self.to
+    }
+}
+
+impl Arrived {
+    /// The name, in the case of the zone in force.
+    pub fn name(&self) -> &Name<'static> {
+        &self.name
+    }
+
+    /// The catalog zone that the member leaves.
+    pub fn from(&self) -> &ZoneId {
+        &self.from
+    }
+
+    /// The id of the member in the catalog zone that it leaves.
+    pub fn was(&self) -> &ZoneId {
+        &self.was
+    }
+
+    /// The id of the member in this catalog zone.
+    pub fn id(&self) -> &ZoneId {
+        &self.id
+    }
+
+    /// Whether the member keeps its id, its copy and its timers.
+    pub fn kept(&self) -> bool {
+        self.kept
     }
 }
 
@@ -793,6 +846,7 @@ struct Planner<'a> {
     change: Vec<MemberChange>,
     refused: Vec<Refused>,
     moving: Vec<Moving>,
+    arrived: Vec<Arrived>,
     /// The members of this catalog that stay.
     kept: HashSet<&'a ZoneId>,
     /// The members of other catalogs that leave them by a `coo` of row 7, by their catalog.
@@ -825,6 +879,7 @@ impl<'a> Planner<'a> {
             change: Vec::new(),
             refused: Vec::new(),
             moving: Vec::new(),
+            arrived: Vec::new(),
             kept: HashSet::new(),
             leaving: BTreeMap::new(),
             replaced: Vec::new(),
@@ -853,7 +908,9 @@ impl<'a> Planner<'a> {
         }
         let groups = stored(scope, member);
         let Some(&held) = self.index.by_apex.get(&key) else {
-            self.try_add(member, groups, None);
+            if self.try_add(member, groups, None) {
+                self.moving_of_add(member);
+            }
             return;
         };
         match held.member() {
@@ -870,13 +927,7 @@ impl<'a> Planner<'a> {
                             groups,
                         });
                     }
-                    if let Some(to) = member.coo() {
-                        self.moving.push(Moving {
-                            id: held.id.clone(),
-                            name: held.apex.clone(),
-                            to: to.clone(),
-                        });
-                    }
+                    self.moving_of(&held.id, &held.apex, member);
                     return;
                 }
                 // A hand edit of `member_label`: the label of the catalog gives the id of the
@@ -891,13 +942,21 @@ impl<'a> Planner<'a> {
                         label: Some(member.label().clone()),
                         groups,
                     });
+                    self.moving_of(&held.id, &held.apex, member);
                     return;
                 }
                 // A replacement. The member goes whether or not its new form is taken.
                 self.kept.remove(&held.id);
-                self.try_add(member, groups, Some(held));
+                if self.try_add(member, groups, Some(held)) {
+                    self.moving_of_add(member);
+                }
             }
-            Some((catalog, label)) if let Some(listed) = self.listed_with_coo(catalog, member) => {
+            // A catalog that gives the member a `coo` of its own takes no move of it, so a ring of
+            // `coo` moves nothing.
+            Some((catalog, label))
+                if member.coo().is_none()
+                    && let Some(listed) = self.listed_with_coo(catalog, member) =>
+            {
                 // The state of the member comes over only where X, the member and this catalog
                 // agree on its label. Else the move is a replacement, which resets it.
                 if label == member.label() && listed.label() == member.label() {
@@ -909,16 +968,61 @@ impl<'a> Planner<'a> {
                     });
                     self.coming += 1;
                     self.leaving.entry(catalog).or_default().push(&held.id);
+                    self.arrived.push(Arrived {
+                        name: held.apex.clone(),
+                        from: catalog.clone(),
+                        was: held.id.clone(),
+                        id: held.id.clone(),
+                        kept: true,
+                    });
                 } else if self.try_add(member, groups, Some(held)) {
                     self.leaving.entry(catalog).or_default().push(&held.id);
                     self.replaced.push(&held.id);
+                    self.arrived.push(Arrived {
+                        name: held.apex.clone(),
+                        from: catalog.clone(),
+                        was: held.id.clone(),
+                        id: (self.id_of)(member.zone(), member.label()),
+                        kept: false,
+                    });
                 }
             }
+            // The move to the catalog that the `coo` of this catalog names is done.
+            Some((catalog, _)) if self.moved_to(catalog, member) => {}
             Some(_) | None => {
                 let zone = held.id.clone();
                 self.refuse(member, Reason::Clash { zone });
             }
         }
+    }
+
+    /// Whether this catalog lists `member` with a `coo` to the apex of `catalog`, the catalog
+    /// zone that holds the member now.
+    fn moved_to(&self, catalog: &ZoneId, member: &Member) -> bool {
+        member.coo().is_some_and(|to| {
+            self.index
+                .by_id
+                .get(catalog)
+                .is_some_and(|owner| owner.apex == *to)
+        })
+    }
+
+    /// `member` of this catalog in force at `id` and `apex` is moving where its listing has a
+    /// `coo`.
+    fn moving_of(&mut self, id: &ZoneId, apex: &Name<'static>, member: &Member) {
+        if let Some(to) = member.coo() {
+            self.moving.push(Moving {
+                id: id.clone(),
+                name: apex.clone(),
+                to: to.clone(),
+            });
+        }
+    }
+
+    /// The add of `member` that the plan just took is moving where its listing has a `coo`.
+    fn moving_of_add(&mut self, member: &Member) {
+        let id = (self.id_of)(member.zone(), member.label());
+        self.moving_of(&id, &lowered(member.zone()), member);
     }
 
     /// Rows 1 to 4: the scope of the operator.
@@ -1151,6 +1255,7 @@ impl<'a> Planner<'a> {
             change: self.change,
             refused: self.refused,
             moving: self.moving,
+            arrived: self.arrived,
             new_names: self.new_names,
             digest,
             after,

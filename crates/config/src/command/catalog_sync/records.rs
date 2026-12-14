@@ -31,7 +31,7 @@ const THREE: Listed<'static> = ("m3", "three.partner.example", &[]);
 const FOUR: Listed<'static> = ("m4", "four.partner.example", &[]);
 
 /// The record of the revision in force.
-fn record(server: &Server) -> ConfigGeneration {
+pub(super) fn record(server: &Server) -> ConfigGeneration {
     server
         .manager()
         .recorded_generation(server.revision())
@@ -40,17 +40,17 @@ fn record(server: &Server) -> ConfigGeneration {
 }
 
 /// The digest that the record in force keeps for the last sync of catalog `id`.
-fn entry(server: &Server, id: &ZoneId) -> Option<[u8; 32]> {
+pub(super) fn entry(server: &Server, id: &ZoneId) -> Option<[u8; 32]> {
     record(server).catalogs.last_sync(id.as_str())
 }
 
 /// The plan of a read that waits, with its hold.
 fn held(read: PlanRead) -> (Planned, Held) {
     match read {
-        PlanRead::Planned {
-            plan: CatalogPlan::Held(planned, held),
-            ..
-        } => (planned, held),
+        PlanRead::Planned { plan, .. } => match *plan {
+            CatalogPlan::Held(planned, held) => (planned, held),
+            other => panic!("no plan that waits: {other:?}"),
+        },
         other => panic!("no plan that waits: {other:?}"),
     }
 }

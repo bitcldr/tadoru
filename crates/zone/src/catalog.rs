@@ -47,7 +47,7 @@ mod plan;
 pub use build::{BuildError, Epoch, Listing, Salted, Timers, build, build_salted, label_of};
 pub use digest::{Changed, Listed, MembersDigest, PlanDigest, member_id};
 pub use plan::{
-    Bound, Budget, CatalogPlan, Held, HoldReason, InForce, Inputs, MemberChange, Moving,
+    Arrived, Bound, Budget, CatalogPlan, Held, HoldReason, InForce, Inputs, MemberChange, Moving,
     NEW_APEXES, NewMember, Other, Over, Planned, Profile, Reason, Refused, Role, Scope, Standing,
     WITNESS_RESERVE,
 };

@@ -27,7 +27,7 @@ thread_local! {
     static FAIL_REMOVAL: RefCell<Option<ZoneId>> = const { RefCell::new(None) };
     /// Whether the next sync on this thread fails right after its deletions, as a failure of the
     /// mark of its row fails it.
-    static FAIL_AFTER_REMOVAL: Cell<bool> = const { Cell::new(false) };
+    pub(super) static FAIL_AFTER_REMOVAL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether a test fails the deletion of the copy of the fresh member `id`.
@@ -56,8 +56,8 @@ pub(super) const ONE: Listed<'static> = ("m1", "one.partner.example", &[]);
 pub(super) const TWO: Listed<'static> = ("m2", "two.partner.example", &[]);
 
 /// `example.com` at `x699065`, and at `x903718`: two labels whose ids meet.
-const BEFORE_RESET: Listed<'static> = ("x699065", "example.com", &[]);
-const AFTER_RESET: Listed<'static> = ("x903718", "example.com", &[]);
+pub(super) const BEFORE_RESET: Listed<'static> = ("x699065", "example.com", &[]);
+pub(super) const AFTER_RESET: Listed<'static> = ("x903718", "example.com", &[]);
 
 /// The id of the listed member `listed`.
 pub(super) fn id_of(listed: Listed<'_>) -> ZoneId {
@@ -88,10 +88,10 @@ pub(super) fn ended(synced: Result<Synced, CommandError>) -> SyncEnded {
 /// The plan of a read that plans and does not wait.
 pub(super) fn ready(read: PlanRead) -> Planned {
     match read {
-        PlanRead::Planned {
-            plan: CatalogPlan::Ready(planned),
-            ..
-        } => planned,
+        PlanRead::Planned { plan, .. } => match *plan {
+            CatalogPlan::Ready(planned) => planned,
+            other => panic!("no plan that applies: {other:?}"),
+        },
         other => panic!("no plan that applies: {other:?}"),
     }
 }
@@ -124,7 +124,7 @@ pub(super) fn list(server: &Server, serial: u32, members: &[Listed<'_>]) {
 }
 
 /// Load a copy at `serial` of the member `listed`.
-fn load_member(server: &Server, listed: Listed<'_>, serial: u32) {
+pub(super) fn load_member(server: &Server, listed: Listed<'_>, serial: u32) {
     let id = id_of(listed);
     server
         .load(&id, member_copy(&id, listed.1, serial))
@@ -132,7 +132,7 @@ fn load_member(server: &Server, listed: Listed<'_>, serial: u32) {
 }
 
 /// The reason of the stop of the zone `id` that the live pointer serves.
-fn stop(server: &Server, id: &ZoneId) -> Option<String> {
+pub(super) fn stop(server: &Server, id: &ZoneId) -> Option<String> {
     server
         .served(id)
         .expect("the set holds the zone")
@@ -140,7 +140,7 @@ fn stop(server: &Server, id: &ZoneId) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn unloaded() -> Option<String> {
+pub(super) fn unloaded() -> Option<String> {
     Some(String::from(zone::Zone::UNLOADED))
 }
 
@@ -507,7 +507,7 @@ fn a_member_added_again_takes_no_old_copy() {
 
 /// The rows of the witness of `server` as a witness of `good` good rows, the rows of the server
 /// among them, and one row past the bound at each name of `past`.
-fn seed_rows(server: &Server, good: usize, past: &[&str]) {
+pub(super) fn seed_rows(server: &Server, good: usize, past: &[&str]) {
     let manager = server.manager();
     let held = manager
         .witness_serials

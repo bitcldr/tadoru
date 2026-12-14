@@ -544,3 +544,290 @@ fn the_rows_in_use_and_the_loads_to_come_keep_the_reserve() {
     }
     assert!(met > 100, "{met} names met the reserve");
 }
+
+/// The names of the worlds of three catalogs.
+const MOVERS: [&str; 6] = [
+    "n0.example",
+    "n1.example",
+    "n2.example",
+    "n3.example",
+    "n4.example",
+    "n5.example",
+];
+
+/// The model of the sync of the catalog `catalog` of [`CATALOGS`]: as [`apply`], with the adds as
+/// members of `catalog`, and each `after` the last sync of its catalog in `syncs`.
+fn apply_in(
+    world: &mut World,
+    catalog: &str,
+    planned: &Planned,
+    syncs: &mut Vec<(&'static str, MembersDigest)>,
+) {
+    let removed: HashSet<&ZoneId> = planned.remove().iter().collect();
+    world.zones.retain(|zone| !removed.contains(&zone.id));
+    for change in planned.change() {
+        let zone = world
+            .zones
+            .iter_mut()
+            .find(|zone| &zone.id == change.id())
+            .unwrap();
+        let Role::Member {
+            catalog: of,
+            label,
+            groups,
+        } = &mut zone.role
+        else {
+            panic!("{change:?} changes a member");
+        };
+        if let Some(to) = change.catalog() {
+            *of = to.clone();
+        }
+        if let Some(back) = change.label() {
+            *label = back.clone();
+        }
+        *groups = change.groups().to_vec();
+    }
+    for add in planned.add() {
+        let role = Role::Member {
+            catalog: id(catalog),
+            label: add.label().clone(),
+            groups: add.groups().to_vec(),
+        };
+        world
+            .zones
+            .push(InForce::new(add.id().clone(), add.name().clone(), role));
+    }
+    for (of, digest) in planned.after() {
+        assert_eq!(world.digest_of(of.as_str()), *digest, "the after of {of}");
+        let (at, _) = CATALOGS.iter().find(|(id, _)| *id == of.as_str()).unwrap();
+        syncs.retain(|(id, _)| id != at);
+        syncs.push((at, *digest));
+    }
+}
+
+/// The listing of one catalog of [`CATALOGS`]: each name of `names` at its label, with its target
+/// where it has a `coo`.
+fn listing_of(catalog: &str, names: &[(&str, String, Option<&str>)]) -> Catalog {
+    let mut lines = String::new();
+    for (_, octets, to) in names {
+        if let Some(to) = to {
+            lines.push_str(&format!("coo.{octets}.zones IN PTR {to}.\n"));
+        }
+    }
+    let members: Vec<(&str, &str)> = names
+        .iter()
+        .map(|(zone, octets, _)| (octets.as_str(), *zone))
+        .collect();
+    read_at(apex_of(catalog), &members, &lines)
+}
+
+/// The order of the plans of each round: a drawn order of the three catalogs.
+fn drawn_order(draw: &mut Draw) -> [&'static str; 3] {
+    let mut order = [C, X, Z];
+    for at in (1..order.len()).rev() {
+        order.swap(at, draw.below(at + 1));
+    }
+    order
+}
+
+/// What a plan reached, for the counts of the property.
+fn count_reached(
+    reached: &mut BTreeMap<&'static str, usize>,
+    world: &World,
+    catalog: &str,
+    reads: &[(&str, Catalog)],
+    planned: &Planned,
+) {
+    let mut bump = |kind| *reached.entry(kind).or_insert(0) += 1;
+    for arrived in planned.arrived() {
+        bump(if arrived.kept() {
+            "row 7 change"
+        } else {
+            "row 7 replacement"
+        });
+    }
+    let added: HashSet<&ZoneId> = planned.add().iter().map(NewMember::id).collect();
+    if planned
+        .moving()
+        .iter()
+        .any(|moving| added.contains(moving.id()))
+    {
+        bump("add in moving");
+    }
+    let read = &reads.iter().find(|(of, _)| *of == catalog).unwrap().1;
+    for member in read.members() {
+        let Some(to) = member.coo() else { continue };
+        let Some(held) = world.zones.iter().find(|zone| zone.apex == *member.zone()) else {
+            continue;
+        };
+        let Some((owner, _)) = held.member() else {
+            continue;
+        };
+        if owner.as_str() == catalog {
+            continue;
+        }
+        if name(apex_of(owner.as_str())) == *to {
+            bump("p2 silence");
+            assert!(
+                planned
+                    .refused()
+                    .iter()
+                    .all(|refused| refused.name() != member.zone()),
+                "{catalog} refuses {held:?}, which moved to the target of its coo"
+            );
+        }
+        let listed_back = reads
+            .iter()
+            .filter(|(of, _)| *of == owner.as_str())
+            .flat_map(|(_, read)| read.members())
+            .any(|listed| {
+                listed.zone() == member.zone() && listed.coo() == Some(&name(apex_of(catalog)))
+            });
+        if listed_back {
+            bump("p1 stop");
+            assert!(
+                planned
+                    .change()
+                    .iter()
+                    .all(|change| change.id() != &held.id)
+                    && planned
+                        .arrived()
+                        .iter()
+                        .all(|arrived| arrived.was() != &held.id)
+                    && !planned.remove().contains(&held.id),
+                "{catalog} takes {held:?} with a coo of its own"
+            );
+        }
+    }
+}
+
+/// Over worlds of three catalogs that list the same names, each at a drawn label, with a drawn
+/// `coo` to another catalog: each round plans the three in a drawn order, and the model applies
+/// each plan before the next, a plan that waits as if released. After three rounds, a fourth round
+/// plans nothing for any catalog. No plan is past a bound. Beside it, a fixed ring of three, a
+/// fixed loop of two and a fixed loop of two at two labels settle in all six orders, with no move
+/// at all. Break: leave the loop guard out
+/// of row 7, so the fixed ring and the loop never settle.
+#[test]
+fn the_plans_of_three_catalogs_settle() {
+    let settle = |mut world: World,
+                  reads: &[(&str, Catalog)],
+                  order: &mut dyn FnMut() -> [&'static str; 3],
+                  reached: &mut BTreeMap<&'static str, usize>,
+                  context: &str| {
+        let mut syncs: Vec<(&'static str, MembersDigest)> = Vec::new();
+        for round in 0..4 {
+            for catalog in order() {
+                // A catalog that lists nothing in the case plans nothing.
+                if reads.iter().all(|(of, _)| *of != catalog) {
+                    continue;
+                }
+                let plan = plan_in(&world, catalog, reads, &syncs);
+                let Some(planned) = plan.planned() else {
+                    panic!("{context}: {catalog} is past a bound: {plan:?}");
+                };
+                if round == 3 {
+                    assert!(
+                        planned.is_empty(),
+                        "{context}: round 4 of {catalog}: {plan:?}"
+                    );
+                    continue;
+                }
+                count_reached(reached, &world, catalog, reads, planned);
+                apply_in(&mut world, catalog, planned, &mut syncs);
+            }
+        }
+    };
+    let mut reached = BTreeMap::new();
+    for seed in 1..=800u64 {
+        let mut draw = Draw(seed);
+        let mut world = catalogs_world();
+        let mut names: Vec<Vec<(&str, String, Option<&str>)>> = vec![Vec::new(); 3];
+        for (index, zone) in MOVERS.iter().enumerate() {
+            for listed in &mut names {
+                if draw.below(3) == 0 {
+                    continue;
+                }
+                let to = match draw.below(4) {
+                    0 => Some(apex_of(CATALOGS[draw.below(3)].0)),
+                    1 => Some("other.invalid"),
+                    _ => None,
+                };
+                listed.push((zone, format!("l{index}v{}", draw.below(2)), to));
+            }
+            match draw.below(5) {
+                0 => world = world.zone(&format!("z{index}"), zone, Role::Zone),
+                1 | 2 => {
+                    let (catalog, _) = CATALOGS[draw.below(3)];
+                    let octets = format!("l{index}v{}", draw.below(2));
+                    world = world.member_in(catalog, zone, &octets, &[]);
+                }
+                _ => {}
+            }
+        }
+        let reads: Vec<(&str, Catalog)> = CATALOGS
+            .iter()
+            .zip(&names)
+            .map(|((catalog, apex), listed)| {
+                // A catalog never names itself in a `coo`: the reader refuses it.
+                let listed: Vec<_> = listed
+                    .iter()
+                    .map(|(zone, octets, to)| (*zone, octets.clone(), to.filter(|to| to != apex)))
+                    .collect();
+                (*catalog, listing_of(catalog, &listed))
+            })
+            .collect();
+        let mut order = || drawn_order(&mut draw);
+        settle(
+            world,
+            &reads,
+            &mut order,
+            &mut reached,
+            &format!("seed {seed}"),
+        );
+    }
+    for kind in [
+        "row 7 change",
+        "row 7 replacement",
+        "p1 stop",
+        "p2 silence",
+        "add in moving",
+    ] {
+        assert!(
+            reached.get(kind).is_some_and(|count| *count > 50),
+            "{kind}: {reached:?}"
+        );
+    }
+    // The fixed ring C to X to Z to C, and the loop of two C and X, with the member in C.
+    let m = |to: &str| vec![("n0.example", String::from("m"), Some(apex_of(to)))];
+    let ring = [
+        (C, listing_of(C, &m(X))),
+        (X, listing_of(X, &m(Z))),
+        (Z, listing_of(Z, &m(C))),
+    ];
+    let pair = [(C, listing_of(C, &m(X))), (X, listing_of(X, &m(C)))];
+    // A loop of two where X lists the member at another label, so each move would be a
+    // replacement.
+    let other_label = vec![("n0.example", String::from("k"), Some(apex_of(C)))];
+    let relabeled = [(C, listing_of(C, &m(X))), (X, listing_of(X, &other_label))];
+    let orders = [
+        [C, X, Z],
+        [C, Z, X],
+        [X, C, Z],
+        [X, Z, C],
+        [Z, C, X],
+        [Z, X, C],
+    ];
+    for reads in [&ring[..], &pair[..], &relabeled[..]] {
+        for fixed in orders {
+            let world = catalogs_world().member_in(C, "n0.example", "m", &[]);
+            let mut order = || fixed;
+            let mut none = BTreeMap::new();
+            settle(world, reads, &mut order, &mut none, &format!("{fixed:?}"));
+            assert!(
+                !none.contains_key("row 7 change") && !none.contains_key("row 7 replacement"),
+                "{fixed:?}: {none:?}"
+            );
+        }
+    }
+}

@@ -53,6 +53,10 @@ mod record;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod coo;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod fixture;
 
 #[cfg(test)]
@@ -87,10 +91,11 @@ pub enum Unplanned {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanRead {
     Unplanned(Unplanned),
-    /// The plan, against the copy at `serial`.
+    /// The plan, against the copy at `serial`. The plan is boxed, as it is far larger than a
+    /// reason.
     Planned {
         serial: Serial,
-        plan: CatalogPlan,
+        plan: Box<CatalogPlan>,
     },
 }
 
@@ -207,7 +212,7 @@ impl ZonesHandle<'_> {
                 Err(unplanned) => PlanRead::Unplanned(unplanned),
                 Ok(basis) => PlanRead::Planned {
                     serial: basis.serial,
-                    plan: basis.plan,
+                    plan: Box::new(basis.plan),
                 },
             },
         )

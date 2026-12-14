@@ -315,6 +315,17 @@ impl Server {
         self.manager().zones().load_copy(load, now)
     }
 
+    /// Load `copy` of zone `id` from the primary now, with a deadline `seconds` after now, and
+    /// give the moment of the load.
+    pub(super) fn load_until(&self, id: &ZoneId, copy: Copy, seconds: i64) -> i64 {
+        let now = self.now();
+        let mut load = self.copy_load(id, copy, now);
+        load.expires = at(now + seconds);
+        load.staged.set_expires(load.expires).unwrap();
+        self.manager().zones().load_copy(load, now).unwrap();
+        now
+    }
+
     /// Load `copy` of the member `id` for a try of the generation `generation`.
     pub(super) fn load_asked(
         &self,
@@ -336,7 +347,7 @@ impl Server {
     }
 
     /// The load of `copy` of zone `id`, transferred at `now`, with its staged file.
-    fn copy_load(&self, id: &ZoneId, copy: Copy, now: i64) -> CopyLoad {
+    pub(super) fn copy_load(&self, id: &ZoneId, copy: Copy, now: i64) -> CopyLoad {
         let staged = zone_store::secondary_copies::stage(
             &self.manager().roots.state.path,
             id,

@@ -193,6 +193,68 @@ impl World {
     }
 }
 
+/// The third secondary catalog of the tests, at z.invalid.
+pub(super) const Z: &str = "z";
+
+/// The three secondary catalogs of the tests of a `coo` between catalogs, each id with its apex.
+pub(super) const CATALOGS: [(&str, &str); 3] =
+    [(C, "catalog.invalid"), (X, "x.invalid"), (Z, "z.invalid")];
+
+/// The apex of the catalog `catalog` of [`CATALOGS`].
+pub(super) fn apex_of(catalog: &str) -> &'static str {
+    CATALOGS
+        .iter()
+        .find(|(id, _)| *id == catalog)
+        .map(|(_, apex)| *apex)
+        .unwrap()
+}
+
+/// The world of the catalogs of [`CATALOGS`]: each in force as a zone, a scope of `"."` and
+/// `max_members` 200, and no member yet.
+pub(super) fn catalogs_world() -> World {
+    let mut world = World::new(&["."]);
+    for (catalog, apex) in CATALOGS {
+        world = world.zone(catalog, apex, Role::Zone);
+    }
+    world
+}
+
+/// The plan of `catalog` of [`CATALOGS`] in `world`, where each catalog reads as `reads` gives it
+/// and each `syncs` entry is the last sync of a catalog. The scope and the zones of `world` hold
+/// for each catalog.
+pub(super) fn plan_in(
+    world: &World,
+    catalog: &str,
+    reads: &[(&str, Catalog)],
+    syncs: &[(&str, MembersDigest)],
+) -> CatalogPlan {
+    let last = |of: &str| {
+        syncs
+            .iter()
+            .find(|(id, _)| *id == of)
+            .map(|(_, digest)| *digest)
+    };
+    let mut planner = World::new(&["."]);
+    planner.scope = Scope::new(
+        id(catalog),
+        name(apex_of(catalog)),
+        world.scope.member_names.clone(),
+        world.scope.max_members,
+        world.scope.profiles.clone(),
+    );
+    planner.zones = world.zones.clone();
+    planner.rows = world.rows.clone();
+    planner.free = world.free;
+    planner.last_sync = last(catalog);
+    planner.others = reads
+        .iter()
+        .filter(|(of, _)| *of != catalog)
+        .map(|(of, read)| (id(of), Some(read.clone()), last(of)))
+        .collect();
+    let read = &reads.iter().find(|(of, _)| *of == catalog).unwrap().1;
+    planner.plan(read)
+}
+
 /// The plan, where it applies or waits.
 pub(super) fn planned(plan: &CatalogPlan) -> &Planned {
     plan.planned()

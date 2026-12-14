@@ -1055,3 +1055,249 @@ fn each_reason_has_its_word() {
     assert_eq!(HoldReason::Removals.word(), "removals");
     assert_eq!(HoldReason::ChangedElsewhere.word(), "changed-elsewhere");
 }
+
+/// The listing of `m.example` at the label `m` by the catalog `catalog` of [`CATALOGS`], with a
+/// `coo` to the catalog `to` where it is `Some`.
+fn listing_of_m(catalog: &str, to: Option<&str>) -> (&'static str, Catalog) {
+    let apex = apex_of(catalog);
+    let coo = to.map_or_else(String::new, |to| {
+        format!("coo.m.zones IN PTR {}.\n", apex_of(to))
+    });
+    let at = CATALOGS.iter().find(|(id, _)| *id == catalog).unwrap().0;
+    (at, read_at(apex, &[("m", "m.example")], &coo))
+}
+
+/// A catalog of [`CATALOGS`] that lists `m.example`, and the catalog that its `coo` names.
+type Coo<'a> = (&'a str, Option<&'a str>);
+
+/// What the plan of a catalog does with `m.example`: `moving` to its target, `silent`, a
+/// refusal by its word, or `moves` where it takes the member.
+fn outcome(plan: &CatalogPlan) -> String {
+    let planned = planned(plan);
+    if !planned.change().is_empty() || !planned.add().is_empty() {
+        return String::from("moves");
+    }
+    assert!(planned.remove().is_empty(), "{plan:?}");
+    if let Some(moving) = planned.moving().first() {
+        return format!("moving to {}", moving.to());
+    }
+    match planned.refused().first() {
+        Some(refused) => String::from(refused.reason().word()),
+        None => String::from("silent"),
+    }
+}
+
+/// The loop guard of row 7 and the silence after a move, in a loop of two, a ring of three and a
+/// chain, with `m.example` a member of X: no plan takes the member. In the loop, the catalog of
+/// the tests is silent, because its own `coo` names X, which holds the member. In the ring, it
+/// clashes, because its `coo` names Z, and Z is silent. The control: with no `coo` of its own,
+/// the catalog of the tests takes the member, and X is then silent. Break: leave the loop guard out
+/// of row 7.
+#[test]
+fn a_ring_of_coo_moves_nothing() {
+    let world = catalogs_world().member_in(X, "m.example", "m", &[]);
+    let cases: [(&[Coo<'_>], [&str; 3]); 4] = [
+        (
+            &[(X, Some(C)), (C, Some(X))],
+            ["silent", "moving to catalog.invalid.", ""],
+        ),
+        (
+            &[(X, Some(C)), (C, Some(Z)), (Z, Some(X))],
+            ["clash", "moving to catalog.invalid.", "silent"],
+        ),
+        (
+            &[(X, Some(C)), (C, Some(Z)), (Z, None)],
+            ["clash", "moving to catalog.invalid.", "clash"],
+        ),
+        (
+            &[(X, Some(C)), (C, None)],
+            ["moves", "moving to catalog.invalid.", ""],
+        ),
+    ];
+    for (coos, expected) in cases {
+        let reads: Vec<_> = coos
+            .iter()
+            .map(|(catalog, to)| listing_of_m(catalog, *to))
+            .collect();
+        for ((catalog, _), want) in CATALOGS.iter().zip(expected) {
+            if want.is_empty() {
+                continue;
+            }
+            let plan = plan_in(&world, catalog, &reads, &[]);
+            assert_eq!(outcome(&plan), want, "{catalog} in {coos:?}: {plan:?}");
+        }
+    }
+    // After the move of the control, X still lists the member with its `coo`, and is silent.
+    let moved = catalogs_world().member_in(C, "m.example", "m", &[]);
+    let reads = [listing_of_m(X, Some(C)), listing_of_m(C, None)];
+    let plan = plan_in(&moved, X, &reads, &[]);
+    assert_eq!(outcome(&plan), "silent", "{plan:?}");
+    assert!(planned(&plan).moving().is_empty());
+}
+
+/// A name that this catalog lists with a `coo` to the catalog that holds it is silent. The
+/// controls each clash: a `coo` to a catalog that does not hold it, no `coo`, and a primary at
+/// the name. Break: compare the target of the `coo` with the apex of this catalog, not with that
+/// of the catalog that holds the member.
+#[test]
+fn a_member_that_moved_to_the_target_of_the_coo_is_silent() {
+    let world = catalogs_world().member_in(X, "m.example", "m", &[]);
+    let x_plain = listing_of_m(X, None);
+    let silent = [x_plain.clone(), listing_of_m(C, Some(X))];
+    let plan = plan_in(&world, C, &silent, &[]);
+    assert_eq!(outcome(&plan), "silent", "{plan:?}");
+    assert!(planned(&plan).moving().is_empty() && planned(&plan).is_empty());
+    let in_x = || catalogs_world().member_in(X, "m.example", "m", &[]);
+    for (world, to) in [
+        (in_x(), Some(Z)),
+        (in_x(), None),
+        (
+            catalogs_world().zone("primary", "m.example", Role::Zone),
+            Some(X),
+        ),
+    ] {
+        let reads = [x_plain.clone(), listing_of_m(C, to)];
+        let plan = plan_in(&world, C, &reads, &[]);
+        assert_eq!(outcome(&plan), "clash", "{to:?}: {plan:?}");
+    }
+}
+
+/// Each member that this catalog keeps or adds with a `coo` is moving: an add of row 15, a
+/// replacement of row 6 and a hand edit of `member_label`. A refused add with a `coo` is not.
+/// Breaks: no `moving` in the branch of the hand edit, and no `moving` after an add.
+#[test]
+fn each_member_kept_or_added_with_a_coo_is_moving() {
+    let coo = |octets: &str| format!("coo.{octets}.zones IN PTR other.invalid.\n");
+    let moving = |plan: &CatalogPlan| -> Vec<(ZoneId, Name<'static>, Name<'static>)> {
+        planned(plan)
+            .moving()
+            .iter()
+            .map(|moving| {
+                (
+                    moving.id().clone(),
+                    moving.name().clone(),
+                    moving.to().clone(),
+                )
+            })
+            .collect()
+    };
+    let to = name("other.invalid");
+    // An add of row 15, its name in lower case.
+    let plan = World::new(&["."]).plan(&read(&[("n", "N.example")], &coo("n")));
+    assert_eq!(added(&plan), ["n.example."]);
+    assert_eq!(
+        moving(&plan),
+        [(id_of("n.example", "n"), name("n.example"), to.clone())]
+    );
+    // A replacement of row 6.
+    let world = World::new(&["."]).member("r.example", "r1");
+    let plan = world.plan(&read(&[("r2", "r.example")], &coo("r2")));
+    assert_eq!(removed(&plan), [id_of("r.example", "r1")]);
+    assert_eq!(
+        moving(&plan),
+        [(id_of("r.example", "r2"), name("r.example"), to.clone())]
+    );
+    // A hand edit of `member_label`, written back.
+    let mut world = World::new(&["."]).member("example.com", "x699065");
+    if let Role::Member { label: stored, .. } = &mut world.zones[0].role {
+        *stored = label("y");
+    }
+    let plan = world.plan(&read(&[("x903718", "example.com")], &coo("x903718")));
+    assert_eq!(planned(&plan).change()[0].label(), Some(&label("x903718")));
+    assert_eq!(
+        moving(&plan),
+        [(id("example-com-ojqaajpr"), name("example.com"), to.clone())]
+    );
+    // A refused add.
+    let world = World::new(&["."]).zone("primary", "p.example", Role::Zone);
+    let plan = world.plan(&read(&[("a", "a.p.example")], &coo("a")));
+    assert_eq!(refused(&plan), words(&[("a.p.example.", "below-zone")]));
+    assert!(moving(&plan).is_empty());
+}
+
+/// `arrived` names each move of row 7: with the label kept, as a replacement, and as a reset at
+/// one id. A refused replacement gives none. The digest of the plan is that of its adds, removals
+/// and changes alone. Break: give a replacement `kept`.
+#[test]
+fn arrived_names_each_move_of_row_7() {
+    let arrived = |plan: &CatalogPlan| -> Vec<(Name<'static>, ZoneId, ZoneId, ZoneId, bool)> {
+        planned(plan)
+            .arrived()
+            .iter()
+            .map(|arrived| {
+                (
+                    arrived.name().clone(),
+                    arrived.from().clone(),
+                    arrived.was().clone(),
+                    arrived.id().clone(),
+                    arrived.kept(),
+                )
+            })
+            .collect()
+    };
+    let digest_of_parts = |plan: &CatalogPlan| {
+        let planned = planned(plan);
+        PlanDigest::of(
+            &id(C),
+            planned
+                .add()
+                .iter()
+                .map(|add| Listed::new(add.id(), add.name(), add.label(), add.groups())),
+            planned.remove(),
+            planned.change().iter().map(|change| {
+                Changed::new(
+                    change.id(),
+                    change.catalog(),
+                    change.label(),
+                    change.groups(),
+                )
+            }),
+        )
+    };
+    let x_of = |octets: &str, zone: &str| {
+        read_at(
+            "x.invalid",
+            &[(octets, zone)],
+            &format!("coo.{octets}.zones IN PTR catalog.invalid.\n"),
+        )
+    };
+    let world = World::new(&["."])
+        .member_in(X, "a.example", "a", &[])
+        .other(Some(x_of("a", "a.example")), None);
+    let kept = world.plan(&read(&[("a", "a.example")], ""));
+    let old = id_of("a.example", "a");
+    assert_eq!(
+        arrived(&kept),
+        [(name("a.example"), id(X), old.clone(), old.clone(), true)]
+    );
+    assert_eq!(*planned(&kept).digest(), digest_of_parts(&kept));
+    let replaced = world.plan(&read(&[("b", "a.example")], ""));
+    assert_eq!(
+        arrived(&replaced),
+        [(
+            name("a.example"),
+            id(X),
+            old,
+            id_of("a.example", "b"),
+            false
+        )]
+    );
+    assert_eq!(*planned(&replaced).digest(), digest_of_parts(&replaced));
+    // Two labels of one id: a reset.
+    let world = World::new(&["."])
+        .member_in(X, "example.com", "x699065", &[])
+        .other(Some(x_of("x699065", "example.com")), None);
+    let reset = world.plan(&read(&[("x903718", "example.com")], ""));
+    let one = id("example-com-ojqaajpr");
+    assert_eq!(
+        arrived(&reset),
+        [(name("example.com"), id(X), one.clone(), one, false)]
+    );
+    // A refused replacement.
+    let world = World::new(&["."])
+        .member_in(X, "a.corp.example", "a", &[])
+        .other(Some(x_of("a", "a.corp.example")), None)
+        .forward("corp.example");
+    let refused_plan = world.plan(&read(&[("b", "a.corp.example")], ""));
+    assert!(arrived(&refused_plan).is_empty(), "{refused_plan:?}");
+}
