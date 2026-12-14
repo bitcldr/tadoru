@@ -9,7 +9,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
+use dns_proto::Name;
 use tadoru_core::Observed;
+use tadoru_core::tsig::Signed;
 
 use crate::{ConnectionGate, PeerAddress, Relays, Transport};
 
@@ -78,6 +80,9 @@ pub struct QueryContext {
     relays: Relays,
     /// The gate of the connection this query came on, or `None` for a datagram.
     gate: Option<Arc<ConnectionGate>>,
+    /// The request that passed every check of the TSIG step, with the signer of its answer, where
+    /// it was signed. Only the TSIG step sets it, so no transport can claim a key.
+    signed: Option<Arc<Signed>>,
 }
 
 impl QueryContext {
@@ -103,6 +108,7 @@ impl QueryContext {
             client_address: None,
             relays,
             gate: None,
+            signed: None,
         }
     }
 
@@ -179,6 +185,11 @@ impl QueryContext {
         self
     }
 
+    /// The same, as a request that `signed` passed: the TSIG step found its record good.
+    pub(crate) fn set_signed(&mut self, signed: Arc<Signed>) {
+        self.signed = Some(signed);
+    }
+
     /// Lower the largest UDP response to `most`, where `most` is lower.
     pub(crate) fn cap_udp_payload(&mut self, most: u16) {
         self.max_udp_payload = self.max_udp_payload.min(most);
@@ -225,6 +236,14 @@ impl QueryContext {
     #[must_use]
     pub const fn relays(&self) -> &Relays {
         &self.relays
+    }
+
+    /// The name of the key that signed the request, in lower case, where its TSIG record passed
+    /// every check. `None` for a request with no record. The rules of a transfer, an update and a
+    /// NOTIFY read it.
+    #[must_use]
+    pub fn signed_by(&self) -> Option<&Name<'static>> {
+        self.signed.as_deref().map(|signed| signed.key().name())
     }
 
     /// The gate of the connection this query came on, or `None` for a datagram.

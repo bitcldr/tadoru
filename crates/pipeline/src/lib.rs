@@ -11,8 +11,8 @@
 //!
 //! # Where each stage lives
 //!
-//! This file holds the front of a query and the rest of the recursion: the claims of a relay
-//! (`Relays`), `DnsService` and its build, `handle`, `answer` and `decide`, and the
+//! This file holds the front of a query and the rest of the recursion: `DnsService` and its
+//! build, `handle`, `answer` and `decide`, and the
 //! recursion (`recurse` and the joins of its verdict). The other
 //! stages are modules. A module sees the items of its neighbours through the named `use` lines at
 //! its head, and it shows an item to them as `pub(crate)` only where a neighbour or a test reads it.
@@ -34,9 +34,10 @@
 //! | `update`    | The branch of opcode 5, read and judged before `Message::parse`                      |
 //! | `transfer`  | A zone transfer: its decision and the stream that carries it                         |
 //! | `search`    | The blocking search, which asks the functions of the query path and writes nothing  |
+//! | `tsig`      | The TSIG step of every request, its refusals, and the signature of its answer      |
 //!
 //! The rest are helpers of those stages: `rate` (the window of each client), `gate` (the
-//! admission of the queries of one connection), `relayed` (the claims of a relay), `scoped` (answers true for part of the
+//! admission of the queries of one connection), `relayed` (the claims of a relay, `Relays`), `scoped` (answers true for part of the
 //! internet), `flattened` (the address sets of ANAME owners), `designation` (the SVCB records of
 //! the resolver name), `identity` (the configuration a cached answer depends on), `stop` (the stop
 //! of a zone at the clock of a query), `meters`, `telemetry` and `path_text`.
@@ -75,6 +76,7 @@ mod stranger;
 mod stranger_fuzzing;
 pub mod telemetry;
 mod transfer;
+mod tsig;
 mod update;
 
 pub use notify::{MAX_SLOTS, Notified, Notifies, NotifyWake, WakeGone};
@@ -89,6 +91,7 @@ use chase::{ChainFlush, ChaseHolds, Spend, chain_exit_outside};
 use forward::{Forwarder, build_ordinary, offer_of};
 use policy::{Blocked, BuiltIn, Hit, Judged, Policy, built_in, judged};
 use relayed::admit_under;
+pub use relayed::{HttpClaim, Relays};
 use reply::{Asked, limited_response};
 use route::{
     ChainRoute, Epochs, Route, RouteWalk, build_stub_routes, build_suffix_forwarders, renew_chains,
@@ -145,93 +148,12 @@ pub use stranger_fuzzing::stranger_for_fuzzing;
 #[doc(hidden)]
 pub use transfer::fuzz_control;
 #[cfg(fuzzing)]
-pub use transfer::fuzzing::{answer_for_fuzzing, padding_for_fuzzing, stream_for_fuzzing};
+pub use transfer::fuzzing::{
+    answer_for_fuzzing, padding_for_fuzzing, refusal_for_fuzzing, stream_for_fuzzing,
+};
 pub use transfer::{
     CutReason, Ended, Ixfr, Stop, Transfer, TransferKind, TransferPlaces, WholeReason,
 };
-
-/// The claims a transport acted on, so that `handle` can check them against its own policy.
-///
-/// A revision can change `proxy_protocol_from`, `http_trust` or `http_client_header` while a
-/// connection is open. The transport decided under the policy it read, and `handle` reads the
-/// policy that admits the query. Where the two disagree, the query is refused with
-/// [`Response::Close`], so no rule ever reads a claim that the running policy does not trust.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Relays {
-    /// A peer on an IP socket of a TCP or UDP listener, which can send a PROXY header.
-    Ip {
-        /// The transport read a PROXY header from the peer.
-        proxy_header: bool,
-        /// The HTTP sender and what the transport did with its header. `None` for plain DNS.
-        http: Option<HttpClaim>,
-    },
-    /// A peer of a QUIC listener. A header in front of a QUIC packet breaks QUIC, so this peer
-    /// never sends one, and `proxy_protocol_from` is not read for it.
-    Quic {
-        /// The HTTP sender of a request over HTTP/3. `None` for DNS over QUIC.
-        http: Option<HttpClaim>,
-    },
-    /// A peer on `doh.sock`. The file mode trusts it, and it never sends a PROXY header.
-    UnixSocket {
-        /// The name of the HTTP header that named the client.
-        header: Box<str>,
-    },
-}
-
-impl Relays {
-    /// A peer that sent no PROXY header and spoke plain DNS.
-    pub const PLAIN: Self = Self::Ip {
-        proxy_header: false,
-        http: None,
-    };
-}
-
-/// The HTTP sender of a DoH request on an IP socket, with the header decision of the transport.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpClaim {
-    /// The machine that spoke HTTP: the peer, or the source that a PROXY header named.
-    pub sender: std::net::IpAddr,
-    /// The name of the header that named the client. `None` where the transport did not trust the
-    /// sender and so read no header.
-    pub header: Option<Box<str>>,
-}
-
-impl Relays {
-    /// Whether `settings` still trusts every claim the transport acted on for a query from `peer`.
-    ///
-    /// The PROXY header: the peer must be in `proxy_protocol_from` exactly where the transport read
-    /// a header. The HTTP header: the sender must be in `http_trust` exactly where the transport
-    /// read the header, and the header the transport read must be `http_client_header`, compared
-    /// without case as HTTP does. So a revision that removes a trusted sender refuses a claim
-    /// made under the old policy, and a revision that adds one refuses a request that the
-    /// transport answered as the sender's own.
-    fn trusted_by(&self, peer: PeerAddress, settings: &Settings) -> bool {
-        let header_matches =
-            |header: &str| header.eq_ignore_ascii_case(&settings.http_client_header);
-        let http_matches = |claim: &HttpClaim| {
-            // `allows` reads the sender in its canonical form, so a claim in the IPv4-mapped
-            // form meets the deny entries of its IPv4 address.
-            let trusted = settings.http_trust.allows(claim.sender);
-            match &claim.header {
-                Some(header) => trusted && header_matches(header),
-                None => !trusted,
-            }
-        };
-        match self {
-            Self::Ip { proxy_header, http } => {
-                // A peer is never in the mapped form, so the list reads it as it is.
-                let peer = peer.ip();
-                let listed = settings
-                    .proxy_protocol_from
-                    .iter()
-                    .any(|range| range.contains(peer));
-                listed == *proxy_header && http.as_ref().is_none_or(http_matches)
-            }
-            Self::Quic { http } => http.as_ref().is_none_or(http_matches),
-            Self::UnixSocket { header } => header_matches(header),
-        }
-    }
-}
 
 /// What the transport must do with the buffer after `handle` returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,6 +319,9 @@ struct Inner {
     /// The handles of the counters that every query moves, made once for each recorder. Shared by
     /// every clone, because the handles belong to the recorder and not to a revision.
     meters: Arc<meters::Meters>,
+    /// The key set and the replay book of the TSIG step, which the binary hands over. Shared by
+    /// every clone and kept across a reload, because a revision does not hold them.
+    tsig: tsig::TsigState,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
@@ -804,6 +729,7 @@ impl DnsService {
             payload_marks: Arc::default(),
             transfers: Arc::default(),
             meters: Arc::new(meters::Meters::new()),
+            tsig: tsig::TsigState::default(),
         };
         Self {
             inner: Arc::new(inner),
@@ -2061,7 +1987,9 @@ impl DnsService {
     /// The body of both entry points.
     ///
     /// A list of named steps. The two awaits, the ask of an update and the timed resolution of a
-    /// question, stay here, and each step before or after them is synchronous.
+    /// question, stay here, and each step before or after them is synchronous. The TSIG step comes
+    /// after the rate limit, and every later step reads the request without its TSIG record where
+    /// it was signed.
     async fn answer(
         &self,
         query: &[u8],
@@ -2116,11 +2044,19 @@ impl DnsService {
             return Streamed::Once(response);
         }
 
+        // The TSIG step, after the rate limit and before every path that reads the request. A
+        // refusal is the whole answer, and a signed request goes on without its record.
+        let verdict = match self.tsig_step(query, &mut ctx, &policy, recursion, out) {
+            Ok(verdict) => verdict,
+            Err(response) => return Streamed::Once(response),
+        };
+        let query = verdict.request(query);
+
         // A NOTIFY goes its own way where the service takes one, before the parse.
         if let Some(notifies) = &self.inner.notifies
             && notify::is_notify(query)
         {
-            return Streamed::Once(self.notified(query, &ctx, &policy, notifies, out));
+            return Streamed::Once(self.notified(query, &verdict, &ctx, &policy, notifies, out));
         }
 
         // An update goes its own way before the parse, which refuses the records of a deletion.

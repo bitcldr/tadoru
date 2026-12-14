@@ -11,7 +11,90 @@ use dns_proto::{IpNet, ProtoError, Update};
 use metrics::counter;
 use zone::Zones;
 
-use crate::{QueryContext, Relays, Settings, Transport, telemetry, update};
+use crate::{PeerAddress, QueryContext, Settings, Transport, telemetry, update};
+
+/// The claims a transport acted on, so that `handle` can check them against its own policy.
+///
+/// A revision can change `proxy_protocol_from`, `http_trust` or `http_client_header` while a
+/// connection is open. The transport decided under the policy it read, and `handle` reads the
+/// policy that admits the query. Where the two disagree, the query is refused with
+/// [`Response::Close`], so no rule ever reads a claim that the running policy does not trust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relays {
+    /// A peer on an IP socket of a TCP or UDP listener, which can send a PROXY header.
+    Ip {
+        /// The transport read a PROXY header from the peer.
+        proxy_header: bool,
+        /// The HTTP sender and what the transport did with its header. `None` for plain DNS.
+        http: Option<HttpClaim>,
+    },
+    /// A peer of a QUIC listener. A header in front of a QUIC packet breaks QUIC, so this peer
+    /// never sends one, and `proxy_protocol_from` is not read for it.
+    Quic {
+        /// The HTTP sender of a request over HTTP/3. `None` for DNS over QUIC.
+        http: Option<HttpClaim>,
+    },
+    /// A peer on `doh.sock`. The file mode trusts it, and it never sends a PROXY header.
+    UnixSocket {
+        /// The name of the HTTP header that named the client.
+        header: Box<str>,
+    },
+}
+
+impl Relays {
+    /// A peer that sent no PROXY header and spoke plain DNS.
+    pub const PLAIN: Self = Self::Ip {
+        proxy_header: false,
+        http: None,
+    };
+}
+
+/// The HTTP sender of a DoH request on an IP socket, with the header decision of the transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpClaim {
+    /// The machine that spoke HTTP: the peer, or the source that a PROXY header named.
+    pub sender: std::net::IpAddr,
+    /// The name of the header that named the client. `None` where the transport did not trust the
+    /// sender and so read no header.
+    pub header: Option<Box<str>>,
+}
+
+impl Relays {
+    /// Whether `settings` still trusts every claim the transport acted on for a query from `peer`.
+    ///
+    /// The PROXY header: the peer must be in `proxy_protocol_from` exactly where the transport read
+    /// a header. The HTTP header: the sender must be in `http_trust` exactly where the transport
+    /// read the header, and the header the transport read must be `http_client_header`, compared
+    /// without case as HTTP does. So a revision that removes a trusted sender refuses a claim
+    /// made under the old policy, and a revision that adds one refuses a request that the
+    /// transport answered as the sender's own.
+    pub(crate) fn trusted_by(&self, peer: PeerAddress, settings: &Settings) -> bool {
+        let header_matches =
+            |header: &str| header.eq_ignore_ascii_case(&settings.http_client_header);
+        let http_matches = |claim: &HttpClaim| {
+            // `allows` reads the sender in its canonical form, so a claim in the IPv4-mapped
+            // form meets the deny entries of its IPv4 address.
+            let trusted = settings.http_trust.allows(claim.sender);
+            match &claim.header {
+                Some(header) => trusted && header_matches(header),
+                None => !trusted,
+            }
+        };
+        match self {
+            Self::Ip { proxy_header, http } => {
+                // A peer is never in the mapped form, so the list reads it as it is.
+                let peer = peer.ip();
+                let listed = settings
+                    .proxy_protocol_from
+                    .iter()
+                    .any(|range| range.contains(peer));
+                listed == *proxy_header && http.as_ref().is_none_or(http_matches)
+            }
+            Self::Quic { http } => http.as_ref().is_none_or(http_matches),
+            Self::UnixSocket { header } => header_matches(header),
+        }
+    }
+}
 
 /// Admit one request of `ctx` under `settings`, and give its deadline. `None` where the request
 /// gets [`Response::Close`](crate::Response::Close).

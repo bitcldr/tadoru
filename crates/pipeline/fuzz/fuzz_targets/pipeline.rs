@@ -8,7 +8,13 @@
 //! The rules it must keep are all about what leaves the machine:
 //!
 //! - A packet we could not read gets no reply. A reply to a forged source
-//!   address makes this server an amplifier.
+//!   address makes this server an amplifier. The one exception is a packet
+//!   whose records walk and whose TSIG record the TSIG step refuses: it gets
+//!   the refusal of the step, FORMERR with no record or BADKEY with an
+//!   unsigned one, since the service holds no key. Such a refusal copies the
+//!   first question where its name is in full after the header, carries no
+//!   option, and over UDP is never longer than its request. An update with
+//!   such a record gets the refusal too, not the answer of its branch.
 //! - A reply is a response, echoes the query's identifier, and echoes its
 //!   questions. A client matches answers on those, so getting them wrong is
 //!   worse than silence.
@@ -297,6 +303,24 @@ fuzz_target!(|data: &[u8]| {
         .with_zones(zones_of(frozen))
         .with_answer_payload(u16::MAX);
     let outcome = runtime().block_on(async { service.handle(query, ctx, &mut out).await });
+
+    // A request whose TSIG record the TSIG step refuses gets the refusal of the step, an update
+    // too, whatever the rest of it says. The service holds no key.
+    if let Some(refused) = pipeline::refusal_for_fuzzing(query, &out, transport) {
+        match outcome {
+            Response::Drop if transport.is_datagram() => {
+                assert!(out.is_empty(), "a dropped query must leave nothing to send");
+            }
+            // Over a stream every refusal of the step goes out.
+            Response::Drop => panic!("a request that the TSIG step refuses got no answer over a stream"),
+            _ => {
+                if let Err(failure) = refused {
+                    panic!("{failure}");
+                }
+            }
+        }
+        return;
+    }
 
     if let Some(header) = update {
         check_update(

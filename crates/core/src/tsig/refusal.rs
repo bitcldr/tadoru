@@ -107,6 +107,17 @@ impl TsigRefusal {
         })
     }
 
+    /// The key name of the record, for the log line of the refusal: the name of the request record
+    /// for BADKEY and BADSIG, and the name of the key for a signed refusal. `None` for FORMERR,
+    /// which has no record.
+    pub fn key(&self) -> Option<&Name<'static>> {
+        match &self.kind {
+            Kind::Malformed => None,
+            Kind::Unsigned { record, .. } => Some(record.name()),
+            Kind::Sealed { signer, .. } => Some(signer.key_name()),
+        }
+    }
+
     /// Whether the key signs the record: BADTIME, a refusal of the book and BADTRUNC.
     pub fn is_signed(&self) -> bool {
         matches!(self.kind, Kind::Sealed { .. })

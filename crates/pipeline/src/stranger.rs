@@ -216,6 +216,16 @@ pub(crate) fn note_truncated(refusal: Refusal) {
     }
 }
 
+/// The count of a TSIG refusal past a limit of strangers, which gets no answer at all: the counter
+/// of the limit, with no line, because the TSIG step logs its refusals on its own.
+pub(crate) fn note_dropped(refusal: &Refusal) {
+    let (limit, scope) = match refusal {
+        Refusal::Client(over) => (over.limit.label(), over.scope.label()),
+        Refusal::Server { .. } => (rate::Limit::Queries.label(), SERVER_SCOPE),
+    };
+    counter!(telemetry::RATE_LIMITED, "limit" => limit, "scope" => scope).increment(1);
+}
+
 /// The label `scope` of a refusal by the budget of the server.
 const SERVER_SCOPE: &str = "server";
 

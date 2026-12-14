@@ -54,6 +54,7 @@ pub(crate) fn register() {
         pipeline::NOTIFY_ROUNDS => "Completed rounds that notify a secondary, by outcome.",
         pipeline::NOTIFY_MESSAGES => "NOTIFY datagrams sent, including retransmissions.",
         pipeline::NOTIFY_RECEIVED => "NOTIFY requests that this server got for a secondary zone, by result.",
+        pipeline::TSIG_REQUESTS => "Requests with a TSIG record, by outcome: valid, the check or the replay book that refused it, or dropped.",
         pipeline::SECONDARY_TRIES => "Tries of the refresh task of the secondary zones that ended, by outcome: loaded, current, or failed.",
         pipeline::SECONDARY_TRANSFERS => "Transfers into a secondary zone, by kind (ixfr or axfr) and outcome: ok, refused, timeout, stream, build, witness, or local.",
         resolver::SECONDARY_TRANSFER_OCTETS => "Octets of the messages of the transfers into secondary zones, including the messages of refused streams.",

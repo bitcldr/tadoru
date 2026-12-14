@@ -30,7 +30,10 @@
 //!   can commit and find no room for its answer. One that does not commit wakes nothing, leaves no
 //!   slot and gets no NOERROR.
 //! - BADVERS answers a request whose OPT record names a version of EDNS other than 0, and only
-//!   such a request, on any transport and to any sender.
+//!   such a request, on any transport and to any sender. The one exception: a NOTIFY whose TSIG
+//!   record the TSIG step refuses, which a sender that the zone allows sends over TCP, must get
+//!   that refusal, because the step comes first. The service holds no key, so its refusals are
+//!   unsigned, and over UDP they never go out.
 //! - A slot is of a zone of the fixture, holds the check, and names the primary as its sender
 //!   where the primary sent the NOTIFY and nobody else. A commit whose hint the zone does not hold
 //!   leaves a slot, and one with the serial that the zone holds leaves none.
@@ -250,7 +253,29 @@ fn checked(
             "BADVERS to a request of EDNS version 0 or none",
         ));
     }
-    if answered && versioned && rcode != Some(Rcode::BADVERS) {
+    // The code of the refusal of the TSIG step, which comes before BADVERS.
+    let refused = crate::transfer::fuzzing::step_refusal(query, transport)
+        .map(|refusal| refusal.rcode())
+        .filter(|refused| rcode == Some(*refused));
+    if refused.is_some() && transport.is_datagram() {
+        return Err(String::from("an unsigned refusal of a NOTIFY over UDP"));
+    }
+    // A NOTIFY whose body reads, from the primary or a host inside `notify_from`, at the apex of a
+    // secondary, over plain TCP, gets the refusal of the step where the step refuses it.
+    let allowed =
+        picked.who != Who::Stranger && read.as_ref().is_ok_and(|read| secondary_at(read.apex()));
+    if let Some(refusal) = crate::transfer::fuzzing::step_refusal(query, transport)
+        && allowed
+        && !transport.is_datagram()
+        && !transport.is_encrypted()
+        && rcode != Some(refusal.rcode())
+    {
+        return Err(format!(
+            "an allowed NOTIFY that the TSIG step refuses got {rcode:?} in place of {:?}",
+            refusal.rcode()
+        ));
+    }
+    if answered && versioned && rcode != Some(Rcode::BADVERS) && refused.is_none() {
         return Err(format!(
             "{rcode:?} to a request of an EDNS version other than 0"
         ));
@@ -395,6 +420,21 @@ mod tests {
         .bytes()
     }
 
+    /// `query` with a TSIG record of a key that the service does not hold, with MAC Size 0, which
+    /// the TSIG step refuses with BADKEY.
+    fn of_a_stranger_key(mut query: Vec<u8>) -> Vec<u8> {
+        let record = dns_proto::tsig::Tsig::new(
+            Name::from_text("key.").unwrap(),
+            Name::from_text("hmac-sha256.").unwrap(),
+            1,
+            300,
+            0xbeef,
+        )
+        .unwrap();
+        dns_proto::tsig::append(&mut query, &record).unwrap();
+        query
+    }
+
     /// `query` behind the control byte `control` and the limit 1232.
     fn input(control: u8, query: &[u8]) -> Vec<u8> {
         let mut data = vec![control, 0x04, 0xd0];
@@ -450,7 +490,43 @@ mod tests {
                 input(0, &notify(0x2400, "COPY.TEST", Some(7), None, false)),
             ),
             ("notify-commit-no-answer", input(0, &pointer)),
+            (
+                "notify-badkey-versioned-udp",
+                input(
+                    0,
+                    &of_a_stranger_key(notify(0x2400, "corp.test", None, Some((0, 1)), false)),
+                ),
+            ),
+            (
+                "notify-badkey-versioned-tcp",
+                input(
+                    1,
+                    &of_a_stranger_key(notify(0x2400, "corp.test", None, Some((0, 1)), false)),
+                ),
+            ),
         ]
+    }
+
+    /// The oracle requires the refusal of the TSIG step for a NOTIFY of the primary over TCP: the
+    /// answer of the service passes, and the same answer with REFUSED in place of NOTAUTH fails.
+    /// Break: the oracle only allows the refusal before BADVERS, and requires nothing.
+    #[tokio::test]
+    async fn the_oracle_requires_the_refusal_of_an_allowed_notify() {
+        let data = input(
+            1,
+            &of_a_stranger_key(notify(0x2400, "corp.test", None, None, false)),
+        );
+        assert_eq!(notify_for_fuzzing(&data).await, Some(Ok(())));
+        let (picked, query) = notify_input(&data).expect("of the mode");
+        let (_, wake) = Notifies::new();
+        let mut refused = query.to_vec();
+        refused[2] |= 0x80;
+        refused[3] = (refused[3] & 0xf0) | 5;
+        let failed = checked(picked, query, Response::Answered, &refused, &wake);
+        assert!(
+            failed.is_err_and(|failure| failure.contains("in place of")),
+            "REFUSED passed in place of the refusal of the step"
+        );
     }
 
     #[tokio::test]

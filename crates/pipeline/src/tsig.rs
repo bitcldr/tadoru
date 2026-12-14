@@ -1,0 +1,316 @@
+//! The TSIG step of every request (RFC 8945 section 5.2), and its refusals.
+//!
+//! Every request meets one step after the rate limit and before the route of a NOTIFY, the branch
+//! of an update and the parse, so no path of a request can skip it. The step reads the header,
+//! walks the records, and checks a TSIG record where the request carries one
+//! ([`tadoru_core::tsig::judge`]). Its verdict:
+//!
+//! - QR set: no answer on any transport, and one count of a malformed packet.
+//! - No record: the request goes on as it came.
+//! - A record that passed every check: the request goes on without it, and the context carries
+//!   the signer of its answer.
+//! - A record that failed a check: the refusal is the whole answer, and nothing else runs. A
+//!   NOTIFY is the one exception: its path decides by its own rules of each transport, with the
+//!   refusal in hand.
+//!
+//! The rules of a refusal, over UDP and in this order: an unsigned refusal (BADKEY, BADSIG) that
+//! came out longer than its request is dropped, since its key name can grow from a pointer of two
+//! octets. A refusal to a client outside the recursion list meets the table of strangers, and past
+//! its bar it is dropped. A signed refusal goes only to a request that passed the MAC check. Over a
+//! stream, every refusal goes out. A refusal is never padded: its OPT record holds no option.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use dns_proto::{Header, Message, Opcode, RecordType};
+use metrics::counter;
+use tadoru_core::TsigKeys;
+use tadoru_core::tsig::{Judged, Replays, Signed, TsigRefusal, judge};
+
+use crate::policy::Policy;
+use crate::{DnsService, QueryContext, Response, notify, stranger, telemetry, update};
+
+/// The target of the log lines of the step.
+const TARGET: &str = "pipeline";
+
+/// How long the warn line of the refusals of one key waits after the line before it.
+const LINE_EVERY: Duration = Duration::from_secs(60);
+
+/// What the TSIG step reads: the key set that the secret task publishes, and the replay book. A
+/// service with none of its own holds an empty set and an empty book, so every signed request
+/// meets BADKEY. Shared by every clone, as the stores of the service are.
+#[derive(Clone, Default)]
+pub(crate) struct TsigState {
+    keys: Arc<ArcSwap<TsigKeys>>,
+    replays: Arc<Replays>,
+    lines: Arc<RefusalLines>,
+}
+
+impl std::fmt::Debug for TsigState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TsigState")
+            .field("keys", &self.keys.load().len())
+            .field("replays", &self.replays.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the step found, for the rest of the request.
+pub(crate) enum Verdict {
+    /// No TSIG record: the request goes on as it came.
+    Unsigned,
+    /// Every check passed. The request goes on as [`Signed::request`], and the context carries the
+    /// same signer.
+    Signed(Arc<Signed>),
+    /// A NOTIFY that a check refused, for the rules of the NOTIFY path. Boxed, so a request that
+    /// carries none keeps the future of the query small.
+    Refused(Box<TsigRefusal>),
+}
+
+impl Verdict {
+    /// The octets that the rest of the request reads: the request without its record where it
+    /// was signed, and as it came otherwise.
+    pub(crate) fn request<'q>(&'q self, query: &'q [u8]) -> &'q [u8] {
+        match self {
+            Self::Signed(signed) => signed.request(),
+            Self::Unsigned | Self::Refused(_) => query,
+        }
+    }
+}
+
+impl DnsService {
+    /// Check the TSIG records of the requests against `keys`, and keep the MACs of signed
+    /// transfers and updates in `replays`. The binary hands the set and the book that the secret
+    /// task publishes, so a change of a key reaches the next request.
+    #[must_use]
+    pub fn with_tsig(mut self, keys: Arc<ArcSwap<TsigKeys>>, replays: Arc<Replays>) -> Self {
+        let state = &mut Arc::make_mut(&mut self.inner).tsig;
+        state.keys = keys;
+        state.replays = replays;
+        self
+    }
+
+    /// The TSIG step of `query`, which came over the transport of `ctx` and passed the rate limit.
+    ///
+    /// `Ok` goes on with its verdict. `Err` is the whole answer: a drop of a response, or a
+    /// refusal, written into `out`.
+    pub(crate) fn tsig_step(
+        &self,
+        query: &[u8],
+        ctx: &mut QueryContext,
+        policy: &Policy,
+        recursion: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Verdict, Response> {
+        let state = &self.inner.tsig;
+        let keys = state.keys.load();
+        let judged = judge(query, &keys, &state.replays, ctx.transport(), unix_now());
+        let refusal = match judged {
+            Judged::Unsigned => return Ok(Verdict::Unsigned),
+            Judged::Response => {
+                // A response is never answered, whatever its record holds: an answer to one starts
+                // a loop between two servers. A NOTIFY keeps its count of the NOTIFY path.
+                self.inner.meters.now().count_malformed(ctx.transport());
+                if self.inner.notifies.is_some() && opcode_of(query) == Some(Opcode::NOTIFY) {
+                    notify::received(notify::RESULT_MALFORMED);
+                }
+                return Err(Response::Drop);
+            }
+            Judged::Signed(signed) => {
+                count(VALID);
+                let signed = Arc::new(signed);
+                ctx.set_signed(Arc::clone(&signed));
+                return Ok(Verdict::Signed(signed));
+            }
+            Judged::Refused(refusal) => refusal,
+            // No update is forwarded yet, so an update of a key that this server does not hold
+            // gets the BADKEY of every other request.
+            Judged::Foreign(foreign) => foreign.into_refusal(),
+        };
+        state.lines.note(&refusal, &keys, ctx);
+        if self.inner.notifies.is_some() && opcode_of(query) == Some(Opcode::NOTIFY) {
+            count(refusal.word());
+            return Ok(Verdict::Refused(Box::new(refusal)));
+        }
+        Err(self.tsig_refused(query, &refusal, ctx, policy, recursion, out))
+    }
+
+    /// Write `refusal`, the answer to `query`, by the rules of its transport, with its row and its
+    /// counts. Also the path of a NOTIFY whose rules let a refusal out.
+    pub(crate) fn tsig_refused(
+        &self,
+        query: &[u8],
+        refusal: &TsigRefusal,
+        ctx: &QueryContext,
+        policy: &Policy,
+        recursion: bool,
+        out: &mut Vec<u8>,
+    ) -> Response {
+        out.clear();
+        let notify = opcode_of(query) == Some(Opcode::NOTIFY);
+        let counted = |word| {
+            if !notify {
+                count(word);
+            }
+        };
+        if refusal.write(ctx.max_udp_payload(), out).is_err() {
+            // A signed refusal whose record does not fit, which no request of 65,535 octets meets.
+            out.clear();
+            counted(refusal.word());
+            return Response::Drop;
+        }
+        let datagram = ctx.transport().is_datagram();
+        if datagram && !refusal.is_signed() && out.len() > query.len() {
+            out.clear();
+            counted(DROPPED);
+            return Response::Drop;
+        }
+        counted(refusal.word());
+        if datagram && !recursion {
+            let charged =
+                self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now());
+            if let Err(over) = charged {
+                stranger::note_dropped(&over);
+                out.clear();
+                return Response::Drop;
+            }
+        }
+        if let Some(log) = &self.inner.queries {
+            log.record(refusal_row(query, out, ctx, policy));
+        }
+        let meters = self.inner.meters.now();
+        meters.count_response(ctx.transport(), refusal.rcode());
+        meters.record_duration(ctx.transport(), ctx.received_at().elapsed());
+        Response::Answered
+    }
+}
+
+/// The row of a refusal in `out`, the answer to `query`: the question that the refusal copied,
+/// with its type, or none. An update and a NOTIFY name the SOA of their zone, as their other rows
+/// do. The row has no N, as the rows of an update and of a NOTIFY have none.
+fn refusal_row(
+    query: &[u8],
+    out: &[u8],
+    ctx: &QueryContext,
+    policy: &Policy,
+) -> query_log::QueryRow {
+    let opcode = opcode_of(query);
+    let kind = match opcode {
+        Some(Opcode::UPDATE) => query_log::Kind::Update,
+        _ => query_log::Kind::Query,
+    };
+    let written = Message::parse(out).ok();
+    let question = written
+        .as_ref()
+        .and_then(|message| message.questions.first());
+    let qtype = match opcode {
+        Some(Opcode::UPDATE | Opcode::NOTIFY) => question.map(|_| RecordType::SOA),
+        _ => question.map(|question| question.qtype),
+    };
+    let name = question.map(|question| question.name.borrowed());
+    update::written_row(name, (kind, qtype), false, out, ctx, &policy.settings)
+}
+
+/// The opcode of `query`, where its header reads.
+fn opcode_of(query: &[u8]) -> Option<Opcode> {
+    Header::parse(query)
+        .ok()
+        .map(|header| header.flags.opcode())
+}
+
+/// The seconds since 1970 of the wall clock, which TSIG reads whatever the clock gate says: it has
+/// no other clock, and a BADTIME shows the time of this server to the peer.
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The outcome of a request that passed every check.
+const VALID: &str = "valid";
+
+/// The outcome of a refusal over UDP that came out longer than its request.
+const DROPPED: &str = "dropped";
+
+/// One count of a request with a TSIG record.
+fn count(outcome: &'static str) {
+    counter!(telemetry::TSIG_REQUESTS, "outcome" => outcome).increment(1);
+}
+
+/// The warn lines of the refusals of the keys that the set holds: at most one a minute for each
+/// key, with the count of its refusals since its last line. A stranger can send one refusal for
+/// each packet with a name that it makes up, so a name that the set does not hold logs at debug,
+/// and the counter carries the volume.
+#[derive(Default)]
+struct RefusalLines {
+    /// The last line of each key, by its wire name in lower case. At most one entry for each key
+    /// of the set.
+    held: Mutex<HashMap<Box<[u8]>, Minute>>,
+}
+
+/// The last warn line of one key, and the refusals of the key since then, which the next line
+/// counts with its own.
+struct Minute {
+    since: Instant,
+    count: u64,
+}
+
+impl RefusalLines {
+    /// The line of `refusal`, for a request of `ctx`.
+    fn note(&self, refusal: &TsigRefusal, keys: &TsigKeys, ctx: &QueryContext) {
+        let client = ctx.client_ip();
+        let error = refusal.word();
+        let Some(key) = refusal.key().filter(|key| keys.get(key).is_some()) else {
+            tracing::debug!(
+                target: TARGET,
+                key = refusal.key().map(ToString::to_string),
+                %client,
+                error,
+                "refused a signed request"
+            );
+            return;
+        };
+        let mut folded = Box::<[u8]>::from(key.wire());
+        folded.make_ascii_lowercase();
+        let now = Instant::now();
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if !held.contains_key(&folded) && held.len() >= TsigKeys::MAX {
+            held.retain(|name, _| {
+                dns_proto::Name::parse(name, 0).is_ok_and(|(name, _)| keys.get(&name).is_some())
+            });
+        }
+        let count = match held.get_mut(&folded) {
+            Some(minute) => {
+                minute.count += 1;
+                if now.duration_since(minute.since) < LINE_EVERY {
+                    return;
+                }
+                let count = minute.count;
+                minute.since = now;
+                minute.count = 0;
+                count
+            }
+            None => {
+                held.insert(
+                    folded,
+                    Minute {
+                        since: now,
+                        count: 0,
+                    },
+                );
+                1
+            }
+        };
+        tracing::warn!(
+            target: TARGET,
+            key = %key,
+            %client,
+            error,
+            count,
+            "refused a signed request"
+        );
+    }
+}

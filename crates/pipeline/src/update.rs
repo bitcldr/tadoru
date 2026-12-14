@@ -200,7 +200,13 @@ impl Pending {
                 let name = Some(update.zone().name.borrowed());
                 (
                     log,
-                    unanswered(name, query_log::Kind::Update, false, ctx, settings),
+                    unanswered(
+                        name,
+                        (query_log::Kind::Update, Some(RecordType::SOA)),
+                        false,
+                        ctx,
+                        settings,
+                    ),
                 )
             }),
             count: true,
@@ -862,14 +868,25 @@ pub(crate) fn row(
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
     let name = update.map(|update| update.zone().name.borrowed());
-    written_row(name, query_log::Kind::Update, false, answer, ctx, settings)
+    let soa = Some(RecordType::SOA);
+    written_row(
+        name,
+        (query_log::Kind::Update, soa),
+        false,
+        answer,
+        ctx,
+        settings,
+    )
 }
 
 /// The row of a message of `kind` at `name` that this server answered with `answer`, with the AA
-/// bit `authoritative` that it sent: [`row`] for an update, and the row of a NOTIFY.
+/// bit `authoritative` that it sent: [`row`] for an update, the row of a NOTIFY, and the row of a
+/// refusal of the TSIG step. `qtype` is the type of the question that the row names: SOA for the
+/// zone section of an update and for a NOTIFY, and the type of the copied question, or none, for a
+/// refusal.
 pub(crate) fn written_row(
     name: Option<dns_proto::Name<'_>>,
-    kind: query_log::Kind,
+    (kind, qtype): (query_log::Kind, Option<RecordType>),
     authoritative: bool,
     answer: &[u8],
     ctx: &crate::QueryContext,
@@ -895,7 +912,7 @@ pub(crate) fn written_row(
         ),
     };
     answered(
-        unanswered(name, kind, authoritative, ctx, settings),
+        unanswered(name, (kind, qtype), authoritative, ctx, settings),
         ctx.received_at(),
         rcode,
         extended_errors,
@@ -909,7 +926,7 @@ pub(crate) fn written_row(
 /// NOTIFY, whose row shares this one.
 fn unanswered(
     name: Option<dns_proto::Name<'_>>,
-    kind: query_log::Kind,
+    (kind, qtype): (query_log::Kind, Option<RecordType>),
     authoritative: bool,
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
@@ -947,7 +964,7 @@ fn unanswered(
         authoritative: Some(authoritative),
         ..query_log::QueryFacts::new(
             tadoru_core::UnixMillis::new(0),
-            Some(RecordType::SOA),
+            qtype,
             Rcode::NOERROR,
             query_log::Source::Local,
         )

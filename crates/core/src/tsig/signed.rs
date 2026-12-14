@@ -115,6 +115,11 @@ impl Signer {
         self.key.algorithm().mac_len().max(self.request_mac.len())
     }
 
+    /// The name of the key, for the log line of a signed refusal.
+    pub(super) fn key_name(&self) -> &Name<'static> {
+        self.key.name()
+    }
+
     /// The record of [`Self::seal`] with the key name in full and the MAC of [`Self::mac_size`].
     pub(super) fn trailer_len(&self) -> usize {
         let mac = ZEROS.get(..self.mac_size()).unwrap_or(&ZEROS);

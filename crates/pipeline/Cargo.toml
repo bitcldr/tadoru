@@ -56,6 +56,9 @@ tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "te
 # The rows that the tests make, read back as the writer writes them (`query_log::testing`), and the
 # gate that holds the writer of the query log in the count of `tests/allocations_logged.rs`.
 query-log = { workspace = true, features = ["test-support"] }
+# The book of the TSIG step filled to its bound (`Replays::enter_for_tests`), in a build with debug
+# assertions.
+tadoru-core = { workspace = true, features = ["test-support"] }
 # Itself with `test-support`, so `tests/allocations_logged.rs` measures the helper that takes the
 # upstream of an answer, which no ordinary build exports.
 pipeline = { path = ".", features = ["test-support"] }

@@ -33,7 +33,7 @@ use zone::{Fresh, Publish, Published};
 
 use super::{
     Input, NAMED, Outcome, STRANGER, answer_checked, context, entered, outside_answer, read_stream,
-    stranger_learns_nothing, transfer_asked,
+    refusal_for_fuzzing, stranger_learns_nothing, transfer_asked,
 };
 use crate::transfer::{DESCENDANT, TransferKind, TransferLimits, WholeReason, run_footprint};
 use crate::{DnsService, Ended, Ixfr, Response, Settings, Streamed, Transfer, Transport};
@@ -350,6 +350,27 @@ fn judge(
         // A transfer query of the named client that reads is answered, whatever its shape: a drop
         // is for a query that does not read.
         Streamed::Once(Response::Drop) => {
+            // Over a stream every refusal of the TSIG step goes out.
+            if !input.transport.is_datagram()
+                && super::step_refusal(input.query, input.transport).is_some()
+            {
+                return Err(
+                    "a request that the TSIG step refuses got no answer over a stream".to_owned(),
+                );
+            }
+            // Over UDP an unsigned refusal of the step that comes out longer than its query is
+            // dropped, whatever the query asks.
+            if input.transport.is_datagram()
+                && out.is_empty()
+                && super::step_refusal(input.query, input.transport).is_some_and(|refusal| {
+                    let mut written = Vec::new();
+                    !refusal.is_signed()
+                        && refusal.write(input.server_limit, &mut written).is_ok()
+                        && written.len() > input.query.len()
+                })
+            {
+                return Ok(Outcome::Silent);
+            }
             let read = Message::parse(input.query)
                 .ok()
                 .filter(|request| input.named && transfer_asked(request).is_some());
@@ -376,6 +397,9 @@ fn judge(
             judge_transfer(fixture, expect, how, read?, zone)
         }
         Streamed::Once(Response::Answered | Response::AnsweredThenClose) => {
+            if let Some(refused) = refusal_for_fuzzing(input.query, out, input.transport) {
+                return refused.map(Outcome::Once);
+            }
             let (request, answer) =
                 answer_checked(input.query, out, input.transport, input.server_limit)?;
             if transfer_asked(&request).is_none() {
@@ -872,6 +896,39 @@ pub(super) mod tests {
             &[],
         );
         assert_eq!(silent, Ok(Outcome::Silent));
+    }
+
+    /// Over UDP, an AXFR whose TSIG record names a key that the service does not hold, with MAC
+    /// Size 0 and a key name that points into the header, draws a BADKEY one octet longer than the
+    /// query, which the pipeline drops, and the oracle takes the drop. Over TCP the same query gets
+    /// its refusal. Break: the oracle takes the drop of a transfer query that reads as a fault,
+    /// whatever its refusal.
+    #[tokio::test]
+    async fn a_refusal_longer_than_its_query_over_udp_may_be_dropped() {
+        let fixture = fixture().unwrap();
+        let pointed = |control: u8| {
+            let mut data = input(control, &query(HOME, RecordType::AXFR, None));
+            let mut rdata = b"\x0bhmac-sha256\x00".to_vec();
+            rdata.extend_from_slice(&[0, 0, 0, 0, 0, 1, 1, 44, 0, 0, 0x6a, 0x01, 0, 0, 0, 0]);
+            data.extend_from_slice(&[0xc0, 5, 0, 250, 0, 255, 0, 0, 0, 0, 0]);
+            data.push(u8::try_from(rdata.len()).unwrap());
+            data.extend_from_slice(&rdata);
+            data[14] += 1;
+            data
+        };
+        let udp = pointed(UDP);
+        let (input_of, streamed, out) = run(&udp).await;
+        assert!(matches!(streamed, Streamed::Once(Response::Drop)));
+        assert_eq!(
+            judge(fixture, &input_of, None, 0, streamed, &out),
+            Ok(Outcome::Silent)
+        );
+        let tcp = pointed(TCP);
+        let (input_of, streamed, out) = run(&tcp).await;
+        assert_eq!(
+            judge(fixture, &input_of, None, 0, streamed, &out),
+            Ok(Outcome::Once(Rcode::NOTAUTH))
+        );
     }
 
     fn fails_with(result: Result<Outcome, String>, text: &str) {

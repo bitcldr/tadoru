@@ -14,7 +14,8 @@
 //!   aside, and no record of another name.
 //! - The third answer is past the bar. It is nothing, an answer with no record and no Extended DNS
 //!   Error that is no longer than the query, or the empty answer with TC set, no record and no
-//!   longer than the query.
+//!   longer than the query. A refusal of the TSIG step is charged as an answer that carries
+//!   something, so past the bar it is nothing.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -131,6 +132,13 @@ pub async fn stranger_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
         }
         last = (outcome, out);
     }
+    if crate::transfer::fuzzing::step_refusal(query, Transport::Udp).is_some()
+        && last.0 != Response::Drop
+    {
+        return Some(Err(String::from(
+            "a refusal of the TSIG step went out past the bar",
+        )));
+    }
     Some(past_the_bar(query, &last.0, &last.1))
 }
 
@@ -239,7 +247,27 @@ mod tests {
                 "stranger-outside",
                 input("elsewhere.example", RecordType::A),
             ),
+            ("stranger-badkey", of_a_stranger_key("host.open.test")),
         ]
+    }
+
+    /// [`input`] of an A query of `name` with a TSIG record of a key that the service does not
+    /// hold, with MAC Size 0. The TSIG step refuses each copy with BADKEY, which the table of
+    /// strangers charges, so the third copy gets nothing.
+    fn of_a_stranger_key(name: &str) -> Vec<u8> {
+        let mut data = input(name, dns_proto::RecordType::A);
+        let mut query = data.split_off(3);
+        let record = dns_proto::tsig::Tsig::new(
+            Name::from_text("key.").unwrap(),
+            Name::from_text("hmac-sha256.").unwrap(),
+            1,
+            300,
+            0x1234,
+        )
+        .unwrap();
+        dns_proto::tsig::append(&mut query, &record).unwrap();
+        data.extend_from_slice(&query);
+        data
     }
 
     #[tokio::test]

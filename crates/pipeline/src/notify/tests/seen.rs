@@ -80,7 +80,7 @@ fn counted(tally: &Tally, body: impl std::future::Future<Output = ()>) {
 }
 
 /// Each NOTIFY counts once in `dns_notify_received_total`, by its result: the primary `accepted`,
-/// a stranger over UDP `refused`, a response `malformed`, a signed NOTIFY of the primary `refused`,
+/// a stranger over UDP `refused`, a response `malformed`, a NOTIFY of the primary that the TSIG step refused `refused`,
 /// and one with the end of the refresh gone `refused`.
 #[test]
 fn each_notify_counts_once_in_received_total() {
@@ -113,7 +113,7 @@ fn each_notify_counts_once_in_received_total() {
         assert!(
             answer(&service, &signed, PRIMARY, Transport::Udp)
                 .await
-                .is_some()
+                .is_none()
         );
         drop(wake);
         assert!(

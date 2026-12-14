@@ -15,6 +15,8 @@ mod minimal_any;
 mod reflection;
 /// The bar of a stranger and the budget of the server that every stranger shares.
 mod stranger_budget;
+/// The TSIG step of every request, and its refusals.
+pub(crate) mod tsig;
 /// The walk of work that nobody waits on. The routes of the walk need debug
 /// assertions.
 #[cfg(debug_assertions)]

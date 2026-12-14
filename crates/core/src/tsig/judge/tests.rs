@@ -1308,3 +1308,28 @@ fn a_refusal_has_qr_the_opcode_and_rd_and_no_other_flag() {
         }
     }
 }
+
+/// The key name of a refusal, for its log line: the name that the request record carried for
+/// BADKEY and BADSIG, in its case, the name of the key for a signed refusal, and none for FORMERR,
+/// which has no record. Break: the key of a FORMERR of step 2a.
+#[test]
+fn the_key_of_a_refusal_is_the_name_of_its_record() {
+    let key = key();
+    let keys = set(&[&key]);
+    let other = key_of("other.test.", TsigAlgorithm::HmacSha256);
+    let badkey = refusal(judge_at(&Sign::by(&other).of(&query()), &keys, NOW));
+    assert_eq!(badkey.key(), Some(&name("other.test.")));
+    let changed = mac_changed(&Sign::by(&key).of(&query()), 0);
+    let badsig = refusal(judge_at(&changed, &keys, NOW));
+    assert_eq!(badsig.key(), Some(&name(KEY)));
+    let badtime = refusal(judge_at(&Sign::by(&key).of(&query()), &keys, NOW + 301));
+    assert!(badtime.is_signed());
+    assert_eq!(badtime.key(), Some(&name(KEY)));
+    let short = Sign {
+        mac_size: 8,
+        ..Sign::by(&key)
+    };
+    let formerr = refusal(judge_at(&short.of(&query()), &keys, NOW));
+    assert_eq!(formerr.error(), None);
+    assert_eq!(formerr.key(), None);
+}

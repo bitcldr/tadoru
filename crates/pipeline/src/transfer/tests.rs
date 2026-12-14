@@ -360,9 +360,10 @@ async fn only_plain_tcp_carries_a_transfer() {
     reads_whole(&transfer(asked));
 }
 
-/// A record in the answer or the authority section of an AXFR query, or an additional record that
-/// is not its OPT record, a TSIG record among them, is FORMERR with no code, to an allowed client
-/// and to a stranger alike. An OPT record alone is the control.
+/// A record in the answer or the authority section of an AXFR query is FORMERR with no code, to an
+/// allowed client and to a stranger alike. A TSIG record meets the TSIG step before the shape: its
+/// key is one that this server does not hold, so it gets BADKEY, NOTAUTH with an unsigned record
+/// and no code, to both alike. An OPT record alone is the control.
 #[tokio::test]
 async fn a_fault_of_shape_is_formerr_with_no_code() {
     let service = example();
@@ -382,7 +383,7 @@ async fn a_fault_of_shape_is_formerr_with_no_code() {
     let mut authority = axfr();
     authority.authorities.push(address());
     faults.push(authority);
-    let mut faults: Vec<Vec<u8>> = faults.iter().map(|fault| wire(fault)).collect();
+    let faults: Vec<Vec<u8>> = faults.iter().map(|fault| wire(fault)).collect();
     // A TSIG record after the OPT record, as a signed query carries it (RFC 8945 section 5.2):
     // the root as the name of the algorithm, a time, a fudge, no MAC, the ID, no error and no
     // other data.
@@ -391,7 +392,6 @@ async fn a_fault_of_shape_is_formerr_with_no_code() {
     signed[10..12].copy_from_slice(&count.to_be_bytes());
     signed.extend_from_slice(&[0, 0, 250, 0, 255, 0, 0, 0, 0, 0, 17]);
     signed.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 1, 44, 0, 0, 0x42, 0x42, 0, 0, 0, 0]);
-    faults.push(signed);
     for fault in &faults {
         for client in ["192.0.2.1", "198.51.100.7"] {
             let mut out = Vec::new();
@@ -403,6 +403,25 @@ async fn a_fault_of_shape_is_formerr_with_no_code() {
                 "{client}"
             );
         }
+    }
+    for client in ["192.0.2.1", "198.51.100.7"] {
+        let mut out = Vec::new();
+        let ctx = context(client, Transport::Tcp);
+        let streamed = service.handle_stream(&signed, ctx, &mut out).await;
+        assert!(matches!(streamed, Streamed::Once(Response::Answered)));
+        let found = dns_proto::tsig::find(&out)
+            .expect("a refusal that reads")
+            .expect("a TSIG record");
+        assert_eq!(found.record().error(), dns_proto::tsig::TsigError::BADKEY);
+        assert!(found.record().mac().is_empty(), "{client}");
+        let refusal = Message::parse(&out).expect("a refusal");
+        assert_eq!(refusal.rcode(), Rcode::NOTAUTH, "{client}");
+        let codes = refusal
+            .edns
+            .iter()
+            .flat_map(|edns| edns.extended_errors())
+            .count();
+        assert_eq!(codes, 0, "{client}: no code");
     }
     let asked = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
     reads_whole(&transfer(asked));

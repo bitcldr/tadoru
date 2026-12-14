@@ -18,6 +18,8 @@ use crate::{QueryContext, Relays, Response, Settings, Streamed};
 
 mod seen;
 mod slots;
+// The verdict of the TSIG step in the path of a NOTIFY, by transport.
+mod tsig;
 
 /// The primary of every secondary of the set, and a stranger to each.
 pub(super) const PRIMARY: &str = "192.0.2.53";
@@ -583,19 +585,26 @@ async fn a_question_that_is_not_one_soa_in_is_dropped_over_udp_and_formerr_over_
     untouched(&wake);
 }
 
-/// A signed NOTIFY from the primary gets FORMERR over UDP and TCP, and nothing wakes. Break: commit
-/// it, and the slot holds a check.
+/// A NOTIFY from the primary whose TSIG record holds two octets of data, which do not read, meets
+/// the FORMERR of the TSIG step: no answer over UDP, where the refusal is unsigned, and FORMERR
+/// with no record over TCP. Nothing wakes. Break: commit it, and the slot holds a check.
 #[tokio::test]
-async fn a_signed_notify_from_the_primary_gets_formerr() {
+async fn a_notify_with_a_record_of_tsig_that_does_not_read() {
     let (service, wake) = serving(standard());
     let signed = Ask {
         tsig: true,
         ..Ask::of("corp.test")
     };
-    for transport in [Transport::Udp, Transport::Tcp] {
-        let formerr = answer(&service, &signed, PRIMARY, transport).await.unwrap();
-        assert_eq!(formerr.rcode(), Rcode::FORMERR, "{transport:?}");
-    }
+    assert!(
+        answer(&service, &signed, PRIMARY, Transport::Udp)
+            .await
+            .is_none()
+    );
+    let formerr = answer(&service, &signed, PRIMARY, Transport::Tcp)
+        .await
+        .unwrap();
+    assert_eq!(formerr.rcode(), Rcode::FORMERR);
+    assert!(formerr.additionals.is_empty(), "no TSIG record");
     untouched(&wake);
 }
 

@@ -50,7 +50,7 @@ const TEST_BAR: usize = 1_000;
 const PRODUCTION: &[(&str, usize)] = &[
     ("crates/config/src/command.rs", 7701),
     ("crates/config/src/command/journal/updates.rs", 4898),
-    ("crates/pipeline/src/lib.rs", 3069),
+    ("crates/pipeline/src/lib.rs", 3020),
     ("crates/resolver/src/iterate.rs", 4022),
     ("crates/state/src/backup.rs", 3267),
     ("crates/zone/src/lib.rs", 4389),

@@ -16,9 +16,15 @@
 //!    no answer over UDP and FORMERR over TCP.
 //! 4. The zone and the sender. The name must be the apex of a secondary zone of the operator that
 //!    is on, and the sender one of its primaries, by address and from any port, or an address
-//!    inside the `notify_from` in force. Else no answer over UDP and REFUSED over TCP. No zone, a
-//!    primary, a stub and a zone of this build meet the same answer, so a stranger learns nothing.
-//! 5. The signature. A signed NOTIFY gets FORMERR: this build checks no TSIG of a NOTIFY.
+//!    inside the `notify_from` in force. Else no answer over UDP and REFUSED over TCP, whatever the
+//!    verdict of the TSIG step. No zone, a primary, a stub and a zone of this build meet the same
+//!    answer, so a stranger learns nothing.
+//! 5. The signature, by the verdict of the TSIG step, which ran before this path. A NOTIFY that
+//!    the step refused gets no answer over UDP where its refusal is unsigned (FORMERR, BADKEY,
+//!    BADSIG): a forger can send one from any address inside the primaries or `notify_from`. A
+//!    signed refusal (BADTIME, BADTRUNC) goes out over UDP, and every refusal over TCP. Over UDP a
+//!    client outside the recursion list meets the table of strangers first. A NOTIFY that the step
+//!    passed reads without its record and goes on. A refusal comes before BADVERS.
 //! 6. The commit: the slot of the zone takes the NOTIFY, and the wake goes to the refresh. Where
 //!    either cannot, the NOTIFY gets no answer, so the primary sends it again.
 //! 7. The answer: NOERROR with QR and AA, the question copied, and an OPT record where the request
@@ -45,7 +51,7 @@ use tokio::sync::watch;
 use zone::{NotifySender, Zone, ZoneId, Zones};
 
 use crate::policy::Policy;
-use crate::{DnsService, QueryContext, Response, telemetry};
+use crate::{DnsService, QueryContext, Response, telemetry, tsig};
 
 /// The NOTIFY mode of the fuzz target `pipeline`.
 #[cfg(any(test, fuzzing))]
@@ -400,6 +406,7 @@ impl DnsService {
     pub(crate) fn notified(
         &self,
         query: &[u8],
+        verdict: &tsig::Verdict,
         ctx: &QueryContext,
         policy: &Policy,
         notifies: &Notifies,
@@ -485,9 +492,20 @@ impl DnsService {
                 false => self.notify_answered(query, Some(&read), Rcode::REFUSED, ctx, policy, out),
             };
         };
-        // 5. The signature.
+        // 5. The signature, by the verdict of the TSIG step.
+        if let tsig::Verdict::Refused(refusal) = verdict {
+            refused_line(Some(&read), ctx, "a TSIG error");
+            received(RESULT_REFUSED);
+            if transport.is_datagram() && !refusal.is_signed() {
+                return Response::Drop;
+            }
+            let recursion = policy.settings.resolves_for(ctx);
+            return self.tsig_refused(query, refusal, ctx, policy, recursion, out);
+        }
+        // A record that the step read as no record at all, because the records of the message do
+        // not walk, which the read of the body refuses first in practice.
         if read.signed() {
-            refused_line(Some(&read), ctx, "signed");
+            refused_line(Some(&read), ctx, "a TSIG error");
             received(RESULT_REFUSED);
             return self.notify_answered(query, Some(&read), Rcode::FORMERR, ctx, policy, out);
         }
@@ -531,7 +549,7 @@ impl DnsService {
             let authoritative = Header::parse(out).is_ok_and(|header| header.flags.authoritative());
             log.record(crate::update::written_row(
                 name,
-                query_log::Kind::Query,
+                (query_log::Kind::Query, Some(RecordType::SOA)),
                 authoritative,
                 out,
                 ctx,
@@ -629,10 +647,10 @@ fn header_only(query: &[u8], rcode: Rcode) -> [u8; 12] {
 
 const RESULT_ACCEPTED: &str = "accepted";
 const RESULT_REFUSED: &str = "refused";
-const RESULT_MALFORMED: &str = "malformed";
+pub(crate) const RESULT_MALFORMED: &str = "malformed";
 
 /// One count of `dns_notify_received_total` with `result`.
-fn received(result: &'static str) {
+pub(crate) fn received(result: &'static str) {
     counter!(telemetry::NOTIFY_RECEIVED, "result" => result).increment(1);
 }
 

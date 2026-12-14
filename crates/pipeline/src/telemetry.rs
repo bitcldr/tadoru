@@ -163,6 +163,12 @@ pub const REFUSED_NOTIFY: &str = "notify";
 /// or not as the transport says, and each NOTIFY counts once.
 pub const NOTIFY_RECEIVED: &str = "dns_notify_received_total";
 
+/// Requests with a TSIG record, each once, by `outcome`: `valid` where every check passed, the
+/// word of the check that refused it (`malformed`, `badkey`, `badsig`, `badtime`, `badtrunc`), the
+/// word of the replay book (`replayed`, `book_full`), or `dropped` for a refusal over UDP that came
+/// out longer than its request.
+pub const TSIG_REQUESTS: &str = "dns_tsig_requests_total";
+
 /// Queries a rate limit refused, by `limit` and by `scope`, which is `address`, `prefix` or
 /// `network`, the IPv6 `/48` of the open connections, or `server` for the budget of every client
 /// outside the recursion list over UDP together. Over UDP such a query gets no answer, or the
@@ -453,6 +459,7 @@ mod tests {
         MALFORMED,
         TRUNCATED,
         PADDED,
+        TSIG_REQUESTS,
         TCP_CONNECTIONS,
         TCP_REFUSED,
         PROXY_HEADERS,
@@ -526,6 +533,7 @@ mod tests {
         MALFORMED,
         TRUNCATED,
         PADDED,
+        TSIG_REQUESTS,
         TCP_REFUSED,
         PROXY_HEADERS,
         PROXY_HEADER_FAILURES,

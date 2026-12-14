@@ -385,12 +385,22 @@ does the metric `dns_transfers_total`, which [Logs and metrics](observability.md
 A primary sends a NOTIFY to tell a secondary zone of this server that the zone changed. A NOTIFY
 that gets an answer is a row, with `kind` set to `query`, as a zone transfer is. Its `name` is the
 apex of the zone, and its `qtype` is 6 (SOA). Its `rcode` is the code of the answer: `NOERROR` where
-the zone took the NOTIFY, `REFUSED` for a sender or a transport that the server refuses, and
-`FORMERR` for a NOTIFY that does not read or is signed. `authoritative` is true for `NOERROR` alone,
-because only that answer carries the AA bit. `source` is `local`.
+the zone took the NOTIFY, `REFUSED` for a sender or a transport that the server refuses,
+`FORMERR` for a NOTIFY that does not read, and the code of a TSIG error. `authoritative` is true
+for `NOERROR` alone, because only that answer carries the AA bit. `source` is `local`.
 
-A NOTIFY that gets no answer has no row. Over UDP that is every refusal, because the source of a
-datagram can be forged, and a row for each would let anybody fill the log. The metric
+A request whose TSIG record the server refuses gets a TSIG error, and the error is a row with its
+code: `NOTAUTH` for BADKEY, BADSIG, BADTIME and BADTRUNC, `FORMERR` for a record that does not read,
+and `SERVFAIL` where the book of replays is full. Its `name` and its `qtype` are those of the
+question that the error copies, such as 1 (A) for a query of A or 252 (AXFR) for a transfer. An
+update and a NOTIFY name the SOA of their zone. Where the error copies no question, the row has no
+name and no type. Each such row is kept, whatever the sample of the log. A refusal over UDP that
+the server drops is no row.
+
+A NOTIFY that gets no answer has no row. Over UDP that is every refusal but a signed TSIG error
+(BADTIME, BADTRUNC), because the source of a datagram can be forged, and a row for each would let
+anybody fill the log. A signed TSIG error goes only to a NOTIFY that passed the check of its MAC,
+so it goes out over UDP and is a row. The metric
 `dns_notify_received_total` counts every NOTIFY, as [Logs and metrics](observability.md) says. A
 NOTIFY is always a row, as an update is, and does not move the counter of `keep_one_row_in`.
 

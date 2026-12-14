@@ -13,6 +13,11 @@
 //! debug assertions alone, as the strict apply of `zone::testing` does, and every fuzz build has
 //! them. The checks with the gate shut:
 //!
+//! - A query whose TSIG record the TSIG step refuses gets the refusal of the step
+//!   ([`refusal_for_fuzzing`]), whatever the rest of it says, the parse and the shape of a transfer
+//!   included. The service holds no key, so a refusal is FORMERR with no record or BADKEY with an
+//!   unsigned record. It copies the first question where its name is in full after the header,
+//!   and else carries none. It is never padded, and over UDP it is no longer than its query.
 //! - A query that does not read gets no answer. Every answer keeps the rules of
 //!   [`answer_for_fuzzing`], which the mode of `handle` checks too: the query was no response, and
 //!   the answer reads, carries the QR bit, copies the ID and the question, fits the budget of a
@@ -54,6 +59,8 @@ use dns_proto::{
 
 use super::{HTTP3_FROM, fuzz_control};
 use crate::{DnsService, Ended, QueryContext, Relays, Response, Stop, Streamed, Transport};
+use tadoru_core::TsigKeys;
+use tadoru_core::tsig::{Judged, Replays, TsigRefusal};
 
 /// The client that the transfer rule of `home.arpa` names.
 const NAMED: [u8; 4] = [192, 168, 0, 1];
@@ -483,14 +490,113 @@ fn public_parts(answer: &Message<'_>) -> PublicParts {
 
 /// The rules that every answer to a query keeps, in both modes of the target: the query was no
 /// response, and the answer reads, carries the QR bit, copies the ID and the question, fits the
-/// budget of a datagram, and is padded as its transport asks.
+/// budget of a datagram, and is padded as its transport asks. A query that the TSIG step refuses
+/// keeps the rules of its refusal instead.
 pub fn answer_for_fuzzing(
     query: &[u8],
     out: &[u8],
     transport: Transport,
     server_limit: u16,
 ) -> Result<(), String> {
+    if let Some(refused) = refusal_for_fuzzing(query, out, transport) {
+        return refused.map(drop);
+    }
     answer_checked(query, out, transport, server_limit).map(|_| ())
+}
+
+/// The refusal that the TSIG step of a service with no key gives `query` over `transport`, where
+/// it refuses it.
+pub(crate) fn step_refusal(query: &[u8], transport: Transport) -> Option<TsigRefusal> {
+    let (keys, book) = (TsigKeys::new(), Replays::new());
+    match tadoru_core::tsig::judge(query, &keys, &book, transport, 0) {
+        Judged::Refused(refusal) => Some(refusal),
+        Judged::Foreign(foreign) => Some(foreign.into_refusal()),
+        Judged::Unsigned | Judged::Response | Judged::Signed(_) => None,
+    }
+}
+
+/// The rules of the answer `out` to a query that the TSIG step refuses, with its code, or `None`
+/// where the step does not refuse `query`. The answer reads, carries QR, the ID and the opcode of
+/// the query, and the code of the refusal. FORMERR has no TSIG record, and BADKEY an unsigned one.
+/// It copies the first question where its name is in full right after the header, and carries
+/// none otherwise. It carries no option, so no padding, and over UDP it is no longer than its
+/// query.
+pub fn refusal_for_fuzzing(
+    query: &[u8],
+    out: &[u8],
+    transport: Transport,
+) -> Option<Result<Rcode, String>> {
+    let refusal = step_refusal(query, transport)?;
+    Some(refusal_checked(query, out, transport, &refusal))
+}
+
+/// [`refusal_for_fuzzing`] of `refusal`.
+fn refusal_checked(
+    query: &[u8],
+    out: &[u8],
+    transport: Transport,
+    refusal: &TsigRefusal,
+) -> Result<Rcode, String> {
+    let answer = Message::parse(out)
+        .map_err(|error| format!("a refusal of the TSIG step does not read: {error}"))?;
+    let asked = dns_proto::Header::parse(query).map_err(|error| error.to_string())?;
+    if answer.flags.kind() != MessageKind::Response
+        || answer.id != asked.id
+        || answer.flags.opcode() != asked.flags.opcode()
+    {
+        return Err("a refusal of the TSIG step without QR, the ID or the opcode".to_owned());
+    }
+    if answer.rcode() != refusal.rcode() {
+        return Err(format!(
+            "{:?} in place of the refusal {:?}",
+            answer.rcode(),
+            refusal.rcode()
+        ));
+    }
+    let record = dns_proto::tsig::find(out).map_err(|fault| format!("{fault:?}"))?;
+    match (refusal.error(), record) {
+        (None, None) => {}
+        (Some(error), Some(found))
+            if found.record().error() == error && found.record().mac().is_empty() => {}
+        (error, found) => {
+            return Err(format!(
+                "a refusal of {error:?} with the record {:?}",
+                found.map(|found| found.record().error())
+            ));
+        }
+    }
+    let copied = asked.qdcount() > 0
+        && Name::parse(query, dns_proto::Header::LEN)
+            .is_ok_and(|(name, end)| end - dns_proto::Header::LEN == name.wire_len());
+    let questions = match copied {
+        true => Message::parse(query)
+            .ok()
+            .map(|request| request.questions.into_iter().take(1).collect::<Vec<_>>()),
+        false => Some(Vec::new()),
+    };
+    if let Some(questions) = questions
+        && answer.questions != questions
+    {
+        return Err("a refusal of the TSIG step with another question".to_owned());
+    }
+    if copied != (answer.questions.len() == 1) {
+        return Err("a refusal of the TSIG step that copies the question wrongly".to_owned());
+    }
+    if answer
+        .edns
+        .as_ref()
+        .is_some_and(|edns| edns.options().next().is_some())
+    {
+        return Err("a refusal of the TSIG step with an option".to_owned());
+    }
+    if transport.is_datagram() && out.len() > query.len() {
+        return Err(format!(
+            "a refusal of {} octets over UDP to a query of {}",
+            out.len(),
+            query.len()
+        ));
+    }
+    Ok(answer.rcode())
 }
 
 /// [`answer_for_fuzzing`], with the query and the answer read.
@@ -741,10 +847,19 @@ fn check(
             if !out.is_empty() {
                 return Err("a dropped query left bytes to send".to_owned());
             }
+            // Over a stream every refusal of the TSIG step goes out.
+            if step_refusal(query, transport).is_some() {
+                return Err(
+                    "a request that the TSIG step refuses got no answer over a stream".to_owned(),
+                );
+            }
             Ok(Outcome::Silent)
         }
         Streamed::Once(Response::Close) => Err("a close with no gate".to_owned()),
         Streamed::Once(Response::Answered | Response::AnsweredThenClose) => {
+            if let Some(refused) = refusal_for_fuzzing(query, out, transport) {
+                return refused.map(Outcome::Once);
+            }
             let (request, answer) = answer_checked(query, out, transport, server_limit)?;
             let rcode = answer.rcode();
             let Some(qtype) = transfer_asked(&request) else {
@@ -852,6 +967,30 @@ mod tests {
     pub(super) fn input(control: u8, message: &Message<'_>) -> Vec<u8> {
         let mut bytes = vec![control, 0x04, 0xd0];
         message.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// [`input`] of `message` with a TSIG record of a key that the service does not hold, with MAC
+    /// Size 0, which the TSIG step refuses with BADKEY.
+    fn of_a_stranger_key(control: u8, message: &Message<'_>) -> Vec<u8> {
+        let mut query = Vec::new();
+        message.write(&mut query).unwrap();
+        badkey(control, query)
+    }
+
+    /// `query` with that record, behind the control byte `control` and the payload size.
+    pub(super) fn badkey(control: u8, mut query: Vec<u8>) -> Vec<u8> {
+        let record = dns_proto::tsig::Tsig::new(
+            Name::from_text("key.").unwrap(),
+            Name::from_text("hmac-sha256.").unwrap(),
+            1,
+            300,
+            0x6a01,
+        )
+        .unwrap();
+        dns_proto::tsig::append(&mut query, &record).unwrap();
+        let mut bytes = vec![control, 0x04, 0xd0];
+        bytes.extend_from_slice(&query);
         bytes
     }
 
@@ -1017,6 +1156,33 @@ mod tests {
                 input(TCP_STRANGER, &query("gone.test", RecordType::AXFR, None)),
                 Outcome::Once(Rcode::REFUSED),
             ),
+            (
+                "stream-axfr-badkey",
+                of_a_stranger_key(TCP, &query("home.arpa", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::NOTAUTH),
+            ),
+            (
+                "stream-axfr-badkey-stranger",
+                of_a_stranger_key(TCP_STRANGER, &query("home.arpa", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::NOTAUTH),
+            ),
+            (
+                "stream-a-badkey-tls",
+                of_a_stranger_key(TLS, &query("nas.home.arpa", RecordType::A, None)),
+                Outcome::Once(Rcode::NOTAUTH),
+            ),
+            (
+                "stream-pointer-badkey",
+                // The first name points at the low octet of QDCOUNT in the header, so the
+                // refusal copies no question.
+                badkey(
+                    TCP,
+                    vec![
+                        0x6a, 0x01, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 5, 0, 1, 0, 1,
+                    ],
+                ),
+                Outcome::Once(Rcode::NOTAUTH),
+            ),
         ]
     }
 
@@ -1040,6 +1206,31 @@ mod tests {
                 "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds"
             );
         }
+    }
+
+    /// The oracle requires the refusal of the TSIG step over a stream: a query of A with a TSIG
+    /// record of a key that the service does not hold, over TCP, may not be dropped, and its
+    /// refusal passes. Break: the oracle takes a drop of such a query as silence.
+    #[tokio::test]
+    async fn the_oracle_requires_the_refusal_over_a_stream() {
+        let data = badkey(TCP, wire(&query("nas.home.arpa", RecordType::A, None)));
+        let query = &data[3..];
+        let asked = Asked {
+            transport: Transport::Tcp,
+            named: true,
+            server_limit: 1232,
+            query,
+            outside: None,
+        };
+        let dropped = check(&zones(), &asked, Streamed::Once(Response::Drop), &[]);
+        assert!(
+            dropped.is_err_and(|failure| failure.contains("no answer over a stream")),
+            "a drop over a stream passed"
+        );
+        assert_eq!(
+            checked(&data).await,
+            Some(Ok(Outcome::Once(Rcode::NOTAUTH)))
+        );
     }
 
     /// The bytes of `message`.
