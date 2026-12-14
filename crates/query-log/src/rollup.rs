@@ -42,6 +42,10 @@ mod fields_tests;
 #[cfg(test)]
 pub(crate) mod frames_tests;
 #[cfg(test)]
+mod hole_clock_tests;
+#[cfg(test)]
+mod hole_tests;
+#[cfg(test)]
 mod hour_tests;
 #[cfg(test)]
 mod lists_tests;
@@ -86,8 +90,8 @@ pub use lists::{
 };
 pub use month::{
     DAMAGED_KEPT, DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months,
-    SealKey, SealSummary, corrections_len, month_days, month_of, month_path, months, parse_month,
-    read_month, repair, set_aside_unreadable,
+    SealKey, SealSummary, corrections_len, mark_lost, month_days, month_of, month_path, months,
+    parse_month, read_month, repair, set_aside_unreadable,
 };
 pub use redact::{AloneRoom, Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits, rewrite_alone};
 pub(crate) use room::protected_taken;

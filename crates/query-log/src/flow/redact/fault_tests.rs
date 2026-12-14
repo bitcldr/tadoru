@@ -496,13 +496,19 @@ fn step_1_deletes_the_segments_that_no_build_clears() {
     run.until("the rollups run again", |flow| {
         flow.health().rollups_stopped.is_none()
     });
-    // The rollups count again: the close of the hour writes its seal.
-    send(&run, 10, 3, NOW + 1_000);
+    // Step 1 deleted a segment whose input no seal holds, so the start of the rollups meets a
+    // hole and leaves the hour of the clock dark. The rollups count again from the hour after
+    // it: the close of that hour writes its seal, and the dark hour has none.
+    let dark = run.flow().health().uncounted.expect("a dark range");
+    assert_eq!(dark.through, hour_of(NOW));
+    run.step(Duration::from_secs(3_600));
+    send(&run, 10, 3, NOW + HOUR + 1_000);
     taken(&run);
     run.step(Duration::from_secs(3_600));
     run.step_until("a seal of the hour", Duration::from_secs(600), |_| {
-        seal_of(&run.telemetry(), hour_of(NOW))
+        seal_of(&run.telemetry(), hour_of(NOW) + HOUR)
     });
+    assert!(!seal_of(&run.telemetry(), hour_of(NOW)));
 }
 
 /// The start of the hour of `at`.

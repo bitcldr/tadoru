@@ -50,7 +50,8 @@ mod start_tests;
 mod tests;
 
 pub use damaged::{
-    ASIDES_LISTED, Aside, DAMAGE_KEYS, DAMAGE_LISTED, Damage, Damaged, Evidence, More, Stayed,
+    ASIDES_LISTED, Aside, DAMAGE_KEYS, DAMAGE_LISTED, Damage, Damaged, DarkBound, Evidence, More,
+    Stayed, Uncounted,
 };
 pub(crate) use files::{Entry as FileEntry, list as list_files, stat_files};
 pub use folders::{

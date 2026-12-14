@@ -155,6 +155,10 @@ pub struct Health {
     /// What the start did with `set-aside/` past the charge of its names: a list that failed and
     /// the charge in its place, or the oldest files that it deleted down to the bound.
     pub set_aside_room: Option<crate::retention::AsideRoom>,
+    /// The hours that the start of the run left without a count, as retention deleted frames
+    /// that only a lost seal covered, with the questions of them that the run took since, and
+    /// where the bound of those hours came from. None where the start left no hour so.
+    pub uncounted: Option<crate::segment::Uncounted>,
 }
 
 /// The queue, the intake and the writer of one run.
@@ -585,6 +589,7 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
         damaged_more: shared.damaged.more(),
         set_aside: shared.damaged.asides(),
         set_aside_room: shared.damaged.room(),
+        uncounted: shared.damaged.uncounted(),
     }
 }
 

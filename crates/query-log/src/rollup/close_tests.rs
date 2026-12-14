@@ -261,7 +261,10 @@ fn the_daily_lists_say_which_hours_are_empty_and_which_are_missing() {
         .flat_map(|file| file.daily)
         .collect();
     assert_eq!(daily.len(), 1);
-    assert_eq!(daily[0].missing, 1 << 12);
+    // The start meets a hole, as segment 1 went with no floor: the hours from 13:00 through the
+    // hour of the clock are dark, with no seal, and the lists miss them too.
+    let dark = (13..24).fold(0, |mask, hour| mask | 1 << hour);
+    assert_eq!(daily[0].missing, 1 << 12 | dark);
 }
 
 /// A cut between the last seal of a day and its daily lists: the start writes the lists.

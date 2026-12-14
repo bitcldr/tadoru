@@ -547,6 +547,7 @@ impl Writer {
         self.shared
             .late_dropped
             .store(rollups.late_dropped(), Ordering::Release);
+        self.shared.damaged.note_uncounted(rollups.uncounted());
         self.shared
             .lists_dropped
             .store(rollups.lists_dropped(), Ordering::Release);
@@ -949,6 +950,7 @@ impl Writer {
                     self.shared
                         .late_dropped
                         .store(rollups.late_dropped(), Ordering::Release);
+                    self.shared.damaged.note_uncounted(rollups.uncounted());
                 }
                 if !self.shared.is_stopping() {
                     self.bound_roll();

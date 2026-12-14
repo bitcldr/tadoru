@@ -16,11 +16,16 @@
 //! correction holds. Only the frames of a stop can count a question past the next hour into a
 //! correction, and no seal holds that correction: the close comes at no stop, and the next start
 //! counts those frames again.
+//!
+//! A start that met a hole, where retention deleted frames that only a lost seal covered, leaves
+//! a range of hours dark. A question of a dark hour counts in no hour and no correction: it counts
+//! in [`Uncounted`] alone, before every other rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Kind;
 use crate::frame::{CountGroup, Counters, Position, Row, Sampling};
+use crate::segment::{DarkBound, Uncounted};
 
 use super::hour::{Bounds, Hour, add_counters, add_row};
 use super::runs::{Runs, is_transfer};
@@ -56,6 +61,7 @@ enum Into {
     Next,
     Correction,
     Late,
+    Dark,
 }
 
 /// The next seal of a close: of the open hour, or of a run of empty hours.
@@ -104,6 +110,8 @@ pub struct Counting {
     stats_days: u32,
     /// The day of the open hour as the try of the window that runs began, where one runs.
     try_day: Option<i64>,
+    /// The hours that the start left dark, with the questions of them that the run took.
+    dark: Option<Uncounted>,
 }
 
 impl Counting {
@@ -123,7 +131,37 @@ impl Counting {
             late_dropped: 0,
             stats_days,
             try_day: None,
+            dark: None,
         }
+    }
+
+    /// The counting from the open hour `open`, as [`Self::new`], with the hours of `dark` left
+    /// dark: each question of them counts in it alone.
+    #[must_use]
+    pub(super) fn new_dark(open: i64, bounds: Bounds, stats_days: u32, dark: Uncounted) -> Self {
+        Self {
+            dark: Some(dark),
+            ..Self::new(open, bounds, stats_days)
+        }
+    }
+
+    /// The hours that the start left dark, with the questions of them that the run took.
+    #[must_use]
+    pub const fn dark(&self) -> Option<Uncounted> {
+        self.dark
+    }
+
+    /// Whether the bound of the dark hours came from the clock, so each head that the run writes
+    /// carries the mark of the policy.
+    #[must_use]
+    pub const fn policy_mark(&self) -> bool {
+        matches!(
+            self.dark,
+            Some(Uncounted {
+                bound: DarkBound::Clock | DarkBound::ClockBefore,
+                ..
+            })
+        )
     }
 
     #[must_use]
@@ -221,7 +259,12 @@ impl Counting {
     }
 
     fn route(&self, hour: i64) -> Into {
-        if hour == self.open.start() {
+        if self
+            .dark
+            .is_some_and(|dark| (dark.from..=dark.through).contains(&hour))
+        {
+            Into::Dark
+        } else if hour == self.open.start() {
             Into::Open
         } else if hour == self.next.start() {
             Into::Next
@@ -242,6 +285,13 @@ impl Counting {
         let day = day_of(hour);
         if hour >= first && day <= last {
             self.late_days.insert(day);
+        }
+    }
+
+    /// `questions` of a dark hour count in the dark range alone.
+    fn count_dark(&mut self, questions: u64) {
+        if let Some(dark) = self.dark.as_mut() {
+            dark.questions = dark.questions.saturating_add(questions);
         }
     }
 
@@ -289,6 +339,7 @@ impl Counting {
         }
         let weight = runs.weight(row);
         match (self.route(hour), only) {
+            (Into::Dark, _) => self.count_dark(1),
             (Into::Open, _) => self.open.count_row(row, weight),
             (Into::Next, _) => self.next.count_row(row, weight),
             (_, Some(_)) => {}
@@ -309,6 +360,7 @@ impl Counting {
             return;
         }
         match (self.route(hour), only) {
+            (Into::Dark, _) => self.count_dark(group.counters.queries),
             (Into::Open, _) => self.open.count_group(&group.counters),
             (Into::Next, _) => self.next.count_group(&group.counters),
             (_, Some(_)) => {}

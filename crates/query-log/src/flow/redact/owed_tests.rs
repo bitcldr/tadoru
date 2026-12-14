@@ -62,6 +62,39 @@ fn a_stopped_job_starts_the_rollups_once_the_month_files_read() {
     );
 }
 
+/// The hour after the dark hours of the owed start of `run`, which the rule of a hole leaves
+/// without a count, once the clock passed it: its close then writes its seal.
+fn past_the_dark_hours(run: &Run) -> i64 {
+    let dark = run.flow().health().uncounted.expect("a dark range");
+    let hour = dark.through + crate::flow::testing::HOUR;
+    let now = run.flow().shared().clock.wall_ms();
+    let past = hour + crate::flow::testing::HOUR - now;
+    run.step(Duration::from_millis(u64::try_from(past).unwrap()));
+    hour
+}
+
+/// Seal the newest segment of the stopped `run` and start it again, so a later segment takes the
+/// frame of a later version and segment 1 stays. Step 1 then deletes no first segment, and the
+/// owed start meets no hole.
+fn keep_segment_1(run: &mut Run) {
+    use crate::segment::{self, Rule, Start};
+    assert!(run.stop());
+    let tree = crate::durable::Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let begin = Start {
+        store: [7; 16],
+        now: crate::flow::testing::NOW,
+        covered: None,
+        size_bound: run.size_bound,
+    };
+    segment::start(&tree, &begin)
+        .unwrap()
+        .open
+        .seal(Rule::Size)
+        .unwrap();
+    run.start(free());
+    run.until_started();
+}
+
 /// A row of a name that only the rows past the line of the job hold.
 fn after_row(at: i64, n: u64) -> QueryRow {
     let mut facts = crate::testing::facts(at, 1, 0, Source::Cache);
@@ -80,6 +113,8 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
         return;
     }
     let mut run = Run::started();
+    // A first segment that stays: a hole would leave the rows past the line dark, with no list.
+    keep_segment_1(&mut run);
     later_segment(&mut run);
     run.start(free());
     run.until_started();
@@ -141,7 +176,7 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
 /// longer holds its old bytes. Break: keep a copy in `set-aside/` also in a start with a purge.
 #[test]
 fn an_owed_start_with_a_purge_keeps_no_copy_of_a_month_file() {
-    use super::fault_tests::{attach_again, hour_of, seal_of};
+    use super::fault_tests::{attach_again, seal_of};
     use crate::durable::Tree;
     use crate::rollup::{month_path, read_month};
     let mut run = Run::started();
@@ -186,14 +221,20 @@ fn an_owed_start_with_a_purge_keeps_no_copy_of_a_month_file() {
     };
     check("the owed start");
     // The job goes on to its boundary and to the seal of its hour, which writes the month files.
+    // Step 1 deleted the rows of the segment of a later version, so the owed start meets a hole
+    // and leaves the hour of the clock dark: the seal comes for the hour after it, once the clock
+    // passes that hour.
     step_until_job(&run, "the boundary", |job| job.boundary.is_some());
-    run.step(Duration::from_secs(3_600));
-    let hour = hour_of(crate::flow::testing::NOW);
+    let hour = past_the_dark_hours(&run);
     run.step_until(
         "the seal of the hour of the job",
         Duration::from_secs(60),
         |_| seal_of(&run.telemetry(), hour),
     );
+    assert!(!seal_of(
+        &run.telemetry(),
+        hour - crate::flow::testing::HOUR
+    ));
     check("the seal of the hour of the job");
 }
 
@@ -210,7 +251,7 @@ fn an_owed_start_keeps_no_copy_where_a_purge_joins_the_job_later() {
     use std::thread::JoinHandle;
     use std::time::Instant;
 
-    use super::fault_tests::{attach_again, hour_of, seal_of};
+    use super::fault_tests::{attach_again, seal_of};
     use crate::flow::redact::{RedactError, Ticket};
     use crate::flow::testing::NOW;
     use crate::rollup::month_path;
@@ -283,13 +324,18 @@ fn an_owed_start_keeps_no_copy_where_a_purge_joins_the_job_later() {
         .unwrap();
     assert_eq!(second.job(), first.job(), "the request joined the job");
     step_until_job(&run, "the boundary", |job| job.boundary.is_some());
-    run.step(Duration::from_secs(3_600));
-    let hour = hour_of(NOW);
+    // The owed start meets a hole, as in the test above: the seal comes for the hour after the
+    // dark hour of the clock.
+    let hour = past_the_dark_hours(&run);
     run.step_until(
         "the seal of the hour of the job",
         Duration::from_secs(60),
         |_| seal_of(&run.telemetry(), hour),
     );
+    assert!(!seal_of(
+        &run.telemetry(),
+        hour - crate::flow::testing::HOUR
+    ));
     let left: Vec<_> = std::fs::read_dir(&aside)
         .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
         .unwrap_or_default();

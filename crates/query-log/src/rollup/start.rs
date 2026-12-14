@@ -50,20 +50,32 @@
 //! its scan, can hold questions that no seal holds: the rollups then write nothing more in the
 //! run, and the log goes on. The seals that the closes of the start wrote before that frame
 //! cover only positions before it.
+//!
+//! A start meets a hole where the segment of the floor is not in the log, or where with no floor
+//! the first segment is not segment 1: retention can have deleted frames that only a lost seal
+//! covered. The head of each segment holds the open hour of the rollups at its open, so the first
+//! head past the gap with a bound bounds the hours of those frames: the hour after it. Where no
+//! head past the gap holds one, the clock bounds them, with the latest hour of a head or a question
+//! of the frames that are left. The hours from the open hour through that bound are dark: no seal
+//! holds them, and each question of them counts in the dark range alone. The counting opens at the
+//! hour after them. Before any seal, the start makes the file of each month again that a fault
+//! deleted whole, with a mark of its month, as the marks of its days went with it.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use crate::durable::{NEW, Tree};
-use crate::frame::{Body, Position, Seal, UNKNOWN_PARTS};
-use crate::segment::{Aside, Damaged, Evidence, Frames, SegmentError, Stayed};
+use crate::frame::{Body, HeadBound, Position, Seal, UNKNOWN_PARTS};
+use crate::segment::{
+    Aside, Damaged, DarkBound, Evidence, Frames, SegmentError, Stayed, Uncounted,
+};
 use crate::{Column, Kind};
 
 use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
 use super::frames::{Scan, Segment, walk_frames};
 use super::hour::Bounds;
-use super::month::{self, MonthError, Months, SealSummary};
+use super::month::{self, MonthError, Months, SealSummary, month_of};
 use super::room::Hold;
 use super::runs::Runs;
 use super::{DAY_MS, HOUR_MS, day_of, hour_of};
@@ -288,6 +300,106 @@ pub(super) fn seal_end(seal: &Seal) -> i64 {
     SealSummary::of(seal).open_after()
 }
 
+/// The place in `segments`, the segments of the log in its order, of the first one past the gap,
+/// where a start meets a hole: the segment of the floor `skip` is not in the log, or with no floor
+/// the first segment is not segment 1. A segment that the start set aside is not in the log.
+fn gap_of(skip: Option<Position>, segments: &[Segment]) -> Option<usize> {
+    match skip {
+        Some(floor) => (!segments
+            .iter()
+            .any(|segment| segment.number == floor.segment))
+        .then(|| segments.partition_point(|segment| segment.number < floor.segment)),
+        None => segments
+            .first()
+            .is_some_and(|segment| segment.number != 1)
+            .then_some(0),
+    }
+}
+
+/// What a start that met a hole reads of the segments past the gap, each frame once.
+#[derive(Debug, Default)]
+struct Past {
+    /// The bound of the first head that holds one, in the order of the log.
+    bound: Option<HeadBound>,
+    /// The latest open of a head.
+    opened: Option<i64>,
+    /// The least hour of a question of the first frame that holds one.
+    first: Option<i64>,
+    /// The latest hour of a question.
+    latest: Option<i64>,
+}
+
+impl Past {
+    /// Read every frame of `segments`: the heads, the questions of the frames of rows and the
+    /// groups of the counts frames.
+    fn read(tree: &Tree, segments: &[Segment]) -> Result<Self, StartError> {
+        let mut past = Self::default();
+        for segment in segments {
+            let Some(mut frames) = Frames::open(tree, &segment.path)? else {
+                continue;
+            };
+            let read = walk_frames(&mut frames, &mut |_, body| {
+                if let Body::Head(head) = body {
+                    past.opened = past.opened.max(Some(head.opened_at));
+                    if past.bound.is_none() && head.bound.is_known() {
+                        past.bound = Some(head.bound);
+                    }
+                } else if let Some((least, latest)) = hours_of(body) {
+                    past.first.get_or_insert(least);
+                    past.latest = past.latest.max(Some(latest));
+                }
+                ControlFlow::Continue(())
+            })?;
+            if let Scan::Incomplete(why) = read.scan {
+                return Err(StartError::Incomplete(format!("{}: {why}", segment.path)));
+            }
+        }
+        Ok(past)
+    }
+}
+
+/// The months with no month file in `months` that a start that met a hole marks: from the month
+/// of the oldest month file, or of `first` where that is older, to the latest month of `through`,
+/// `reopen`, the clock `now` and the latest question `latest`. None before the first day of the
+/// stats at `reopen`, and no more than the months of the stats, so a clock far ahead makes no
+/// long run of files.
+fn lost_months(
+    months: &Months,
+    (first, through, reopen): (i64, i64, i64),
+    (now, latest): (i64, Option<i64>),
+    stats_days: u32,
+) -> Vec<(i32, u8)> {
+    let held: BTreeSet<(i32, u8)> = months
+        .files
+        .iter()
+        .map(|file| (file.year, file.month))
+        .collect();
+    let stats_from = day_of(reopen).saturating_sub(i64::from(stats_days).saturating_mul(DAY_MS));
+    let oldest = held.first().copied().unwrap_or_else(|| month_of(first));
+    let from = oldest.min(month_of(first)).max(month_of(stats_from));
+    let to = [through, reopen, now]
+        .into_iter()
+        .chain(latest)
+        .map(month_of)
+        .fold(from, Ord::max);
+    let most = usize::try_from(stats_days / 28 + 3).unwrap_or(usize::MAX);
+    let mut lost = Vec::new();
+    let mut at = from;
+    for _ in 0..most {
+        if at > to {
+            break;
+        }
+        if !held.contains(&at) {
+            lost.push(at);
+        }
+        at = match at {
+            (year, 12) => (year.saturating_add(1), 1),
+            (year, month) => (year, month + 1),
+        };
+    }
+    lost
+}
+
 /// The least and the largest hour of the questions of a frame of rows or counts.
 fn hours_of(body: &Body<'_>) -> Option<(i64, i64)> {
     let hours: Box<dyn Iterator<Item = i64> + '_> = match body {
@@ -358,6 +470,9 @@ pub(super) struct Replay {
     purge: Option<(Vec<Column>, Option<u64>)>,
     /// The replay purged after the last frame up to the boundary.
     purged_past: bool,
+    /// The months whose file a fault deleted, at a start that met a hole, that wait for the mark
+    /// of their month: no seal goes before it.
+    lost: Vec<(i32, u8)>,
 }
 
 /// The purge of a start: the columns of a job that purges, and the segment of its boundary.
@@ -530,13 +645,150 @@ impl Rollups {
             new_store,
             purge: purge.map(|(columns, boundary)| (columns.to_vec(), boundary)),
             purged_past: false,
+            lost: Vec::new(),
         });
+        rollups.meet_hole(log.tree(), &months, (now, open, sealed.is_some()))?;
         drop(seals);
         drop(months);
-        match rollups.replay_on(log, now)? {
+        let replayed = rollups.replay_on(log, now)?;
+        sink.note_uncounted(rollups.uncounted());
+        match replayed {
             Closed::Stop(why) | Closed::Off(why) => Err(StartError::Stop(why)),
             Closed::Done | Closed::Waits(_) => Ok(rollups),
         }
+    }
+
+    /// The hours that the start left dark, with the questions of them that the run took so far.
+    #[must_use]
+    pub const fn uncounted(&self) -> Option<Uncounted> {
+        self.counting.dark()
+    }
+
+    /// The rule of a hole, before the replay: where the start meets one, the dark hours, the
+    /// counting from the hour after them, and the months that lost their file. `open` is the open
+    /// hour of the start, after a valid seal where `sealed`.
+    fn meet_hole(
+        &mut self,
+        tree: &Tree,
+        months: &Months,
+        (now, open, sealed): (i64, i64, bool),
+    ) -> Result<(), StartError> {
+        let Some(replay) = self.replay.as_ref() else {
+            return Ok(());
+        };
+        let Some(gap) = gap_of(replay.skip, &self.segments) else {
+            return Ok(());
+        };
+        let floor = replay.floor;
+        let past = Past::read(tree, &self.segments[gap..])?;
+        let (through, bound) = match past.bound {
+            Some(HeadBound::Empty) => return Ok(()),
+            Some(HeadBound::Open { hour, policy }) => (
+                hour.saturating_add(HOUR_MS),
+                match policy {
+                    true => DarkBound::ClockBefore,
+                    false => DarkBound::Head,
+                },
+            ),
+            Some(HeadBound::Unknown) | None => {
+                let latest = [past.opened.map(hour_of), past.latest]
+                    .into_iter()
+                    .flatten()
+                    .fold(hour_of(now), i64::max);
+                (latest, DarkBound::Clock)
+            }
+        };
+        // With no valid seal, the counting opens at the day of the first question.
+        let first = match sealed {
+            true => open,
+            false => past.first.map_or(open, |least| day_of(least).max(floor)),
+        };
+        let reopen = through.saturating_add(HOUR_MS).max(first);
+        let dark = Uncounted {
+            from: first,
+            through,
+            questions: 0,
+            bound,
+        };
+        let bounds = self.counting.bounds();
+        // No hour is dark, as the bound is before the open hour: no frame that went reaches an
+        // hour that the run counts. A bound of the clock still marks the heads of the run.
+        if through < first {
+            tracing::info!(target: TARGET, first, through, ?bound, "the start meets a hole whose bound is before its open hour, so no hour is dark");
+            if !bound.known() {
+                self.counting =
+                    Counting::new_dark(self.counting.open().start(), bounds, self.stats_days, dark);
+            }
+            return Ok(());
+        }
+        tracing::warn!(target: TARGET, first, through, ?bound, "the start meets a lost seal whose frames retention deleted: the hours from the first through the bound have no count");
+        let lost = lost_months(
+            months,
+            (first, through, reopen),
+            (now, past.latest),
+            self.stats_days,
+        );
+        if !lost.is_empty() {
+            tracing::warn!(target: TARGET, ?lost, "the files of these months of the rollups went whole with their marks, and are made again with a mark of their month");
+        }
+        if let Some(replay) = self.replay.as_mut() {
+            replay.lost = lost;
+        }
+        self.counting = Counting::new_dark(reopen, bounds, self.stats_days, dark);
+        let day = day_of(reopen);
+        let bytes = months
+            .files
+            .iter()
+            .filter_map(|file| file.correction_bytes.get(&day))
+            .sum();
+        self.share = (day, bytes);
+        // The early seals of the first hour leave it open, and it is dark now.
+        self.early_parts = 0;
+        self.early_covers = None;
+        if let Some(replay) = self.replay.as_mut() {
+            replay.early = None;
+            replay.opened = true;
+        }
+        Ok(())
+    }
+
+    /// Make the file of each month of `lost` again, with a mark of its month, under the hold of
+    /// `log` or a hold of its own. Each one that is made leaves `lost`. Where one does not, the
+    /// rest wait, and so does each seal: a backup that holds the lock, or a step that failed.
+    fn mark_lost(&mut self, log: &dyn Log, lost: &mut Vec<(i32, u8)>) -> Closed {
+        let tree = log.tree();
+        let waits =
+            |why: String| Closed::Waits(format!("the mark of a month whose file went: {why}"));
+        let own;
+        let out = match log.held() {
+            Some(out) => out,
+            None => match tree.backups_out() {
+                Ok(Some(out)) => {
+                    own = out;
+                    &own
+                }
+                Ok(None) => return waits(HELD.to_owned()),
+                Err(error) => {
+                    return waits(format!("the hold of the backups did not take: {error}"));
+                }
+            },
+        };
+        while let Some(&(year, number)) = lost.first() {
+            match month::mark_lost(tree, out, (year, number), self.room.as_deref()) {
+                Ok(()) => {
+                    lost.remove(0);
+                }
+                Err(error) if tree.live().is_err() => {
+                    return Closed::Stop(format!("the mark of a month whose file went: {error}"));
+                }
+                Err(error) => {
+                    self.full |= error.no_space();
+                    tracing::warn!(target: TARGET, year, month = number, %error, "the file of a month whose file went is not made again yet, and the seals wait");
+                    return waits(error.to_string());
+                }
+            }
+        }
+        Closed::Done
     }
 
     /// Whether the start still has frames to count, after a close before one of them waited.
@@ -580,6 +832,15 @@ impl Rollups {
         let Some(mut replay) = self.replay.take() else {
             return Ok(Closed::Done);
         };
+        if !replay.lost.is_empty() {
+            let mut lost = std::mem::take(&mut replay.lost);
+            let marked = self.mark_lost(&*log, &mut lost);
+            replay.lost = lost;
+            if marked != Closed::Done {
+                self.replay = Some(replay);
+                return Ok(marked);
+            }
+        }
         if let Some(waiting) = self.waiting {
             let closed = self.close_plain(log, now, waiting);
             if closed != Closed::Done {
@@ -639,7 +900,13 @@ impl Rollups {
                     return ControlFlow::Break(());
                 }
                 if Some(at) <= replay.covered {
-                    let open = self.counting.open().start();
+                    // The hours that the writer held open as it counted the frame, by the open
+                    // hour of the start: a dark one counts in the dark range.
+                    let open = self
+                        .counting
+                        .dark()
+                        .filter(|dark| dark.from <= dark.through)
+                        .map_or_else(|| self.counting.open().start(), |dark| dark.from);
                     let mut hours = match replay.known.open_at(at) {
                         Some(then) if then == open => vec![open, open + HOUR_MS],
                         Some(then) if then == open - HOUR_MS => vec![open],
@@ -774,10 +1041,14 @@ impl Rollups {
         }
     }
 
-    /// The counting of a store with no seal opens at `open`, the start of a day.
+    /// The counting of a store with no seal opens at `open`, the start of a day. It keeps the mark
+    /// of a hole whose bound came from the clock.
     fn reopen(&mut self, open: i64) {
         let bounds = self.counting.bounds();
-        self.counting = Counting::new(open, bounds, self.stats_days);
+        self.counting = match self.counting.dark() {
+            Some(dark) => Counting::new_dark(open, bounds, self.stats_days, dark),
+            None => Counting::new(open, bounds, self.stats_days),
+        };
         self.share = (day_of(open), 0);
     }
 

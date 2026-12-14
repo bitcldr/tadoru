@@ -1,7 +1,7 @@
 //! Damage to the seals of a month file: a seal that does not read loses its part of its hours,
 //! the start counts again from the floor of the valid seals, an early part that went, an hour of
-//! corrections alone, a mark of a day of another month, and the known limit of a lost seal whose
-//! input retention deleted. After each damage, new rows land and a close seals them.
+//! corrections alone, a mark of a day of another month, and a lost seal whose input retention
+//! deleted, which leaves its hour dark. After each damage, new rows land and a close seals them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -331,15 +331,17 @@ fn a_lost_seal_that_names_another_month_leaves_that_day_not_exact() {
     still_writes(&mut bench, root.path(), now);
 }
 
-/// The known limit, with no rule of a hole: four seals of four hours in the month of the clock,
-/// and the floor of the writer at the second seal. The second seal covers the first questions of
-/// the third hour, and a real prune deletes the segment that holds them. Then the third and the
-/// fourth seals are damaged. The start writes new seals of the third and the fourth hours from
-/// the frames that are left: the third hour counts too low, and the fourth counts all of its
-/// input. The month is not exact, so `hourly` gives both as estimates. Break: leave the month out
-/// of the days that a read of the stats takes as not exact.
+/// The case of the old known limit, which the rule of a hole now meets: four seals of four hours
+/// in the month of the clock, and the floor of the writer at the second seal. The second seal
+/// covers the first questions of the third hour, and a real prune deletes the segment that holds
+/// them. The roll before them writes the open hour of the rollups into the next head, as the
+/// writer does. Then the third and the fourth seals are damaged. The start finds that the
+/// segment of its floor is gone, and the head left bounds the frames that went: the third hour is
+/// dark, with no seal, and the dark range counts its questions that are left. The fourth hour
+/// counts all of its input, and the month is not exact, so `hourly` gives it as an estimate.
+/// Break: no rule of a hole, which seals the third hour too low.
 #[test]
-fn a_lost_seal_whose_input_went_counts_its_hour_too_low_as_an_estimate() {
+fn a_lost_seal_whose_input_went_leaves_its_hour_dark() {
     let root = tempfile::tempdir().unwrap();
     let hour = |n: i64| DAY + (2 + n) * HOUR_MS;
     let mut bench = Bench::fresh(root.path(), hour(0) + MINUTE);
@@ -348,7 +350,7 @@ fn a_lost_seal_whose_input_went_counts_its_hour_too_low_as_an_estimate() {
     bench.flush(hour(1) + 6 * MINUTE);
     bench.rows(asked(hour(2) + 5 * MINUTE, 3), OneIn::EVERY);
     // The first questions of the third hour end the first segment, under the seal of the second.
-    bench.log.seal_for_redaction();
+    super::hole_tests::roll_bound(&mut bench, crate::segment::Rule::Redaction);
     bench.flush(hour(2) + 6 * MINUTE);
     bench.rows(asked(hour(2) + 20 * MINUTE, 2), OneIn::EVERY);
     bench.rows(asked(hour(3) + 5 * MINUTE, 4), OneIn::EVERY);
@@ -397,12 +399,20 @@ fn a_lost_seal_whose_input_went_counts_its_hour_too_low_as_an_estimate() {
         &[(hour(2), false), (hour(3), false)],
     );
     let now = hour(4) + 30 * MINUTE;
-    let mut bench = start(root.path(), now, &Damaged::new()).unwrap();
-    assert_eq!(sealed(root.path(), (2026, 12), hour(2)), [2]);
+    let sink = Damaged::new();
+    let mut bench = start(root.path(), now, &sink).unwrap();
+    let dark = sink.uncounted().unwrap();
+    assert_eq!(
+        (dark.from, dark.through, dark.questions),
+        (hour(2), hour(2), 2)
+    );
+    assert!(sealed(root.path(), (2026, 12), hour(2)).is_empty());
     assert_eq!(sealed(root.path(), (2026, 12), hour(3)), [4]);
     let hours = hourly(root.path(), (hour(2), hour(3)), now);
-    for at in [hour(2), hour(3)] {
-        assert!(hour_in(&hours, at).unwrap().estimated, "{hours:?}");
-    }
+    assert!(
+        hour_in(&hours, hour(2)).is_none_or(|one| one.hourly.queries == 0),
+        "{hours:?}"
+    );
+    assert!(hour_in(&hours, hour(3)).unwrap().estimated, "{hours:?}");
     still_writes(&mut bench, root.path(), now);
 }

@@ -9,6 +9,9 @@
 //! the list, a new key only counts. Past the keys, a key is not kept, so each sighting of it counts
 //! again, and the count says that it can repeat. The acts of a repair and the cuts of a torn tail
 //! are no evidence, and never come here.
+//!
+//! The sink also holds the hours that a start left without a count, as [`Uncounted`]: the writer
+//! puts there what its rollups hold after each turn.
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -104,6 +107,45 @@ pub struct More {
     pub may_repeat: bool,
 }
 
+/// Where the last hour with no count came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DarkBound {
+    /// The head of a segment past the gap: the open hour of the rollups of the run that wrote it.
+    Head,
+    /// No head past the gap held a bound, so the clock gave it: the hour of the clock at the start,
+    /// or a later hour of a head or of a question. A question of a later hour can still hide
+    /// there, where the clock stepped back while its frame was written.
+    Clock,
+    /// A head past the gap, of a run whose own bound came from the clock, as [`Self::Clock`] says.
+    ClockBefore,
+}
+
+impl DarkBound {
+    /// Whether the log holds the bound, so no question of the frames that went can be past it.
+    #[must_use]
+    pub const fn known(self) -> bool {
+        matches!(self, Self::Head)
+    }
+}
+
+/// The hours that a start left without a count. Retention deleted frames that only a lost seal
+/// covered, so no count of these hours is whole. No seal holds them, and each question of them
+/// that the run takes counts here instead. Where `through` is before `from`, no hour is dark: the
+/// start met a hole whose bound came from the clock and is before its open hour, and the heads of
+/// the run still carry the mark of the policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uncounted {
+    /// The first hour with no count, in milliseconds since the Unix epoch.
+    pub from: i64,
+    /// The last hour with no count.
+    pub through: i64,
+    /// The questions of those hours that the run took: of the frames that the start read, and
+    /// of the rows that came since.
+    pub questions: u64,
+    /// Where `through` came from.
+    pub bound: DarkBound,
+}
+
 /// What the sink holds.
 #[derive(Debug, Default)]
 struct Held {
@@ -111,6 +153,8 @@ struct Held {
     asides: Vec<Aside>,
     /// What the bind of the account did with `set-aside/`, where it did anything.
     room: Option<crate::retention::AsideRoom>,
+    /// The hours that the start of the run left without a count, where it left any.
+    uncounted: Option<Uncounted>,
     more: u64,
     may_repeat: bool,
     /// Each key: the identity of the file in the high 64 bits, then one bit set where that is a
@@ -173,6 +217,7 @@ impl Damaged {
                 listed: Vec::new(),
                 asides: Vec::new(),
                 room: None,
+                uncounted: None,
                 more: 0,
                 may_repeat: false,
                 keys: BTreeSet::new(),
@@ -280,6 +325,20 @@ impl Damaged {
     #[must_use]
     pub fn room(&self) -> Option<crate::retention::AsideRoom> {
         self.held().room.clone()
+    }
+
+    /// Note the hours that the rollups of the run hold without a count, with the questions of
+    /// them so far. None leaves the note as it is, as the rollups of a run that stopped give none.
+    pub fn note_uncounted(&self, uncounted: Option<Uncounted>) {
+        if uncounted.is_some() {
+            self.held().uncounted = uncounted;
+        }
+    }
+
+    /// The hours that the start of the run left without a count, where it left any.
+    #[must_use]
+    pub fn uncounted(&self) -> Option<Uncounted> {
+        self.held().uncounted
     }
 
     /// The count of the evidence past the list, where there is any.

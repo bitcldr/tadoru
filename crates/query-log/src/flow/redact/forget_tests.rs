@@ -147,7 +147,8 @@ fn lists_after_the_day(run: &Run) -> (Daily, Hourly) {
 /// Step 1 deletes segment 1, a kept segment past the bound of the index whose input is not
 /// known, while the rollups run: they forget it, as a prune makes them do. The daily lists of its
 /// day miss the hour whose lists it held, and they and the hourly lists are those of a run that
-/// starts again after the delete. Break: leave out the forget of the segment in the rollups.
+/// starts again after the delete, but for the dark hour that the rule of a hole leaves at that
+/// start. Break: leave out the forget of the segment in the rollups.
 #[test]
 fn a_delete_of_step_1_while_the_rollups_run_leaves_the_lists_of_a_restart() {
     let mut run = Run::new();
@@ -187,5 +188,16 @@ fn a_delete_of_step_1_while_the_rollups_run_leaves_the_lists_of_a_restart() {
     assert!(again.stop());
     again.start(free());
     again.until_started();
-    assert_eq!(lists_after_the_day(&again), (daily, hourly));
+    // The start meets a hole: step 1 deleted segment 1 under a floor of none, so the hours from
+    // its open hour through the bound of the first head left are dark, with no seal. The daily
+    // lists miss the last of them too. The first keeps the lists of the early seal of the job.
+    let dark = again.flow().health().uncounted.expect("a dark range");
+    assert_eq!(
+        (dark.from, dark.through),
+        (hour_of(NOW) + HOUR, hour_of(NOW) + 2 * HOUR)
+    );
+    let (again_daily, again_hourly) = lists_after_the_day(&again);
+    let mut expected = daily;
+    expected.0 |= 1 << ((dark.through - DAY) / HOUR);
+    assert_eq!((again_daily, again_hourly), (expected, hourly));
 }

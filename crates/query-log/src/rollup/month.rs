@@ -18,6 +18,10 @@
 //! again, the start gives it a second name in `set-aside/`, so its bytes stay. Where that link
 //! does not happen, the start leaves the file as it is, and the open of its month writes it again
 //! as any torn file, with no copy of its bytes.
+//!
+//! A start that meets a hole, where retention deleted frames that only a lost seal covered, can
+//! also find a month with no file where a fault deleted the file whole, and its marks with it.
+//! It makes that file again by form 2 with one mark of its month alone, before any seal.
 
 use std::collections::BTreeSet;
 
@@ -547,6 +551,38 @@ pub fn repair(
     if let Some(room) = room {
         room.retire(tree, &read.path)?;
     }
+    rewrite.finish(out)?;
+    Ok(())
+}
+
+/// Make the month file of `month` again, which is not on the disk, by form 2 under `out`: one mark
+/// of the whole month alone. A fault deleted the file, and its marks of days that miss counts with
+/// it, so no day of the month is exact. A file that stands is left as it is: an earlier try made
+/// it, as the rename of form 2 makes the file whole or not at all.
+///
+/// # Errors
+///
+/// A step of the write that failed, or no room for it in memory mode.
+pub fn mark_lost(
+    tree: &Tree,
+    out: &BackupsOut,
+    month: (i32, u8),
+    room: Option<&MonthRoom>,
+) -> Result<(), MonthError> {
+    let path = month_path(month.0, month.1);
+    if super::room::stat_of(tree, &path)?.is_some() {
+        return Ok(());
+    }
+    if let Some(room) = room {
+        rewrite_room(tree, room, &path, 0)?;
+    }
+    tree.make_folders(FOLDER)?;
+    let mut rewrite = tree.rewrite(&path)?;
+    let mark = Body::Mark(Mark::Month {
+        year: month.0,
+        month: month.1,
+    });
+    rewrite.write(&frame::write(0, &mark)?)?;
     rewrite.finish(out)?;
     Ok(())
 }

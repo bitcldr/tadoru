@@ -671,7 +671,7 @@ impl Rollups {
         match self.replay.is_none() && hour.rem_euclid(HOUR_MS) == 0 {
             true => HeadBound::Open {
                 hour,
-                policy: false,
+                policy: self.counting.policy_mark(),
             },
             false => HeadBound::Unknown,
         }
