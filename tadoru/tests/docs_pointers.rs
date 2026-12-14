@@ -726,14 +726,16 @@ fn shown_texts() -> &'static std::collections::HashSet<String> {
     TEXTS.get_or_init(|| {
         let top = root();
         let mut texts = std::collections::HashSet::new();
-        for path in scanned() {
-            let Ok(source) = fs::read_to_string(top.join(&path)) else {
-                continue;
+        texts.extend(across_files(scanned(), |path| {
+            let Ok(source) = fs::read_to_string(top.join(path)) else {
+                return Vec::new();
             };
-            for line in source.lines().filter(|line| comment_text(line).is_none()) {
-                texts.extend(quoted(line));
-            }
-        }
+            source
+                .lines()
+                .filter(|line| comment_text(line).is_none())
+                .flat_map(quoted)
+                .collect()
+        }));
         let locales = top.join("console/i18n/locales");
         for entry in fs::read_dir(&locales).into_iter().flatten().flatten() {
             if let Ok(text) = fs::read_to_string(entry.path().join("common.json")) {
@@ -884,16 +886,40 @@ fn pointers(path: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every source file of the server that the scan reads.
-fn scanned() -> Vec<String> {
-    let top = root();
-    let mut found = tracked(&top).unwrap_or_else(|| {
-        let mut walked = Vec::new();
-        source_files(&top, &top, &mut walked);
-        walked
-    });
-    found.sort();
-    found.into_iter().filter(|path| path != SELF).collect()
+/// Every source file of the server that the scan reads. The list is read once and shared by every
+/// test of this file, so the tests do not list and sort the tree again each.
+fn scanned() -> &'static [String] {
+    static FILES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| {
+        let top = root();
+        let mut found = tracked(&top).unwrap_or_else(|| {
+            let mut walked = Vec::new();
+            source_files(&top, &top, &mut walked);
+            walked
+        });
+        found.sort();
+        found.into_iter().filter(|path| path != SELF).collect()
+    })
+}
+
+/// The results of `read` over `files`, in the order of `files`. The files go to a few threads, so
+/// the scan of a big tree does not run on one core.
+fn across_files<T: Send>(files: &[String], read: impl Fn(&String) -> Vec<T> + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+    let size = files.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(size)
+            .map(|chunk| {
+                let read = &read;
+                scope.spawn(move || chunk.iter().flat_map(read).collect::<Vec<T>>())
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("a scan thread does not panic"))
+            .collect()
+    })
 }
 
 #[test]
@@ -925,14 +951,11 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
             "the scan does not read {path}"
         );
     }
-    let found: Vec<String> = files
-        .iter()
-        .flat_map(|path| {
-            let source = fs::read_to_string(top.join(path))
-                .unwrap_or_else(|error| panic!("{path}: {error}"));
-            pointers(path, &source)
-        })
-        .collect();
+    let found: Vec<String> = across_files(files, |path| {
+        let source =
+            fs::read_to_string(top.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+        pointers(path, &source)
+    });
     assert!(
         found.is_empty(),
         "name the rule in words, with no docs path, decision record, decision, phase, task, review ID, \
@@ -946,7 +969,7 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
 fn the_scan_leaves_out_the_build_the_console_the_manual_and_the_fuzz_data() {
     let files = scanned();
     assert!(!files.is_empty());
-    for path in &files {
+    for path in files {
         assert!(
             !path.split('/').any(|part| SKIPPED_NAMES.contains(&part)),
             "{path}"
@@ -1307,6 +1330,6 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         assert!(listed.iter().all(|path| walked.contains(path)));
         let mut read: Vec<String> = listed.into_iter().filter(|path| path != SELF).collect();
         read.sort();
-        assert_eq!(scanned(), read);
+        assert_eq!(scanned(), read.as_slice());
     }
 }
