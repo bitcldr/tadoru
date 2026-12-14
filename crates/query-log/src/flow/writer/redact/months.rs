@@ -282,7 +282,16 @@ impl Writer {
             let closed = self.seal_waits.is_some() || self.busy_again.is_some();
             match rollups.lock_failed().filter(|_| closed).map(str::to_owned) {
                 Some(why) => self.failed_try(Operation::Lists, &why, false),
-                None => self.look_later(),
+                None => {
+                    // A flush comes at the next turn, after the gap of a sync: it writes what
+                    // waits, then closes the day. A close that stalled keeps its own wait, and
+                    // rows that the intake still holds come first, as they wake a flush of their
+                    // own.
+                    if !closed && self.shared.pending() == 0 {
+                        self.more = true;
+                    }
+                    self.look_later();
+                }
             }
             return true;
         }
