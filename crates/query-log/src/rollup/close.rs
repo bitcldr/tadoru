@@ -655,6 +655,16 @@ impl Rollups {
         day_of(hour_of(now)) > day_of(self.counting.open().start())
     }
 
+    /// Why the last close stalled on `rollups.lock`, which did not open or did not lock, where it
+    /// did.
+    #[must_use]
+    pub fn lock_failed(&self) -> Option<&str> {
+        match &self.tries.stalled {
+            Some(Stall::Lock(why)) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Close every hour before the hour `target`, or before the target of a close that waits
     /// where that is later, then write the daily lists of each day that is past. A new seal goes
     /// into the month file of the UTC month of `now`, and a seal that waits goes again into the

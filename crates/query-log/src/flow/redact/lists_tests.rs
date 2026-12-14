@@ -470,3 +470,25 @@ fn the_lists_wait_for_a_backup_with_no_try() {
     let keys = daily_name_keys(&telemetry);
     assert!(keys.is_empty(), "{keys:?}");
 }
+
+/// After step 4, `rollups.lock` does not open: a folder takes its name. The day of [`DAY1`]
+/// cannot close, so the pass of the daily lists counts a try of each look, with no wait for a
+/// close that cannot come. Break: a pass that waits for the close of the day counts no try, and
+/// the job never moves on.
+#[test]
+fn a_lock_of_the_month_files_that_does_not_open_counts_a_try_of_the_lists() {
+    let run = before_midnight();
+    purge_across_midnight(&run, || {}, || {});
+    step_until_job(&run, "the end of step 4", |job| months_done(&run, job));
+    let lock = run.telemetry().join(crate::backup::ROLLUPS_LOCK);
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    seconds_until(
+        &run,
+        "a try of the lists",
+        30,
+        || {},
+        || tries_of(&run, LISTS) > 0,
+    );
+    assert!(!daily_days(&run.telemetry()).contains(&DAY1));
+}
