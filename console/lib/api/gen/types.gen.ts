@@ -887,8 +887,8 @@ export type CatalogEntry = {
 
 /**
  * The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
- * `members` for a catalog zone, or a string, the id of the catalog zone that lists a primary
- * zone. The two have no tag, so a reader tells them by their type.
+ * `members` for a catalog zone, or a string, the id of the catalog zone that lists a primary or
+ * a secondary zone. The two have no tag, so a reader tells them by their type.
  */
 export type CatalogField = CatalogRow | string;
 
@@ -1535,8 +1535,9 @@ export type ConvertZone = {
      */
     id?: string | null;
     /**
-     * The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are
-     * one kind with two sources, so a stub that changes its source names `stub` again.
+     * The kind of the zone after the change: `primary`, `stub` or `secondary`. A static and a
+     * learned stub are one kind with two sources, so a stub that changes its source names `stub`
+     * again.
      */
     kind: NewZoneKind;
     /**
@@ -1544,7 +1545,8 @@ export type ConvertZone = {
      */
     name_server?: string | null;
     /**
-     * The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them.
+     * The primaries of a stub that learns its servers from them, or of a secondary that copies its
+     * records from them, as `POST /api/zones` takes them.
      */
     primaries?: Array<string> | null;
     serial?: SerialScheme | null;
@@ -1620,15 +1622,31 @@ export type CopyLastTryRow = {
  */
 export type CopyRow = {
     /**
+     * The last check of the primaries that found the copy current, in seconds since 1970, or its
+     * transfer where no check came after it. A check moves it after `expires`, so a read while a
+     * check ends can show the `expires` of that check beside the `checked` of the check before.
+     */
+    checked?: number;
+    /**
      * The deadline of the copy, in seconds since 1970: a check of its primaries that works before
      * it moves it, and past it the zone answers SERVFAIL. Absent where the zone is stopped, as a
      * copy that expired is: `serving` then says why.
      */
     expires?: number;
     /**
+     * The primary that sent the copy, as an address and a port. A later check of another
+     * primary does not change it: `last_try` names the primary of the last try.
+     */
+    from?: string;
+    /**
      * The serial of the SOA record of the copy.
      */
     serial: number;
+    /**
+     * When the transfer of the copy ended, in seconds since 1970. A whole transfer that brings
+     * the same serial and the same records keeps the copy, so this stays, and `checked` moves.
+     */
+    transferred?: number;
 };
 
 /**
@@ -3801,7 +3819,7 @@ export type NewZone = {
     id: string;
     /**
      * `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and
-     * `name` alone, and a secondary zone `id`, `name` and `primaries` alone.
+     * `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone.
      */
     kind?: NewZoneKind;
     /**
@@ -3828,6 +3846,7 @@ export type NewZone = {
      * the addresses of each server inside the zone. One to eight.
      */
     servers?: Array<NewStubServer> | null;
+    zonemd?: ZonemdPolicy | null;
 };
 
 /**
@@ -5826,8 +5845,9 @@ export type Revision = {
      */
     command: string;
     /**
-     * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness` or
-     * `expiry`. An expiry sweep makes no revision, so no row of the history has `expiry`.
+     * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`,
+     * `expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has
+     * `expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor.
      */
     origin: RevisionOrigin;
     /**
@@ -5872,7 +5892,7 @@ export type Revision = {
 /**
  * Where a change of the configuration came from.
  */
-export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness' | 'expiry';
+export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness' | 'expiry' | 'catalog';
 
 /**
  * Where a change of the configuration got to.
@@ -6009,7 +6029,7 @@ export type SecondaryRow = {
     bounds?: CopyBoundsRow;
     /**
      * The copy that the zone holds. Absent before the first copy. A copy that stopped, as one
-     * that expired, keeps its `serial`.
+     * that expired, keeps its `serial`, `from`, `transferred` and `checked`.
      */
     copy?: CopyRow;
     /**
@@ -6056,6 +6076,13 @@ export type SecondaryRow = {
      * The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is.
      */
     timers?: CopyTimersRow;
+    /**
+     * The last ZONEMD verification of a copy, by a try or by the start, from the report of the
+     * refresh task. Absent before the first verification of this run of the server, where the
+     * `zonemd` in force is `off`, and where the task does not follow the zone.
+     */
+    verification?: ZonemdVerificationRow;
+    zonemd?: ZonemdPolicy | null;
 };
 
 /**
@@ -8444,24 +8471,24 @@ export type ZoneRow = {
     anames?: Array<AnameRow>;
     /**
      * On a catalog zone, the object with its members, as its build lists them, each with its
-     * label and its salt. On a primary zone that names a catalog zone, the id of that catalog
-     * zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
+     * label and its salt. On a primary or a secondary zone that names a catalog zone, the id of
+     * that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
      */
     catalog?: CatalogField;
     /**
-     * The `catalog_epoch` that the `zone.toml` of a primary zone writes, which can be 0. Absent
-     * where it writes none, and the label then takes the epoch 0. Present on
+     * The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can
+     * be 0. Absent where it writes none, and the label then takes the epoch 0. Present on
      * `GET /api/zones/{id}` alone.
      */
     catalog_epoch?: number;
     /**
-     * The `catalog_groups` that the `zone.toml` of a primary zone writes, which can be an empty
-     * list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
+     * The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can
+     * be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
      */
     catalog_groups?: Array<string>;
     /**
-     * The `catalog_leaving` that the `zone.toml` of a primary zone writes: the id of the catalog
-     * zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+     * The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id
+     * of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
      * Present on `GET /api/zones/{id}` alone.
      */
     catalog_leaving?: string;
@@ -8618,6 +8645,62 @@ export type ZoneTransfer = {
      * it, hold the client too. No rule allows nobody.
      */
     allow?: Array<TransferAllow> | null;
+};
+
+/**
+ * What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load.
+ */
+export type ZonemdPolicy = 'off' | 'verify' | 'require';
+
+/**
+ * Why a ZONEMD verification refused a copy.
+ */
+export type ZonemdReason = 'absent' | 'unsupported' | 'digest' | 'serial' | 'length' | 'twice' | 'malformed' | 'soa' | 'keys' | 'signature' | 'missing' | 'unproved' | 'clock' | 'budget';
+
+/**
+ * What a ZONEMD verification of a copy decided.
+ */
+export type ZonemdVerificationOutcome = 'verified' | 'absent' | 'unsupported' | 'refused';
+
+/**
+ * The last ZONEMD verification of a copy of a secondary zone, by a try or by the start.
+ */
+export type ZonemdVerificationRow = {
+    /**
+     * The number of the hash algorithm of the ZONEMD record that decided: 1 for SHA-384, 2 for
+     * SHA-512. Absent where no record decided.
+     */
+    algorithm?: number;
+    /**
+     * When the verification ran, in seconds since 1970.
+     */
+    at: number;
+    /**
+     * The words of the server, such as `the SHA-384 digest of 4,210 records matches`.
+     */
+    detail: string;
+    /**
+     * Whether DNSSEC proved the apex of the copy. A secondary zone runs no DNSSEC part, so it
+     * reads `false`.
+     */
+    dnssec: boolean;
+    /**
+     * What it decided.
+     */
+    outcome: ZonemdVerificationOutcome;
+    /**
+     * Why the copy was refused. Present with the outcome `refused` alone.
+     */
+    reason?: ZonemdReason;
+    /**
+     * The number of the scheme of the ZONEMD record that decided, such as 1 for SIMPLE. Absent
+     * where no record decided, as for a copy with no ZONEMD record.
+     */
+    scheme?: number;
+    /**
+     * The serial of the SOA record of the copy that it verified.
+     */
+    serial: number;
 };
 
 export type ReadAccountsData = {
@@ -12937,7 +13020,7 @@ export type CreateErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind` and one to eight `primaries`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address
+     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address
      */
     422: Problem;
     /**
@@ -13088,7 +13171,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the `serial` and `expires` of the copy it holds, the timers of that copy, and its last try with the times of the next check and of the next ask. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
      */
     200: ZoneRow;
 };
@@ -13097,7 +13180,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -13270,7 +13353,7 @@ export type CheckpointResponse = CheckpointResponses[keyof CheckpointResponses];
 
 export type ConvertData = {
     /**
-     * The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after
+     * The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection`, `zonemd` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after. A secondary takes `primaries`, and the value of `zonemd` of `[zones]`. A primary made of a secondary takes no `name_server` and no `addresses`: its records come from the copy
      */
     body: ConvertZone;
     headers?: {
@@ -13311,7 +13394,7 @@ export type ConvertErrors = {
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator and no stub zone with this id
+     * The running revision holds no zone of an operator, no secondary and no stub zone with this id
      */
     404: Problem;
     /**
@@ -13319,7 +13402,7 @@ export type ConvertErrors = {
      */
     408: Problem;
     /**
-     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The zone is a catalog zone, which no convert changes, or a secondary zone, or the body asks for `kind` `secondary`: this build converts no secondary zone yet (`zone-kind`, with `setting` `kind`). A record of the revision that does not read never hides this refusal. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
+     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -13331,7 +13414,7 @@ export type ConvertErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid
+     * The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, an `id` that is not an id, or `name_server` or `addresses` in the convert of a secondary to a primary. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too: a secondary changes its primaries with `PATCH`. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid
      */
     422: Problem;
     /**
@@ -13402,7 +13485,7 @@ export type CheckErrors = {
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator and no stub zone with this id, as the convert answers
+     * The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers
      */
     404: Problem;
     /**
@@ -13410,7 +13493,7 @@ export type CheckErrors = {
      */
     408: Problem;
     /**
-     * The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
+     * The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
      */
     409: Problem;
     /**

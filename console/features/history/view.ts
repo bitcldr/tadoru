@@ -80,8 +80,16 @@ function stateOf(state: string): StateWord {
 // `dynamic-update`, changes the records of a zone over DNS. The server writes
 // the record of an ACME check into a zone for its own certificate, `acme`.
 // The serial witness, `witness`, writes a moved serial into the files of a
-// zone.
-const NAMED_ORIGINS: ReadonlySet<string> = new Set(["filesystem", "cluster", "dynamic-update", "acme", "witness"])
+// zone. The sync of a secondary catalog zone, `catalog`, writes the members
+// that the catalog lists, with the id of the catalog as the actor.
+const NAMED_ORIGINS: ReadonlySet<string> = new Set([
+  "filesystem",
+  "cluster",
+  "dynamic-update",
+  "acme",
+  "witness",
+  "catalog",
+])
 
 // The actor of a change through the API, such as "dana" or "uid:998", as it
 // comes. An origin with nobody behind it has a word. An origin that a newer

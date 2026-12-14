@@ -33,6 +33,8 @@ The table has one row for each revision:
     own certificate.
   - "[Serial witness](../server/glossary.md#serial-witness)": the server wrote a new serial into the files of a zone. The serial witness
     keeps a record of the serials that each zone served, so that a serial never goes back.
+  - "From a catalog zone": the server changed the member zones of a secondary catalog zone, so
+    that they match the catalog that it copies from the primary.
   - Another word: a newer server sent an origin that this console does not know.
 - "What": what changed. See [What changed](#what-changed).
 - "State": what the server did with the revision.

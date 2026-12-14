@@ -1555,6 +1555,7 @@
       "dynamic-update": "Dynamic update",
       "acme": "Certificate order (ACME)",
       "witness": "Serial witness",
+      "catalog": "From a catalog zone",
       "other": "{{origin}}"
     },
     "stateWord": {

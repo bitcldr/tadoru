@@ -12,6 +12,7 @@ export const HISTORY_WORDS: readonly (readonly [string, string])[] = [
   ["revisions.state", "State"],
   ["revisions.origin.filesystem", "On the server"],
   ["revisions.origin.cluster", "From the cluster"],
+  ["revisions.origin.catalog", "From a catalog zone"],
   ["revisions.origin.other", "{{origin}}"],
   ["revisions.stateWord.running", "Running"],
   ["revisions.stateWord.applied", "Applied"],

@@ -315,7 +315,7 @@ export const search = <ThrowOnError extends boolean = false>(options: Options<Se
  *
  * The answer to "why is this list not blocking", in one read. It comes from the two pointers the
  * refresh task publishes and the running configuration, so the report itself reads no file: the
- * credential a caller sends is read from `auth.sqlite` the same as on every other route.
+ * credential a caller sends is read from the accounts the same as on every other route.
  */
 export const blockingSources = <ThrowOnError extends boolean = false>(options?: Options<BlockingSourcesData, ThrowOnError>): RequestResult<BlockingSourcesResponses, BlockingSourcesErrors, ThrowOnError> => (options?.client ?? client).get<BlockingSourcesResponses, BlockingSourcesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1358,8 +1358,8 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
  * the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
  * of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
  * from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
- * the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and
- * holds no copy until the first transfer from them.
+ * the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
+ * its `zonemd` where the request names one, and holds no copy until the first transfer from them.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */
@@ -1447,8 +1447,9 @@ export const checkpoint = <ThrowOnError extends boolean = false>(options: Option
 });
 
 /**
- * Change the kind of a zone between a primary and a stub, or the source of a stub between its
- * servers and its primaries, in one revision. The zone keeps its apex and the row of its serial
+ * Change the kind of a zone between a primary, a stub and a secondary, or the source of a stub
+ * between its servers and its primaries, in one revision. A secondary made a primary takes the
+ * records of its copy. The zone keeps its apex and the row of its serial
  * witness. With `id`, the zone moves to that id in the same revision, and what a journal left
  * under the old id stays there.
  *

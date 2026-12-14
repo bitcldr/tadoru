@@ -78,6 +78,7 @@ test("each key that the helpers give has a text", () => {
     revision({ revision: 41, origin: "witness", actor: undefined }),
     revision({ revision: 40, origin: "dynamic-update", actor: "example.com" }),
     revision({ revision: 39, origin: "acme", actor: "example.com" }),
+    revision({ revision: 38, origin: "catalog", actor: "catalog-example" }),
   ])
   const question = rollBackQuestion(38)
   const phrases: Phrase[] = [
@@ -93,7 +94,7 @@ test("each key that the helpers give has a text", () => {
     stalePhrase(),
     notInListPhrase(42),
   ]
-  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 18)
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 19)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }

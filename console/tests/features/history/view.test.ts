@@ -105,6 +105,16 @@ test("revisionRows names the origin of a row from a dynamic update and from ACME
   })
 })
 
+// The server gives the id of the catalog as the actor of a sync of a secondary
+// catalog zone. The page shows the word of the origin, as it does for a dynamic
+// update.
+test("revisionRows names the origin of a row from the sync of a catalog zone", () => {
+  assert.deepEqual(onlyRow({ origin: "catalog", actor: "catalog-example" }).who, {
+    key: "revisions.origin.catalog",
+    values: {},
+  })
+})
+
 test("revisionRows gives the word of the server for an unknown origin", () => {
   assert.deepEqual(onlyRow({ origin: laterWord("replica") }).who, {
     key: "revisions.origin.other",
