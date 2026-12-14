@@ -441,21 +441,37 @@ fn cut_in_work(bytes: &[u8]) -> (Run, BTreeMap<u64, (String, u64, u64)>, u64) {
 
 /// A start from step 4 while a backup holds the lock at the first take, the one of the start of
 /// the log: it leaves the `.new` of the file in work, and the first write of the `.new` in step 4
-/// cuts it. Each segment up to the boundary is sealed with its rows. Break: the write of a `.new`
-/// keeps the bytes of a `.new` that stands.
+/// cuts it. Each segment up to the boundary is sealed with its rows. The job is due as soon as
+/// the start ends, so a take after the start waits until the test looked for the `.new`: step 4
+/// writes the `.new` only under its hold. Breaks: the start deletes the `.new` under a backup,
+/// and the write of a `.new` keeps the bytes of a `.new` that stands.
 #[test]
 fn a_start_from_step_4_under_a_backup_cuts_the_new() {
-    let (mut run, before, _) = cut_in_work(&vec![0x5a; 64 << 10]);
-    let takes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cut = vec![0x5a; 64 << 10];
+    let (mut run, before, _) = cut_in_work(&cut);
+    let gate = Arc::new(Gate::default());
     run.start(Arc::new({
-        let takes = Arc::clone(&takes);
+        let gate = Arc::clone(&gate);
+        let takes = std::sync::atomic::AtomicUsize::new(0);
         move || {
+            gate.pass();
             let busy = takes.fetch_add(1, Ordering::AcqRel) == 0;
             Ok((!busy).then(|| Box::new(()) as crate::keep_out::Hold))
         }
     }));
+    gate.know(run.flow().shared());
     run.until_started();
-    assert_eq!(news(&run).len(), 1, "the start deleted the .new");
+    let left = news(&run);
+    let kept = left
+        .iter()
+        .map(|path| std::fs::read(path).ok())
+        .collect::<Vec<_>>();
+    gate.open();
+    assert_eq!(left.len(), 1, "the start deleted the .new");
+    assert!(
+        kept[0].as_ref() == Some(&cut),
+        "the .new is not the one that the cut left"
+    );
     let job = step_until_job(&run, "the end of step 4", cleared);
     assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
     assert!(news(&run).is_empty(), "{:?}", news(&run));
@@ -471,6 +487,51 @@ fn a_start_from_step_4_under_a_backup_cuts_the_new() {
     assert_eq!(job.cursor.unwrap().name_rows, SENT);
     let boundary = job.boundary.unwrap();
     assert_eq!(named_rows(&run, boundary.segment, boundary.line), 0);
+}
+
+/// What holds a take of the hold after the start of the log until the test looked at the disk: the
+/// flow, once the test knows it, and whether the test looked. The hold of the flow is weak, as the
+/// tree of the flow holds the gate.
+#[derive(Default)]
+struct Gate {
+    state: std::sync::Mutex<(Option<std::sync::Weak<crate::flow::shared::Shared>>, bool)>,
+    turned: std::sync::Condvar,
+}
+
+impl Gate {
+    /// Give the gate the flow whose start it waits for.
+    fn know(&self, shared: &Arc<crate::flow::shared::Shared>) {
+        self.state.lock().unwrap().0 = Some(Arc::downgrade(shared));
+        self.turned.notify_all();
+    }
+
+    /// Let each take after the start pass.
+    fn open(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.turned.notify_all();
+    }
+
+    /// Wait until the test knows the flow. A take in the start passes then, and a take after the
+    /// start waits until the test looked.
+    fn pass(&self) {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .turned
+            .wait_timeout_while(state, PATIENCE, |(flow, _)| flow.is_none())
+            .unwrap();
+        let started = state
+            .0
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|flow| !flow.starting.load(Ordering::Acquire));
+        if started {
+            let (state, _) = self
+                .turned
+                .wait_timeout_while(state, PATIENCE, |(_, looked)| !*looked)
+                .unwrap();
+            assert!(state.1, "the test did not look within {PATIENCE:?}");
+        }
+    }
 }
 
 /// Each entry of the trailer of the segment at `path` is the entry of its frame as a seal builds
