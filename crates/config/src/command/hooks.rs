@@ -164,3 +164,17 @@ pub(super) fn max_files() -> usize {
     }
     super::MAX_FILES
 }
+
+/// Skip the check of a hand edit on this thread, for the rest of a test of another crate that
+/// edits the `zone.toml` of a local root, which the check refuses as a zone of another kind. The
+/// commands of the test run on the thread that calls this.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn uncheck_hand_edits_for_tests() {
+    super::hand_edit::uncheck_hand_edits();
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn uncheck_hand_edits_for_tests() {}

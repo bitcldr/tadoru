@@ -88,9 +88,6 @@ use zone::copy::{
 mod attempt;
 mod meters;
 mod notified;
-// The try of a local root, which only its tests call until the task follows a local root. They
-// build with debug assertions alone.
-#[cfg_attr(any(not(test), not(debug_assertions)), allow(dead_code))]
 mod root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -137,6 +134,7 @@ pub struct Asks {
     asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
     tries: Arc<arc_swap::ArcSwap<CopyTries>>,
     notifies: Option<pipeline::NotifyWake>,
+    root: Option<root::follow::RootFollow>,
 }
 
 impl Asks {
@@ -149,6 +147,7 @@ impl Asks {
             asks,
             tries,
             notifies: None,
+            root: None,
         }
     }
 
@@ -157,6 +156,20 @@ impl Asks {
     #[must_use]
     pub fn with_notifies(mut self, wake: pipeline::NotifyWake) -> Self {
         self.notifies = Some(wake);
+        self
+    }
+
+    /// The same, with the slot of the walk that the task puts the copy of the local root in, and
+    /// the trust anchors and the clock gate that prove the apex of each copy. Without it, the task
+    /// follows no local root.
+    #[must_use]
+    pub fn with_local_root(
+        mut self,
+        slot: Arc<resolver::LocalRoot>,
+        anchors: Arc<resolver::Anchors>,
+        clock: Arc<tadoru_core::ClockGate>,
+    ) -> Self {
+        self.root = Some(root::follow::RootFollow::new(slot, anchors, clock));
         self
     }
 }
@@ -295,6 +308,8 @@ struct Hooks {
     removes: std::sync::atomic::AtomicUsize,
     /// The deletion of the files of this zone fails, each time.
     fail_remove: std::sync::Mutex<Option<ZoneId>>,
+    /// Each zone whose files a deletion reached, in its order.
+    removed: Mutex<Vec<ZoneId>>,
     /// The zone whose stages and check writes the next tries see refused, as on a system with no
     /// `openat2`.
     held_back: std::sync::Mutex<Option<ZoneId>>,
@@ -355,6 +370,10 @@ struct Hooks {
     hold_expiry_answer: std::sync::Mutex<()>,
     /// A test step that the loop runs once, right after its next read of the published zones.
     after_snapshot: AfterSnapshot,
+    /// Each write of the slot of the walk, in its order.
+    slot_writes: Mutex<Vec<root::follow::SlotWrite>>,
+    /// The turns skip the sync of the local root while this is set, so a join is the only sync.
+    skip_root_sync: std::sync::atomic::AtomicBool,
 }
 
 /// A step of a test that the loop of the task runs once after it reads the published zones.
@@ -449,6 +468,7 @@ impl Default for Hooks {
             reads: std::sync::atomic::AtomicUsize::new(0),
             before_remove: std::sync::Mutex::new(()),
             removes: std::sync::atomic::AtomicUsize::new(0),
+            removed: Mutex::default(),
             fail_remove: std::sync::Mutex::new(None),
             held_back: std::sync::Mutex::new(None),
             panic_remove: std::sync::atomic::AtomicBool::new(false),
@@ -476,6 +496,8 @@ impl Default for Hooks {
             expiry_answers: std::sync::atomic::AtomicUsize::new(0),
             hold_expiry_answer: std::sync::Mutex::new(()),
             after_snapshot: AfterSnapshot::default(),
+            slot_writes: Mutex::default(),
+            skip_root_sync: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -518,6 +540,10 @@ impl Hooks {
         {
             panic!("a test panics this deletion");
         }
+        self.removed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id.clone());
         let fails = self
             .fail_remove
             .lock()
@@ -752,9 +778,18 @@ struct Warned {
     zonemd: Option<&'static str>,
 }
 
-/// One secondary of the revision in force that is on.
+/// What a zone that the task follows is: a secondary of the revision, or the local root, which
+/// [`root::follow`] follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Secondary,
+    Root,
+}
+
+/// One secondary of the revision in force that is on, or the local root while it is usable.
 #[derive(Debug)]
 struct Followed {
+    kind: Kind,
     /// The count of the task at the moment it began to follow the zone. A zone that leaves and
     /// comes back at its id is followed anew with another one, so the end of a try of the zone
     /// before counts for nothing.
@@ -833,6 +868,7 @@ impl Followed {
         let marked = start.and_then(StartCheck::marked);
         let verification = start.and_then(StartCheck::reported).cloned();
         Self {
+            kind: Kind::Secondary,
             incarnation,
             generation: 0,
             definition,
@@ -898,6 +934,24 @@ impl Followed {
                 Some(_) | None => now,
             },
             (None, None) => now,
+        }
+    }
+
+    /// The state of the local root at `now`, from the copy of the book, which no set publishes:
+    /// `unloaded` with no copy, and `expired` where its deadline passed.
+    fn root_state(&self, running: bool, now: SystemTime) -> CopyState {
+        let Some(seen) = &self.seen else {
+            return CopyState::Unloaded;
+        };
+        if seen.deadline.expired(now) {
+            return CopyState::Expired;
+        }
+        if running || self.next_check(now) <= now {
+            return CopyState::Due;
+        }
+        match self.failed {
+            Some(_) => CopyState::Retrying,
+            None => CopyState::Fresh,
         }
     }
 
@@ -999,6 +1053,8 @@ enum Job {
     /// The deletion of the files of these zones, and those whose files stay, each with why, or
     /// `None` where the server stops.
     Removed(BTreeSet<ZoneId>, Option<BTreeMap<ZoneId, String>>),
+    /// A try of the local root, which [`Task::took`] takes with the state of the local root.
+    RootTried(Box<root::follow::RootTry>),
 }
 
 /// What runs for each task of the set of jobs, so a job that panicked is known.
@@ -1058,6 +1114,8 @@ struct Task {
     notify_count: u64,
     /// The end of the slots of NOTIFY of the pipeline, or `None` where the task takes no NOTIFY.
     wake: Option<pipeline::NotifyWake>,
+    /// The local root that the task follows, or `None` where [`Asks::with_local_root`] gave none.
+    root: Option<root::follow::RootFollow>,
     /// The zone and the first primary of each try that started, for the tests in memory.
     #[cfg(test)]
     firsts: Vec<(ZoneId, Option<SocketAddr>)>,
@@ -1085,26 +1143,44 @@ impl Task {
                 (id, (Definition::of(secondary), on))
             })
             .collect();
+        let generations = &read.generations;
+        // The local root is no secondary: its sync follows it. A revision that makes its id a
+        // secondary, as a rollback does, drops it, and the id is followed anew as a secondary,
+        // unless the state of the local root that the task read is of a later revision than this
+        // read, which then keeps the local root at that id.
+        let root_later = self
+            .root
+            .as_ref()
+            .and_then(root::follow::RootFollow::revision_read)
+            .is_some_and(|revision| revision > snapshot.revision);
+        self.followed.retain(|id, followed| match followed.kind {
+            Kind::Root => root_later || !configured.contains_key(id),
+            Kind::Secondary => configured
+                .get(id)
+                .is_some_and(|(_, on)| *on && generations.get(id) == Some(&followed.generation)),
+        });
+        // The files at an id that the local root still holds are its own: its sync deletes them,
+        // so no deletion runs beside a try of the local root.
+        let followed = &self.followed;
+        let rooted = |id: &ZoneId| {
+            followed
+                .get(id)
+                .is_some_and(|followed| followed.kind == Kind::Root)
+        };
         // A zone whose generation in the applier is another, or that has none: it left, took
         // another apex, or left and came back, on or off, in a revision that the task saw or not.
-        let generations = &read.generations;
         for (id, generation) in &self.known {
-            if generations.get(id) != generation.as_ref() {
+            if generations.get(id) != generation.as_ref() && !rooted(id) {
                 self.removals.insert(id.clone());
             }
         }
-        self.followed.retain(|id, followed| {
-            configured
-                .get(id)
-                .is_some_and(|(_, on)| *on && generations.get(id) == Some(&followed.generation))
-        });
         let mut book = read.book;
         // A zone that the task meets for the first time, on or off, where the applier holds no
         // copy: any file at its id is left from before, as from a zone that left and came back
         // before the first read. The deletion spares a copy that the applier holds.
         for id in configured.keys() {
             let held = book.get(id).is_some_and(Option::is_some);
-            if !self.known.contains_key(id) && !held {
+            if !self.known.contains_key(id) && !held && !rooted(id) {
                 self.removals.insert(id.clone());
             }
         }
@@ -1114,6 +1190,8 @@ impl Task {
             }
             let zone = zone_of(snapshot, id);
             match self.followed.get_mut(id) {
+                // The local root of a later revision at this id: its sync follows it.
+                Some(followed) if followed.kind == Kind::Root => {}
                 Some(followed) => {
                     // A revision that changes the primaries starts a try at once. So does one that
                     // publishes the zone with no copy where the applier held one. One that changes
@@ -1525,6 +1603,36 @@ impl Task {
         let mut definition = followed.definition.clone();
         definition.primaries = notified::sender_first(&definition.primaries, sender);
         let (incarnation, generation) = (followed.incarnation, followed.generation);
+        if followed.kind == Kind::Root {
+            // The generation of the local root is its token.
+            let ask = self
+                .root
+                .as_ref()
+                .and_then(|root| root.ask(id, (incarnation, generation), way));
+            let Some(ask) = ask else {
+                tracing::debug!(target: TARGET, zone = %id, "no state of the local root to try");
+                return;
+            };
+            #[cfg(test)]
+            self.firsts
+                .push((id.clone(), ask.definition.sources.first().copied()));
+            let (shared, zone) = (Arc::clone(shared), id.clone());
+            let handle = self.jobs.spawn(async move {
+                #[cfg(test)]
+                let _alive = Alive::of(&shared.hooks);
+                let tried = root::attempt(shared, client, ask).await;
+                Job::RootTried(Box::new(root::follow::RootTry {
+                    id: zone,
+                    incarnation,
+                    since: generation,
+                    way,
+                    tried,
+                }))
+            });
+            self.flights
+                .insert(handle.id(), Flight::Try(id.clone(), incarnation));
+            return;
+        }
         #[cfg(test)]
         self.firsts
             .push((id.clone(), definition.primaries.first().copied()));
@@ -1633,8 +1741,12 @@ impl Task {
             .iter()
             .map(|(id, followed)| {
                 let running = self.runs(id);
+                let state = match followed.kind {
+                    Kind::Secondary => followed.state(zone_of(snapshot, id), running, now),
+                    Kind::Root => followed.root_state(running, now),
+                };
                 let tried = CopyTry {
-                    state: followed.state(zone_of(snapshot, id), running, now),
+                    state,
                     last_try: followed.last_try.clone(),
                     running,
                     next_check_at: (!running).then(|| followed.next_check(now)),
@@ -1717,6 +1829,25 @@ impl Task {
             .fold(wait, Duration::min)
     }
 
+    /// Take the end of a job as [`Task::joined`] does, where the loop read `root` of the local
+    /// root just before, with no await between: a job of the local root syncs with it first.
+    fn took(
+        &mut self,
+        shared: &Arc<Shared>,
+        joined: Result<(tokio::task::Id, Job), tokio::task::JoinError>,
+        root: Option<&Arc<config::LocalRootState>>,
+        now: SystemTime,
+    ) -> bool {
+        match joined {
+            Ok((task, Job::RootTried(ended))) => {
+                self.flights.remove(&task);
+                self.root_tried(shared, *ended, root, now);
+                true
+            }
+            joined => self.joined(joined, now),
+        }
+    }
+
     /// Take the end of a job as the join of the set gives it, at `now`. Whether a try ended. A try
     /// that panicked fails as any failure does, for the zone that it started for, so its retry
     /// holds it back.
@@ -1770,6 +1901,12 @@ impl Task {
                     Job::Read(snapshot, read) => {
                         self.took_read(&snapshot, read, now);
                         false
+                    }
+                    // The loop takes this through [`Task::took`], with the state of the local
+                    // root. Without it, a try ends as one that installs nothing.
+                    Job::RootTried(ended) => {
+                        self.ended(&ended.id, ended.incarnation, ended.tried.tried, now);
+                        true
                     }
                     Job::Expired(id, version, done) => {
                         // A stop is published before the applier answers, so the zone is no
@@ -2028,11 +2165,13 @@ fn spawned(
     let mut revisions = live.changed();
     // Before the first read of the snapshot, so no publish after it goes unseen.
     let mut zones = live.zones_changed();
+    let mut root_changed = live.local_root_changed();
     let live = Arc::downgrade(live);
     let Asks {
         asks: mut asking,
         tries,
         notifies: wake,
+        root,
     } = asks;
     let task = tokio::spawn(async move {
         // The gauge of the states reads 0 once the task ends, however it ends.
@@ -2040,9 +2179,11 @@ fn spawned(
         let closing = Arc::clone(&shared);
         let mut task = Task {
             wake,
+            root,
             ..Task::default()
         };
         let mut zones_open = true;
+        let mut root_open = task.root.is_some();
         // The loop owns what it reads, and borrows the task alone, whose jobs outlive it.
         let turns = {
             let task = &mut task;
@@ -2073,10 +2214,24 @@ fn spawned(
                     // nothing as seen and is never newer than the snapshot.
                     let version = *zones.borrow();
                     let snapshot = owner.snapshot();
+                    let root_state = task.root.is_some().then(|| owner.local_root());
                     drop(owner);
                     #[cfg(test)]
                     shared.hooks.after_snapshot.run();
                     task.track(&snapshot, version);
+                    if let Some(root) = task.root.as_mut() {
+                        root.revision(&snapshot);
+                    }
+                    #[cfg(test)]
+                    let root_state = root_state.filter(|_| {
+                        !shared
+                            .hooks
+                            .skip_root_sync
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    });
+                    if let Some(state) = &root_state {
+                        task.sync_root(&shared, state, root::follow::Path::Turn);
+                    }
                     if task.read_due(&snapshot, tokio::time::Instant::now()) {
                         let client = client_of(&snapshot);
                         task.client = Some((snapshot.revision, client));
@@ -2097,7 +2252,14 @@ fn spawned(
                         Some(joined) = task.jobs.join_next_with_id(), if !task.jobs.is_empty() => {
                             #[cfg(test)]
                             let joined = shared.hooks.lost_book(joined);
-                            if task.joined(joined, shared.wall.now()) {
+                            // The state of the local root, read with no await before its sync and
+                            // its install.
+                            let root_state = task
+                                .root
+                                .is_some()
+                                .then(|| live.upgrade().map(|owner| owner.local_root()))
+                                .flatten();
+                            if task.took(&shared, joined, root_state.as_ref(), shared.wall.now()) {
                                 counted.fetch_add(1, Ordering::SeqCst);
                             }
                             if std::mem::take(&mut task.just_followed) {
@@ -2133,6 +2295,12 @@ fn spawned(
                                 task.drain();
                                 task.wake = None;
                                 tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
+                            }
+                        }
+                        // A publish of the state of the local root.
+                        changed = root_changed.changed(), if root_open => {
+                            if changed.is_err() {
+                                root_open = false;
                             }
                         }
                         // A publish of the zones, or a deadline that a commit brought earlier.

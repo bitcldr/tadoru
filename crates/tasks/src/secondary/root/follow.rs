@@ -1,0 +1,448 @@
+//! The following of the local root by the refresh task: the sync of the state of the local root
+//! that `Live` publishes, and the one writer of the slot of the walk.
+//!
+//! The local root is one more zone that the task follows ([`Kind::Root`]), at its id, while the
+//! revision in force makes it usable. Its timers, its asks and its report go as for a secondary,
+//! and its try is [`super::attempt`]. No expiry job runs for it: the slot reads the deadline of the
+//! copy at each use.
+//!
+//! Only the loop of the task writes the slot. A try gives its index and its load. At each join the
+//! loop reads the state of the local root, syncs, and then installs, with no await between. So a
+//! revision that takes the local root out of use before the end of a try withdraws first, and the
+//! install meets the gate of the state, or the slot refuses it as older.
+//!
+//! The sync acts at each new generation of the state:
+//!
+//! - No local root where the task had one, or another id or token: the slot withdraws it as
+//!   deleted, the task stops following it, and its files go.
+//! - A use of `off`, `forwarding` or `not-validating`: the slot withdraws it for that reason, and
+//!   the task stops following it, so no try runs. The copy stays in the book.
+//! - Usable where it was not: the task follows it with a new incarnation and a try at once. A copy
+//!   of the book goes in force only at the join of a try that gives its index.
+//! - Usable before and after: a change of the sources starts a try at once, and installs nothing.
+
+use std::net::IpAddr;
+use std::sync::{Arc, PoisonError};
+use std::time::SystemTime;
+
+use config::zones::{LocalRootZone, ZonemdPolicy};
+use config::{HeldRoot, LocalRootState, RootGeneration, RootLoaded, RootUse};
+use dns_proto::Name;
+use resolver::local_root::{Origin, Revised, Stale};
+use resolver::{Anchors, CopyExpiry, CopyGeneration, LocalRoot, RootIndex};
+use tadoru_core::ClockGate;
+use zone::ZoneId;
+use zone::copy::CopyDeadline;
+
+use super::super::attempt::Way;
+use super::super::{Definition, Followed, Kind, Shared, Task};
+use super::{RootAsk, RootDefinition, RootTried, Trust, random, seen_of};
+
+/// The target of the log events of this module: the path that it would have in the crate
+/// `tadoru`, as the other tasks name theirs.
+const TARGET: &str = "tadoru::secondary::root::follow";
+
+/// What the task keeps of the local root: the slot of the walk and what a try proves the apex
+/// with, and what it last read and wrote.
+pub(in crate::secondary) struct RootFollow {
+    slot: Arc<LocalRoot>,
+    anchors: Arc<Anchors>,
+    clock: Arc<ClockGate>,
+    /// The algorithms of the validator of the revision in force, once the task read one.
+    support: Option<resolver::Support>,
+    /// The outbound addresses of the revision in force, which choose the family of the sources.
+    outbound: Vec<IpAddr>,
+    /// The last state that the task read, which the start of a try reads.
+    state: Option<Arc<LocalRootState>>,
+    /// The id and the token of the local root that the task knows.
+    at: Option<(ZoneId, u64)>,
+    /// The generation of the last state that the sync acted on.
+    acted: Option<RootGeneration>,
+    /// Whether that state made the local root usable.
+    usable: bool,
+}
+
+impl RootFollow {
+    pub(in crate::secondary) fn new(
+        slot: Arc<LocalRoot>,
+        anchors: Arc<Anchors>,
+        clock: Arc<ClockGate>,
+    ) -> Self {
+        Self {
+            slot,
+            anchors,
+            clock,
+            support: None,
+            outbound: Vec::new(),
+            state: None,
+            at: None,
+            acted: None,
+            usable: false,
+        }
+    }
+
+    /// The revision of the last state of the local root that the task read.
+    pub(in crate::secondary) fn revision_read(&self) -> Option<u64> {
+        self.state.as_ref().map(|state| state.revision())
+    }
+
+    /// Take what a try reads of the revision of `snapshot`: the algorithms of the validator and
+    /// the outbound addresses.
+    pub(in crate::secondary) fn revision(&mut self, snapshot: &config::Snapshot) {
+        self.support = Some(crate::anchors::support(&snapshot.server));
+        self.outbound = snapshot.node.outbound_addresses().to_vec();
+    }
+
+    /// The try of the local root `id` for `incarnation` and the token `since`, with `way`, over
+    /// the last state that the task read, or `None` where that state holds no local root at `id`.
+    pub(in crate::secondary) fn ask(
+        &self,
+        id: &ZoneId,
+        (incarnation, since): (u64, u64),
+        way: Way,
+    ) -> Option<RootAsk> {
+        let state = self.state.as_ref()?;
+        let zone = state.zone().filter(|zone| zone.id() == id)?;
+        Some(RootAsk {
+            id: id.clone(),
+            incarnation,
+            since,
+            definition: RootDefinition::of(zone, &self.outbound, &mut random),
+            way,
+            held: state.copy().cloned(),
+            trust: Trust {
+                anchors: Arc::clone(&self.anchors),
+                clock: Arc::clone(&self.clock),
+                support: self.support?,
+            },
+        })
+    }
+}
+
+/// Where a write of the slot comes from: the sync of a turn, or the join of a try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::secondary) enum Path {
+    Turn,
+    Try,
+}
+
+/// A write of the slot, as a test build records it.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::secondary) enum SlotWrite {
+    Install {
+        path: Path,
+        generation: u64,
+        origin: Origin,
+        refused: Option<Stale>,
+    },
+    Withdraw {
+        path: Path,
+        generation: u64,
+        reason: Revised,
+    },
+}
+
+/// The deadline of a copy of the book, which the slot reads at each use.
+struct Expiry(CopyDeadline);
+
+impl CopyExpiry for Expiry {
+    fn expired(&self, now: SystemTime) -> bool {
+        self.0.expired(now)
+    }
+}
+
+/// A try of the local root that ended, with what it started with.
+pub(in crate::secondary) struct RootTry {
+    pub(in crate::secondary) id: ZoneId,
+    pub(in crate::secondary) incarnation: u64,
+    pub(in crate::secondary) since: u64,
+    pub(in crate::secondary) way: Way,
+    pub(in crate::secondary) tried: RootTried,
+}
+
+/// What the task follows of the local root `zone`: its sources, the bounds of `[zones]`, and the
+/// ZONEMD that each copy needs.
+fn definition_of(zone: &LocalRootZone) -> Definition {
+    Definition {
+        apex: Name::root(),
+        primaries: zone.sources().iter().copied().collect(),
+        bounds: zone.bounds(),
+        zonemd: ZonemdPolicy::Require,
+    }
+}
+
+/// Why the slot withdraws the copy for `usage`, or `None` where the walk can use it.
+fn revised(usage: RootUse) -> Option<Revised> {
+    match usage {
+        RootUse::Off => Some(Revised::Off),
+        RootUse::Forwarding => Some(Revised::Forwarding),
+        RootUse::NotValidating => Some(Revised::NotValidating),
+        RootUse::Usable => None,
+    }
+}
+
+/// Whether `state` makes the local root at `id` with the token `since` usable.
+fn usable_at(state: &LocalRootState, id: &ZoneId, since: u64) -> bool {
+    state.usage() == RootUse::Usable
+        && state.since() == since
+        && state.zone().is_some_and(|zone| zone.id() == id)
+}
+
+/// Install `index`, whose deadline is `deadline`, at `generation` from `origin`, on `path`.
+fn install(
+    shared: &Shared,
+    slot: &LocalRoot,
+    path: Path,
+    (index, deadline): (RootIndex, &CopyDeadline),
+    generation: RootGeneration,
+    origin: Origin,
+) -> Result<(), Stale> {
+    let serial = index.serial();
+    let done = slot.install(
+        Arc::new(index),
+        Arc::new(Expiry(deadline.clone())),
+        CopyGeneration::new(generation.value()),
+        origin,
+    );
+    #[cfg(test)]
+    shared
+        .hooks
+        .slot_writes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(SlotWrite::Install {
+            path,
+            generation: generation.value(),
+            origin,
+            refused: done.clone().err(),
+        });
+    #[cfg(not(test))]
+    let _ = shared;
+    match &done {
+        Ok(()) => tracing::debug!(
+            target: TARGET,
+            %serial,
+            generation = generation.value(),
+            ?origin,
+            ?path,
+            "the copy of the local root is in force"
+        ),
+        Err(stale) => tracing::debug!(
+            target: TARGET,
+            %serial,
+            %stale,
+            ?path,
+            "the slot of the walk refused the copy of the local root"
+        ),
+    }
+    done
+}
+
+/// Take the copy out of force for a revision of `generation`, on `path`.
+fn withdraw(
+    shared: &Shared,
+    slot: &LocalRoot,
+    path: Path,
+    generation: RootGeneration,
+    reason: Revised,
+) {
+    slot.withdraw_for(CopyGeneration::new(generation.value()), reason);
+    #[cfg(test)]
+    shared
+        .hooks
+        .slot_writes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(SlotWrite::Withdraw {
+            path,
+            generation: generation.value(),
+            reason,
+        });
+    #[cfg(not(test))]
+    let _ = shared;
+    tracing::debug!(
+        target: TARGET,
+        generation = generation.value(),
+        ?reason,
+        ?path,
+        "the copy of the local root is out of force"
+    );
+}
+
+impl Task {
+    /// Act on `state`, which the loop read on `path`. Each state gives the local root that the
+    /// task follows its sources, its bounds and the copy of the book.
+    pub(in crate::secondary) fn sync_root(
+        &mut self,
+        shared: &Arc<Shared>,
+        state: &Arc<LocalRootState>,
+        path: Path,
+    ) {
+        let Some(mut root) = self.root.take() else {
+            return;
+        };
+        root.state = Some(Arc::clone(state));
+        let generation = state.generation();
+        let here = state.zone().map(|zone| (zone.id().clone(), state.since()));
+        if root.acted != Some(generation) {
+            root.acted = Some(generation);
+            self.acted_root(shared, &mut root, state, path);
+        }
+        if let (Some(zone), Some((id, _))) = (state.zone(), &here)
+            && let Some(followed) = self
+                .followed
+                .get_mut(id)
+                .filter(|followed| followed.kind == Kind::Root)
+        {
+            let definition = definition_of(zone);
+            if followed.definition.primaries != definition.primaries {
+                followed.again = true;
+            }
+            followed.definition = definition;
+            followed.seen = state.copy().map(seen_of);
+        }
+        self.root = Some(root);
+    }
+
+    /// The sync of a new generation of `state`, by the table of the module documentation.
+    fn acted_root(
+        &mut self,
+        shared: &Arc<Shared>,
+        root: &mut RootFollow,
+        state: &LocalRootState,
+        path: Path,
+    ) {
+        let generation = state.generation();
+        let here = state.zone().map(|zone| (zone.id().clone(), state.since()));
+        if let Some((old, _)) = root.at.clone().filter(|old| here.as_ref() != Some(old)) {
+            withdraw(shared, &root.slot, path, generation, Revised::Deleted);
+            self.unfollow_root(shared, &old);
+            // A secondary that the task follows at the old id holds its files now.
+            if self
+                .followed
+                .get(&old)
+                .is_none_or(|followed| followed.kind != Kind::Secondary)
+            {
+                self.removals.insert(old);
+            }
+            root.at = None;
+            root.usable = false;
+        }
+        let (Some(zone), Some((id, since))) = (state.zone(), here) else {
+            return;
+        };
+        if root.at.is_none() {
+            // Met for the first time at this id and token: any file at the id is left from
+            // before, where the book holds no copy. The deletion spares a copy that it holds.
+            if state.copy().is_none() {
+                self.removals.insert(id.clone());
+            }
+            root.at = Some((id.clone(), since));
+        }
+        match revised(state.usage()) {
+            Some(reason) => {
+                withdraw(shared, &root.slot, path, generation, reason);
+                if root.usable {
+                    self.unfollow_root(shared, &id);
+                }
+                root.usable = false;
+            }
+            None if root.usable => {}
+            None => {
+                root.usable = true;
+                self.follow_root(shared, (&id, since), zone, state.copy());
+            }
+        }
+    }
+
+    /// Follow the local root `id` at the token `since` with a new incarnation, and a try at once.
+    /// The incarnation goes to the lock at once, before any try of this turn starts.
+    fn follow_root(
+        &mut self,
+        shared: &Shared,
+        (id, since): (&ZoneId, u64),
+        zone: &LocalRootZone,
+        copy: Option<&HeldRoot>,
+    ) {
+        self.incarnations += 1;
+        let mut followed = Followed::first(
+            self.incarnations,
+            definition_of(zone),
+            copy.map(seen_of),
+            None,
+            (shared.wall.now(), false),
+        );
+        followed.kind = Kind::Root;
+        followed.generation = since;
+        // Each copy of the book passed `require`, so no try is full by its mark.
+        followed.marked = copy.map(|_| ZonemdPolicy::Require);
+        self.followed.insert(id.clone(), followed);
+        shared
+            .incarnations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), self.incarnations);
+    }
+
+    /// Stop following the local root `id`. A try that runs ends for nothing.
+    fn unfollow_root(&mut self, shared: &Shared, id: &ZoneId) {
+        if self
+            .followed
+            .get(id)
+            .is_some_and(|followed| followed.kind == Kind::Root)
+        {
+            self.followed.remove(id);
+            shared
+                .incarnations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
+    }
+
+    /// Take the end of the try `ended` of the local root at `now`, where the loop read `state` of
+    /// the local root: the sync, then the install of the copy that the try loaded, where the state
+    /// still makes the local root usable at the id and the token of the try, then the end of the
+    /// try as a secondary takes it. A new copy installs as a load, and so does the copy of the
+    /// book that an operator asked for whole. The copy of the book that any other try found
+    /// current installs from the book, so the slot refuses the copy that the walk withdrew.
+    pub(in crate::secondary) fn root_tried(
+        &mut self,
+        shared: &Arc<Shared>,
+        ended: RootTry,
+        state: Option<&Arc<LocalRootState>>,
+        now: SystemTime,
+    ) {
+        if let Some(state) = state {
+            self.sync_root(shared, state, Path::Try);
+        }
+        let RootTry {
+            id,
+            incarnation,
+            since,
+            way,
+            tried,
+        } = ended;
+        let usable = state.is_some_and(|state| usable_at(state, &id, since));
+        if let (Some(loaded), Some(root)) = (tried.loaded, self.root.as_mut())
+            && usable
+        {
+            let origin = match loaded.loaded {
+                RootLoaded::Served { .. } => Origin::Load,
+                RootLoaded::Current { .. } if way == Way::Whole => Origin::Load,
+                RootLoaded::Current { .. } => Origin::Book,
+            };
+            // The install logs a refusal of the slot.
+            let _ = install(
+                shared,
+                &root.slot,
+                Path::Try,
+                (loaded.index, loaded.held.deadline()),
+                loaded.held.generation(),
+                origin,
+            );
+        }
+        self.ended(&id, incarnation, tried.tried, now);
+    }
+}

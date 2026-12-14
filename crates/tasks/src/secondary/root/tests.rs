@@ -10,6 +10,8 @@ use super::*;
 // These tests make a local root through a hook of `config` that a build with debug assertions
 // alone holds.
 #[cfg(debug_assertions)]
+mod follow;
+#[cfg(debug_assertions)]
 mod source;
 #[cfg(debug_assertions)]
 mod tries;

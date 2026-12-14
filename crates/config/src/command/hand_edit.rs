@@ -17,7 +17,7 @@ use crate::command::journal::updates::ReadFor;
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet};
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Whether this thread skips the check ([`uncheck_hand_edits`]).
     static HAND_EDITS_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -27,7 +27,7 @@ thread_local! {
 /// of a dynamic zone, or of a generation that changes a frozen zone, reaches those paths through
 /// a command that the check refuses in production. A rollback, a restore and a static zone still
 /// reach them, so the tests stay, with this call.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(crate) fn uncheck_hand_edits() {
     HAND_EDITS_UNCHECKED.with(|unchecked| unchecked.set(true));
 }
@@ -54,7 +54,7 @@ impl ConfigManager {
         current: Option<u64>,
         files: &FileSet,
     ) -> Result<(), CommandError> {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
             return Ok(());
         }
@@ -189,7 +189,7 @@ impl ConfigManager {
         payload: &Payload,
         current: Option<u64>,
     ) -> Result<(), CommandError> {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
             return Ok(());
         }
@@ -783,7 +783,7 @@ impl crate::command::Locked<'_> {
         parent: Option<&ConfigGeneration>,
         files: &FileSet,
     ) -> Result<(), CommandError> {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
             return Ok(());
         }
