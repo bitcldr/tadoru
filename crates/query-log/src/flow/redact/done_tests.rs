@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::fault_tests::{
     RAW_VALUE, attach_again, frames_under, job_file, raw_value_under, step_until_job, synced,
 };
-use super::finish_tests::{ask, dirt, open_gate, records, until_done, with_rows};
+use super::finish_tests::{ask, dirt, open_gate, records, shut_gate, until_done, with_rows};
 use super::months_tests::{daily_days, daily_name_keys, months_done, with_daily};
 use super::rewrite_tests::{cleared, stalled, tick_until};
 use super::{Cleared, JOB_FILE};
@@ -148,7 +148,11 @@ fn each_kind_of_job_keeps_what_it_claims() {
     });
     assert!(named.is_empty(), "{named:?}");
     assert_eq!(late.len(), 1, "the row after the pause keeps its name");
+    // The gate holds the purge after its step 4 again, so the look for the end of step 4 finds
+    // the job file before the job ends and deletes it.
+    shut_gate(&run);
     let ticket = purge(&run);
+    open_gate(&run);
     until_done(&run, ticket);
     let keys = daily_name_keys(&run.telemetry());
     assert!(keys.iter().all(|key| !kept.contains(key)), "{keys:?}");
