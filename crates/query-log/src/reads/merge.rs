@@ -346,7 +346,11 @@ impl<C> Walk<'_, C> {
                             frames_held += 1;
                             heap.push(Item {
                                 rank,
-                                source: Source::Frame(FrameRef::of(segment.number, entry)),
+                                source: Source::Frame(FrameRef::of(
+                                    segment.number,
+                                    kept.index.file(),
+                                    entry,
+                                )),
                                 put_back: false,
                             });
                         }

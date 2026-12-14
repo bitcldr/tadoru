@@ -25,9 +25,13 @@ mod shared;
 mod writer;
 
 #[cfg(test)]
+mod aside_room_tests;
+#[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
 mod counts_tests;
+#[cfg(test)]
+mod damage_tests;
 #[cfg(test)]
 mod held_tests;
 #[cfg(test)]

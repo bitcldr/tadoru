@@ -313,6 +313,9 @@ pub(crate) struct Shared {
     /// The barrier of the reads of the flow: set from the start of a run while the job file of a
     /// redaction can exist, and while the job writes.
     pub(crate) barrier: Arc<crate::reads::Barrier>,
+    /// The sink of damage of the run: each start, each try again of a start, the start of the
+    /// rollups and each read record into it, so the health lists each piece of evidence once.
+    pub(crate) damaged: Arc<crate::segment::Damaged>,
     /// The starts of the process that went on with the job of a redaction from step 1.
     pub(crate) redaction_starts: AtomicU32,
     /// Why the job of a redaction stopped in this run at its step 1.
@@ -588,6 +591,7 @@ impl Shared {
             epoch: AtomicU64::new(0),
             inflight: [AtomicU64::new(0), AtomicU64::new(0)],
             barrier: Arc::new(crate::reads::Barrier::new()),
+            damaged: Arc::new(crate::segment::Damaged::new()),
             redaction_starts: AtomicU32::new(0),
             redaction_stopped: Mutex::new(None),
             #[cfg(test)]

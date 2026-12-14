@@ -1,5 +1,8 @@
 /// Rows written to the query log.
 pub const ROWS: &str = "dns_querylog_rows_total";
+/// Frames of the query log that an index names and that do not read: each once in a run, and
+/// again at each sighting once the run keeps [`crate::segment::DAMAGE_KEYS`] pieces of evidence.
+pub const DAMAGED_FRAMES: &str = "dns_querylog_damaged_frames_total";
 /// Rows the query path could not queue, or the writer could not write, by [`REASON`].
 pub const DROPPED: &str = "dns_querylog_dropped_total";
 /// The label of [`DROPPED`] that says why a row was lost.

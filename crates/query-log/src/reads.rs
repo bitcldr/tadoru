@@ -77,7 +77,7 @@ use crate::durable::Tree;
 use crate::frame::{IndexEntry, Position, Row};
 use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD};
 use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
-use crate::segment::{First, Reading, SegmentError, first};
+use crate::segment::{Damaged, First, Reading, SegmentError, first};
 use threads::Threads;
 
 /// The threads that run the reads of the log: so the store holds at most this many descriptors of
@@ -278,6 +278,8 @@ pub struct Reads {
     cache: Mutex<Cached>,
     threads: Threads,
     barrier: Arc<Barrier>,
+    /// The sink of damage of the store: each frame that an index names and that does not read.
+    damaged: Arc<Damaged>,
 }
 
 /// The cache of the second level, and the generation of the barrier that it is of.
@@ -308,16 +310,36 @@ impl Reads {
         Self::behind(tree, catalog, cache, Barrier::unbound())
     }
 
-    /// The reads of the log of `tree`, whose first level is `catalog`, behind `barrier`.
-    pub(crate) fn with_barrier(tree: Arc<Tree>, catalog: Catalog, barrier: Arc<Barrier>) -> Self {
-        Self::behind(tree, catalog, INDEX_CACHE, barrier)
+    /// The reads of the log of `tree`, whose first level is `catalog`, behind `barrier`, which
+    /// record the damage that they find into `damaged`.
+    pub(crate) fn with_barrier(
+        tree: Arc<Tree>,
+        catalog: Catalog,
+        barrier: Arc<Barrier>,
+        damaged: Arc<Damaged>,
+    ) -> Self {
+        Self::behind_into(tree, catalog, INDEX_CACHE, barrier, damaged)
     }
 
+    /// [`Self::behind_into`], with a sink of its own.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn behind(
         tree: Arc<Tree>,
         catalog: Catalog,
         cache: usize,
         barrier: Arc<Barrier>,
+    ) -> Self {
+        Self::behind_into(tree, catalog, cache, barrier, Arc::new(Damaged::new()))
+    }
+
+    /// The reads of the log of `tree`, whose first level is `catalog`, with a cache of `cache`
+    /// octets, behind `barrier`, into the sink `damaged`.
+    pub(crate) fn behind_into(
+        tree: Arc<Tree>,
+        catalog: Catalog,
+        cache: usize,
+        barrier: Arc<Barrier>,
+        damaged: Arc<Damaged>,
     ) -> Self {
         Self {
             tree,
@@ -329,7 +351,13 @@ impl Reads {
             }),
             threads: Threads::new(READ_THREADS),
             barrier,
+            damaged,
         }
+    }
+
+    /// The sink of damage that the reads record into.
+    pub(crate) fn damaged(&self) -> &Damaged {
+        &self.damaged
     }
 
     /// What a test runs at the points of each job of the threads.
@@ -512,7 +540,7 @@ impl Reads {
                 Err(walk::Fault::Read(error)) => return ended(error),
                 // The walk ran out of its time: the frame can still be there.
                 Err(walk::Fault::Interrupted) => return Err(ReadError::Busy(Busy::NoProgress)),
-                Err(walk::Fault::Gone | walk::Fault::Headless) => {
+                Err(walk::Fault::Gone | walk::Fault::Headless { .. } | walk::Fault::Later) => {
                     held.gone.push(number);
                     None
                 }
@@ -588,7 +616,12 @@ impl Reads {
                 Err(walk::Fault::Read(error)) => return Err(error),
                 // A walk that passes gone segments over, counts a segment with no head as
                 // unreadable and ends its page where a walk of frames stopped gives none of these.
-                Err(walk::Fault::Gone | walk::Fault::Headless | walk::Fault::Interrupted) => {
+                Err(
+                    walk::Fault::Gone
+                    | walk::Fault::Headless { .. }
+                    | walk::Fault::Later
+                    | walk::Fault::Interrupted,
+                ) => {
                     debug_assert!(false, "a walk gave an internal fault");
                     return Err(ReadError::Busy(Busy::NoProgress));
                 }

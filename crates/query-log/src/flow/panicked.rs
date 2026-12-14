@@ -202,7 +202,8 @@ fn open_with_gap(
         open,
         segments,
         report,
-    } = segment::start(tree, start).map_err(|error| format!("the start of the log: {error}"))?;
+    } = segment::start_into(tree, start, &shared.damaged)
+        .map_err(|error| format!("the start of the log: {error}"))?;
     let store = report.store.unwrap_or(start.store);
     let last = open
         .entries()

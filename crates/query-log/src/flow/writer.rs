@@ -65,9 +65,7 @@ use crate::rollup::{
     Closed, Found, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of,
     target_before,
 };
-use crate::segment::{
-    self, AppendError, Damaged, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start,
-};
+use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
 pub(crate) use redact::TICK;
@@ -181,6 +179,9 @@ pub(crate) struct Writer {
     /// A close of the rollups ended `Done`, or they started: the next turn of the prune looks at
     /// the month files too.
     months_due: bool,
+    /// A backup held the lock at the trim of `set-aside/` of the start, and the folder holds more
+    /// than the whole bound of the log: each turn of the prune tries the trim again.
+    aside_due: bool,
     /// A close or the start of the rollups holds them, apart from the writer.
     closing: bool,
     /// The bound of the rollups at the time that a close took them. A segment that opens in the
@@ -231,6 +232,9 @@ pub(crate) fn run(
         Ok(account) => account,
         Err(error) => return stop(&shared, format!("the account of the log: {error}")),
     };
+    if let Some(room) = account.aside_room() {
+        shared.damaged.note_room(room);
+    }
     // The month files come first: the start of the log writes no frame at a position that a seal
     // covers.
     let found = match shared.on_disk(|| Found::read(&tree)) {
@@ -387,6 +391,11 @@ impl Writer {
     ) -> Self {
         let (part, store, size_bound) = held;
         let last_flush = shared.clock.mono();
+        let limit = retain.account.policy().limit;
+        let aside_due = retain
+            .account
+            .aside_room()
+            .is_some_and(|room| room.trim_waits(limit));
         Self {
             shared,
             tree,
@@ -417,6 +426,7 @@ impl Writer {
             short: false,
             wrote_input: false,
             months_due: false,
+            aside_due,
             closing: false,
             taken_bound: HeadBound::Unknown,
             bound_owed: false,
@@ -458,13 +468,14 @@ impl Writer {
         // A job in work keeps no copy of a month file in `set-aside/`, with a purge or not: a
         // request that purges can still join it, and its step 1 does not run again.
         let copy = !self.redaction.in_work();
+        let sink = Arc::clone(&self.shared.damaged);
         let started = Rollups::start_into(
             found,
             segments,
             (now, OPEN_HOUR, self.stats_days),
             (purge, copy),
             self,
-            &Damaged::new(),
+            &sink,
         );
         self.closing = false;
         let forgotten = std::mem::take(&mut self.forgotten);
@@ -970,6 +981,9 @@ impl Writer {
         if self.months_due && !slot {
             self.prune_months(now);
         }
+        if self.aside_due && !slot {
+            self.trim_aside();
+        }
         // While the rollups are off, no head that the run writes has a bound, so the prune keeps no
         // carrier. Where a redaction starts the rollups again in this run, the bound comes back
         // only with the next head that the roll writes. A carrier that the prune took before then
@@ -999,6 +1013,27 @@ impl Writer {
             .retained
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = health;
+    }
+
+    /// The trim of `set-aside/` again, where no backup holds the lock: it waits while one does.
+    fn trim_aside(&mut self) {
+        let out = match redact::hold(self.redaction.held(), &self.tree) {
+            Ok(Some(out)) => out,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the hold of the backups for the trim of set-aside/ failed");
+                return;
+            }
+        };
+        match crate::retention::trim_aside(&self.tree, &out, &self.retain.account) {
+            Ok(room) => {
+                self.aside_due = false;
+                if let Some(room) = room {
+                    self.shared.damaged.note_room(room);
+                }
+            }
+            Err(error) => self.stop(format!("the trim of set-aside/: {error}")),
+        }
     }
 
     /// The turn of the month files, where no backup holds the lock. A turn that a backup or a

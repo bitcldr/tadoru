@@ -109,6 +109,8 @@ pub struct More {
 struct Held {
     listed: Vec<Damage>,
     asides: Vec<Aside>,
+    /// What the bind of the account did with `set-aside/`, where it did anything.
+    room: Option<crate::retention::AsideRoom>,
     more: u64,
     may_repeat: bool,
     /// Each key: the identity of the file in the high 64 bits, then one bit set where that is a
@@ -170,6 +172,7 @@ impl Damaged {
             held: Mutex::new(Held {
                 listed: Vec::new(),
                 asides: Vec::new(),
+                room: None,
                 more: 0,
                 may_repeat: false,
                 keys: BTreeSet::new(),
@@ -193,7 +196,12 @@ impl Damaged {
         evidence: Evidence,
         rows: Option<u64>,
     ) -> bool {
-        self.insert(&mut self.held(), path, segment, evidence, rows)
+        let counts = self.insert(&mut self.held(), path, segment, evidence, rows);
+        // A frame counts in the metric once for its key, and at each sighting past the keys.
+        if counts && matches!(evidence, Evidence::Frame { .. }) {
+            metrics::counter!(crate::telemetry::DAMAGED_FRAMES).increment(1);
+        }
+        counts
     }
 
     /// Record the mark of damage of the footer of `path`, the segment `segment`, where the sink
@@ -261,6 +269,17 @@ impl Damaged {
     #[must_use]
     pub fn asides(&self) -> Vec<Aside> {
         self.held().asides.clone()
+    }
+
+    /// Note what the bind of the account did with `set-aside/`.
+    pub fn note_room(&self, room: crate::retention::AsideRoom) {
+        self.held().room = Some(room);
+    }
+
+    /// What the bind of the account did with `set-aside/`, where it did anything.
+    #[must_use]
+    pub fn room(&self) -> Option<crate::retention::AsideRoom> {
+        self.held().room.clone()
     }
 
     /// The count of the evidence past the list, where there is any.

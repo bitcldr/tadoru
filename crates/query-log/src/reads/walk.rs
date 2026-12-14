@@ -14,7 +14,9 @@ use crate::durable::DurableError;
 use crate::filter::Names;
 use crate::frame::{self, Before, Body, Envelope, FIXED_BYTES, IndexEntry, Kind, MAX_FRAME, Read};
 use crate::index::{CacheFull, Copied, Loaded, SegmentEntry, SegmentIndex};
-use crate::segment::{First, Footing, Reading, SegmentError, entry, first, footing};
+use crate::segment::{
+    Evidence, First, Footing, Reading, SegmentError, entry, first, footing, min_head_len,
+};
 
 /// The frames whose blooms a read checks between two checks of the time of the page.
 const CHECK_STEP: usize = 64;
@@ -25,8 +27,17 @@ pub(super) enum Fault {
     /// A segment of the copy went before the walk opened it: its file is gone, or names another
     /// segment.
     Gone,
-    /// The head of a segment does not read: the walk counts its rows as unreadable.
-    Headless,
+    /// The head of a segment does not read: the walk counts its rows as unreadable, and the sink
+    /// takes the head as damage of the file at `path`, whose device and inode are `file`. A file
+    /// shorter than the least head is a cut, and no damage: then `cut`.
+    Headless {
+        path: String,
+        file: Option<(u64, u64)>,
+        cut: bool,
+    },
+    /// The head of a segment is of a later version than this build reads: the walk counts its
+    /// rows as unreadable, and it is no damage.
+    Later,
     /// The time of the page ended before a segment, or inside the walk of its frames, the search
     /// of its dictionary or the checks of its blooms: nothing of the segment is known.
     Interrupted,
@@ -103,6 +114,9 @@ impl From<CacheFull> for Fault {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FrameRef {
     pub(super) segment: u64,
+    /// The device and the inode of the file that the index of the frame was read from, where
+    /// they are known. None for a frame of the open segment.
+    file: Option<(u64, u64)>,
     number: u32,
     offset: u64,
     length: u32,
@@ -114,9 +128,10 @@ pub(super) struct FrameRef {
 }
 
 impl FrameRef {
-    pub(super) const fn of(segment: u64, entry: &IndexEntry) -> Self {
+    pub(super) const fn of(segment: u64, file: Option<(u64, u64)>, entry: &IndexEntry) -> Self {
         Self {
             segment,
+            file,
             number: entry.number,
             offset: entry.offset,
             length: entry.length,
@@ -277,7 +292,7 @@ impl<'w, C> Walk<'w, C> {
             .iter()
             .flat_map(|frames| frames.iter())
             .filter(|entry| entry.kind == Kind::Rows && filter.frame_holds(entry, &names))
-            .map(|entry| (FrameRef::of(open, entry), entry))
+            .map(|entry| (FrameRef::of(open, None, entry), entry))
             .collect()
     }
 
@@ -291,7 +306,7 @@ impl<'w, C> Walk<'w, C> {
 
     /// The descriptor of the segment `number`, which closes the one before it, and the head of
     /// its file. A segment whose file is gone, or whose head names another number, went. A head
-    /// that does not read is [`Fault::Headless`].
+    /// that does not read is [`Fault::Headless`], and a head of a later version [`Fault::Later`].
     fn open(&mut self, number: u64) -> Result<(&Reading, First), Fault> {
         if self
             .reading
@@ -305,7 +320,14 @@ impl<'w, C> Walk<'w, C> {
             match head {
                 First::Head(head, _) if head.segment == number => {}
                 First::Head(..) => return Err(Fault::Gone),
-                First::Later | First::Nothing => return Err(Fault::Headless),
+                First::Later => return Err(Fault::Later),
+                First::Nothing => {
+                    return Err(Fault::Headless {
+                        path: place.path(),
+                        file: identity(&reading),
+                        cut: reading.size() < min_head_len() as u64,
+                    });
+                }
             }
             self.reading = Some((number, reading, head));
         }
@@ -351,7 +373,18 @@ impl<'w, C> Walk<'w, C> {
         // so a walk that loads indexes and decodes nothing still ends at its time.
         self.spent.worked |= missed;
         let loaded = match loaded {
-            Err(Fault::Headless) => {
+            // The walk read the file that it just opened, so its identity is the one of the load.
+            Err(Fault::Headless { path, cut, .. }) => {
+                self.unreadable += segment.rows;
+                if !cut {
+                    let at = Evidence::Frame { at: 0 };
+                    reads
+                        .damaged()
+                        .record(&path, Some(segment.number), at, Some(segment.rows));
+                }
+                return Ok(None);
+            }
+            Err(Fault::Later) => {
                 self.unreadable += segment.rows;
                 return Ok(None);
             }
@@ -419,9 +452,19 @@ impl<'w, C> Walk<'w, C> {
             }
         });
         // The head of a segment whose index the cache held stopped reading: its frame counts as
-        // unreadable.
+        // unreadable. The head is damage where the file is still the one of the index.
         let read = match read {
-            Err(Fault::Headless) => {
+            Err(Fault::Headless { path, file, cut }) => {
+                self.unreadable += u64::from(frame.rows);
+                if !cut && file.is_some() && file == frame.file {
+                    let at = Evidence::Frame { at: 0 };
+                    self.reads
+                        .damaged()
+                        .record(&path, Some(frame.segment), at, None);
+                }
+                return Ok(Some(Vec::new()));
+            }
+            Err(Fault::Later) => {
                 self.unreadable += u64::from(frame.rows);
                 return Ok(Some(Vec::new()));
             }
@@ -444,10 +487,13 @@ impl<'w, C> Walk<'w, C> {
                 || frame::clients_of(header, unpacked)
                     .map_or(true, |clients| filter.clients_hold(&clients))
         };
-        let rows = match bytes
+        let read = bytes
             .as_deref()
-            .map(|bytes| frame::read_where(bytes, 0, Before::default(), &mut unpacked, &wanted))
-        {
+            .map(|bytes| frame::read_where(bytes, 0, Before::default(), &mut unpacked, &wanted));
+        // Only bytes that do not read as a frame are damage, and only in the file of the index:
+        // a valid frame of another place, or a place past the end, is of a file written again.
+        let damaged = matches!(read, Some(Err(_)));
+        let rows = match read {
             Some(Ok(None)) => return Ok(Some(Vec::new())),
             Some(Ok(Some(Read::Valid {
                 header,
@@ -460,10 +506,32 @@ impl<'w, C> Walk<'w, C> {
             }
             _ => {
                 self.unreadable += u64::from(frame.rows);
+                if damaged {
+                    self.record_frame(frame);
+                }
                 return Ok(Some(Vec::new()));
             }
         };
         Ok(Some(self.owned(&rows, true, ranked)))
+    }
+
+    /// Record `frame`, whose bytes do not read as a frame, as damage of its segment, where the
+    /// file that the walk holds is the one that its index was read from.
+    fn record_frame(&self, frame: &FrameRef) {
+        let Some((number, reading, _)) = &self.reading else {
+            return;
+        };
+        if *number != frame.segment || frame.file.is_none() || identity(reading) != frame.file {
+            return;
+        }
+        let Some(place) = self.copied.place_of(frame.segment) else {
+            return;
+        };
+        let at = Evidence::Frame { at: frame.offset };
+        let rows = Some(u64::from(frame.rows));
+        self.reads
+            .damaged()
+            .record(&place.path(), Some(frame.segment), at, rows);
     }
 
     /// The rows of the chunk `chunk` that the walk keeps, ranked and sorted as by
@@ -506,13 +574,23 @@ pub(super) fn index_of(
     spent: &mut Spent,
     bounds: &Bounds,
 ) -> Result<Loaded, Fault> {
+    let file = identity(reading);
     if sealed
         && let Footing::Valid(footer) = footing(reading)?
         && let Some(loaded) = sealed_index(reading, footer, head)?
     {
-        return Ok(loaded);
+        return Ok(Loaded { file, ..loaded });
     }
-    walk_frames(reading, spent, bounds).map(Loaded::from)
+    let loaded = walk_frames(reading, spent, bounds).map(Loaded::from)?;
+    Ok(Loaded { file, ..loaded })
+}
+
+/// The device and the inode of the file of `reading`, where its stat reads.
+fn identity(reading: &Reading) -> Option<(u64, u64)> {
+    reading
+        .stat()
+        .ok()
+        .map(|(device, inode, _)| (device, inode))
 }
 
 /// The entries of the valid frames of the file of `reading`, in their order from its head, up to

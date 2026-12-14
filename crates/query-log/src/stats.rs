@@ -150,15 +150,21 @@ impl Stats {
     #[cfg(any(test, feature = "bench-internals"))]
     #[must_use]
     pub fn new(tree: Tree, stats_days: u32) -> Self {
-        Self::with_barrier(tree, stats_days, Barrier::unbound())
+        Self::with_barrier(tree, stats_days, Barrier::unbound(), Arc::default())
     }
 
-    /// The reads of the stats behind `barrier`.
-    pub(crate) fn with_barrier(tree: Tree, stats_days: u32, barrier: Arc<Barrier>) -> Self {
+    /// The reads of the stats behind `barrier`, whose scans tell `damaged` of each frame of a
+    /// month file that does not read.
+    pub(crate) fn with_barrier(
+        tree: Tree,
+        stats_days: u32,
+        barrier: Arc<Barrier>,
+        damaged: Arc<crate::segment::Damaged>,
+    ) -> Self {
         Self {
             tree,
             stats_days,
-            catalog: Mutex::new(catalog::Catalog::new(stats_days)),
+            catalog: Mutex::new(catalog::Catalog::new_into(stats_days, damaged)),
             view: Mutex::new(None),
             places: Places::new(STATS_WAIT),
             barrier,

@@ -28,9 +28,10 @@ use crate::frame::{
     PartsCrc, Position, Read, Refusal, SEAL_UNPACKED_BYTES, Seal, SealPart, VERSION,
 };
 use crate::rollup::{
-    DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, SealKey, day_of, month_of, month_path, months,
+    DAMAGED_KEPT, DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, SealKey, day_of, month_of, month_path,
+    months,
 };
-use crate::segment::{Reading, SegmentError};
+use crate::segment::{Damaged, Evidence, Reading, SegmentError};
 
 use super::StatsError;
 
@@ -444,6 +445,8 @@ pub(crate) struct Catalog {
     stats_days: u32,
     pub(crate) charged: Arc<AtomicUsize>,
     pub(crate) limit: usize,
+    /// The sink of damage of the run, which a scan tells of each frame that does not read.
+    damaged: Arc<Damaged>,
     /// A step of a test between the read of the frames of a file and its second `fstat`.
     #[cfg(test)]
     pub(crate) between: Option<Between>,
@@ -524,7 +527,13 @@ impl Building {
 }
 
 impl Catalog {
+    #[cfg(test)]
     pub(crate) fn new(stats_days: u32) -> Self {
+        Self::new_into(stats_days, Arc::new(Damaged::new()))
+    }
+
+    /// A catalog as [`Self::new`] whose scans tell `damaged` of each frame that does not read.
+    pub(crate) fn new_into(stats_days: u32, damaged: Arc<Damaged>) -> Self {
         Self {
             files: Vec::new(),
             days: Days::new(0, 0),
@@ -532,6 +541,7 @@ impl Catalog {
             stats_days,
             charged: Arc::new(AtomicUsize::new(0)),
             limit: CATALOG_BYTES,
+            damaged,
             #[cfg(test)]
             between: None,
             #[cfg(test)]
@@ -675,24 +685,30 @@ impl Catalog {
                 before: Before::default(),
                 index: Index::new(usize::try_from((ceiling - floor) / DAY_MS).unwrap_or(0)),
                 work: len.saturating_mul(4).saturating_add(MAX_FRAME as u64),
+                damaged_at: Vec::new(),
             }
             .run();
             #[cfg(test)]
             if let Some(between) = self.between.as_mut() {
                 between(path);
             }
-            let summary = match scanned {
-                Ok((summary, _fixed)) => {
+            let (summary, damaged_at) = match scanned {
+                Ok(scanned) => {
                     #[cfg(test)]
                     {
-                        self.index_bytes = self.index_bytes.max(_fixed);
+                        self.index_bytes = self.index_bytes.max(scanned.fixed);
                     }
-                    summary
+                    (scanned.summary, scanned.damaged_at)
                 }
                 Err(Fault::Short) => continue,
                 Err(Fault::Stats(error)) => return Err(error),
             };
             if reading.stat()? == (device, inode, len) {
+                // Only a scan of a file that held still tells of its damage.
+                for (from, to) in damaged_at {
+                    let evidence = Evidence::MonthFrame { from, to };
+                    self.damaged.record(path, None, evidence, None);
+                }
                 return Ok(summary);
             }
         }
@@ -838,9 +854,20 @@ impl Index {
     }
 
     /// The bytes of the index that are not charged: a place and a count for each day.
+    #[cfg(test)]
     fn fixed_bytes(&self) -> usize {
         self.last.capacity() * size_of::<u32>() + self.counts.capacity()
     }
+}
+
+/// What one scan of a month file gives.
+struct Scanned {
+    summary: Summary,
+    /// The bytes of the index that the summary was not charged, for a test.
+    #[cfg(test)]
+    fixed: usize,
+    /// The range of each frame that does not read, [`DAMAGED_KEPT`] at most.
+    damaged_at: Vec<(u64, u64)>,
 }
 
 /// One scan of a month file.
@@ -853,13 +880,15 @@ struct Scan<'r> {
     /// The bytes that the checks past the bounds of a frame and the search for intact frames can
     /// still read and unpack.
     work: u64,
+    /// The range of each frame that does not read, [`DAMAGED_KEPT`] at most.
+    damaged_at: Vec<(u64, u64)>,
 }
 
 impl Scan<'_> {
     /// Read each frame up to the length of the first `fstat`: its head, then the whole frame
     /// where it is within the bounds of its kind.
-    /// The summary, and the bytes of the index that are not charged.
-    fn run(mut self) -> Result<(Summary, usize), Fault> {
+    /// The summary, and the range of each frame that does not read.
+    fn run(mut self) -> Result<Scanned, Fault> {
         self.summary.charge.add(size_of::<Summary>(), self.limit)?;
         let mut at = 0u64;
         while at < self.summary.len {
@@ -871,8 +900,15 @@ impl Scan<'_> {
                 }
             }
         }
+        #[cfg(test)]
         let fixed = self.index.fixed_bytes();
-        Ok((self.finish(), fixed))
+        let damaged_at = std::mem::take(&mut self.damaged_at);
+        Ok(Scanned {
+            summary: self.finish(),
+            #[cfg(test)]
+            fixed,
+            damaged_at,
+        })
     }
 
     /// Take `cost` from the work. False where the work does not hold it.
@@ -948,6 +984,7 @@ impl Scan<'_> {
     /// body is never decoded. Its number moves the numbers on where it is later.
     fn pass_over(&mut self, at: u64, envelope: &Envelope, head: &[u8]) -> Step {
         self.summary.faults.damaged = true;
+        self.keep_damaged(at, at + envelope.frame_len() as u64);
         if self
             .before
             .number
@@ -956,6 +993,14 @@ impl Scan<'_> {
             self.mark_valid(envelope.number, at, head);
         }
         Step::At(at + envelope.frame_len() as u64)
+    }
+
+    /// Keep the range from `at` to `end` of a frame that does not read, within [`DAMAGED_KEPT`].
+    /// A torn tail is not kept: at a refresh, it can be a write that is still under way.
+    fn keep_damaged(&mut self, at: u64, end: u64) {
+        if self.damaged_at.len() < DAMAGED_KEPT {
+            self.damaged_at.push((at, end));
+        }
     }
 
     /// The end of a scan at `at` whose work ran out: what follows is not known.
@@ -970,11 +1015,16 @@ impl Scan<'_> {
         Ok(match self.look_ahead(at + 1)? {
             Found::Frame(next) => {
                 self.summary.faults.damaged = true;
+                self.keep_damaged(at, next);
                 Step::At(next)
             }
-            Found::Over(next, envelope, head) => self.pass_over(next, &envelope, &head),
+            Found::Over(next, envelope, head) => {
+                self.keep_damaged(at, next);
+                self.pass_over(next, &envelope, &head)
+            }
             Found::Later(next) => {
                 self.summary.faults.damaged = true;
+                self.keep_damaged(at, next);
                 self.summary.faults.later = true;
                 Step::End(next)
             }

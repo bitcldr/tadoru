@@ -162,6 +162,7 @@ pub(crate) fn register() {
         pipeline::ACME_ORDERS => "Completed ACME certificate orders, by result: issued, failed, or rate_limited.",
         querylog::ROWS => "Rows written to the query log.",
         querylog::DROPPED => "Query log rows lost before queuing or during writing, by reason: queue_full, write_failed, or log_off.",
+        querylog::DAMAGED_FRAMES => "Frames of the query log that an index names and that do not read: each once in a run, and again at each sighting once the run keeps 16,384 pieces of evidence.",
         querylog::SCRUBS => "Scrubs of the query log files that ended, by outcome: complete, or limited for a file without auto-vacuum.",
         config::SERIAL_MOVES => "Moves of a zone serial past the last serial that its apex served, by reason: behind, same-serial-other-records, undefined, or digest-version.",
         witness::WITNESS_FAILURES => "Writes of the serial witness that fail, including refused writes and writes that fail after their commit.",

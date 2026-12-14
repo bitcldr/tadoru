@@ -17,6 +17,7 @@ use crate::durable::Tree;
 use crate::frame::Kind;
 use crate::index::Catalog;
 use crate::reads::{Ask, Busy, Fault, PageBody, Published, READ_TIME, ReadError, Reads, View};
+use crate::segment::{Aside, Damage, More};
 use crate::{Column, Privacy};
 use sqlite_base::write::WriteQueue;
 
@@ -144,6 +145,16 @@ pub struct Health {
     /// The oldest month file of the rollups that is kept after a prune by room in this run, in
     /// memory mode: how far back the counts reach. None where no prune by room ran.
     pub rollups_from: Option<(i32, u8)>,
+    /// Each piece of evidence of damage that the starts and the reads of the run found, once
+    /// each, in the order of its record.
+    pub damaged: Vec<Damage>,
+    /// The count of the evidence past the list of `damaged`, where there is any.
+    pub damaged_more: Option<More>,
+    /// Each segment and month file that a start of the run set aside, or kept with its reason.
+    pub set_aside: Vec<Aside>,
+    /// What the start did with `set-aside/` past the charge of its names: a list that failed and
+    /// the charge in its place, or the oldest files that it deleted down to the bound.
+    pub set_aside_room: Option<crate::retention::AsideRoom>,
 }
 
 /// The queue, the intake and the writer of one run.
@@ -227,6 +238,7 @@ impl Flow {
             Arc::new(tree.share()),
             Catalog::default(),
             Arc::clone(&shared.barrier),
+            Arc::clone(&shared.damaged),
         ));
         shared.switches.set(settings.privacy);
         let (items, taken) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
@@ -384,14 +396,24 @@ impl Flow {
     /// the start of the run, each read refuses with [`crate::reads::ReadError::Clearing`].
     #[cfg(test)]
     pub(crate) fn reads(&self, tree: Arc<Tree>, catalog: Catalog) -> Reads {
-        Reads::with_barrier(tree, catalog, Arc::clone(&self.shared.barrier))
+        Reads::with_barrier(
+            tree,
+            catalog,
+            Arc::clone(&self.shared.barrier),
+            Arc::clone(&self.shared.damaged),
+        )
     }
 
     /// The reads of the stats of `tree`, the tree of the store of the flow, which keeps
     /// `stats_days` days of stats, behind the barrier of the flow, as [`Self::reads`].
     #[cfg(test)]
     pub(crate) fn stats(&self, tree: Tree, stats_days: u32) -> crate::stats::Stats {
-        crate::stats::Stats::with_barrier(tree, stats_days, Arc::clone(&self.shared.barrier))
+        crate::stats::Stats::with_barrier(
+            tree,
+            stats_days,
+            Arc::clone(&self.shared.barrier),
+            Arc::clone(&self.shared.damaged),
+        )
     }
 
     /// Write what `privacy` lets a row hold, from the next row on.
@@ -559,6 +581,10 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
             .filter(|starts| *starts > RESTARTS_IN_A_LOOP),
         redaction_stopped: shared.redaction_stopped(),
         rollups_from: shared.rollups_from(),
+        damaged: shared.damaged.listed(),
+        damaged_more: shared.damaged.more(),
+        set_aside: shared.damaged.asides(),
+        set_aside_room: shared.damaged.room(),
     }
 }
 

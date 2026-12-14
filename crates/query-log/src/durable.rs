@@ -787,7 +787,7 @@ impl Tree {
         self.shared.account.get()
     }
 
-    /// The account, where one is bound and `path` is under `log/`.
+    /// The account, where one is bound and `path` is under `log/` or `set-aside/`.
     fn account_of(&self, path: &str) -> Option<&Arc<Account>> {
         self.account().filter(|_| retention::in_log(path))
     }
@@ -1317,14 +1317,17 @@ impl Tree {
         let retired = out_of.and_then(|account| account.retire(from));
         // A file that comes into the log from outside it, or that the account does not hold, is
         // charged its blocks and takes its slot before the move. Where the account holds that
-        // file at `to` already, as after a move that stopped after its link, the name is taken.
+        // file at `to` already, as after a move that stopped after its link, the move ends there:
+        // the name at `from` goes, which the account never held, and the charge at `to` stays, as
+        // after a rename. The end checks the names on the disk again, so a stat that fails keeps
+        // both names.
         let admitted = match (retired, into) {
             (None, Some(account)) => {
                 let stat = self.stat_file(from)?;
                 let identity = retention::identity(&stat);
                 let at_to = account.generation(to).and_then(|at| account.identity(at));
                 if at_to == Some(identity) {
-                    return Ok(SetAside::Taken);
+                    return self.move_aside(out, from, to);
                 }
                 let admitted = account.admit(to, identity, retention::blocks(&stat));
                 Some(admitted.map_err(no_room)?)

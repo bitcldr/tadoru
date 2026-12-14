@@ -1049,3 +1049,57 @@ fn damage_before_a_stopped_trailer_of_an_older_segment_counts_as_input_after_a_r
     drop(log);
     tail_stays_after_a_restart(&tree, first);
 }
+
+/// A file in `set-aside/` before a restart: the bind of the next account charges it once, by its
+/// inode, with the segments. A prune by the size deletes segments to bring the log toward its
+/// target, and never the file of `set-aside/`, which keeps its charge. Break: the bind lists
+/// `log/` alone.
+#[test]
+fn the_bind_charges_each_file_of_set_aside_once_and_the_prune_never_deletes_one() {
+    let (root, tree) = fresh();
+    for number in 1..=3 {
+        sealed(&tree, number, T0, &[T0 + 1_000 * number as i64]);
+    }
+    let aside = "set-aside/log-2026-12-02-009.seg.damaged-20261202T101500Z";
+    tree.make_folders(crate::segment::SET_ASIDE).unwrap();
+    let file = tree.create(aside).unwrap();
+    file.write_at(0, &vec![3u8; 300_000]).unwrap();
+    file.sync_data().unwrap();
+    drop(file);
+    drop(tree);
+    // The restart.
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    let account = bind_at(&tree, 0);
+    let blocks = |path: &str| {
+        let stat = rustix::fs::stat(tree.path().join(path)).unwrap();
+        super::blocks(&stat)
+    };
+    let segments_of = |tree: &Tree| super::account_tests::on_disk(tree);
+    let generation = account
+        .generation(aside)
+        .expect("the file of set-aside/ is charged");
+    assert_eq!(
+        account.identity(generation),
+        Some(super::identity(
+            &rustix::fs::stat(tree.path().join(aside)).unwrap()
+        ))
+    );
+    let usage = account.usage();
+    assert_eq!(usage.bytes, segments_of(&tree) + blocks(aside), "{usage:?}");
+    assert_eq!(usage.segments, 3);
+    let mut segments = survey(&tree).unwrap();
+    let out = tree.backups_out().unwrap().unwrap();
+    let pruned = prune(
+        &tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0, 30, through(9)),
+    );
+    assert_eq!(pruned.deleted.len(), 2);
+    assert_eq!(numbers(&segments), [Some(3)]);
+    assert!(tree.path().join(aside).exists());
+    let usage = account.usage();
+    assert_eq!(usage.bytes, segments_of(&tree) + blocks(aside), "{usage:?}");
+    assert_eq!(usage.segments, 1);
+}

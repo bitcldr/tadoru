@@ -102,7 +102,9 @@ pub(super) fn start(
                     size_bound,
                 };
                 let account = Arc::clone(&retain.account);
-                match shared.on_disk(|| account.scoped(|| segment::start(tree, &begin))) {
+                match shared.on_disk(|| {
+                    account.scoped(|| segment::start_into(tree, &begin, &shared.damaged))
+                }) {
                     Ok(started) => started,
                     Err(error) if error.is_no_room() => {
                         wait_for_room(shared, tree, retain, (None, &error), &mut told_room);
@@ -170,6 +172,7 @@ fn wait_for_room(
     if !std::mem::replace(told, true) {
         tracing::warn!(target: TARGET, %error, "the start of the query log waits for room: it prunes and tries again each minute, and where the seals cover no segment that can go, it needs a larger retention_mib");
     }
+    trim_aside(shared, tree, retain);
     let now = shared.clock.wall_ms();
     let retained = shared.on_disk(|| match kept {
         Some(log) => retain.prune_kept(tree, now, &mut log.segments, &log.open),
@@ -177,6 +180,35 @@ fn wait_for_room(
     });
     publish(shared, retained);
     continue_after(shared, CLOSE_AGAIN);
+}
+
+/// Trim `set-aside/` again where the trim of the bind waited for a backup and the folder holds
+/// more than the whole bound of the log, so the start can find room. A backup that still holds
+/// the lock leaves it for the next try.
+fn trim_aside(shared: &Shared, tree: &Tree, retain: &Retain) {
+    let account = &retain.account;
+    let limit = account.policy().limit;
+    if !account
+        .aside_room()
+        .is_some_and(|room| room.trim_waits(limit))
+    {
+        return;
+    }
+    let out = match tree.backups_out() {
+        Ok(Some(out)) => out,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "the hold of the backups for the trim of set-aside/ failed");
+            return;
+        }
+    };
+    match shared.on_disk(|| crate::retention::trim_aside(tree, &out, account)) {
+        Ok(Some(room)) => shared.damaged.note_room(room),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "the trim of set-aside/ failed");
+        }
+    }
 }
 
 /// Give the health what a prune of the start deleted, where it deleted anything.

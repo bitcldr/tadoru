@@ -339,6 +339,7 @@ fn the_dictionary_of_a_segment_counts_in_the_charge_of_its_index() {
             Ok(Loaded {
                 entries: entries(10),
                 names: Some(dictionary(3, 9)),
+                file: None,
             })
         })
         .unwrap();
@@ -369,6 +370,7 @@ fn the_largest_indexes_of_every_read_thread_fit_in_the_cache_at_once() {
     let largest = || Loaded {
         entries: entries(u32::try_from(MAX_ENTRIES).unwrap()),
         names: Some(dictionary(MAX_NAMES, MAX_NAME_BYTES / MAX_NAMES)),
+        file: None,
     };
     let cache = Cache::new(INDEX_CACHE);
     let gate = Gate::default();

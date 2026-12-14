@@ -303,6 +303,7 @@ fn a_slot_of_another_barrier_is_refused() {
         Arc::clone(&log.tree),
         Catalog::default(),
         Arc::new(Barrier::new()),
+        Arc::default(),
     ));
     let position = open_frame(&log);
     assert!(matches!(

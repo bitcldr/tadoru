@@ -23,6 +23,9 @@ use crate::frame::IndexEntry;
 pub struct Loaded {
     pub entries: Vec<IndexEntry>,
     pub names: Option<Dictionary>,
+    /// The device and the inode of the file that the load read, where they are known: a frame
+    /// of the index that does not read is damage only in that file.
+    pub file: Option<(u64, u64)>,
 }
 
 impl From<Vec<IndexEntry>> for Loaded {
@@ -30,6 +33,7 @@ impl From<Vec<IndexEntry>> for Loaded {
         Self {
             entries,
             names: None,
+            file: None,
         }
     }
 }
@@ -40,11 +44,18 @@ pub struct SegmentIndex {
     number: u64,
     entries: Vec<IndexEntry>,
     names: Option<Dictionary>,
+    file: Option<(u64, u64)>,
     bytes: usize,
     charged: Arc<AtomicUsize>,
 }
 
 impl SegmentIndex {
+    /// The device and the inode of the file that it was read from, where they are known.
+    #[must_use]
+    pub const fn file(&self) -> Option<(u64, u64)> {
+        self.file
+    }
+
     /// The number of its segment.
     #[must_use]
     pub const fn number(&self) -> u64 {
@@ -221,6 +232,7 @@ impl Cache {
         let Loaded {
             mut entries,
             mut names,
+            file,
         } = loaded?;
         entries.shrink_to_fit();
         if let Some(names) = &mut names {
@@ -251,6 +263,7 @@ impl Cache {
             number,
             entries,
             names,
+            file,
             bytes,
             charged: Arc::clone(&self.charged),
         });

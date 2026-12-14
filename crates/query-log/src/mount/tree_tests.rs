@@ -428,10 +428,10 @@ fn restore(roots: &crate::mount_tests::Roots) {
     std::fs::set_permissions(&roots.runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The room credits the files of `log/YYYY/MM/DD/` and of `rollups/` alone. The files of
-/// `set-aside/`, the files at the top, a file at another depth of `log/` and a folder that the tree
-/// does not have are not credited. A file with two names in the tree counts once. A file with a
-/// name outside the tree, and a link, refuse. Break: credit `set-aside/`, or credit each name.
+/// The room credits the files of `log/YYYY/MM/DD/`, `set-aside/` and `rollups/` alone. The files
+/// at the top, a file at another depth of `log/` and a folder that the tree does not have are not
+/// credited. A file with two names in one half counts once. A file with a name outside the tree,
+/// and a link, refuse. Breaks: credit no file of `set-aside/`, or credit each name.
 #[test]
 fn the_room_credits_log_and_rollups_once_and_no_link() {
     let roots = roots();
@@ -442,22 +442,21 @@ fn the_room_credits_log_and_rollups_once_and_no_link() {
     let month = tree.join("rollups/2026-12.rollup");
     write(&segment, 64 << 10);
     write(&month, 16 << 10);
-    write(
-        &tree.join("set-aside/log-2026-12-07-001.seg.damaged-20261207T101500Z"),
-        200 << 10,
-    );
+    let aside = tree.join("set-aside/log-2026-12-07-001.seg.damaged-20261207T101500Z");
+    write(&aside, 200 << 10);
     write(&tree.join("state.sqlite"), 100 << 10);
     write(&tree.join("telemetry.sqlite"), 100 << 10);
     write(&tree.join("redaction.pending"), 4 << 10);
     write(&tree.join("log/2026/stray"), 50 << 10);
     write(&tree.join("other/file"), 30 << 10);
-    let credited = blocks_of(&segment) + blocks_of(&month);
+    let credited = blocks_of(&segment) + blocks_of(&month) + blocks_of(&aside);
     let _fake = tmpfs(&roots.runtime, 0);
     let asked = memory(&roots, 128, ID);
     assert_eq!(held(&asked), credited);
 
-    std::fs::hard_link(&segment, tree.join("rollups/2026-11.rollup")).unwrap();
-    assert_eq!(held(&asked), credited, "two names in the tree count once");
+    std::fs::hard_link(&segment, tree.join("set-aside/a-second-name")).unwrap();
+    assert_eq!(held(&asked), credited, "two names in one half count once");
+    std::fs::remove_file(tree.join("set-aside/a-second-name")).unwrap();
 
     let outside = roots.state.join("lent");
     std::fs::hard_link(&month, &outside).unwrap();
@@ -482,9 +481,8 @@ fn the_room_credits_log_and_rollups_once_and_no_link() {
 
 /// A set aside across two folders is a link, a sync and an unlink. A cut after the link leaves
 /// the segment with two names, one in `log/` and one in `set-aside/`: the tree still settles. The
-/// segment counts in no half, because the store cannot get its blocks back, and the other segment
-/// counts. Break: refuse a file with more than one name, or credit a file with a name in
-/// `set-aside/`.
+/// segment counts once in the half of the log, and so does the other segment. Breaks: refuse a
+/// file with more than one name, or credit each name.
 #[test]
 fn a_cut_between_the_link_and_the_unlink_of_a_set_aside_still_settles() {
     let roots = roots();
@@ -512,7 +510,146 @@ fn a_cut_between_the_link_and_the_unlink_of_a_set_aside_still_settles() {
 
     drop(given);
     let _fake = tmpfs(&roots.runtime, 0);
-    assert_eq!(held(&asked), blocks_of(&other));
+    assert_eq!(held(&asked), blocks_of(&segment) + blocks_of(&other));
+}
+
+/// A month file with no valid frame takes a second name in `set-aside/` by a link, before its
+/// repair writes it again: both halves then name the inode, and the credit of the free room counts
+/// it once, as one inode gives back its blocks once. After the repair, the old inode has its name
+/// in `set-aside/` alone, and the new month file counts on its own. Breaks: skip a name of
+/// `set-aside/` whose inode the half of the rollups names, or credit each name.
+#[test]
+fn a_month_file_with_a_name_in_set_aside_counts_once_in_the_room() {
+    let roots = roots();
+    let (month, old) = month_with_aside(&roots);
+    let tree = directory(&roots, ID);
+    let _fake = tmpfs(&roots.runtime, 0);
+    let asked = memory(&roots, 128, ID);
+    assert_eq!(held(&asked), old, "between the link and the repair");
+    // The repair writes the month file again by a rename over its name.
+    let new = tree.join("rollups/2026-12.rollup.new");
+    write(&new, 4 << 10);
+    std::fs::rename(&new, &month).unwrap();
+    assert_eq!(held(&asked), old + blocks_of(&month), "after the repair");
+}
+
+/// The tree of a store with one month file of `B` octets of blocks, named in `rollups/` and in
+/// `set-aside/`: the path of the month file and `B`.
+fn month_with_aside(roots: &crate::mount_tests::Roots) -> (PathBuf, u64) {
+    let tree = directory(roots, ID);
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let month = tree.join("rollups/2026-12.rollup");
+    write(&month, 64 << 10);
+    let aside = tree.join("set-aside/rollups-2026-12.rollup.damaged-20261207T101500Z");
+    std::fs::create_dir_all(aside.parent().unwrap()).unwrap();
+    std::fs::hard_link(&month, &aside).unwrap();
+    let blocks = blocks_of(&month);
+    assert!(blocks > 0);
+    (month, blocks)
+}
+
+/// The room `R` of the store and a month file of `B` octets named in both halves: with `R - 2B`
+/// free the start refuses, as the inode gives back `B` alone, and with `R - B` free it starts.
+/// Break: credit each name.
+#[test]
+fn a_file_named_in_both_halves_gives_back_its_blocks_once_to_the_room() {
+    let roots = roots();
+    let (_, blocks) = month_with_aside(&roots);
+    let asked = memory(&roots, 128, ID);
+    let room = 128 * MIB;
+    {
+        let _fake = tmpfs(&roots.runtime, room - 2 * blocks);
+        match settle(&asked) {
+            Err(TreeOff::Off(Off::NoRoom { held, .. })) => assert_eq!(held, blocks),
+            other => panic!("{other:?}"),
+        }
+    }
+    let _fake = tmpfs(&roots.runtime, room - blocks);
+    assert!(settle(&asked).is_ok());
+}
+
+/// A `set-aside/` that the walk of a memory start cannot read, a link to a folder and a folder
+/// that no read opens: the start settles the tree, follows no link and credits no file there, and
+/// the flow starts. The account charges the bound of the folder, the health says so, and the rows
+/// land. Break: the walk refuses `set-aside/` as any entry that it cannot read.
+#[test]
+fn a_set_aside_that_the_walk_cannot_read_stops_no_start_in_memory() {
+    let roots = roots();
+    let tree = directory(&roots, ID);
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let elsewhere = roots.runtime.join("elsewhere");
+    write(&elsewhere.join("f"), 1 << 20);
+    std::os::unix::fs::symlink(&elsewhere, tree.join("set-aside")).unwrap();
+    let _fake = tmpfs(&roots.runtime, 256 * MIB);
+    let asked = memory(&roots, 128, ID);
+    let placed = settle(&asked);
+    assert!(placed.is_ok(), "a link at set-aside/: {placed:?}");
+    let health = rows_and_health(&placed.unwrap());
+    assert!(
+        matches!(
+            health.set_aside_room,
+            Some(retention::AsideRoom::Unlisted { .. })
+        ),
+        "{health:?}"
+    );
+    assert_eq!(health.writes_stopped, None);
+    assert_eq!(log_of(&tree).0.len(), 5);
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    // A folder that no read opens.
+    std::fs::remove_file(tree.join("set-aside")).unwrap();
+    std::fs::create_dir(tree.join("set-aside")).unwrap();
+    std::fs::set_permissions(
+        tree.join("set-aside"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let placed = settle(&asked);
+    std::fs::set_permissions(
+        tree.join("set-aside"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert!(placed.is_ok(), "a folder that no read opens: {placed:?}");
+}
+
+/// Start the flow on the tree of `placed`, record 5 rows, and stop, which writes them: the health
+/// of the run before the stop.
+fn rows_and_health(placed: &PlacedTree) -> crate::flow::Health {
+    let tree = Tree::make(&placed.parent, &placed.name, free()).unwrap();
+    let budget = placed.budget;
+    crate::testing::state_file(&placed.parent);
+    let flow = Flow::start(
+        tree,
+        crate::flow::PartAt::new(&placed.parent),
+        Settings {
+            privacy: Privacy::STORE_ALL,
+            size_bound: budget.size_bound,
+            stats_days: 30,
+            log_bytes: budget.log_bytes,
+            retention_days: 30,
+            rollups_bytes: budget.rollups_bytes,
+        },
+    )
+    .unwrap();
+    until("the start of the run", || !flow.health().starting);
+    let feed = flow.feed();
+    let at = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    for n in 0..5 {
+        feed.record(row(at, n));
+    }
+    let health = flow.health();
+    assert!(flow.stop(PATIENCE), "the flow did not stop");
+    health
 }
 
 /// The tree of the longest retention, 3,650 days of the log and of the stats with the most

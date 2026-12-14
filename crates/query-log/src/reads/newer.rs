@@ -95,7 +95,7 @@ impl<C> Walk<'_, C> {
             };
             let frames: Vec<FrameRef> = kept
                 .entries()
-                .map(|entry| FrameRef::of(segment.number, entry))
+                .map(|entry| FrameRef::of(segment.number, kept.index.file(), entry))
                 .collect();
             if let Some(edge) =
                 self.frames_past(&frames, after, limit, synced, &mut given, &mut edge)?

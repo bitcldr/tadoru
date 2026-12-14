@@ -119,5 +119,6 @@ pub(super) fn sealed_index(
     Ok((parts_follow && head_first).then_some(Loaded {
         entries,
         names: Some(dictionary),
+        file: None,
     }))
 }

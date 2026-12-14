@@ -249,6 +249,8 @@ pub struct Account {
     block: u64,
     book: Mutex<Book>,
     gate: RwLock<()>,
+    /// What the bind did with `set-aside/` past the charge of its names.
+    aside: Mutex<Option<super::AsideRoom>>,
     #[cfg(test)]
     pub(crate) measure: Mutex<Option<MeasureHook>>,
     /// A test hook that each read runs at each of its pauses.
@@ -288,6 +290,7 @@ impl Account {
                 scope: None,
             }),
             gate: RwLock::new(()),
+            aside: Mutex::new(None),
             #[cfg(test)]
             measure: Mutex::new(None),
             #[cfg(test)]
@@ -317,6 +320,20 @@ impl Account {
     #[cfg(test)]
     pub(crate) fn set_policy(&self, policy: Policy) {
         self.book().policy = policy;
+    }
+
+    /// What the bind did with `set-aside/` past the charge of its names, where it did anything.
+    #[must_use]
+    pub fn aside_room(&self) -> Option<super::AsideRoom> {
+        self.aside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Note what the bind did with `set-aside/`.
+    pub(crate) fn note_aside(&self, room: super::AsideRoom) {
+        *self.aside.lock().unwrap_or_else(PoisonError::into_inner) = Some(room);
     }
 
     /// What the account holds now.

@@ -456,6 +456,28 @@ fn a_set_aside_inside_the_log_keeps_the_charge_of_its_file() {
     assert!(account.usage().bytes < charged);
 }
 
+/// A file of `set-aside/` is in the account as a file of `log/` is: its writes take their charge,
+/// and its delete gives the charge back. Break: `in_log` holds `log/` alone.
+#[test]
+fn a_file_of_set_aside_takes_its_charge_and_its_delete_gives_it_back() {
+    let (_root, tree, account) = bound(16 << 20);
+    tree.make_folders(crate::segment::SET_ASIDE).unwrap();
+    let aside = "set-aside/log-2026-12-06-001.seg.damaged-20261206T101500Z";
+    let file = tree.create(aside).unwrap();
+    file.write_at(0, &vec![1u8; 1 << 20]).unwrap();
+    file.sync_data().unwrap();
+    drop(file);
+    let stat = rustix::fs::stat(tree.path().join(aside)).unwrap();
+    let blocks = super::blocks(&stat);
+    assert!(blocks >= 1 << 20, "{blocks}");
+    assert!(account.generation(aside).is_some());
+    assert_eq!(account.usage().bytes, on_disk(&tree) + blocks);
+    let out = tree.backups_out().unwrap().unwrap();
+    tree.remove(&out, aside).unwrap();
+    assert_eq!(account.generation(aside), None);
+    assert_eq!(account.usage().bytes, on_disk(&tree));
+}
+
 /// A file that comes into the log from outside it takes its charge and its slot before the move: a
 /// file that passes the bound, or a segment past the most segment files, is refused, and neither
 /// name changes. One that fits is charged its blocks.
@@ -532,10 +554,13 @@ fn a_move_that_stops_after_its_link_keeps_the_new_name_charged() {
 }
 
 /// A move from outside the log that stopped after its link leaves the file charged once at its new
-/// name. The same move again finds that name taken and changes nothing, and the delete of the new
-/// name gives its charge back.
+/// name. Where the stat of the new name fails, the same move again keeps both names: it is taken.
+/// Else it ends the move: it syncs the folder of the new name, then unlinks the old name, and
+/// charges nothing more. The delete of the new name gives its charge back. Breaks: give `Taken`
+/// where the account holds the file at the new name; drop the sync of the folder of the new name
+/// where it holds the file; take a failed stat for the same file.
 #[test]
-fn a_move_into_the_log_again_after_one_that_stopped_after_its_link_charges_nothing_more() {
+fn a_move_into_the_log_again_after_its_link_ends_the_move_and_charges_nothing_more() {
     let root = tempfile::tempdir().unwrap();
     let recorder = Recorder::attach(root.path());
     let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
@@ -557,9 +582,24 @@ fn a_move_into_the_log_again_after_one_that_stopped_after_its_link_charges_nothi
     let once = account.usage();
     assert_eq!(once.segments, 1);
     assert_eq!(once.bytes, on_disk(&tree));
-    let again = tree.set_aside(&out, "aside/x", &to).unwrap();
-    assert_eq!(again, crate::durable::SetAside::Taken);
+    let at_to = tree.path().join(&to);
+    crate::durable::hooks::fail_stat(at_to.clone());
+    let kept = tree.set_aside(&out, "aside/x", &to).unwrap();
+    assert_eq!(kept, crate::durable::SetAside::Taken);
+    assert!(!crate::durable::hooks::stat_fails(&at_to));
+    assert!(outside.join("x").exists());
     assert_eq!(account.usage(), once);
+    let mark = recorder.mark();
+    let again = tree.set_aside(&out, "aside/x", &to).unwrap();
+    assert_eq!(again, crate::durable::SetAside::Moved);
+    assert!(!outside.join("x").exists());
+    assert!(tree.path().join(&to).exists());
+    assert_eq!(account.usage(), once);
+    let lines = recorder.lines(mark);
+    let at = |line: &str| lines.iter().position(|one| one == line);
+    let synced = at(&format!("fsync telemetry/{DAY}")).expect("a sync of the folder of `to`");
+    let unlinked = at("unlink telemetry/aside/x").expect("the unlink");
+    assert!(synced < unlinked, "{lines:?}");
     tree.remove(&out, &to).unwrap();
     let usage = account.usage();
     assert_eq!(usage.bytes, on_disk(&tree));

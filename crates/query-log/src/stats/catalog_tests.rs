@@ -1173,3 +1173,84 @@ fn a_scan_keeps_at_most_the_count_of_a_day() {
             .any(|seal| seal.hour() == FLOOR + HOUR_MS)
     );
 }
+
+/// A torn last seal of the month file of the clock, as a write still under way leaves it: a
+/// refresh lists no damage. Break: keep the range of a torn tail.
+#[test]
+fn a_refresh_lists_no_torn_tail_as_damage() {
+    let (root, tree) = store();
+    write(
+        &tree,
+        DECEMBER,
+        &[sealed(seal(DAY, 7)), sealed(seal(DAY + HOUR_MS, 8))],
+    );
+    let path = path_of(root.path(), DECEMBER);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
+    let sink = Arc::new(crate::segment::Damaged::new());
+    let mut catalog = Catalog::new_into(400, Arc::clone(&sink));
+    assert_eq!(
+        hours(&catalog.refresh(&tree, FLOOR).unwrap()),
+        vec![vec![DAY]]
+    );
+    assert_eq!(sink.listed(), []);
+}
+
+/// A seal that does not read between two that do: a refresh lists it. Then the same file, and a
+/// write during the scan that makes it whole and appends a seal: the scan that read the damage
+/// is not of a file that held still, and the scan again reads none, so nothing is listed. Break:
+/// list the damage of a scan before the check that its file held still.
+#[test]
+fn only_a_scan_of_a_file_that_held_still_lists_its_damage() {
+    let (root, tree) = store();
+    write(&tree, DECEMBER, &[sealed(seal(DAY, 7))]);
+    let path = path_of(root.path(), DECEMBER);
+    let at = std::fs::metadata(&path).unwrap().len() as usize;
+    write(
+        &tree,
+        DECEMBER,
+        &[
+            sealed(seal(DAY + HOUR_MS, 8)),
+            sealed(seal(DAY + 2 * HOUR_MS, 9)),
+        ],
+    );
+    let three = std::fs::read(&path).unwrap();
+    write(&tree, DECEMBER, &[sealed(seal(DAY + 3 * HOUR_MS, 10))]);
+    let four = std::fs::read(&path).unwrap();
+    let mut damaged = three.clone();
+    for byte in &mut damaged[at + frame::HEADER_BYTES + 2..at + frame::HEADER_BYTES + 6] {
+        *byte ^= 0x5a;
+    }
+    // The control: a file that holds still.
+    std::fs::write(&path, &damaged).unwrap();
+    let sink = Arc::new(crate::segment::Damaged::new());
+    let mut catalog = Catalog::new_into(400, Arc::clone(&sink));
+    catalog.refresh(&tree, FLOOR).unwrap();
+    let listed = sink.listed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(matches!(
+        listed[0].evidence,
+        crate::segment::Evidence::MonthFrame { from, .. } if from == at as u64
+    ));
+    // A write during the scan.
+    std::fs::write(&path, &damaged).unwrap();
+    let sink = Arc::new(crate::segment::Damaged::new());
+    let mut catalog = Catalog::new_into(400, Arc::clone(&sink));
+    let mut once = true;
+    let into = path.clone();
+    catalog.between = Some(Box::new(move |_: &str| {
+        if std::mem::take(&mut once) {
+            std::fs::write(&into, &four).unwrap();
+        }
+    }));
+    assert_eq!(
+        hours(&catalog.refresh(&tree, FLOOR).unwrap()),
+        vec![vec![
+            DAY,
+            DAY + HOUR_MS,
+            DAY + 2 * HOUR_MS,
+            DAY + 3 * HOUR_MS
+        ]]
+    );
+    assert_eq!(sink.listed(), []);
+}
