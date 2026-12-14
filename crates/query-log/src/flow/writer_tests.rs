@@ -367,14 +367,14 @@ fn a_new_utc_day_seals_the_segment_and_the_next_one_takes_the_store() {
     send(&run, 0, 5, NOW);
     taken(&run);
     shown(&run, 5);
-    run.step(FLUSH_EVERY);
-    run.until("the first rows", |_| run.ids_on_disk().len() == 5);
+    run.flush_until("the first rows", |_| run.ids_on_disk().len() == 5);
     run.clock.step_wall(14 * HOUR);
     send(&run, 5, 5, NOW + 14 * HOUR);
     taken(&run);
     shown(&run, 5);
-    run.step(FLUSH_EVERY);
-    run.until("the next day", |_| run.ids_on_disk().len() == 10);
+    // The roll of the day can flush within a step, which moves the next timed flush past one
+    // more step, so the clock steps until the rows are on disk.
+    run.flush_until("the next day", |_| run.ids_on_disk().len() == 10);
     let files = frames(&run.telemetry());
     let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["log/2026/12/03/001.seg", "log/2026/12/04/001.seg"]);

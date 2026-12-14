@@ -257,7 +257,7 @@ impl Writer {
     /// days that wait are written. Only a pass that wrote every owed day clears the debt. With the
     /// rollups off, no daily lists can be written, so the debt goes: a later start of the rollups
     /// with the purge sets it again. A backup or a seal that waits counts no try. Whether the debt
-    /// took the turn.
+    /// took the turn. A day that ended with no close yet waits for that close, with no try.
     pub(super) fn pay_lists(&mut self) -> bool {
         let Some(rollups) = self.rollups.as_mut() else {
             if let Some(work) = self.redaction.work.as_mut() {
@@ -272,6 +272,12 @@ impl Writer {
         work.lists_owed |= purging;
         if !work.lists_owed {
             return false;
+        }
+        // A day that ended and that no close has seen yet owes lists that the rollups do not know
+        // of: the close runs first, under the purge, so the pass after it finds the day.
+        if rollups.day_unclosed(self.shared.clock.wall_ms()) {
+            self.lists_wait();
+            return true;
         }
         let owing = rollups.purged_under(&self.tree, self.redaction.held.as_ref());
         #[cfg(test)]

@@ -648,6 +648,13 @@ impl Rollups {
         (hour_of(now) > self.counting.open().start()).then(|| self.counting.next().start())
     }
 
+    /// Whether the clock at `now` is in a later UTC day than the open hour: a day ended, and its
+    /// close, which makes it owe its daily lists, has not run yet.
+    #[must_use]
+    pub fn day_unclosed(&self, now: i64) -> bool {
+        day_of(hour_of(now)) > day_of(self.counting.open().start())
+    }
+
     /// Close every hour before the hour `target`, or before the target of a close that waits
     /// where that is later, then write the daily lists of each day that is past. A new seal goes
     /// into the month file of the UTC month of `now`, and a seal that waits goes again into the
