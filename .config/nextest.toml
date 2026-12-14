@@ -1,7 +1,14 @@
 # The configuration of cargo-nextest, which runs the tests of CI in shards (.github/workflows/ci.yml).
 # A run on a machine of a developer can use it too: `cargo nextest run`.
 
+# The tests that read what only the folder of the build holds: the compiled libraries of the
+# workspace, the output of a build script, or the index of the crates. The shards of CI run the test
+# binaries from an archive that holds none of that, so the build job runs these tests instead.
+# Each list below names them: keep the two in step.
+
 [profile.ci]
+# The tests of a shard: every test but those that need the folder of the build.
+default-filter = "not (binary_id(config::gate) | binary_id(query-log::surface) | (package(console-files) & test(=walk::tests::a_build_without_embed_names_no_console)))"
 # Run every test, so one failure hides no other.
 fail-fast = false
 # Say a test is slow after a minute, and stop it after ten. A test that waits for a condition that
@@ -10,4 +17,12 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # No retries: a flaky test fails, and stays seen.
 retries = 0
 # Print the output of a failed test where it fails, and again in the summary at the end.
+failure-output = "immediate-final"
+
+[profile.ci-build]
+# The tests that need the folder of the build, which the build job of CI runs.
+default-filter = "binary_id(config::gate) | binary_id(query-log::surface) | (package(console-files) & test(=walk::tests::a_build_without_embed_names_no_console))"
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }
+retries = 0
 failure-output = "immediate-final"

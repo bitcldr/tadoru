@@ -1519,7 +1519,7 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
 
 /// `image-source` of `ci.yml` builds `packaging/Dockerfile` with the commit time and the short
 /// hash, and checks that the version names that hash. `ci passed` needs every other job, this one
-/// included, and fails where this one failed.
+/// included, and fails where this one failed, but where a push to `main` skipped it.
 #[test]
 fn image_source_builds_the_dockerfile_and_is_inside_the_gate() {
     let ci = workflow("ci.yml");
@@ -1541,9 +1541,10 @@ fn image_source_builds_the_dockerfile_and_is_inside_the_gate() {
     gate_holds_every_job(&ci);
 }
 
-/// `ci passed` needs every other job of ci.yml, names each once in RESULTS, and runs whatever they
-/// ended with. No job of ci.yml has a condition, so a pull request and a push run every job. Its
-/// script passes only where every job succeeded: a skipped job is not a passed one.
+/// `ci passed` needs every other job of ci.yml, in the order of the file, names each once in
+/// RESULTS or LATE, and runs whatever they ended with. Only the benches and the image have a
+/// condition, which skips them on a push to `main`: LATE names those two. Its script passes only
+/// where every job succeeded, but for those two skipped on a push: a skipped job is not a passed one.
 fn gate_holds_every_job(ci: &str) {
     let jobs = jobs(ci);
     let others: Vec<&str> = jobs
@@ -1564,22 +1565,35 @@ fn gate_holds_every_job(ci: &str) {
         .and_then(|rest| rest.strip_suffix(']'))
         .expect("ci passed needs a list");
     assert_eq!(needs.split(", ").collect::<Vec<_>>(), others);
-    let results: Vec<String> = gate
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("RESULTS: "))
-        .expect("ci passed has RESULTS")
-        .split_whitespace()
-        .filter(|word| !matches!(*word, "${{" | "}}"))
-        .map(|word| {
-            word.strip_prefix("needs.")
-                .and_then(|rest| rest.strip_suffix(".result"))
-                .unwrap_or_else(|| panic!("RESULTS holds `{word}`"))
-                .to_owned()
-        })
-        .collect();
-    assert_eq!(results, others, "ci passed names each job it needs once");
+    let named = |key: &str| -> Vec<String> {
+        gate.lines()
+            .find_map(|line| line.trim().strip_prefix(key))
+            .unwrap_or_else(|| panic!("ci passed has {key}"))
+            .split_whitespace()
+            .filter(|word| !matches!(*word, "${{" | "}}"))
+            .map(|word| {
+                word.strip_prefix("needs.")
+                    .and_then(|rest| rest.strip_suffix(".result"))
+                    .unwrap_or_else(|| panic!("{key} holds `{word}`"))
+                    .to_owned()
+            })
+            .collect()
+    };
+    let late = named("LATE: ");
+    assert_eq!(late, ["benches", "image-source"]);
+    let mut results = named("RESULTS: ");
+    results.extend(late.iter().cloned());
+    results.sort();
+    let mut sorted = others.clone();
+    sorted.sort_unstable();
+    assert_eq!(results, sorted, "ci passed names each job it needs once");
     for (name, job) in &jobs {
-        if name != "ci-passed" {
+        if late.contains(name) {
+            assert!(
+                job.contains("\n    if: ${{ github.event_name != 'push' }}\n"),
+                "{name} runs on a push"
+            );
+        } else if name != "ci-passed" {
             assert!(!job.contains("\n    if:"), "{name} can skip");
         }
     }
@@ -1593,19 +1607,24 @@ fn gate_holds_every_job(ci: &str) {
         .expect("ci passed has a step")
         .to_owned();
     let script = publish_job::script(&check);
-    for (results, passes) in [
-        ("success success success success success success", true),
-        ("success success success success success skipped", false),
-        ("skipped success success success success success", false),
-        ("success failure success success success success", false),
-        ("success success cancelled success success success", false),
+    let all = "success success success";
+    for (results, late, event, passes) in [
+        (all, "success success", "pull_request", true),
+        (all, "skipped skipped", "push", true),
+        (all, "skipped skipped", "pull_request", false),
+        (all, "failure skipped", "push", false),
+        ("success skipped success", "success success", "push", false),
+        ("success failure success", "success success", "pull_request", false),
+        ("success cancelled success", "success success", "push", false),
     ] {
         let ran = std::process::Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
             .env("RESULTS", results)
+            .env("LATE", late)
+            .env("EVENT", event)
             .output()
             .expect("bash starts");
-        assert_eq!(ran.status.success(), passes, "{results}");
+        assert_eq!(ran.status.success(), passes, "{results} / {late} on {event}");
     }
 }
 

@@ -191,7 +191,8 @@ jobs:
         run: cargo check --release --all-targets
 
   # Stage 2. Every test binary of the workspace, built once with cargo-nextest and kept as an
-  # archive, so the four shards of `test` run them with no build of their own.
+  # archive, so the four shards of `test` run them with no build of their own. The job then runs the
+  # few tests that need the folder of the build.
   test-build:
     name: build the tests
     needs: [fmt, clippy, release, workflows, advisories, console]
@@ -256,6 +257,12 @@ jobs:
           path: tests.tar.zst
           retention-days: 1
           if-no-files-found: error
+
+      # A few tests read what only the folder of the build holds: the compiled libraries of the
+      # workspace, the output of a build script, or the index of the crates. The archive holds the
+      # test binaries alone, so these tests run here, and the shards pass them over.
+      - name: cargo nextest run of the tests that need the build folder
+        run: cargo nextest run --workspace --profile ci-build
 
   # Stage 2. The tests, in four shards that run at once. Each shard runs a quarter of the tests of
   # the archive. It extracts the archive at the root of a checkout at the same path as the build:
@@ -1003,13 +1010,13 @@ jobs:
   # each in RESULTS.
   ci-passed:
     name: ci passed
-    needs: [fmt, clippy, release, workflows, advisories, console, test-build, test, doc-tests, zone-release, fuzz-replay, benches, image-source]
+    needs: [fmt, clippy, release, test-build, test, doc-tests, zone-release, benches, console, fuzz-replay, workflows, advisories, image-source]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed
         env:
-          RESULTS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.release.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }} ${{ needs.console.result }} ${{ needs.test-build.result }} ${{ needs.test.result }} ${{ needs.doc-tests.result }} ${{ needs.zone-release.result }} ${{ needs.fuzz-replay.result }}
+          RESULTS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.release.result }} ${{ needs.test-build.result }} ${{ needs.test.result }} ${{ needs.doc-tests.result }} ${{ needs.zone-release.result }} ${{ needs.console.result }} ${{ needs.fuzz-replay.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }}
           LATE: ${{ needs.benches.result }} ${{ needs.image-source.result }}
           EVENT: ${{ github.event_name }}
         run: |
