@@ -374,7 +374,7 @@ fn a_late_question_adds_no_device_and_a_device_across_a_start_counts_once() {
     );
     bench.flush(open + 2 * HOUR_MS + 1);
     let found = months(&root);
-    let last = found.last().unwrap();
+    let last = found.seals().pop().unwrap();
     assert_eq!(last.hour, open + HOUR_MS);
     assert_eq!(last.corrections.len(), 1);
     let correction = &last.corrections[0];

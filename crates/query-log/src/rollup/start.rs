@@ -63,7 +63,7 @@ use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
 use super::frames::{Scan, Segment, walk_frames};
 use super::hour::Bounds;
-use super::month::{self, MonthError, Months, SealKey};
+use super::month::{self, MonthError, Months, SealSummary};
 use super::room::Hold;
 use super::runs::Runs;
 use super::{DAY_MS, HOUR_MS, day_of, hour_of};
@@ -89,7 +89,11 @@ impl Found {
     /// A file or a folder that the layer does not trust, or a read that failed.
     pub fn read(tree: &Tree) -> Result<Self, MonthError> {
         let months = Months::summary(tree)?;
-        let covered = months.seals().iter().filter_map(|seal| seal.covers).max();
+        let covered = months
+            .summaries()
+            .iter()
+            .filter_map(|seal| seal.covers)
+            .max();
         Ok(Self { months, covered })
     }
 
@@ -98,9 +102,9 @@ impl Found {
     #[must_use]
     pub fn seal_ends(&self) -> Vec<(i64, Option<Position>)> {
         self.months
-            .seals()
+            .summaries()
             .iter()
-            .map(|seal| (seal_end(seal), seal.covers))
+            .map(|seal| (seal.open_after(), seal.covers))
             .collect()
     }
 
@@ -281,12 +285,7 @@ fn floor_of(
 /// The open hour after `seal`: the hour after its hours, or its own hour where it is early, as
 /// an early seal leaves its hour open.
 pub(super) fn seal_end(seal: &Seal) -> i64 {
-    match seal.early {
-        true => seal.hour,
-        false => seal
-            .hour
-            .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS)),
-    }
+    SealSummary::of(seal).open_after()
 }
 
 /// The least and the largest hour of the questions of a frame of rows or counts.
@@ -454,8 +453,8 @@ impl Rollups {
         }
         clear_strays(&*log);
         set_aside_unreadable(&mut months, now, &*log, copy, sink)?;
-        let seals = months.seals();
-        let sealed = seals.iter().map(|seal| seal_end(seal)).max();
+        let seals = months.summaries();
+        let sealed = seals.iter().map(|seal| seal.open_after()).max();
         let floor = day_of(now).saturating_sub(i64::from(stats_days).saturating_mul(DAY_MS));
         let open = sealed.unwrap_or_else(|| day_of(now));
         let mut most = i64::MIN;
@@ -463,7 +462,7 @@ impl Rollups {
             then: seals
                 .iter()
                 .map(|seal| {
-                    most = most.max(seal_end(seal));
+                    most = most.max(seal.open_after());
                     (seal.covers, most)
                 })
                 .collect(),
@@ -471,14 +470,17 @@ impl Rollups {
         };
         // The writer counted each frame up to here while an hour before the hour before the open
         // one was open.
-        let skip = floor_of(seals.iter().map(|seal| (seal_end(seal), seal.covers)), open);
+        let skip = floor_of(
+            seals.iter().map(|seal| (seal.open_after(), seal.covers)),
+            open,
+        );
         // Every frame of every month file, before the seals that a crash wrote twice come once:
         // two seals of one key can hold two origins.
         let origins: BTreeSet<i64> = months
             .files
             .iter()
             .flat_map(|file| {
-                let seals = file.seals.iter().filter_map(|(_, seal)| seal.origin);
+                let seals = file.summaries.iter().filter_map(|seal| seal.origin);
                 seals.chain(file.daily.iter().filter_map(|lists| lists.origin))
             })
             .collect();
@@ -511,7 +513,7 @@ impl Rollups {
             *day = day.saturating_add(1);
         }
         // So the first view after the start holds every seal on the disk.
-        rollups.last_sealed = seals.last().map(|seal| SealKey::of(seal));
+        rollups.last_sealed = seals.last().map(|seal| seal.key());
         rollups.last_sealed_file = months.last_file();
         rollups.room = log.room().cloned();
         rollups.hold = log.hold();
@@ -793,7 +795,7 @@ impl Rollups {
 
     /// The days that the seals of `months` meet within the days of the stats, and that hold no
     /// daily lists, owe them. The share of corrections of the day of the open hour.
-    fn owe_found(&mut self, months: &Months, seals: &[&Seal]) {
+    fn owe_found(&mut self, months: &Months, seals: &[&SealSummary]) {
         let open = self.counting.open().start();
         let first_day =
             day_of(open).saturating_sub(i64::from(self.stats_days).saturating_mul(DAY_MS));
@@ -810,7 +812,7 @@ impl Rollups {
             while day < end {
                 if !listed.contains(&day) {
                     let owed = self.owed.entry(day).or_default();
-                    owed.seals.push((*seal).clone());
+                    owed.seals.push(**seal);
                 }
                 day += DAY_MS;
             }

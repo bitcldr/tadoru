@@ -4,16 +4,20 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use rustix::io::Errno;
 
 use super::hour_tests::DAY;
 use super::lists::{OwnedList, OwnedLists};
 use super::month::{
-    MonthError, MonthFile, MonthRead, Months, month_days, month_of, month_path, months,
-    parse_month, read_month, repair,
+    MonthError, MonthFile, MonthRead, Months, SealSummary, month_days, month_of, month_path,
+    months, parse_month, read_month, repair,
 };
+use super::start::Found;
 use super::{DAY_MS, HOUR_MS};
 use crate::durable::hooks::Recorder;
 use crate::durable::images::Image;
@@ -309,7 +313,8 @@ fn the_last_seal_is_by_the_order_of_the_log_and_a_seal_written_twice_counts_once
     assert_eq!(months.files.len(), 2);
     let seals: Vec<Seal> = months.seals().into_iter().cloned().collect();
     assert_eq!(seals, vec![seal(0, 5, 3), seal(1, 6, 4), seal(2, 7, 9)]);
-    assert_eq!(months.last(), Some(&seal(2, 7, 9)));
+    // The last one is the summary of the seal of hour 2.
+    assert_eq!(months.last().map(kept), Some(raw(&seal(2, 7, 9))));
     assert_eq!(months.later(), None);
     assert!(!months.day_not_exact(DAY));
 }
@@ -366,9 +371,9 @@ fn each_crash_image_of_the_appends_keeps_each_synced_seal() {
     assert!(images > 10, "{images} images");
 }
 
-/// The read of a start keeps only what it uses: the seals with no corrections and no types or
-/// codes, the days of the daily lists with no lists, the bytes of the corrections of each day,
-/// and no bytes of the file where it needs no repair. Break: keep the whole read at a start.
+/// The read of a start keeps only what it uses: a summary of each seal and no seal, the days of the
+/// daily lists with no lists, the bytes of the corrections of each day, and no bytes of the file
+/// where it needs no repair. Break: keep the whole read at a start, or the seals in it.
 #[test]
 fn the_read_of_a_start_keeps_only_what_it_uses() {
     let (root, _recorder, tree) = store();
@@ -406,12 +411,13 @@ fn the_read_of_a_start_keeps_only_what_it_uses() {
     let summary = Months::summary(&tree).unwrap();
     let (whole, summary) = (&whole.files[0], &summary.files[0]);
     assert_eq!(whole.seals[0].1, corrected);
-    let (_, kept) = &summary.seals[0];
-    assert!(kept.corrections.is_empty() && kept.counters.types.is_empty());
+    assert!(summary.seals.is_empty(), "a read of a start keeps no seal");
+    let one = &summary.summaries[0];
     assert_eq!(
-        (kept.hour, kept.counters.queries, kept.covers),
-        (corrected.hour, 5, corrected.covers)
+        (one.hour, one.asked, one.covers),
+        (corrected.hour, true, corrected.covers)
     );
+    assert_eq!(summary.summaries, whole.summaries);
     assert_eq!(summary.correction_bytes, whole.correction_bytes);
     assert_eq!(
         summary.correction_bytes.get(&DAY).copied(),
@@ -481,4 +487,300 @@ fn a_refusal_of_the_room_reads_and_counts_as_no_space() {
         crate::reads::Fault::from(error).kind(),
         crate::reads::FaultKind::NoRoom
     );
+}
+
+/// The fields that a summary keeps, in one order.
+type Fields = (
+    i64,
+    u32,
+    bool,
+    bool,
+    Option<i64>,
+    Option<Position>,
+    Option<Position>,
+);
+
+/// The fields of `summary`.
+fn kept(summary: &SealSummary) -> Fields {
+    (
+        summary.hour,
+        summary.hours,
+        summary.early,
+        summary.asked,
+        summary.origin,
+        summary.covers,
+        summary.lists,
+    )
+}
+
+/// The raw fields of `seal` that a summary keeps, and whether it counts a question.
+fn raw(seal: &Seal) -> Fields {
+    (
+        seal.hour,
+        seal.hours,
+        seal.early,
+        seal.counters.queries > 0,
+        seal.origin,
+        seal.covers,
+        seal.lists,
+    )
+}
+
+/// The key of the order of the log, from the raw fields of `seal`: the position that it covers,
+/// then the end of its hours, then an early seal before one that is not, then its first hour.
+fn order_of(seal: &Seal) -> (Option<Position>, i64, bool, i64) {
+    (
+        seal.covers,
+        seal.hour + i64::from(seal.hours) * HOUR_MS,
+        !seal.early,
+        seal.hour,
+    )
+}
+
+/// The open hour after `seal`, from its raw fields: its own hour where it is early, as it leaves
+/// its hour open, and else the hour after its hours.
+fn open_after(seal: &Seal) -> i64 {
+    match seal.early {
+        true => seal.hour,
+        false => seal.hour + i64::from(seal.hours) * HOUR_MS,
+    }
+}
+
+/// The month before `month`.
+const fn month_before((year, month): (i32, u8)) -> (i32, u8) {
+    match month {
+        1 => (year - 1, 12),
+        month => (year, month - 1),
+    }
+}
+
+/// Some position, or none.
+fn some_position(rng: &mut StdRng) -> Option<Position> {
+    rng.random_bool(0.7).then(|| Position {
+        segment: rng.random_range(1..4),
+        frame: rng.random_range(0..40),
+    })
+}
+
+/// Codes of a list of counters, rising, each with a count.
+fn codes(rng: &mut StdRng) -> Vec<(u16, u64)> {
+    let mut codes: Vec<u16> = (0..rng.random_range(0..6))
+        .map(|_| rng.random_range(0..300))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+        .into_iter()
+        .map(|code| (code, rng.random_range(1..9)))
+        .collect()
+}
+
+/// A seal of an hour of the month `month`, or of the month before it, as after a step of the
+/// clock back, with random fields. The position of its hourly lists differs from the one that it
+/// covers, and its origin is one of three hours, or none.
+fn random_seal(rng: &mut StdRng, month: (i32, u8)) -> Seal {
+    let (year, month) = match rng.random_bool(0.2) {
+        true => month_before(month),
+        false => month,
+    };
+    let (first, next) = month_days(year, month);
+    let hour = first + rng.random_range(0..(next - first) / HOUR_MS) * HOUR_MS;
+    let covers = some_position(rng);
+    let lists = loop {
+        let lists = some_position(rng);
+        if lists != covers {
+            break lists;
+        }
+    };
+    let queries = match rng.random_bool(0.4) {
+        true => 0,
+        false => rng.random_range(1..1_000),
+    };
+    let mut counters = Counters {
+        queries,
+        ..Counters::default()
+    };
+    counters.types = codes(rng);
+    counters.rcodes = codes(rng);
+    let mut corrected: Vec<i64> = (0..rng.random_range(0..3))
+        .map(|_| hour - rng.random_range(1..48) * HOUR_MS)
+        .collect();
+    corrected.sort_unstable();
+    corrected.dedup();
+    let early = rng.random_bool(0.3);
+    let origins = [
+        None,
+        Some(DAY - 40 * DAY_MS),
+        Some(DAY - 90 * DAY_MS),
+        Some(DAY),
+    ];
+    Seal {
+        hour,
+        hours: rng.random_range(1..=30),
+        counters,
+        devices: rng.random_range(0..5),
+        percentiles: rng.random_bool(0.5).then_some([1, 2, 3]),
+        devices_estimated: rng.random(),
+        times_estimated: rng.random(),
+        early,
+        purged: rng.random(),
+        sampling: frame::Sampling::default(),
+        origin: origins[rng.random_range(0..origins.len())],
+        early_parts: match early {
+            true => 0,
+            false => rng.random_range(0..3),
+        },
+        lists,
+        covers,
+        corrections: corrected
+            .into_iter()
+            .map(|hour| frame::Correction {
+                hour,
+                counters: Counters {
+                    queries: 1,
+                    ..Counters::default()
+                },
+                sampling: frame::Sampling::default(),
+            })
+            .collect(),
+    }
+}
+
+/// Check the summaries of the month files of `tree`, whose files hold `written`, the months
+/// rising, against the raw fields of the seals of a full read. Each file keeps a summary of each
+/// of its seals in its order, in both reads, and a read of a start keeps no seal. The order of the
+/// log, its open hours, the ends that retention takes, the last seal and its file all follow the
+/// raw fields, by a key of the test's own.
+fn check_summaries(tree: &Tree, written: &BTreeMap<(i32, u8), Vec<Seal>>) {
+    let full = Months::read(tree).unwrap();
+    let summary = Months::summary(tree).unwrap();
+    assert_eq!(full.files.len(), written.len());
+    assert_eq!(summary.files.len(), written.len());
+    for ((file, start), (month, seals)) in full.files.iter().zip(&summary.files).zip(written) {
+        assert_eq!((file.year, file.month), *month);
+        let read: Vec<&Seal> = file.seals.iter().map(|(_, seal)| seal).collect();
+        assert_eq!(read, seals.iter().collect::<Vec<_>>(), "{month:?}");
+        assert!(start.seals.is_empty(), "a read of a start keeps no seal");
+        assert_eq!(file.summaries.len(), seals.len());
+        assert_eq!(start.summaries.len(), seals.len());
+        for (k, seal) in seals.iter().enumerate() {
+            assert_eq!(kept(&file.summaries[k]), raw(seal), "{month:?} {k}");
+            assert_eq!(kept(&start.summaries[k]), raw(seal), "{month:?} {k}");
+        }
+    }
+    // The order of the log, a seal of one key once: the first one of the files in their order.
+    let mut order: Vec<&Seal> = written.values().flatten().collect();
+    order.sort_by_key(|seal| order_of(seal));
+    order.dedup_by_key(|seal| order_of(seal));
+    let summaries = summary.summaries();
+    assert_eq!(
+        summaries.iter().map(|one| kept(one)).collect::<Vec<_>>(),
+        order.iter().map(|seal| raw(seal)).collect::<Vec<_>>()
+    );
+    for (one, seal) in summaries.iter().zip(&order) {
+        assert_eq!(one.open_after(), open_after(seal), "{seal:?}");
+    }
+    let ends: Vec<(i64, Option<Position>)> = order
+        .iter()
+        .map(|seal| (open_after(seal), seal.covers))
+        .collect();
+    assert_eq!(Found::read(tree).unwrap().seal_ends(), ends);
+    let last = order.last().copied();
+    assert_eq!(summary.last().map(kept), last.map(raw));
+    assert_eq!(full.last().map(kept), last.map(raw));
+    let file = last.and_then(|last| {
+        written
+            .iter()
+            .rev()
+            .find(|(_, seals)| seals.iter().any(|seal| order_of(seal) == order_of(last)))
+            .map(|(month, _)| *month)
+    });
+    assert_eq!(summary.last_file(), file);
+    assert_eq!(full.last_file(), file);
+}
+
+/// A summary keeps of each seal what its frame says: its hours, whether it is early and whether
+/// it counts a question, its origin, the position that it covers and the frame of its lists. Over
+/// random seals in one to three month files, some of an hour of the month before after a step of
+/// the clock back, and some written twice, with the same origin or another, each summary of each
+/// read matches the raw fields of its seal, and the order of the log, the open hours, the ends,
+/// the last seal and its file follow the raw fields. Break: a summary says that no seal is early,
+/// or swaps the position that it covers and that of its lists.
+#[test]
+fn a_summary_keeps_of_each_seal_what_its_frame_says() {
+    for round in 0..64_u64 {
+        let mut rng = StdRng::seed_from_u64(0x5ea1_0000 + round);
+        let (_root, _recorder, tree) = store();
+        let count = rng.random_range(1..=3);
+        let months: Vec<(i32, u8)> = [(2026, 10), (2026, 11), MONTH][3 - count..].to_vec();
+        let mut files: Vec<MonthFile> = months
+            .iter()
+            .map(|(year, month)| MonthFile::open(&tree, *year, *month, None).unwrap())
+            .collect();
+        let mut written: BTreeMap<(i32, u8), Vec<Seal>> = BTreeMap::new();
+        let mut all: Vec<Seal> = Vec::new();
+        for _ in 0..rng.random_range(1..=40) {
+            let at = rng.random_range(0..months.len());
+            let seal = match (all.is_empty(), rng.random_range(0..10)) {
+                // A crash made the writer write a seal again, here with its origin.
+                (false, 0) => all[rng.random_range(0..all.len())].clone(),
+                // A seal of one key with another origin.
+                (false, 1) => {
+                    let mut again = all[rng.random_range(0..all.len())].clone();
+                    again.origin = match again.origin {
+                        Some(_) => None,
+                        None => Some(DAY),
+                    };
+                    again
+                }
+                _ => random_seal(&mut rng, months[at]),
+            };
+            files[at].append(&seal_body(seal.clone())).unwrap();
+            written.entry(months[at]).or_default().push(seal.clone());
+            all.push(seal);
+        }
+        for file in &mut files {
+            file.sync().unwrap();
+        }
+        // A file that holds no seal still reads, with none.
+        for month in &months {
+            written.entry(*month).or_default();
+        }
+        check_summaries(&tree, &written);
+    }
+}
+
+/// An early seal and the ordinary seal of the same hour, with the same position, written in that
+/// order of the file the other way round: the order of the log gives the early one first and keeps
+/// both, the last one is the ordinary seal, and the open hour after the early one is its own hour,
+/// and after the ordinary one the next hour. Break: a summary says that no seal is early.
+#[test]
+fn an_early_seal_comes_before_the_seal_of_its_hour_and_leaves_it_open() {
+    let (_root, _recorder, tree) = store();
+    let mut file = open(&tree);
+    let ordinary = seal(5, 3, 7);
+    let early = Seal {
+        early: true,
+        ..seal(5, 2, 7)
+    };
+    file.append(&seal_body(ordinary.clone())).unwrap();
+    file.append(&seal_body(early.clone())).unwrap();
+    file.sync().unwrap();
+    let summary = Months::summary(&tree).unwrap();
+    let order = summary.summaries();
+    assert_eq!(
+        order.iter().map(|one| kept(one)).collect::<Vec<_>>(),
+        vec![raw(&early), raw(&ordinary)]
+    );
+    assert_eq!(summary.last().map(kept), Some(raw(&ordinary)));
+    let hour = DAY + 5 * HOUR_MS;
+    assert_eq!(order[0].open_after(), hour);
+    assert_eq!(order[1].open_after(), hour + HOUR_MS);
+    assert_eq!(
+        Found::read(&tree).unwrap().seal_ends(),
+        vec![(hour, early.covers), (hour + HOUR_MS, ordinary.covers)]
+    );
+    let mut written = BTreeMap::new();
+    written.insert(MONTH, vec![ordinary, early]);
+    check_summaries(&tree, &written);
 }

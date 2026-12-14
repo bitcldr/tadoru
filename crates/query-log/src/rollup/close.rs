@@ -42,7 +42,8 @@ use super::count::{Counting, Plan};
 use super::frames::{Segment, hourly_lists};
 use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourly};
 use super::month::{
-    MonthError, MonthFile, SealKey, month_days, month_of, month_path, read_month, repair,
+    MonthError, MonthFile, SealKey, SealSummary, month_days, month_of, month_path, read_month,
+    repair,
 };
 use super::room::{Hold, MonthRoom};
 use super::runs::Runs;
@@ -329,15 +330,24 @@ impl std::fmt::Display for Left {
     }
 }
 
-/// The daily lists that a day owes: the seals that meet it, and the reads of its hourly lists
-/// that failed.
+/// The daily lists that a day owes: the summaries of the seals that meet it, and the reads of its
+/// hourly lists that failed.
 #[derive(Debug, Default)]
 pub struct Owed {
-    pub(super) seals: Vec<Seal>,
+    pub(super) seals: Vec<SealSummary>,
     pub(super) tries: u32,
 }
 
 impl Rollups {
+    /// Each day that owes its daily lists, and the summaries of the seals that it holds.
+    #[cfg(test)]
+    pub(crate) fn owed_copies(&self) -> Vec<(i64, usize)> {
+        self.owed
+            .iter()
+            .map(|(day, owed)| (*day, owed.seals.len()))
+            .collect()
+    }
+
     #[must_use]
     pub const fn counting(&self) -> &Counting {
         &self.counting
@@ -1216,7 +1226,11 @@ impl Rollups {
             .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS));
         let mut day = day_of(seal.hour).max(first_day);
         while day < end {
-            self.owed.entry(day).or_default().seals.push(seal.clone());
+            self.owed
+                .entry(day)
+                .or_default()
+                .seals
+                .push(SealSummary::of(seal));
             day += DAY_MS;
         }
     }
@@ -1347,7 +1361,7 @@ impl Rollups {
                     && seal.hour <= hour
                     && hour < seal.hour + i64::from(seal.hours) * HOUR_MS
             });
-            let own: Vec<&Seal> = seals
+            let own: Vec<&SealSummary> = seals
                 .iter()
                 .filter(|seal| seal.hours == 1 && seal.hour == hour)
                 .collect();
@@ -1375,7 +1389,7 @@ impl Rollups {
                         }
                         parts.push(lists);
                     }
-                    None if seal.counters.queries == 0 => {}
+                    None if !seal.asked => {}
                     None => whole = false,
                 }
             }

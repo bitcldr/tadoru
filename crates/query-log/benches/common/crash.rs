@@ -334,10 +334,10 @@ struct Started {
 }
 
 /// The bounds of the memory that a start presses, of the table of the memory of the store, in MiB.
-const TABLE: &str = "the bounds that a start presses sum to about 154 MiB with a year of seals, \
-    and one segment read whole beside them: the maps of the top lists of two hours 64, the devices \
-    and the times of two hours 24, the lists of the days 48, the seals of a year 5, the dictionary \
-    and the index 6, the index of each segment 6, and the sink of damage 0.4";
+const TABLE: &str = "the bounds that a start presses sum to about 185 MiB with five years of \
+    seals, and one segment read whole beside them: the maps of the top lists of two hours 64, the \
+    devices and the times of two hours 24, the lists of the days 48, the seals of five years 36.3, \
+    the dictionary and the index 6, the index of each segment 6, and the sink of damage 0.4";
 
 /// Start the store in `root` for `case`, measure the start, then check what it holds.
 fn start(root: &Path, case: Case, day: Day, first: u64, lost: Option<Lost>) {

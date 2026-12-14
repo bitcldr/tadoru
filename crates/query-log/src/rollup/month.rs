@@ -158,13 +158,68 @@ pub struct SealKey {
 impl SealKey {
     #[must_use]
     pub fn of(seal: &Seal) -> Self {
+        SealSummary::of(seal).key()
+    }
+}
+
+/// What a start keeps of a seal: its hours, whether it is early, whether it counts a question,
+/// the first hour of the store that it repeats, the position that it covers and the frame of its
+/// hourly lists. Nothing else of a seal is read at a start, and the summaries of five years of
+/// seals stay in memory through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealSummary {
+    pub hour: i64,
+    pub hours: u32,
+    pub early: bool,
+    /// The seal counts a question: its count of questions is more than 0.
+    pub asked: bool,
+    pub origin: Option<i64>,
+    pub covers: Option<Position>,
+    pub lists: Option<Position>,
+}
+
+// A start keeps one summary for each seal of the month files, so this holds its size, the figure
+// of the bound of the memory of a start.
+const _: () = assert!(size_of::<SealSummary>() == 80);
+
+impl SealSummary {
+    #[must_use]
+    pub const fn of(seal: &Seal) -> Self {
         Self {
-            covers: seal.covers,
-            end: seal
-                .hour
-                .saturating_add(i64::from(seal.hours).saturating_mul(super::HOUR_MS)),
-            ordinary: !seal.early,
             hour: seal.hour,
+            hours: seal.hours,
+            early: seal.early,
+            asked: seal.counters.queries > 0,
+            origin: seal.origin,
+            covers: seal.covers,
+            lists: seal.lists,
+        }
+    }
+
+    /// The end of its hours.
+    fn end(&self) -> i64 {
+        self.hour
+            .saturating_add(i64::from(self.hours).saturating_mul(super::HOUR_MS))
+    }
+
+    /// The key of the seal in the order of the log.
+    #[must_use]
+    pub fn key(&self) -> SealKey {
+        SealKey {
+            covers: self.covers,
+            end: self.end(),
+            ordinary: !self.early,
+            hour: self.hour,
+        }
+    }
+
+    /// The open hour after the seal: the hour after its hours, or its own hour where it is early,
+    /// as an early seal leaves its hour open.
+    #[must_use]
+    pub fn open_after(&self) -> i64 {
+        match self.early {
+            true => self.hour,
+            false => self.end(),
         }
     }
 }
@@ -175,8 +230,11 @@ pub struct MonthRead {
     pub path: String,
     pub year: i32,
     pub month: u8,
-    /// Each valid seal, with its number, in the order of the file.
+    /// Each valid seal, with its number, in the order of the file. A read for a start keeps
+    /// none: it keeps only their summaries.
     pub seals: Vec<(u32, Seal)>,
+    /// The summary of each valid seal, in the order of the file, in either read.
+    pub summaries: Vec<SealSummary>,
     pub daily: Vec<DailyRead>,
     /// The days that a mark says are not exact, and whether a mark says it of the whole month.
     pub marked_days: BTreeSet<i64>,
@@ -280,9 +338,9 @@ pub fn read_month(tree: &Tree, year: i32, month: u8) -> Result<Option<MonthRead>
 }
 
 /// Read the month file of `year` and `month` of `tree`, as [`read_month`] does. Where `summary`,
-/// the read keeps only what a start uses: the seals with no corrections and with the counts of
-/// their questions alone, the days of the daily lists with no lists, and the bytes of the file
-/// only where it needs a repair.
+/// the read keeps only what a start uses: a [`SealSummary`] of each seal and no seal, the bytes of
+/// the corrections of each day, the days of the daily lists with no lists, and the bytes of the
+/// file only where it needs a repair.
 fn read_month_as(
     tree: &Tree,
     year: i32,
@@ -299,6 +357,7 @@ fn read_month_as(
         year,
         month,
         seals: Vec::new(),
+        summaries: Vec::new(),
         daily: Vec::new(),
         marked_days: BTreeSet::new(),
         month_marked: false,
@@ -314,6 +373,9 @@ fn read_month_as(
         frames: Vec::new(),
     };
     scan(&bytes, &mut read, summary);
+    if summary {
+        read.summaries.shrink_to_fit();
+    }
     if summary && !read.needs_repair() {
         read.frames = Vec::new();
     } else {
@@ -387,22 +449,21 @@ fn keep_damaged(read: &mut MonthRead, at: usize, end: usize) {
     }
 }
 
-/// Keep what a valid frame of a month file says, or only what a start uses where `summary`.
+/// Keep what a valid frame of a month file says, or only what a start uses where `summary`: of a
+/// seal, its summary and the bytes of its corrections.
 fn take(read: &mut MonthRead, number: u32, body: Body<'_>, summary: bool) {
     match body {
-        Body::Seal(mut seal) => {
+        Body::Seal(seal) => {
             if !seal.corrections.is_empty() {
                 *read
                     .correction_bytes
                     .entry(seal.hour.div_euclid(DAY_MS) * DAY_MS)
                     .or_default() += corrections_len(&seal);
             }
-            if summary {
-                seal.corrections = Vec::new();
-                seal.counters.types = Vec::new();
-                seal.counters.rcodes = Vec::new();
+            read.summaries.push(SealSummary::of(&seal));
+            if !summary {
+                read.seals.push((number, *seal));
             }
-            read.seals.push((number, *seal));
         }
         Body::DailyLists(lists) => read.daily.push(DailyRead {
             number,
@@ -834,8 +895,8 @@ impl Months {
         Self::read_as(tree, false)
     }
 
-    /// Read every month file of `tree` for a start: only what it uses, as
-    /// [`read_month_as`] keeps it.
+    /// Read every month file of `tree` for a start: only what it uses, as [`read_month_as`] keeps
+    /// it. Each file holds the summaries of its seals and no seal.
     ///
     /// # Errors
     ///
@@ -864,7 +925,7 @@ impl Months {
     /// Every valid seal of every month file, in the order of the log: by the position that it
     /// covers, a seal that covers none first, then by the end of its hours, an early seal of an
     /// hour before its close. A seal that a crash made the writer write twice comes once: the same
-    /// hours at the same position.
+    /// hours at the same position. Empty after [`Months::summary`], which keeps no seal.
     #[must_use]
     pub fn seals(&self) -> Vec<&Seal> {
         let mut seals: Vec<&Seal> = self
@@ -877,10 +938,21 @@ impl Months {
         seals
     }
 
-    /// The last seal in the order of the log.
+    /// The summary of every valid seal of every month file, in the order of the log, as
+    /// [`Months::seals`] gives the seals, after either read.
     #[must_use]
-    pub fn last(&self) -> Option<&Seal> {
-        self.seals().pop()
+    pub fn summaries(&self) -> Vec<&SealSummary> {
+        let mut seals: Vec<&SealSummary> =
+            self.files.iter().flat_map(|file| &file.summaries).collect();
+        seals.sort_by_key(|seal| seal.key());
+        seals.dedup_by_key(|seal| seal.key());
+        seals
+    }
+
+    /// The summary of the last seal in the order of the log.
+    #[must_use]
+    pub fn last(&self) -> Option<&SealSummary> {
+        self.summaries().pop()
     }
 
     /// The year and the month of the file that holds the last seal in the order of the log. After
@@ -888,11 +960,11 @@ impl Months {
     /// in two files, the later month.
     #[must_use]
     pub fn last_file(&self) -> Option<(i32, u8)> {
-        let last = SealKey::of(self.last()?);
+        let last = self.last()?.key();
         self.files
             .iter()
             .rev()
-            .find(|file| file.seals.iter().any(|(_, seal)| SealKey::of(seal) == last))
+            .find(|file| file.summaries.iter().any(|seal| seal.key() == last))
             .map(|file| (file.year, file.month))
     }
 

@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bounds_peak_tests::{
-    MOST_SEGMENTS, OPEN, STATS_DAYS, catalog_at_its_most, page_of_the_most, worst_seals,
+    MOST_SEGMENTS, OPEN, OWED_DAY_BYTES, SEAL_BYTES, catalog_at_its_most, page_of_the_most,
+    worst_days,
 };
 use super::bounds_tests::at_the_bound;
 use crate::durable::Tree;
@@ -51,12 +52,18 @@ const STACKS: u64 = 4 * MIB;
 /// start, 14 MiB in the flow, and under 1 MiB in the reads and the read of frames, whose setups
 /// run that code first.
 const CEILINGS: [(&str, u64); 4] = [
-    // One segment of 64 MiB read whole, 1.5 KiB for each seal of five years, the seals of the
-    // 400 days of the stats of the run that owe their daily lists, at 2 KiB each, and one month
-    // file read whole, at most the reserve of 8 MiB.
+    // One segment of 64 MiB read whole, 512 bytes for each of the 59,424 seals of the worst five
+    // years, 4 KiB for each of the 401 days of the stats of the run that owe their daily lists,
+    // from the day of the open hour, and one month file read whole, at most the reserve of 8 MiB:
+    // 116.6 MiB.
     (
         "start",
-        64 * MIB + 65 * MIB + 19 * MIB + 8 * MIB + 10 * MIB + STACKS,
+        64 * MIB
+            + 59_424 * SEAL_BYTES as u64
+            + 401 * OWED_DAY_BYTES as u64
+            + 8 * MIB
+            + 10 * MIB
+            + STACKS,
     ),
     // The queue, all that waits, the maps of the top lists of both hours, their devices and their
     // times, and the encoder: one frame of 5 MiB and its context. A key of a map counts twice its
@@ -240,9 +247,9 @@ fn make_the_frames(parent: &std::path::Path) -> usize {
 /// before it freed is still resident for the next to take, and checks the rise of each phase
 /// against its ceiling. It makes the store of the start and that of the read of frames first. The
 /// read of frames runs twice: with the reset of the peak, and without it, where the peak is of the
-/// whole child. It skips where `/proc/self/status` cannot be read. Breaks: keep the counters of
-/// types and codes of each seal in the summary of a start, lift `TOP_BYTES` or `MERGE_BYTES` to
-/// twice its figure, or read the segment of the read of frames whole.
+/// whole child. It skips where `/proc/self/status` cannot be read. Breaks: keep each seal in the
+/// read of a start beside its summary, with no counters of types and codes, lift `TOP_BYTES` or
+/// `MERGE_BYTES` to twice its figure, or read the segment of the read of frames whole.
 #[test]
 fn the_peak_of_memory_stays_within_the_rows() {
     if let Err(why) = status_field("VmHWM:") {
@@ -420,16 +427,25 @@ fn open_segment_of_64_mib(tree: &Tree, at: i64) -> Position {
 }
 
 /// Make the store of the start in `parent`: an open segment of 64 MiB whose trailer is not
-/// written, and the month files of five years of seals at the worst counters, each covering the
-/// last frame of the segment, so the rollups count no frame again.
+/// written, and the month files of the worst five years of seals at the worst counters, 24 hourly
+/// seals and 8 early seals a day over 1,856 days and the hours of the day of the open hour before
+/// it, each covering the last frame of the segment, so the rollups count no frame again.
 fn make_the_start(parent: &std::path::Path) {
     let tree = Tree::make(parent, super::TREE, free()).unwrap();
     let last = open_segment_of_64_mib(&tree, NOW - 90 * 60_000);
-    worst_seals(&tree, NOW - HOUR_MS, STATS_DAYS, |_| Some(last));
+    let (written, _) = worst_days(
+        &tree,
+        NOW - HOUR_MS,
+        1_856,
+        crate::rollup::EARLY_SEALS_A_DAY,
+        |_| Some(last),
+    );
+    assert!(written <= 59_424, "{written} seals");
+    eprintln!("the store of the start holds {written} seals");
 }
 
 /// The start of the flow on that store: the rollups read the month files one at a time and keep
-/// each seal with no counters of types and codes, and the log then reads its open segment whole.
+/// a summary of each seal, and the log then reads its open segment whole.
 fn start(mut run: Run) {
     run.start(free());
     run.until_started();
