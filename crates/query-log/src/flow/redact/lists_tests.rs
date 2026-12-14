@@ -363,7 +363,10 @@ fn a_write_of_the_lists_that_fails_at_each_try_stalls_the_job_at_60() {
 fn a_write_of_the_lists_that_fails_once_goes_again_in_seconds() {
     let run = before_midnight();
     let month = month_of_now();
-    purge_across_midnight(&run, || {}, {
+    purge_across_midnight(&run, || {}, || {});
+    // The fault goes in at the first pass of the lists, once the close of the day wrote its
+    // seal to the same month file: the next write of that file is the one of the lists.
+    run.flow().shared().redaction_hooks.before_lists.set({
         let (recorder, month) = (Arc::clone(&run.recorder), month.clone());
         move || recorder.fail(Step::Write, &month, Errno::NOSPC)
     });

@@ -432,6 +432,9 @@ pub(crate) struct RedactionHooks {
     pub(crate) before_remove: Hook,
     /// In step 4, under the hold, before the read of a month file for its rewrite.
     pub(crate) before_month: Hook,
+    /// After step 4, before a pass of the daily lists that a job owes reads what the rollups owe:
+    /// the day that ended is closed by then.
+    pub(crate) before_lists: Hook,
     /// For each pass over the daily lists that a job owes after its step 4: whether it wrote every
     /// day that was owed.
     pub(crate) lists_paid: Mutex<Vec<bool>>,

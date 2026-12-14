@@ -295,6 +295,8 @@ impl Writer {
             }
             return true;
         }
+        #[cfg(test)]
+        self.shared.redaction_hooks.before_lists.run();
         let owing = rollups.purged_under(&self.tree, self.redaction.held.as_ref());
         #[cfg(test)]
         self.shared
