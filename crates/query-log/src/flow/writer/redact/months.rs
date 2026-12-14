@@ -256,9 +256,9 @@ impl Writer {
     /// purge, the job owes them, and while it owes them, the purge of the rollups ends and the
     /// days that wait are written. Only a pass that wrote every owed day clears the debt. With the
     /// rollups off, no daily lists can be written, so the debt goes: a later start of the rollups
-    /// with the purge sets it again. A backup or a seal that waits counts no try. Whether the debt
-    /// took the turn. A day that ended with no close yet waits for the close of a flush, with no
-    /// try unless the lock of the month files does not open.
+    /// with the purge sets it again. A backup or a seal that waits counts no try, except a seal
+    /// whose close stalled because the lock of the month files does not open. Whether the debt
+    /// took the turn. A day that ended with no close yet waits for the close of a flush.
     pub(super) fn pay_lists(&mut self) -> bool {
         let Some(rollups) = self.rollups.as_mut() else {
             if let Some(work) = self.redaction.work.as_mut() {
@@ -276,9 +276,11 @@ impl Writer {
         }
         // A day that ended and that no close has seen yet owes lists that the rollups do not know
         // of. The next flush closes it, under the purge, after it wrote the rows that wait, so the
-        // pass looks again later. A lock of the month files that does not open counts a try.
+        // pass looks again later. A close that stalled because the lock of the month files does
+        // not open counts a try: the stall of an earlier pass of the lists alone does not.
         if rollups.day_unclosed(self.shared.clock.wall_ms()) {
-            match rollups.lock_failed().map(str::to_owned) {
+            let closed = self.seal_waits.is_some() || self.busy_again.is_some();
+            match rollups.lock_failed().filter(|_| closed).map(str::to_owned) {
                 Some(why) => self.failed_try(Operation::Lists, &why, false),
                 None => self.look_later(),
             }
