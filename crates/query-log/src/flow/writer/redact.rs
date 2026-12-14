@@ -1624,6 +1624,10 @@ impl Writer {
         {
             return self.go_back("a seal waits before the purge");
         }
+        // Right after the purge: no view from before it stays in the slot.
+        if !columns.is_empty() {
+            self.publish_purged();
+        }
         // 3.6: the room of the write of the job file, then the seal.
         let Some(number) = self.open.as_ref().map(crate::segment::OpenSegment::number) else {
             return self.go_back("no segment is open");

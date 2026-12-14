@@ -223,7 +223,8 @@ impl Writer {
     /// hold, its file, its frame in doubt, its settled frame and a seal that waits for it. The
     /// health says why: the job deleted `why`.
     pub(super) fn rollups_from_disk(&mut self, why: &str) {
-        if self.rollups.take().is_some() {
+        if self.rollups.is_some() {
+            self.set_rollups(None);
             self.seal_waits = None;
             self.busy_again = None;
             self.shared.seal_waits.store(false, Ordering::Release);

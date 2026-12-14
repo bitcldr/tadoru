@@ -21,6 +21,7 @@ use super::span::{Merge, Parts, Span, State, floor_of};
 use super::top::ListKind;
 use super::view::{Taken, ViewHour};
 use super::{Stats, StatsError, lock};
+use crate::reads::Lease;
 
 /// The most hours of one answer of `hourly`: 31 days.
 pub const HOURLY_HOURS: i64 = 744;
@@ -121,7 +122,7 @@ impl<'s> Read<'s> {
         fold: &mut dyn FnMut(&Correction, i64),
     ) -> Result<Self, StatsError> {
         let (view, floor) = {
-            let slot = lock(&stats.view);
+            let slot = stats.slot.lock();
             let floor = floor_of(
                 slot.as_ref().map_or(now, |view| view.open.start),
                 stats.stats_days,
@@ -245,11 +246,27 @@ impl Stats {
     ///
     /// [`StatsError::Range`] for more than [`HOURLY_HOURS`] hours, [`StatsError::Busy`] where the
     /// read found no place or no room, or a month file that did not read.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn hourly(&self, from: i64, to: i64, now: i64) -> Result<Vec<HourStats>, StatsError> {
+        self.hourly_leased(from, to, now).map(|(hours, _)| hours)
+    }
+
+    /// [`Self::hourly`], with a share of the lease of its place for the body of the answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::hourly`], and [`StatsError::Clearing`] where a job of a redaction set the
+    /// barrier.
+    pub(crate) fn hourly_leased(
+        &self,
+        from: i64,
+        to: i64,
+        now: i64,
+    ) -> Result<(Vec<HourStats>, Lease), StatsError> {
         hour_range(from, to)?;
-        let _place = self.place()?;
+        let place = self.place()?;
         let (read, hours) = self.hours(from, to, now)?;
-        Ok(hours
+        let hours = hours
             .into_iter()
             .filter(|hour| hour.state != State::Outside && hour.sum.counters.queries > 0)
             .map(|hour| {
@@ -264,7 +281,8 @@ impl Stats {
                     estimated,
                 }
             })
-            .collect())
+            .collect();
+        Ok((hours, place.share()))
     }
 
     /// Each hour that starts from `from` to `to`, with its state and its sum, and the read.
@@ -325,8 +343,25 @@ impl Stats {
     ///
     /// [`StatsError::Busy`] where the read found no place or no room, or a month file that did
     /// not read.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn latency(&self, from: i64, to: i64, now: i64) -> Result<Latency, StatsError> {
-        let _place = self.place()?;
+        self.latency_leased(from, to, now)
+            .map(|(latency, _)| latency)
+    }
+
+    /// [`Self::latency`], with a share of the lease of its place for the body of the answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::latency`], and [`StatsError::Clearing`] where a job of a redaction set the
+    /// barrier.
+    pub(crate) fn latency_leased(
+        &self,
+        from: i64,
+        to: i64,
+        now: i64,
+    ) -> Result<(Latency, Lease), StatsError> {
+        let place = self.place()?;
         let (from, to) = (first_hour(from), hour_of(to));
         let mut timed = Timed::default();
         // A correction waits only for a sealed hour, so of the hours being counted only the
@@ -352,7 +387,7 @@ impl Stats {
             }
         })?;
         let sums = Sums::from(timed.bands);
-        Ok(Latency {
+        let latency = Latency {
             answers: timed.answers,
             queries: timed.queries,
             since: timed.since,
@@ -361,7 +396,8 @@ impl Stats {
             p50: sums.percentile(50),
             p95: sums.percentile(95),
             p99: sums.percentile(99),
-        })
+        };
+        Ok((latency, place.share()))
     }
 }
 

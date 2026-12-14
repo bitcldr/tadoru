@@ -1023,7 +1023,7 @@ fn four_reads_at_once_and_two_views() {
                 let mut most = 0;
                 for _ in 0..200 {
                     stats.hourly(DAY, DAY + 2 * HOUR_MS, DAY + HOUR_MS).unwrap();
-                    most = most.max(stats.views.load(Ordering::Acquire));
+                    most = most.max(stats.slot.views.load(Ordering::Acquire));
                 }
                 most
             })
@@ -1031,7 +1031,7 @@ fn four_reads_at_once_and_two_views() {
         .collect();
     for at in 0..300 {
         stats.publish(view_of(DAY + HOUR_MS, at, None, 0));
-        assert_eq!(stats.views.load(Ordering::Acquire), 1);
+        assert_eq!(stats.slot.views.load(Ordering::Acquire), 1);
     }
     for reader in readers {
         assert!(reader.join().unwrap() <= 2);

@@ -191,13 +191,6 @@ impl From<CacheFull> for ReadError {
 
 /// What a read of frames by their places holds between its frames: the segment that it opened
 /// last, and the segments that went.
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    expect(
-        dead_code,
-        reason = "the stats read frames through it, and no way leads to them yet"
-    )
-)]
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     last: Option<HeldSegment>,
@@ -217,13 +210,6 @@ impl Held {
     }
 }
 
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    expect(
-        dead_code,
-        reason = "the stats read frames through it, and no way leads to them yet"
-    )
-)]
 #[derive(Debug)]
 struct HeldSegment {
     number: u64,
@@ -233,13 +219,6 @@ struct HeldSegment {
 }
 
 /// A read that failed, or none where the file ended before the bytes: the frame then went.
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    expect(
-        dead_code,
-        reason = "the stats read frames through it, and no way leads to them yet"
-    )
-)]
 fn ended(error: ReadError) -> Result<Option<Vec<u8>>, ReadError> {
     match &error {
         ReadError::Fault(fault)
@@ -465,13 +444,6 @@ impl Reads {
     ///
     /// [`Busy::Cache`] where the cache has no room for the index, [`Busy::NoProgress`] where the
     /// walk of the index ran out of the time of a page, or a read that failed.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        expect(
-            dead_code,
-            reason = "the stats read frames through it, and no way leads to them yet"
-        )
-    )]
     pub(crate) fn frame_at<C>(
         &self,
         slot: &Slot,
@@ -483,13 +455,6 @@ impl Reads {
     }
 
     /// [`Self::frame_at`] within `bounds`, so a test can end the walk of an index.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        expect(
-            dead_code,
-            reason = "the stats read frames through it, and no way leads to them yet"
-        )
-    )]
     pub(crate) fn frame_within<C>(
         &self,
         slot: &Slot,
@@ -556,13 +521,6 @@ impl Reads {
     }
 
     /// The segment `number` opened, where the catalog holds its place and its head names it.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        expect(
-            dead_code,
-            reason = "the stats read frames through it, and no way leads to them yet"
-        )
-    )]
     fn segment_of(&self, number: u64) -> Result<Option<HeldSegment>, ReadError> {
         // A sealed segment with lists and no rows has its place too.
         let Some((place, sealed)) = self.catalog.place_of(number) else {

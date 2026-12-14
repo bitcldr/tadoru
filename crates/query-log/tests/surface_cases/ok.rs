@@ -5,7 +5,7 @@ use query_log::flow::Flow;
 use query_log::{
     Ask, BlockedBody, BodyChunk, Busy, CHUNK_BYTES, Cursor, Fault, FaultKind, Filter, HourStats,
     HourlyBody, LatencyBody, Order, PageBody, READ_THREADS, READ_TIME, ReadError, Rounded,
-    STATS_AT_ONCE, StatsError, TopBody,
+    STATS_AT_ONCE, StatsError, Top, TopBody,
 };
 
 pub fn page(flow: &Flow, filter: &Filter) -> Result<Vec<u8>, ReadError> {
@@ -61,6 +61,28 @@ pub fn bounds() -> (usize, std::time::Duration, usize) {
 }
 
 pub fn named(_hour: Option<&HourStats>, _rounded: Option<&Rounded<u64>>) {}
+
+/// The four reads of the stats of a flow, each read to its end.
+pub fn stats_of(flow: &Flow) -> Result<Vec<u8>, StatsError> {
+    let mut hourly: HourlyBody = flow.hourly(0, 3_600_000)?;
+    let mut latency: LatencyBody = flow.latency(0, 3_600_000)?;
+    let mut top: TopBody = flow.top(Top::Clients, 0, 3_600_000, 10)?;
+    let mut blocked: BlockedBody = flow.top_blocked(0, 3_600_000, 10)?;
+    let mut out = Vec::new();
+    while let Some(chunk) = hourly.next_chunk() {
+        out.extend_from_slice(chunk.bytes());
+    }
+    while let Some(chunk) = latency.next_chunk() {
+        out.extend_from_slice(chunk.bytes());
+    }
+    while let Some(chunk) = top.next_chunk() {
+        out.extend_from_slice(chunk.bytes());
+    }
+    while let Some(chunk) = blocked.next_chunk() {
+        out.extend_from_slice(chunk.bytes());
+    }
+    Ok(out)
+}
 
 /// The bodies of the stats are named from outside the crate, and each gives its chunks.
 pub fn stats_bodies(

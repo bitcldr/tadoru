@@ -316,6 +316,9 @@ pub(crate) struct Shared {
     /// The sink of damage of the run: each start, each try again of a start, the start of the
     /// rollups and each read record into it, so the health lists each piece of evidence once.
     pub(crate) damaged: Arc<crate::segment::Damaged>,
+    /// The slot of the view of the open hour, which the writer publishes into and the stats of
+    /// the flow read.
+    pub(crate) views: Arc<crate::stats::ViewSlot>,
     /// The starts of the process that went on with the job of a redaction from step 1.
     pub(crate) redaction_starts: AtomicU32,
     /// Why the job of a redaction stopped in this run at its step 1.
@@ -323,6 +326,9 @@ pub(crate) struct Shared {
     /// The most that `pending` held.
     #[cfg(test)]
     pub(crate) peak: AtomicUsize,
+    /// What a test runs on the writer, once, in its next wait for a turn.
+    #[cfg(test)]
+    pub(crate) on_writer: Mutex<Option<OnWriter>>,
     /// The items that the queue took, and those that the intake has kept or dropped.
     #[cfg(test)]
     pub(crate) sent: AtomicUsize,
@@ -464,6 +470,10 @@ pub(crate) struct RedactionHooks {
     pub(crate) waits: std::sync::atomic::AtomicUsize,
 }
 
+/// A step that a test runs on the writer, with the writer.
+#[cfg(test)]
+pub(crate) type OnWriter = Box<dyn FnOnce(&mut super::writer::Writer) + Send>;
+
 /// A step that a test runs on a thread of the flow: once, or at each turn until the test clears it.
 /// A hook with no step costs one atomic read, so a hook on the query path does not slow it.
 #[cfg(test)]
@@ -554,6 +564,15 @@ impl std::fmt::Debug for Shared {
 }
 
 impl Shared {
+    /// The step that a test set to run on the writer, taken once.
+    #[cfg(test)]
+    pub(crate) fn take_on_writer(&self) -> Option<OnWriter> {
+        self.on_writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     pub(crate) fn new(clock: Clock) -> Self {
         Self {
             state: Mutex::new(State::default()),
@@ -592,10 +611,13 @@ impl Shared {
             inflight: [AtomicU64::new(0), AtomicU64::new(0)],
             barrier: Arc::new(crate::reads::Barrier::new()),
             damaged: Arc::new(crate::segment::Damaged::new()),
+            views: Arc::default(),
             redaction_starts: AtomicU32::new(0),
             redaction_stopped: Mutex::new(None),
             #[cfg(test)]
             peak: AtomicUsize::new(0),
+            #[cfg(test)]
+            on_writer: Mutex::new(None),
             #[cfg(test)]
             sent: AtomicUsize::new(0),
             #[cfg(test)]

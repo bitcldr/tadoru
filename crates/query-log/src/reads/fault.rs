@@ -81,13 +81,6 @@ impl Fault {
     }
 
     /// The inner error, for the code of the crate that answers by it.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        expect(
-            dead_code,
-            reason = "the stats read frames through it, and no way leads to them yet"
-        )
-    )]
     pub(crate) const fn inner(&self) -> &Inner {
         &self.inner
     }

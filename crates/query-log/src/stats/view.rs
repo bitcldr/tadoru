@@ -105,12 +105,14 @@ impl View {
     }
 
     /// The lists of the open hour and of the next hour.
+    #[cfg(any(test, feature = "bench-internals"))]
     #[must_use]
     pub const fn lists(&self) -> &[OwnedLists; 2] {
         &self.lists
     }
 
     /// The last frame of rows or counts that the view counted.
+    #[cfg(any(test, feature = "bench-internals"))]
     #[must_use]
     pub const fn covers(&self) -> Option<Position> {
         self.covers

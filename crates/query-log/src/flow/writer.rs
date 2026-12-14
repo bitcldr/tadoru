@@ -49,6 +49,9 @@ mod redact;
 mod retain;
 #[cfg(test)]
 mod room_tests;
+mod view;
+#[cfg(test)]
+mod view_tests;
 
 use super::counts::{frame_bound, merge_groups, split};
 use super::held::Held;
@@ -115,6 +118,8 @@ enum Turn {
     Stopped,
     /// A request of a redaction waits, or a step of the job is due.
     Job,
+    /// The view of the open hour waits, and its time came.
+    Publish,
 }
 
 pub(crate) struct Writer {
@@ -151,8 +156,10 @@ pub(crate) struct Writer {
     more: bool,
     /// The days of the stats, for the late questions of the rollups.
     stats_days: u32,
-    /// The rollups, where they write in this run.
+    /// The rollups, where they write in this run. Where they go, the slot of the view empties.
     rollups: Option<Rollups>,
+    /// Whether the view of the open hour waits for a build, and when the last one was.
+    view: view::Publish,
     /// The run of the rows of the open segment, or none where it is not known: the next frame of
     /// rows then has a run frame before it.
     runs: Option<Runs>,
@@ -416,6 +423,7 @@ impl Writer {
             more: false,
             stats_days: 0,
             rollups: None,
+            view: view::Publish::default(),
             runs: None,
             rows_one_in: None,
             seal_waits: None,
@@ -487,7 +495,7 @@ impl Writer {
                 self.take_runs(&mut rollups);
                 self.retain.closed(rollups.take_committed());
                 self.last_sealed_file = rollups.last_sealed_file();
-                self.rollups = Some(rollups);
+                self.set_rollups(Some(rollups));
                 self.bound_owed = self
                     .open
                     .as_ref()
@@ -529,6 +537,7 @@ impl Writer {
     /// [`Self::close`], or the early seal of the open hour where `early`.
     fn close_by(&mut self, now: i64, target: Option<i64>, early: bool) -> Option<Closed> {
         let mut rollups = self.rollups.take()?;
+        let shown = view::shown(&rollups);
         self.busy_again = None;
         self.closing = true;
         self.taken_bound = rollups.open_bound();
@@ -559,6 +568,8 @@ impl Writer {
         let (busy, barrier) = (rollups.busy(), rollups.stalled_barrier());
         self.last_sealed_file = rollups.last_sealed_file();
         self.rollups = Some(rollups);
+        // Before the return of a close that gave nothing, as an early seal with no share left.
+        self.closed_view(shown, closed.is_none());
         let waits = match closed.clone()? {
             Closed::Done => {
                 self.seal_waits = None;
@@ -582,7 +593,7 @@ impl Writer {
             Closed::Off(why) => {
                 tracing::warn!(target: TARGET, %why, "the rollups write nothing more in this run");
                 self.shared.stop_rollups(why);
-                self.rollups = None;
+                self.set_rollups(None);
                 self.seal_waits = None;
                 self.busy_again = None;
                 None
@@ -709,6 +720,7 @@ impl Writer {
             match self.wait_turn() {
                 Turn::Stopped => return,
                 Turn::Flush => self.flush(),
+                Turn::Publish => self.publish_view(),
                 Turn::Job => {
                     let shared = Arc::clone(&self.shared);
                     shared.on_disk(|| self.redaction_turn());
@@ -825,11 +837,18 @@ impl Writer {
                 .busy_again
                 .or(self.seal_waits.filter(|_| stalled))
                 .filter(|_| self.rollups.is_some());
+            // A view that is due comes before another flush, so flushes that each fail after
+            // the gap of the sync never hold it back.
+            let view = self.view_due();
+            if view.is_some_and(|at| now >= at) {
+                return Turn::Publish;
+            }
             if (rows_due && now >= gap_end) || now >= timer || busy.is_some_and(|at| now >= at) {
                 return Turn::Flush;
             }
             let until = if rows_due { gap_end.min(timer) } else { timer };
             let until = busy.map_or(until, |at| until.min(at));
+            let until = view.map_or(until, |at| until.min(at));
             let until = self
                 .redaction
                 .next_look(waiting)
@@ -845,6 +864,13 @@ impl Writer {
             if shared.idle.armed() {
                 drop(state);
                 shared.idle.run();
+                state = shared.lock();
+                continue;
+            }
+            #[cfg(test)]
+            if let Some(step) = shared.take_on_writer() {
+                drop(state);
+                step(self);
                 state = shared.lock();
                 continue;
             }
@@ -914,6 +940,9 @@ impl Writer {
         #[cfg(test)]
         self.shared.before_sync.run();
         let done = done.and_then(|()| self.sync());
+        if self.wrote_input {
+            self.counted();
+        }
         if self.short {
             self.shared.appends_short.store(true, Ordering::Release);
         } else if self.wrote_input {

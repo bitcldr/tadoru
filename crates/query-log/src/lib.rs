@@ -230,13 +230,6 @@ mod state_root_binding_tests;
 #[cfg(feature = "bench-internals")]
 pub mod stats;
 #[cfg(not(feature = "bench-internals"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no way leads to the stats from outside the crate until the flow serves their bodies"
-    )
-)]
 pub(crate) mod stats;
 pub use stats::{
     BlockedBody, HourStats, HourlyBody, LatencyBody, Rounded, STATS_AT_ONCE, StatsError, TopBody,

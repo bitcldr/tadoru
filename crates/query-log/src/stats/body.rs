@@ -18,13 +18,6 @@ macro_rules! stats_body {
 
         impl $name {
             /// The body of `answer`, with `lease` as its share.
-            #[cfg_attr(
-                all(not(test), feature = "bench-internals"),
-                expect(
-                    dead_code,
-                    reason = "the methods of the flow make the bodies in the next stage"
-                )
-            )]
             pub(crate) fn new(answer: $answer, lease: Lease) -> Self {
                 Self(Body::new($writer::new(answer), lease))
             }

@@ -16,9 +16,12 @@ use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
 use crate::frame::Kind;
 use crate::index::Catalog;
-use crate::reads::{Ask, Busy, Fault, PageBody, Published, READ_TIME, ReadError, Reads, View};
+use crate::reads::{
+    Ask, Busy, Fault, Lease, PageBody, Published, READ_TIME, ReadError, Reads, Slot, View,
+};
 use crate::segment::{Aside, Damage, More};
-use crate::{Column, Privacy};
+use crate::stats::Stats;
+use crate::{BlockedBody, Column, HourlyBody, LatencyBody, Privacy, StatsError, Top, TopBody};
 use sqlite_base::write::WriteQueue;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -167,6 +170,9 @@ pub struct Flow {
     shared: Arc<Shared>,
     /// The reads of the log of the flow, behind its barrier, on a share of its tree.
     reads: Arc<Reads>,
+    /// The reads of the stats of the flow, behind its barrier, with the view that its writer
+    /// publishes.
+    stats: Arc<Stats>,
     /// Each thread says here that it ended, also in a panic.
     ended: Receiver<()>,
 }
@@ -244,6 +250,12 @@ impl Flow {
             Arc::clone(&shared.barrier),
             Arc::clone(&shared.damaged),
         ));
+        let stats = Arc::new(Stats::of_flow(
+            tree.share(),
+            settings.stats_days,
+            (Arc::clone(&shared.barrier), Arc::clone(&shared.damaged)),
+            Arc::clone(&shared.views),
+        ));
         shared.switches.set(settings.privacy);
         let (items, taken) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
         let (ends, ended) = std::sync::mpsc::channel();
@@ -287,6 +299,7 @@ impl Flow {
             feed,
             shared,
             reads,
+            stats,
             ended,
         };
         if let Err(error) = writer {
@@ -393,6 +406,117 @@ impl Flow {
             Err(RecvTimeoutError::Timeout) => Err(ReadError::Busy(Busy::NoProgress)),
             Err(RecvTimeoutError::Disconnected) => Err(ReadError::Fault(Fault::ended())),
         }
+    }
+
+    /// The hours from `from` to `to` that hold questions, oldest first, as the body of the JSON of
+    /// `GET /api/stats/hourly`. The read runs on the thread of the caller, behind the barrier of
+    /// the flow, from the month files and the view of the open hour that the writer published
+    /// last. Its body holds a share of the lease of the read until the body and each of its chunks
+    /// dropped, so a job of a redaction waits for them, and it holds no place of the reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::page`]: [`StatsError::Clearing`] while a job of a redaction runs, and
+    /// [`StatsError::Busy`] while the run has no ids yet. A [`StatsError::Fault`] of the kind
+    /// `Ended` where the writes of the run stopped, or its writer ended, while the bit was set or
+    /// before the run had its ids. And as a read of the hours of the stats: a range of too many
+    /// hours, no place within the wait, a catalog with no room, or a month file that did not read.
+    pub fn hourly(&self, from: i64, to: i64) -> Result<HourlyBody, StatsError> {
+        look(&self.shared, self.stats.lease().as_ref())?;
+        let now = self.shared.clock.wall_ms();
+        let (hours, lease) = self
+            .stats
+            .hourly_leased(from, to, now)
+            .map_err(|error| cleared(&self.shared, error))?;
+        Ok(HourlyBody::new(hours, lease))
+    }
+
+    /// The response time of the hours from `from` to `to`, as the body of the JSON of `GET
+    /// /api/stats/latency`, read as [`Self::hourly`] reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::hourly`], but for the range: a range of any length reads.
+    pub fn latency(&self, from: i64, to: i64) -> Result<LatencyBody, StatsError> {
+        look(&self.shared, self.stats.lease().as_ref())?;
+        let now = self.shared.clock.wall_ms();
+        let (latency, lease) = self
+            .stats
+            .latency_leased(from, to, now)
+            .map_err(|error| cleared(&self.shared, error))?;
+        Ok(LatencyBody::new(latency, lease))
+    }
+
+    /// The busiest names or clients of the range from `from` to `to`, at most `limit`, as the body
+    /// of the JSON of `GET /api/stats/top`. The read runs on a thread of the reads, behind the
+    /// barrier of the flow, as [`Self::page`] does, and its body holds a share of the lease of the
+    /// read, as the body of a page does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::hourly`]. [`StatsError::Busy`] also where no thread of the reads is free, and
+    /// where the read gave no answer within twice [`READ_TIME`]. A [`StatsError::Fault`] where the
+    /// read ended with no answer. And as a top read of the stats: a cache or a catalog with no
+    /// room, a walk of an index past its time, a file that changed, or a file that did not read.
+    pub fn top(&self, which: Top, from: i64, to: i64, limit: usize) -> Result<TopBody, StatsError> {
+        let (found, lease) = self.top_job(move |stats, slot, reads, take, now| {
+            stats.top(slot, reads, take, which, (from, to), limit, now)
+        })?;
+        Ok(TopBody::new(found, lease))
+    }
+
+    /// The most blocked names of the range from `from` to `to`, at most `limit`, as the body of
+    /// the JSON of `GET /api/stats/top-blocked`, read as [`Self::top`] reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::top`].
+    pub fn top_blocked(&self, from: i64, to: i64, limit: usize) -> Result<BlockedBody, StatsError> {
+        let (found, lease) = self.top_job(move |stats, slot, reads, take, now| {
+            stats.top_blocked(slot, reads, take, (from, to), limit, now)
+        })?;
+        Ok(BlockedBody::new(found, lease))
+    }
+
+    /// Run `read` on a thread of the reads, after the looks of [`look`], with the snapshot of the
+    /// flow, and give its answer with a share of the lease of the job.
+    fn top_job<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(
+            &Stats,
+            &Slot,
+            &Reads,
+            &dyn Fn() -> Arc<Published<Arc<Chunk>>>,
+            i64,
+        ) -> Result<T, StatsError>
+        + Send
+        + 'static,
+    ) -> Result<(T, Lease), StatsError> {
+        let (reads, shared, stats) = (
+            Arc::clone(&self.reads),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.stats),
+        );
+        let now = self.shared.clock.wall_ms();
+        let answer = self.reads.run(move |slot| {
+            look(&shared, slot.lease())?;
+            let take = || published(&shared);
+            let found = read(&stats, slot, &reads, &take, now)?;
+            // The lease of the slot is out until the job returns, so its share is too.
+            let lease = slot.lease().ok_or(StatsError::Clearing)?.share();
+            Ok((found, lease))
+        })?;
+        match answer.recv_timeout(2 * READ_TIME) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => Err(StatsError::Busy),
+            Err(RecvTimeoutError::Disconnected) => Err(StatsError::Fault(Fault::ended())),
+        }
+    }
+
+    /// The reads of the stats of the flow, with the slot of the view that its writer publishes.
+    #[cfg(test)]
+    pub(crate) fn flow_stats(&self) -> &Stats {
+        &self.stats
     }
 
     /// The reads of the log of `tree`, the tree of the store of the flow, whose first level is
@@ -552,6 +676,37 @@ impl Flow {
     #[cfg(test)]
     pub(crate) fn shared(&self) -> &Arc<Shared> {
         &self.shared
+    }
+}
+
+/// Whether the writes of the run of `shared` stopped, or its writer ended: such a run neither
+/// ends a job nor gives ids any more.
+fn ended(shared: &Shared) -> bool {
+    shared.stopped.get().is_some() || shared.writer_ended.load(Ordering::Acquire)
+}
+
+/// The looks of a read of the stats before it reads, in the order of a page: the bit, then the
+/// ids. `lease` is a lease of the barrier of the read, none where the bit is set. A run that
+/// ended gives a fault of the kind `Ended` for either, so no caller asks again forever.
+fn look(shared: &Shared, lease: Option<&Lease>) -> Result<(), StatsError> {
+    if lease.is_none() {
+        return Err(cleared(shared, StatsError::Clearing));
+    }
+    if shared.lock().ids.is_none() {
+        return Err(match ended(shared) {
+            true => StatsError::Fault(Fault::ended()),
+            false => StatsError::Busy,
+        });
+    }
+    Ok(())
+}
+
+/// `error`, or a fault of the kind `Ended` in place of a [`StatsError::Clearing`] of a run that
+/// ended, as where the bit was set while the read waited for its place.
+fn cleared(shared: &Shared, error: StatsError) -> StatsError {
+    match error {
+        StatsError::Clearing if ended(shared) => StatsError::Fault(Fault::ended()),
+        error => error,
     }
 }
 

@@ -267,6 +267,13 @@ fn a_page_of_a_flow_is_a_body() {
     fails_with("page_of_flow.rs", "E0308");
 }
 
+/// S-8, by the compiler: a top list of a flow is a body, not the raw answer. Break: `Flow::top`
+/// gives the raw answer.
+#[test]
+fn a_top_list_of_a_flow_is_a_body() {
+    fails_with("top_of_flow.rs", "E0308");
+}
+
 /// A body and a chunk have no clone, no text and no way to their buffer. Breaks: a body or a
 /// chunk implements `Clone` by hand, or a chunk implements `Display`, `Deref`, `From<Vec<u8>>`
 /// or `Into<Vec<u8>>`.
@@ -527,9 +534,20 @@ fn a_command_that_opens_the_door_is_found() {
     assert_eq!(found, [1, 2, 6, 7]);
 }
 
-/// The types that never leave a flow in a return of a public method: the rows of a page, and the
-/// snapshot and the rows of the flow.
-const HELD_INSIDE: [&str; 4] = ["Page", "Published", "Snapshot", "Held"];
+/// The types that never leave a flow in a return of a public method: the rows of a page, the
+/// snapshot and the rows of the flow, and the raw answers of the stats, which a body holds.
+const HELD_INSIDE: [&str; 10] = [
+    "Page",
+    "Published",
+    "Snapshot",
+    "Held",
+    "HourStats",
+    "Rounded",
+    "RankedTop",
+    "BlockedTop",
+    "Hourly",
+    "Latency",
+];
 
 /// The source files of the flow: `src/flow.rs` and each file under `src/flow/`, but the tests.
 fn flow_sources() -> Vec<PathBuf> {
@@ -629,8 +647,9 @@ fn names_a_held_type(text: &str) -> Option<&'static str> {
 /// By a read of the source: no public method of a flow, its feed or its health returns a
 /// page of rows, a snapshot or a row that waits, in any place of its type: alone, in an `Option`,
 /// an `Arc`, a `Box`, a `Vec`, a slice, a tuple, a `Result` or an `impl Iterator`. The one
-/// exception is `snapshot`, `pub` under the door of the benches alone. Breaks: `Flow` gets
-/// `pub fn rows_now(&self) -> Page`. And `pub fn newest(&self) -> Option<Page>`.
+/// exception is `snapshot`, `pub` under the door of the benches alone. No such method returns a
+/// raw answer of the stats either. Breaks: `Flow` gets `pub fn rows_now(&self) -> Page`, `pub fn
+/// newest(&self) -> Option<Page>`, and `pub fn top_now(&self) -> Rounded<RankedTop>`.
 #[test]
 fn no_public_method_of_a_flow_returns_its_rows() {
     door_shut();
@@ -654,7 +673,7 @@ fn no_public_method_of_a_flow_returns_its_rows() {
         }
     }
     assert!(
-        methods >= 8,
+        methods >= 12,
         "the scan found {methods} public methods of a flow"
     );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
