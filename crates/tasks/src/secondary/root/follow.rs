@@ -1,15 +1,17 @@
 //! The following of the local root by the refresh task: the sync of the state of the local root
-//! that `Live` publishes, and the one writer of the slot of the walk.
+//! that `Live` publishes, the one writer of the slot of the walk, and the index job that puts the
+//! copy of the book in force.
 //!
 //! The local root is one more zone that the task follows ([`Kind::Root`]), at its id, while the
 //! revision in force makes it usable. Its timers, its asks and its report go as for a secondary,
 //! and its try is [`super::attempt`]. No expiry job runs for it: the slot reads the deadline of the
 //! copy at each use.
 //!
-//! Only the loop of the task writes the slot. A try gives its index and its load. At each join the
-//! loop reads the state of the local root, syncs, and then installs, with no await between. So a
-//! revision that takes the local root out of use before the end of a try withdraws first, and the
-//! install meets the gate of the state, or the slot refuses it as older.
+//! Only the loop of the task writes the slot. A try gives its index and its load, and the index job
+//! gives the index of the copy of the book with what it captured. At each join the loop reads the
+//! state of the local root, syncs, and then installs, with no await between. So a revision that
+//! takes the local root out of use before the end of a try withdraws first, and the install meets
+//! the gate of the state, or the slot refuses it as older.
 //!
 //! The sync acts at each new generation of the state:
 //!
@@ -17,8 +19,9 @@
 //!   deleted, the task stops following it, and its files go.
 //! - A use of `off`, `forwarding` or `not-validating`: the slot withdraws it for that reason, and
 //!   the task stops following it, so no try runs. The copy stays in the book.
-//! - Usable where it was not: the task follows it with a new incarnation and a try at once. A copy
-//!   of the book goes in force only at the join of a try that gives its index.
+//! - Usable where it was not: the task follows it with a new incarnation and a try at once. Where
+//!   the book holds a copy that the task did not put in force, the index job builds its index, and
+//!   its join installs it from the book.
 //! - Usable before and after: a change of the sources starts a try at once, and installs nothing.
 
 use std::net::IpAddr;
@@ -27,15 +30,15 @@ use std::time::SystemTime;
 
 use config::zones::{LocalRootZone, ZonemdPolicy};
 use config::{HeldRoot, LocalRootState, RootGeneration, RootLoaded, RootUse};
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 use resolver::local_root::{Origin, Revised, Stale};
-use resolver::{Anchors, CopyExpiry, CopyGeneration, LocalRoot, RootIndex};
+use resolver::{Anchors, CopyExpiry, CopyGeneration, LocalRoot, RootIndex, RootShapeError};
 use tadoru_core::ClockGate;
-use zone::ZoneId;
 use zone::copy::CopyDeadline;
+use zone::{ContentDigest, ZoneId};
 
 use super::super::attempt::Way;
-use super::super::{Definition, Followed, Kind, Shared, Task};
+use super::super::{Definition, Flight, Followed, Job, Kind, Shared, Task, on_manager};
 use super::{RootAsk, RootDefinition, RootTried, Trust, random, seen_of};
 
 /// The target of the log events of this module: the path that it would have in the crate
@@ -60,6 +63,8 @@ pub(in crate::secondary) struct RootFollow {
     acted: Option<RootGeneration>,
     /// Whether that state made the local root usable.
     usable: bool,
+    /// The serial and the digest of the copy that the task put in force since it was usable.
+    installed: Option<(Serial, ContentDigest)>,
 }
 
 impl RootFollow {
@@ -78,6 +83,7 @@ impl RootFollow {
             at: None,
             acted: None,
             usable: false,
+            installed: None,
         }
     }
 
@@ -119,11 +125,13 @@ impl RootFollow {
     }
 }
 
-/// Where a write of the slot comes from: the sync of a turn, or the join of a try.
+/// Where a write of the slot comes from: the sync of a turn, or the join of a try or of an index
+/// job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::secondary) enum Path {
     Turn,
     Try,
+    Index,
 }
 
 /// A write of the slot, as a test build records it.
@@ -159,6 +167,17 @@ pub(in crate::secondary) struct RootTry {
     pub(in crate::secondary) since: u64,
     pub(in crate::secondary) way: Way,
     pub(in crate::secondary) tried: RootTried,
+}
+
+/// What an index job gave: the copy of the book that it built, the id, the token and the
+/// generation of the state that started it, and its index, or why it did not build, or `None`
+/// where the build stopped without an answer.
+pub(in crate::secondary) struct Indexed {
+    id: ZoneId,
+    since: u64,
+    generation: RootGeneration,
+    held: HeldRoot,
+    built: Option<Result<RootIndex, RootShapeError>>,
 }
 
 /// What the task follows of the local root `zone`: its sources, the bounds of `[zones]`, and the
@@ -328,6 +347,7 @@ impl Task {
             }
             root.at = None;
             root.usable = false;
+            root.installed = None;
         }
         let (Some(zone), Some((id, since))) = (state.zone(), here) else {
             return;
@@ -347,10 +367,16 @@ impl Task {
                     self.unfollow_root(shared, &id);
                 }
                 root.usable = false;
+                root.installed = None;
             }
             None if root.usable => {}
             None => {
                 root.usable = true;
+                if let Some(held) = state.copy()
+                    && root.installed != Some((held.serial(), held.digest()))
+                {
+                    self.start_root_index(shared, (&id, since), generation, held);
+                }
                 self.follow_root(shared, (&id, since), zone, state.copy());
             }
         }
@@ -401,6 +427,130 @@ impl Task {
         }
     }
 
+    /// Start the build of the index of `held`, the copy of the book of the local root `id` at the
+    /// token `since`, for the state of `generation`. A copy that the start took, and that does not
+    /// build, is set aside on the manager by the job, so the book drops it.
+    fn start_root_index(
+        &mut self,
+        shared: &Arc<Shared>,
+        (id, since): (&ZoneId, u64),
+        generation: RootGeneration,
+        held: &HeldRoot,
+    ) {
+        let (shared, id, held) = (Arc::clone(shared), id.clone(), held.clone());
+        let handle = self.jobs.spawn(async move {
+            let records = Arc::clone(held.records());
+            #[cfg(test)]
+            let hooked = Arc::clone(&shared);
+            let built = tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                if hooked.hooks.before_index() {
+                    return RootIndex::build(std::iter::empty());
+                }
+                #[cfg(test)]
+                if hooked
+                    .hooks
+                    .panic_index_build
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    panic!("the build of an index of the local root panics, as a test asks");
+                }
+                RootIndex::build(records.received())
+            })
+            .await
+            .ok();
+            #[cfg(test)]
+            if shared.hooks.lose_index.load(std::sync::atomic::Ordering::SeqCst) {
+                panic!("an index job of the local root panics, as a test asks");
+            }
+            if matches!(built, Some(Err(_))) && held.start().is_some() {
+                let (aside, serial, taken) = (id.clone(), held.serial(), held.generation());
+                let moved = on_manager(&shared, move |manager, _| {
+                    manager.zones().set_aside_root(&aside, serial, taken)
+                })
+                .await;
+                tracing::warn!(
+                    target: TARGET,
+                    zone = %id,
+                    %serial,
+                    ?moved,
+                    "the copy of the local root that the start read does not build, so it is set aside"
+                );
+            }
+            Job::RootIndexed(Box::new(Indexed {
+                id,
+                since,
+                generation,
+                held,
+                built,
+            }))
+        });
+        self.flights.insert(handle.id(), Flight::RootIndex);
+    }
+
+    /// Take the end of the index job `indexed`, where the loop read `state` of the local root: the
+    /// sync, then the install from the book, where the state still makes the local root usable at
+    /// the id and the token of the job and the book still holds its copy. A copy that does not
+    /// build starts a try at once.
+    pub(in crate::secondary) fn root_indexed(
+        &mut self,
+        shared: &Arc<Shared>,
+        indexed: Indexed,
+        state: Option<&Arc<LocalRootState>>,
+    ) {
+        if let Some(state) = state {
+            self.sync_root(shared, state, Path::Index);
+        }
+        let Indexed {
+            id,
+            since,
+            generation,
+            held,
+            built,
+        } = indexed;
+        let index = match built {
+            Some(Ok(index)) => index,
+            Some(Err(_)) | None => {
+                if built.is_none() {
+                    tracing::warn!(target: TARGET, zone = %id, "the index of the copy of the local root stopped without an answer");
+                }
+                if let Some(followed) = self
+                    .followed
+                    .get_mut(&id)
+                    .filter(|followed| followed.kind == Kind::Root)
+                {
+                    followed.again = true;
+                    // A build that stopped leaves the copy of the book standing, out of force,
+                    // so the next try is full, and its join puts the copy in force.
+                    if built.is_none() {
+                        followed.marked = None;
+                    }
+                }
+                return;
+            }
+        };
+        let current = state.is_some_and(|state| {
+            usable_at(state, &id, since)
+                && state.copy().is_some_and(|book| {
+                    book.serial() == held.serial() && book.digest() == held.digest()
+                })
+        });
+        let Some(root) = self.root.as_mut().filter(|_| current) else {
+            return;
+        };
+        let done = install(
+            shared,
+            &root.slot,
+            Path::Index,
+            (index, held.deadline()),
+            generation,
+            Origin::Book,
+        );
+        if done.is_ok() {
+            root.installed = Some((held.serial(), held.digest()));
+        }
+    }
+
     /// Take the end of the try `ended` of the local root at `now`, where the loop read `state` of
     /// the local root: the sync, then the install of the copy that the try loaded, where the state
     /// still makes the local root usable at the id and the token of the try, then the end of the
@@ -433,8 +583,8 @@ impl Task {
                 RootLoaded::Current { .. } if way == Way::Whole => Origin::Load,
                 RootLoaded::Current { .. } => Origin::Book,
             };
-            // The install logs a refusal of the slot.
-            let _ = install(
+            let (serial, digest) = (loaded.held.serial(), loaded.held.digest());
+            let done = install(
                 shared,
                 &root.slot,
                 Path::Try,
@@ -442,6 +592,9 @@ impl Task {
                 loaded.held.generation(),
                 origin,
             );
+            if done.is_ok() {
+                root.installed = Some((serial, digest));
+            }
         }
         self.ended(&id, incarnation, tried.tried, now);
     }

@@ -391,7 +391,10 @@ impl LocalRoot {
     ///
     /// Refused where the slot saw a higher generation, or a withdraw of a revision at this one.
     /// Refused too where `origin` is the book and `index` is the copy that the walk withdrew. A
-    /// load clears that mark, and so does any install that goes in.
+    /// load clears that mark, and so does any install that goes in. Such a refusal at a generation
+    /// above the highest one takes that generation, and the slot says again that the walk
+    /// withdrew the copy: the revision that made the local root usable again is newer than the
+    /// reason that a revision before it left.
     pub fn install(
         &self,
         index: Arc<RootIndex>,
@@ -416,9 +419,13 @@ impl LocalRoot {
             && let Some(judged) = &book.judged
             && judged.same(&index)
         {
-            return Err(Stale::Withdrawn {
-                serial: judged.serial,
-            });
+            let serial = judged.serial;
+            if book.highest.is_none_or(|highest| generation > highest) {
+                book.highest = Some(generation);
+                book.revised = false;
+                self.now.store(Arc::new(Held::Empty(Empty::Withdrawn)));
+            }
+            return Err(Stale::Withdrawn { serial });
         }
         book.highest = Some(generation);
         book.revised = false;

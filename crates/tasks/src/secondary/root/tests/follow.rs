@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use config::{ConfigManager, Live, Payload, RootUse};
-use dns_proto::RecordType;
+use dns_proto::{RData, Record, RecordType};
 use resolver::local_root::{Origin, Revised, Stale, Unused, Validating};
 use resolver::{LocalRoot, SerialTime};
 use tadoru_core::ClockGate;
@@ -69,6 +69,23 @@ fn root_toml(sources: &[&Source], more: &str) -> String {
     )
 }
 
+/// The records of `zone` as an answer that holds the whole zone: its SOA first and last.
+fn whole(zone: &[Record<'static>]) -> Vec<Record<'static>> {
+    let soa = zone
+        .iter()
+        .find(|record| matches!(record.rdata, RData::Soa(_)))
+        .cloned()
+        .unwrap();
+    let mut answer = vec![soa.clone()];
+    answer.extend(
+        zone.iter()
+            .filter(|record| !matches!(record.rdata, RData::Soa(_)))
+            .cloned(),
+    );
+    answer.push(soa);
+    answer
+}
+
 /// A clock gate that trusts the paused wall.
 fn trusted() -> Arc<ClockGate> {
     let gate = ClockGate::new(
@@ -83,8 +100,7 @@ fn trusted() -> Arc<ClockGate> {
 /// A started server whose revision holds a local root, the refresh task with the slot of the
 /// walk, and the scratch root that the sources serve.
 struct Rooted {
-    /// The directory of the server, which lives as long as the test.
-    _dir: tempfile::TempDir,
+    dir: Option<tempfile::TempDir>,
     manager: Arc<ConfigManager>,
     live: Arc<Live>,
     shared: Arc<Shared>,
@@ -188,7 +204,7 @@ fn boot(
         |_| resolver::UpstreamClient::new(),
     );
     Rooted {
-        _dir: dir,
+        dir: Some(dir),
         manager,
         live,
         shared,
@@ -202,6 +218,31 @@ fn boot(
 }
 
 impl Rooted {
+    /// A stop of this server and a start over its directory with the same slot, as a restart of
+    /// the process that keeps nothing in memory but the slot of a new process: a new slot.
+    async fn restarted(mut self, before: impl FnOnce(&Hooks)) -> Self {
+        let dir = self.dir.take().unwrap();
+        let Self {
+            manager,
+            live,
+            shared,
+            scratch,
+            ..
+        } = self;
+        let weak = Arc::downgrade(&manager);
+        drop((manager, live, shared));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while weak.strong_count() > 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the manager outlives the stop"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        boot(dir, scratch, LocalRoot::new(), NOW + 100_000, before)
+    }
+
     /// A revision of `payload`, as an edit of the configuration root makes it, which the check of
     /// a hand edit would refuse for the `zone.toml` of a local root.
     fn revise(&self, name: &str, payload: Payload) {
@@ -324,7 +365,7 @@ impl Rooted {
 }
 
 /// Wait for `done` with the clock stopped, through the yields of the runtime alone, at most 20
-/// seconds of real time: a load or a read that waits on a hook stops the clock, so a sleep
+/// seconds of real time: a load or an index job that waits on a hook stops the clock, so a sleep
 /// would never end.
 async fn until_stopped(what: &str, done: impl Fn() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(20);
@@ -466,6 +507,185 @@ async fn an_install_behind_the_slot_is_refused_as_behind() {
     );
 }
 
+/// An index job of the copy of the book is held while a revision turns the zone off and the next
+/// deletes it, and the turns skip their sync until the job joined. So the join of the job is the
+/// sync: it withdraws the copy as deleted, and installs nothing. Break: no gate at the join of the
+/// job, which an install in the job, before the sync, also skips.
+// The hook holds the task on its blocking thread, which the waits of the test let run.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(start_paused = true)]
+async fn a_held_index_job_installs_nothing_after_an_off_and_a_delete() {
+    let (source, rooted) = in_force_at_10().await;
+    rooted.serve("forward", "resolution = \"forward\"\n");
+    rooted
+        .until("the withdraw", |rooted| {
+            rooted.in_force() == Err(Unused::Forwarding)
+        })
+        .await;
+    let held = rooted.shared.hooks.before_index.lock().unwrap();
+    rooted.serve("recurse", "resolution = \"recurse\"\n");
+    until_stopped("the index job", || {
+        rooted.shared.hooks.indexes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    rooted
+        .shared
+        .hooks
+        .skip_root_sync
+        .store(true, Ordering::SeqCst);
+    rooted.revise(
+        "off",
+        Payload::ReplaceFile {
+            path: meta("root"),
+            content: root_toml(&[&source], "enabled = false\n"),
+        },
+    );
+    rooted.revise("delete", Payload::DeleteFile { path: meta("root") });
+    drop(held);
+    rooted
+        .until("the join of the index job", |rooted| {
+            rooted.shared.hooks.index_joins.load(Ordering::SeqCst) == 1
+        })
+        .await;
+    rooted
+        .shared
+        .hooks
+        .skip_root_sync
+        .store(false, Ordering::SeqCst);
+    let writes = rooted.writes();
+    assert!(
+        writes.iter().any(|write| matches!(
+            write,
+            SlotWrite::Withdraw {
+                path: Path::Index,
+                reason: Revised::Deleted,
+                ..
+            }
+        )),
+        "{writes:?}"
+    );
+    assert!(
+        !writes.iter().any(|write| matches!(
+            write,
+            SlotWrite::Install {
+                path: Path::Index,
+                ..
+            }
+        )),
+        "{writes:?}"
+    );
+    assert_eq!(rooted.in_force(), Err(Unused::Unloaded));
+}
+
+/// Idle and back. A revision to `forward` withdraws the copy as `forwarding`, no query goes to the
+/// source, and the book keeps the copy. Back to `recurse`, the copy of the book is in force at
+/// once from the book, with no transfer, and the check at the equal serial keeps it in force.
+/// Breaks: no withdraw at idle; no install of the copy of the book.
+#[tokio::test(start_paused = true)]
+async fn an_idle_root_is_withdrawn_and_comes_back_from_the_book() {
+    let (source, rooted) = in_force_at_10().await;
+    rooted.serve("forward", "resolution = \"forward\"\n");
+    rooted
+        .until("the withdraw", |rooted| {
+            rooted.in_force() == Err(Unused::Forwarding)
+        })
+        .await;
+    assert!(withdrew(
+        rooted.writes().last().unwrap(),
+        Revised::Forwarding
+    ));
+    // An hour on, no try ran, and the book keeps the copy.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(rooted.ended(), 1);
+    assert_eq!(source.asked(), Vec::new());
+    assert_eq!(rooted.book(), Some(10));
+
+    rooted.serve("recurse", "resolution = \"recurse\"\n");
+    rooted
+        .until("the copy of the book in force", |rooted| {
+            rooted.in_force() == Ok(10)
+        })
+        .await;
+    assert!(
+        rooted
+            .writes()
+            .iter()
+            .any(|write| installed(write, Path::Index, Origin::Book)),
+        "{:?}",
+        rooted.writes()
+    );
+    rooted.tries_end(2).await;
+    assert_eq!(source.asked(), vec![("udp", RecordType::SOA)]);
+    assert_eq!(rooted.in_force(), Ok(10));
+}
+
+/// A copy that the walk withdrew is not put back from the book after idle and back: the slot
+/// refuses it as withdrawn, and reports `withdrawn`, not `forwarding`. A check at the equal serial
+/// leaves it withdrawn. A lagging source, whose SOA is ahead and whose IXFR gives the whole zone
+/// at the serial of the copy, installs from the book, which the slot refuses. Breaks: the copy of
+/// the book installed as a load; the fix of the slot taken out; a load for each copy found
+/// current.
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_the_walk_withdrew_stays_withdrawn() {
+    let (source, rooted) = in_force_at_10().await;
+    rooted.withdrawn_by_the_walk();
+    rooted.serve("forward", "resolution = \"forward\"\n");
+    rooted
+        .until("the withdraw", |rooted| {
+            rooted.in_force() == Err(Unused::Forwarding)
+        })
+        .await;
+    rooted.serve("recurse", "resolution = \"recurse\"\n");
+    rooted.tries_end(2).await;
+    let writes = rooted.writes();
+    assert!(
+        writes.iter().any(|write| matches!(
+            write,
+            SlotWrite::Install {
+                path: Path::Index,
+                origin: Origin::Book,
+                refused: Some(Stale::Withdrawn { .. }),
+                ..
+            }
+        )),
+        "{writes:?}"
+    );
+    assert_eq!(rooted.in_force(), Err(Unused::Withdrawn));
+
+    // A lagging source: its SOA says 11, and its IXFR gives the whole zone at 10. The ask comes
+    // past the floor of the try before it.
+    tokio::time::sleep(zone::REFRESH_FLOOR).await;
+    let zone = rooted.scratch.zone(10, Fault::None);
+    let mut ahead = rooted.scratch.zone(11, Fault::None);
+    ahead.retain(|record| matches!(record.rdata, RData::Soa(_)));
+    source.serve(ahead, Some(whole(&zone)));
+    let (answer, _answered) = tokio::sync::oneshot::channel();
+    rooted
+        .asks
+        .try_send(zone::RefreshAsk {
+            zone: id("root"),
+            full: false,
+            reply: Box::new(move |asked| answer.send(asked).is_ok()),
+        })
+        .unwrap();
+    rooted.tries_end(3).await;
+    let writes = rooted.writes();
+    assert!(
+        matches!(
+            writes.last(),
+            Some(SlotWrite::Install {
+                path: Path::Try,
+                origin: Origin::Book,
+                refused: Some(Stale::Withdrawn { .. }),
+                ..
+            })
+        ),
+        "{writes:?} {:?}",
+        rooted.tries.load()
+    );
+    assert_eq!(rooted.in_force(), Err(Unused::Withdrawn));
+}
+
 /// After a withdraw of the walk, an operator ask with `full` gives the same records, which the
 /// try finds current, and the copy is in force again as a load. Break: no install of a copy that
 /// an operator asked for whole.
@@ -497,6 +717,60 @@ async fn an_operator_ask_with_full_puts_a_withdrawn_copy_back() {
         Origin::Load
     ));
     assert_eq!(rooted.in_force(), Ok(10), "{:?}", rooted.tries.load());
+}
+
+/// A start with a copy on the disk puts it in force from the book before any transfer, and its
+/// try finds the serial equal. A copy that does not build at the start is set aside, its index
+/// installs nothing, and a try loads the zone again. The failed index asks for one more try, as a
+/// try that started before the set aside can hold that copy, so a check can follow the load.
+/// Breaks: no install of the copy of the start; no set aside.
+#[tokio::test(start_paused = true)]
+async fn a_copy_of_the_start_is_in_force_or_set_aside() {
+    let (source, rooted) = in_force_at_10().await;
+    let rooted = rooted.restarted(|_| {}).await;
+    rooted
+        .until("the copy of the start in force", |rooted| {
+            rooted.in_force() == Ok(10)
+        })
+        .await;
+    assert!(installed(&rooted.writes()[0], Path::Index, Origin::Book));
+    rooted.tries_end(1).await;
+    assert_eq!(source.asked(), vec![("udp", RecordType::SOA)]);
+
+    source.forget();
+    let rooted = rooted
+        .restarted(|hooks| hooks.fail_index.store(true, Ordering::SeqCst))
+        .await;
+    let damaged = zone_store::secondary_copies::path(&rooted.shared.state_root, &id("root"))
+        .with_extension("zone.damaged");
+    rooted
+        .until("the copy set aside", |_| damaged.exists())
+        .await;
+    rooted
+        .until("the load after the set aside", |rooted| {
+            rooted
+                .writes()
+                .iter()
+                .any(|write| installed(write, Path::Try, Origin::Load))
+        })
+        .await;
+    assert!(
+        source.asked().contains(&("tcp", RecordType::AXFR)),
+        "{:?}",
+        source.asked()
+    );
+    let writes = rooted.writes();
+    assert!(
+        !writes.iter().any(|write| matches!(
+            write,
+            SlotWrite::Install {
+                path: Path::Index,
+                ..
+            }
+        )),
+        "{writes:?}"
+    );
+    assert_eq!(rooted.in_force(), Ok(10));
 }
 
 /// A revision that changes the sources installs nothing, and starts a try at once from the new
@@ -754,6 +1028,43 @@ async fn a_secondary_that_becomes_the_local_root_is_deleted_once() {
     assert_eq!(rooted.removed("root"), removed + 1);
 }
 
+/// An index job of the copy of the start that panics after its build. No state starts the job
+/// again while the local root stays usable, so the next try is full: it asks for AXFR at the
+/// serial of the copy, and its join puts the copy in force from the book. Break: nothing at the
+/// join of a lost index job.
+#[tokio::test(start_paused = true)]
+async fn a_lost_index_job_puts_the_copy_in_force_by_a_full_try() {
+    let (source, rooted) = in_force_at_10().await;
+    let rooted = rooted
+        .restarted(|hooks| hooks.lose_index.store(true, Ordering::SeqCst))
+        .await;
+    rooted
+        .until("the copy in force from a try", |rooted| {
+            rooted
+                .writes()
+                .iter()
+                .any(|write| installed(write, Path::Try, Origin::Book))
+        })
+        .await;
+    assert!(
+        source.asked().contains(&("tcp", RecordType::AXFR)),
+        "{:?}",
+        source.asked()
+    );
+    let writes = rooted.writes();
+    assert!(
+        !writes.iter().any(|write| matches!(
+            write,
+            SlotWrite::Install {
+                path: Path::Index,
+                ..
+            }
+        )),
+        "{writes:?}"
+    );
+    assert_eq!(rooted.in_force(), Ok(10));
+}
+
 /// The other order: a read of a revision that makes the id of the local root a secondary is held
 /// until the task followed the local root of a later revision at that id. The read, older than
 /// that state, leaves the local root, which a try then loads. Break: the local root dropped by a
@@ -806,4 +1117,29 @@ async fn a_read_older_than_the_state_of_the_root_keeps_the_root() {
         Path::Try,
         Origin::Load
     ));
+}
+
+/// An index job of the copy of the start whose build panics. The job catches it, and its join
+/// makes the next try full: it asks for AXFR at the serial of the copy, and its join puts the copy
+/// in force from the book. Break: the next try left as a check.
+#[tokio::test(start_paused = true)]
+async fn a_panic_in_the_index_build_puts_the_copy_in_force_by_a_full_try() {
+    let (source, rooted) = in_force_at_10().await;
+    let rooted = rooted
+        .restarted(|hooks| hooks.panic_index_build.store(true, Ordering::SeqCst))
+        .await;
+    rooted
+        .until("the copy in force from a try", |rooted| {
+            rooted
+                .writes()
+                .iter()
+                .any(|write| installed(write, Path::Try, Origin::Book))
+        })
+        .await;
+    assert!(
+        source.asked().contains(&("tcp", RecordType::AXFR)),
+        "{:?}",
+        source.asked()
+    );
+    assert_eq!(rooted.in_force(), Ok(10));
 }

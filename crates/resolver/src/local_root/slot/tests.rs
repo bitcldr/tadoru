@@ -297,7 +297,8 @@ fn the_withdrawn_copy_is_refused_from_the_book_and_taken_after_a_load() {
             serial: Serial::new(10),
         }),
     );
-    assert_eq!(in_force(&slot), Err(Unused::Off));
+    // The refusal above the highest generation says again that the walk withdrew the copy.
+    assert_eq!(in_force(&slot), Err(Unused::Withdrawn));
     slot.install(index(10, 1), far(), generation(5), Origin::Load)
         .unwrap();
     assert_eq!(in_force(&slot), Ok((10, generation(5))));
@@ -541,6 +542,74 @@ fn the_report_follows_each_state() {
     assert_eq!(report(&slot), unloaded);
 }
 
+/// After a withdraw of the walk, a revision that takes the zone out of use and the next that makes
+/// it usable again: the book offers the withdrawn copy at a generation above the highest. The slot
+/// refuses it, takes the generation and reports `withdrawn` again, so the read does not say
+/// `forwarding` until the next serial. An install behind that generation is refused, one at it
+/// goes in, and a later load goes in too. A refusal at or below the highest changes nothing.
+/// Break: the fix taken out, so the report stays `forwarding`.
+#[test]
+fn a_refused_install_of_the_book_above_the_highest_reports_withdrawn() {
+    let slot = LocalRoot::new();
+    let judged = index(10, 1);
+    slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
+        .unwrap();
+    assert_eq!(
+        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")),
+        Met::InForce
+    );
+    slot.withdraw_for(generation(2), Revised::Forwarding);
+    assert_eq!(slot.report(at(NOW), None).unused, Some(Unused::Forwarding));
+    assert_eq!(
+        slot.install(index(10, 1), far(), generation(3), Origin::Book),
+        Err(Stale::Withdrawn {
+            serial: Serial::new(10),
+        }),
+    );
+    let report = slot.report(at(NOW), None);
+    assert_eq!(report.unused, Some(Unused::Withdrawn));
+    assert_eq!(report.serial, Some(Serial::new(10)));
+    assert_eq!(report.withdrawn, Some(Withdrawn::new(at(NOW), "bogus")));
+    // The generation of the refusal is now the highest.
+    assert_eq!(
+        slot.install(index(11, 2), far(), generation(2), Origin::Load),
+        Err(Stale::Behind {
+            given: generation(2),
+            highest: generation(3),
+        }),
+    );
+    // A refusal at the highest changes nothing: the report stays.
+    assert_eq!(
+        slot.install(index(10, 1), far(), generation(3), Origin::Book),
+        Err(Stale::Withdrawn {
+            serial: Serial::new(10),
+        }),
+    );
+    assert_eq!(slot.report(at(NOW), None), report);
+    // Another copy at that generation goes in, as does a later load.
+    slot.install(index(11, 2), far(), generation(3), Origin::Book)
+        .unwrap();
+    assert_eq!(in_force(&slot), Ok((11, generation(3))));
+    slot.install(index(12, 3), far(), generation(4), Origin::Load)
+        .unwrap();
+    assert_eq!(in_force(&slot), Ok((12, generation(4))));
+
+    // A refusal below the highest changes nothing either.
+    let slot = LocalRoot::new();
+    slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
+        .unwrap();
+    slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus"));
+    slot.withdraw_for(generation(5), Revised::Forwarding);
+    assert_eq!(
+        slot.install(index(10, 1), far(), generation(4), Origin::Book),
+        Err(Stale::Behind {
+            given: generation(4),
+            highest: generation(5),
+        }),
+    );
+    assert_eq!(slot.report(at(NOW), None).unused, Some(Unused::Forwarding));
+}
+
 /// A deleted zone reports as a slot with no copy, even where the walk withdrew its copy: no serial
 /// and no withdraw. A zone that is turned off keeps both, so the book does not put the copy back.
 #[test]
@@ -732,15 +801,20 @@ fn check_sequence(copies: &[Arc<RootIndex>; 2], sequence: &[Step]) {
                 let went_in = slot
                     .install(Arc::clone(&copies[copy]), far(), generation(value), origin)
                     .is_ok();
-                let allowed = match seen {
+                let above = seen.is_none_or(|(highest, _)| value > highest);
+                let generation_allows = match seen {
                     None => true,
-                    Some((highest, revised)) => value > highest || (value == highest && !revised),
-                } && !(origin == Origin::Book && judged == Some(copy));
-                assert_eq!(went_in, allowed, "{sequence:?}");
+                    Some((highest, revised)) => above || (value == highest && !revised),
+                };
+                let marked = origin == Origin::Book && judged == Some(copy);
+                assert_eq!(went_in, generation_allows && !marked, "{sequence:?}");
                 if went_in {
                     seen = Some((value, false));
                     current = Some((copy, value));
                     judged = None;
+                } else if marked && above {
+                    // The refusal of the withdrawn copy above the highest takes its generation.
+                    seen = Some((value, false));
                 }
             }
             Step::WithdrawFor(value) => {

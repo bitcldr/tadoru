@@ -374,6 +374,18 @@ struct Hooks {
     slot_writes: Mutex<Vec<root::follow::SlotWrite>>,
     /// The turns skip the sync of the local root while this is set, so a join is the only sync.
     skip_root_sync: std::sync::atomic::AtomicBool,
+    /// Each index job of the local root holds this before its build, so a test can hold it.
+    before_index: std::sync::Mutex<()>,
+    /// The index jobs that reached [`Hooks::before_index`].
+    indexes: std::sync::atomic::AtomicUsize,
+    /// The builds of the index jobs fail while this is set, as for a copy that does not build.
+    fail_index: std::sync::atomic::AtomicBool,
+    /// The index jobs panic after their build while this is set.
+    lose_index: std::sync::atomic::AtomicBool,
+    /// The builds of the index jobs panic while this is set.
+    panic_index_build: std::sync::atomic::AtomicBool,
+    /// The index jobs that the loop took at their join.
+    index_joins: std::sync::atomic::AtomicUsize,
 }
 
 /// A step of a test that the loop of the task runs once after it reads the published zones.
@@ -498,6 +510,12 @@ impl Default for Hooks {
             after_snapshot: AfterSnapshot::default(),
             slot_writes: Mutex::default(),
             skip_root_sync: std::sync::atomic::AtomicBool::new(false),
+            before_index: std::sync::Mutex::new(()),
+            indexes: std::sync::atomic::AtomicUsize::new(0),
+            fail_index: std::sync::atomic::AtomicBool::new(false),
+            lose_index: std::sync::atomic::AtomicBool::new(false),
+            panic_index_build: std::sync::atomic::AtomicBool::new(false),
+            index_joins: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -593,6 +611,19 @@ impl Hooks {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+    }
+
+    /// Count an index job of the local root, and wait for the test to let it go. Whether its build
+    /// fails ([`Hooks::fail_index`]).
+    fn before_index(&self) -> bool {
+        self.indexes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(
+            self.before_index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.fail_index.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Count a check that reached its call of the applier, and wait for the test to let it go.
@@ -1055,6 +1086,8 @@ enum Job {
     Removed(BTreeSet<ZoneId>, Option<BTreeMap<ZoneId, String>>),
     /// A try of the local root, which [`Task::took`] takes with the state of the local root.
     RootTried(Box<root::follow::RootTry>),
+    /// The index of the copy of the book of the local root, which [`Task::took`] takes too.
+    RootIndexed(Box<root::follow::Indexed>),
 }
 
 /// What runs for each task of the set of jobs, so a job that panicked is known.
@@ -1065,6 +1098,8 @@ enum Flight {
     /// The expiry of the zone, with the value of `zones_changed` that it started at.
     Expiry(ZoneId, u64),
     Removal(BTreeSet<ZoneId>),
+    /// The index of the copy of the book of the local root.
+    RootIndex,
 }
 
 /// The state of the refresh task between two of its turns.
@@ -1844,6 +1879,16 @@ impl Task {
                 self.root_tried(shared, *ended, root, now);
                 true
             }
+            Ok((task, Job::RootIndexed(indexed))) => {
+                self.flights.remove(&task);
+                self.root_indexed(shared, *indexed, root);
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .index_joins
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                false
+            }
             joined => self.joined(joined, now),
         }
     }
@@ -1902,12 +1947,13 @@ impl Task {
                         self.took_read(&snapshot, read, now);
                         false
                     }
-                    // The loop takes this through [`Task::took`], with the state of the local
+                    // The loop takes these through [`Task::took`], with the state of the local
                     // root. Without it, a try ends as one that installs nothing.
                     Job::RootTried(ended) => {
                         self.ended(&ended.id, ended.incarnation, ended.tried.tried, now);
                         true
                     }
+                    Job::RootIndexed(_) => false,
                     Job::Expired(id, version, done) => {
                         // A stop is published before the applier answers, so the zone is no
                         // longer due. Any other answer can leave the published cell passed for a
@@ -1942,6 +1988,20 @@ impl Task {
                 }
                 Some(Flight::Expiry(id, version)) => {
                     self.gate(id, version);
+                    false
+                }
+                // The index job catches a panic in its build, whose join then asks for a full
+                // try, so this is a panic after the build, as of its set aside. No state starts
+                // the job again while the local root stays usable, so the next try of the local
+                // root starts at once and is full: it asks for AXFR at the serial of the copy too,
+                // and its join puts the copy in force.
+                Some(Flight::RootIndex) => {
+                    for followed in self.followed.values_mut() {
+                        if followed.kind == Kind::Root {
+                            followed.again = true;
+                            followed.marked = None;
+                        }
+                    }
                     false
                 }
                 None => false,
