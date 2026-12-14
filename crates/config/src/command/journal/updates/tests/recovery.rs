@@ -777,6 +777,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
                 unmarked: record.unmarked.clone(),
                 thaws: Vec::new(),
                 moves: Vec::new(),
+                catalogs: Default::default(),
             },
             false => crate::generation::Marks::default(),
         };
@@ -2486,6 +2487,7 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
         unmarked: Vec::new(),
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
     };
     let staged = manager
         .generations

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dns_proto::{Name, Serial};
-use tadoru_core::Again;
+use tadoru_core::{Again, ChangeOrigin};
 use zone::ZoneId;
 use zone::catalog::{
     Broken, Budget, Catalog, CatalogPlan, Held, InForce, Inputs, Label, MemberChange, NewMember,
@@ -41,13 +41,23 @@ use zone::catalog::{
 };
 
 use super::copies::{STOP_EXPIRED, served_zone};
-use super::{Applied, Command, CommandError, ConfigManager, Locked, Payload, ZonesHandle};
+use super::ids::{SyncParts, catalog_sync_id};
+use super::{
+    Applied, Command, CommandError, ConfigManager, Locked, Payload, RecordTag, ZonesHandle,
+};
 use crate::error::ConfigError;
+use crate::generation::Catalogs;
 use crate::live::Snapshot;
+
+mod record;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod fixture;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod records;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -84,6 +94,21 @@ pub enum PlanRead {
     },
 }
 
+/// One try of the sync of a secondary catalog zone, as its caller asks for it. The step makes the
+/// command under the lock of the applier, with an id from the plan that it reads
+/// ([`ZonesHandle::submit_catalog_sync`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncTry {
+    /// The secondary catalog zone.
+    pub catalog: ZoneId,
+    /// The digest of the plan that waits, which the try releases.
+    pub release: Option<PlanDigest>,
+    /// The number of the try, from 1. A try that a check refused is spent: the ledger answers it
+    /// again with [`CommandError::AlreadyFailed`], and the caller takes the next number. A retry
+    /// after a crash between the submit and its answer keeps its number.
+    pub attempt: u32,
+}
+
 /// What [`ZonesHandle::submit_catalog_sync`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Synced {
@@ -117,6 +142,19 @@ pub(in crate::command) struct Prepared {
     catalog: ZoneId,
     batch: Payload,
     fresh: Vec<(ZoneId, Name<'static>)>,
+    /// What the record of the revision keeps of the sync.
+    facts: record::SyncFacts,
+}
+
+/// The read of the plan of one secondary catalog zone under the lock: the serial of its copy, what
+/// the id of a sync takes from the read, and the plan.
+struct PlanBasis {
+    serial: Serial,
+    /// The digest of the content of the copy that the plan read.
+    copy: [u8; 32],
+    /// The tag of the revision in force, or `None` where its record does not read.
+    base: Option<RecordTag>,
+    plan: CatalogPlan,
 }
 
 /// Clears the prepared sync on every way out of the sync, a panic included.
@@ -164,20 +202,31 @@ impl ZonesHandle<'_> {
         now: i64,
     ) -> Result<PlanRead, CommandError> {
         let applying = self.manager.hold_applying()?;
-        applying.locked().plan_catalog(id, added_in_window, now)
+        Ok(
+            match applying.locked().plan_catalog(id, added_in_window, now)? {
+                Err(unplanned) => PlanRead::Unplanned(unplanned),
+                Ok(basis) => PlanRead::Planned {
+                    serial: basis.serial,
+                    plan: basis.plan,
+                },
+            },
+        )
     }
 
-    /// Sync the members of the secondary catalog zone that `command` names, whose payload is a
-    /// [`Payload::CatalogSync`], at `now`, in the order of the module documentation. The plan, the
-    /// files and the revision are one step under the lock of the applier.
+    /// Sync the members of the secondary catalog zone that `sync` names, at `now`, in the order of
+    /// the module documentation. The plan, the command, the files and the revision are one step
+    /// under the lock of the applier. The command is a [`Payload::CatalogSync`] of origin
+    /// [`ChangeOrigin::Catalog`], with an id from the copy, the revision in force, the plan, the
+    /// release and the try ([`SyncTry`]). A repeat of a spent id answers as the ledger answers a
+    /// repeat: the answer of an applied row, and [`CommandError::AlreadyFailed`] for a refused one.
     ///
     /// `added_in_window` holds to the contract of [`ZonesHandle::catalog_plan`]: one sync at a
     /// time, and the new names of each applied sync counted before the next plan.
     ///
     /// # Errors
     ///
-    /// A payload that is no sync, a closed applier, a file of the revision that does not read, and
-    /// each refusal of the revision, which its row keeps as `failed`. [`CommandError::ZoneState`]
+    /// A closed applier, a file or a record of the revision that does not read, and each refusal
+    /// of the revision, which its row keeps as `failed`. [`CommandError::ZoneState`]
     /// comes in two cases. Before any row, with "revision N runs and revision M serves", where the
     /// revision in force is not the one that the live pointer serves: the sync waits until a
     /// revision is published. After the row, with a `failed` row that spends the id, where the
@@ -185,31 +234,30 @@ impl ZonesHandle<'_> {
     /// the operator makes writable.
     pub fn submit_catalog_sync(
         self,
-        command: Command,
+        sync: SyncTry,
         added_in_window: usize,
         now: i64,
     ) -> Result<Synced, CommandError> {
         let manager = self.manager;
-        let Payload::CatalogSync { catalog, release } = &command.payload else {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &manager.roots.config.path,
-                "payload",
-                "is not the sync of a secondary catalog zone, so submit_catalog_sync takes no such \
-                 command",
-            )));
-        };
-        let (catalog, release) = (catalog.clone(), *release);
+        let SyncTry {
+            catalog,
+            release,
+            attempt,
+        } = sync;
         #[cfg(test)]
         if let Some(step) = BEFORE_SYNC_LOCK.with(|step| step.borrow_mut().take()) {
             step(manager);
         }
         let mut tried = manager.hold_applying_tried()?;
         let locked = tried.locked();
-        let plan = match locked.plan_catalog(&catalog, added_in_window, now)? {
-            PlanRead::Unplanned(unplanned) => {
-                return Ok(Synced::Ended(SyncEnded::Unplanned(unplanned)));
-            }
-            PlanRead::Planned { plan, .. } => plan,
+        let PlanBasis {
+            serial,
+            copy,
+            base,
+            plan,
+        } = match locked.plan_catalog(&catalog, added_in_window, now)? {
+            Err(unplanned) => return Ok(Synced::Ended(SyncEnded::Unplanned(unplanned))),
+            Ok(basis) => basis,
         };
         let planned = match (plan, release) {
             (CatalogPlan::Over(over), _) => return Ok(Synced::Ended(SyncEnded::Over(over))),
@@ -242,11 +290,32 @@ impl ZonesHandle<'_> {
         else {
             return Ok(Synced::Ended(SyncEnded::Unplanned(Unplanned::Gone)));
         };
+        let id = catalog_sync_id(&SyncParts {
+            catalog: &catalog,
+            serial,
+            copy,
+            base,
+            plan: *planned.digest().as_bytes(),
+            release: release.map(|release| *release.as_bytes()),
+            attempt,
+        });
+        let command = Command {
+            id,
+            origin: ChangeOrigin::Catalog {
+                zone: catalog.as_str().to_string(),
+            },
+            revision: None,
+            payload: Payload::CatalogSync {
+                catalog: catalog.clone(),
+                release,
+            },
+        };
         let (batch, fresh) = locked.member_files(revision, &catalog, &planned)?;
         *manager.prepared_sync() = Some(Prepared {
             catalog,
             batch,
             fresh,
+            facts: record::SyncFacts::of(&planned, serial),
         });
         let clear = ClearPrepared { manager };
         let applied = manager.apply_locked(tried.generation(), command, Again::Never, now);
@@ -440,8 +509,8 @@ impl Locked<'_> {
         id: &ZoneId,
         added_in_window: usize,
         now: i64,
-    ) -> Result<PlanRead, CommandError> {
-        let gone = Ok(PlanRead::Unplanned(Unplanned::Gone));
+    ) -> Result<Result<PlanBasis, Unplanned>, CommandError> {
+        let gone = Ok(Err(Unplanned::Gone));
         let Some(published) = self.live.as_ref().map(|live| live.snapshot()) else {
             return gone;
         };
@@ -471,9 +540,18 @@ impl Locked<'_> {
         let Some(scope) = standing.scope(id) else {
             return gone;
         };
-        let (serial, catalog) = match self.read_catalog(&published, id, now) {
+        let (serial, copy, catalog) = match self.read_catalog(&published, id, now) {
             Ok(read) => read,
-            Err(unplanned) => return Ok(PlanRead::Unplanned(unplanned)),
+            Err(unplanned) => return Ok(Err(unplanned)),
+        };
+        // The record in force: the members that the last sync of each catalog wrote, and the tag
+        // of the base. A record that does not decode refuses, and is no hold.
+        let (catalogs, base) = match self.recorded_with_bytes(revision)? {
+            Some((generation, bytes)) => {
+                let base = RecordTag::of(revision, &generation.identity(&bytes));
+                (generation.catalogs, Some(base))
+            }
+            None => (Catalogs::default(), None),
         };
         let reads: Vec<(ZoneId, Option<Catalog>)> = standing
             .scopes()
@@ -481,12 +559,12 @@ impl Locked<'_> {
             .filter(|other| other.id() != id)
             .map(|other| {
                 let read = self.read_catalog(&published, other.id(), now).ok();
-                (other.id().clone(), read.map(|(_, catalog)| catalog))
+                (other.id().clone(), read.map(|(_, _, catalog)| catalog))
             })
             .collect();
         let others: Vec<Other<'_>> = reads
             .iter()
-            .map(|(id, read)| Other::new(id, read.as_ref(), None))
+            .map(|(id, read)| Other::new(id, read.as_ref(), Some(record::last_sync(&catalogs, id))))
             .collect();
         // A stopped zone of the set holds no record, so the DNAME owners of the copy that it holds
         // come from the book.
@@ -516,19 +594,25 @@ impl Locked<'_> {
             standing: &in_force,
             others: &others,
             budget: Budget::new(&witnessed, added_in_window, free_rows),
-            last_sync: None,
+            last_sync: Some(record::last_sync(&catalogs, id)),
         });
-        Ok(PlanRead::Planned { serial, plan })
+        Ok(Ok(PlanBasis {
+            serial,
+            copy,
+            base,
+            plan,
+        }))
     }
 
     /// The copy of the secondary catalog zone `id` that `published` serves, read as a catalog
-    /// zone, with its serial, or why it gives no plan, in the order of the module documentation.
+    /// zone, with its serial and the digest of its content, or why it gives no plan, in the order
+    /// of the module documentation.
     fn read_catalog(
         &self,
         published: &Snapshot,
         id: &ZoneId,
         now: i64,
-    ) -> Result<(Serial, Catalog), Unplanned> {
+    ) -> Result<(Serial, [u8; 32], Catalog), Unplanned> {
         let zone = served_zone(published, id)
             .filter(|_| published.secondaries.contains(id))
             .ok_or(Unplanned::Gone)?;
@@ -569,7 +653,7 @@ impl Locked<'_> {
         }
         let copy = held.copy().zone();
         Catalog::read(copy)
-            .map(|catalog| (copy.soa().serial, catalog))
+            .map(|catalog| (copy.soa().serial, held.digest().octets(), catalog))
             .map_err(Unplanned::Broken)
     }
 

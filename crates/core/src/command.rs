@@ -130,6 +130,9 @@ pub enum ChangeOrigin {
     /// A sweep that removes the records of this zone at their expiry times, which the server
     /// writes into its journal for itself: a `RecordExpiry`.
     Expiry { zone: String },
+    /// A sync of the members of this secondary catalog zone, which the server makes from the copy
+    /// of the catalog that it serves.
+    Catalog { zone: String },
 }
 
 impl ChangeOrigin {
@@ -144,6 +147,7 @@ impl ChangeOrigin {
             Self::Acme { .. } => "acme",
             Self::Witness { .. } => "witness",
             Self::Expiry { .. } => "expiry",
+            Self::Catalog { .. } => "catalog",
         }
     }
 
@@ -156,7 +160,8 @@ impl ChangeOrigin {
             Self::DynamicUpdate { zone }
             | Self::Acme { zone }
             | Self::Witness { zone }
-            | Self::Expiry { zone } => Some(zone),
+            | Self::Expiry { zone }
+            | Self::Catalog { zone } => Some(zone),
             Self::Filesystem => None,
         }
     }
@@ -181,6 +186,9 @@ impl ChangeOrigin {
                 zone: zone.to_string(),
             }),
             ("expiry", Some(zone)) => Some(Self::Expiry {
+                zone: zone.to_string(),
+            }),
+            ("catalog", Some(zone)) => Some(Self::Catalog {
                 zone: zone.to_string(),
             }),
             _ => None,
@@ -347,6 +355,9 @@ mod tests {
             ChangeOrigin::Expiry {
                 zone: "example-net".into(),
             },
+            ChangeOrigin::Catalog {
+                zone: "catalog-example".into(),
+            },
         ];
 
         for origin in origins {
@@ -367,6 +378,7 @@ mod tests {
         assert!(ChangeOrigin::from_parts("acme", None).is_none());
         assert!(ChangeOrigin::from_parts("witness", None).is_none());
         assert!(ChangeOrigin::from_parts("expiry", None).is_none());
+        assert!(ChangeOrigin::from_parts("catalog", None).is_none());
     }
 
     /// A move of the serial witness is its own origin, with the zone as its actor.
@@ -393,6 +405,19 @@ mod tests {
             ("expiry", Some("example-net"))
         );
         assert_eq!(swept.to_string(), "expiry example-net");
+    }
+
+    /// A sync of a secondary catalog zone is its own origin, with the catalog as its actor.
+    #[test]
+    fn a_sync_of_a_catalog_names_its_catalog() {
+        let synced = ChangeOrigin::Catalog {
+            zone: "catalog-example".into(),
+        };
+        assert_eq!(
+            (synced.label(), synced.actor()),
+            ("catalog", Some("catalog-example"))
+        );
+        assert_eq!(synced.to_string(), "catalog catalog-example");
     }
 
     /// The record of an ACME challenge is its own origin, apart from an update, so the audit and

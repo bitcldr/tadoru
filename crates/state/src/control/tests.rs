@@ -2209,6 +2209,43 @@ fn the_zones_of_a_command_land_with_its_row() {
     assert!(store.get(&id("u1")).unwrap().is_none(), "the row stayed");
 }
 
+/// A sync of a catalog zone makes a revision, so a row with no revision refuses it, and writes
+/// nothing. The control: the same row from the API is recorded.
+#[test]
+fn a_sync_of_a_catalog_is_never_recorded_without_a_revision() {
+    let (_dir, store) = store();
+    let synced = ChangeOrigin::Catalog {
+        zone: "catalog-test".into(),
+    };
+    let error = store
+        .record_without_revision(
+            &id("sync-1"),
+            &synced,
+            "sync",
+            &["a-test"],
+            UnixSeconds::new(100),
+        )
+        .expect_err("a sync makes a revision");
+    assert!(error.to_string().contains("makes a revision"), "{error}");
+    assert!(
+        store.get(&id("sync-1")).unwrap().is_none(),
+        "the row stayed"
+    );
+    let api = ChangeOrigin::Api {
+        user: "operator".into(),
+    };
+    store
+        .record_without_revision(
+            &id("api-1"),
+            &api,
+            "edit",
+            &["a-test"],
+            UnixSeconds::new(100),
+        )
+        .expect("the control is recorded");
+    assert!(store.get(&id("api-1")).unwrap().is_some());
+}
+
 /// A journal is recorded out of place with its zone, header and first revision, then in
 /// place. A second record of the id and a place for an id that is not there are refused.
 #[test]
@@ -2589,7 +2626,7 @@ fn a_journal_command_records_its_row_with_its_journal() {
     assert_eq!(store.successor([2; 16]).unwrap(), None);
 
     // A journal command is no writer that the server runs for itself: neither an update, nor a
-    // move of the serial witness, nor an expiry sweep.
+    // move of the serial witness, nor an expiry sweep, nor a sync of a catalog zone.
     let origins = [
         ChangeOrigin::DynamicUpdate {
             zone: "a-test".into(),
@@ -2598,6 +2635,9 @@ fn a_journal_command_records_its_row_with_its_journal() {
             zone: "a-test".into(),
         },
         ChangeOrigin::Expiry {
+            zone: "a-test".into(),
+        },
+        ChangeOrigin::Catalog {
             zone: "a-test".into(),
         },
     ];

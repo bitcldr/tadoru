@@ -345,6 +345,9 @@ impl crate::command::Locked<'_> {
         marks
             .moves
             .extend(self.unprojected_moves(parent.as_ref(), files, &gate.moves));
+        // The catalog record goes with the marks, so the bound below counts it as the stage writes
+        // it, and a dry run refuses what the save refuses.
+        marks.catalogs = self.catalogs_for(command, current, parent.as_ref(), files)?;
         // The witness says what a judged zone serves, and moves a zone that waits for it, so the
         // warning of a serial that stays is for a zone that it neither judged nor holds a wait of.
         let unmoved: Vec<_> = unmoved

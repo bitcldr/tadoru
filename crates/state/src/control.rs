@@ -935,6 +935,12 @@ impl ControlStore {
                     &"an ACME record is recorded with its entry, through record_acme",
                 ));
             }
+            // A sync of a catalog zone makes a revision, so its row always has one.
+            ChangeOrigin::Catalog { .. } => {
+                return Err(StoreError::refused(
+                    &"a sync of a catalog zone makes a revision, so it is recorded with one",
+                ));
+            }
             ChangeOrigin::Api { .. }
             | ChangeOrigin::Filesystem
             | ChangeOrigin::Cluster { .. }
@@ -1742,11 +1748,13 @@ impl ControlStore {
                 ChangeOrigin::DynamicUpdate { .. }
                 | ChangeOrigin::Acme { .. }
                 | ChangeOrigin::Witness { .. }
-                | ChangeOrigin::Expiry { .. },
+                | ChangeOrigin::Expiry { .. }
+                | ChangeOrigin::Catalog { .. },
             ) => {
                 return Err(StoreError::refused(
                     &"a journal command is no dynamic update, no ACME record, no move of the \
-                      serial witness and no expiry sweep, which the server writes for itself",
+                      serial witness, no expiry sweep and no sync of a catalog zone, which the \
+                      server writes for itself",
                 ));
             }
             Some(

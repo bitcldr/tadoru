@@ -1554,6 +1554,7 @@ fn marks_of(manager: &ConfigManager, revision: u64) -> crate::generation::Marks 
         unmarked: record.unmarked,
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
     }
 }
 

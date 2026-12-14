@@ -3,7 +3,8 @@
 //! 192.0.2.53 and takes the names under `partner.example`, the copies of the catalog, and the loads
 //! of the copies of its members.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,12 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use dns_proto::Name;
-use tadoru_core::ChangeOrigin;
+use tadoru_core::{ChangeOrigin, CommandId};
 use zone::ZoneId;
 use zone::catalog::{Label, member_id};
 use zone::copy::Copy;
 
-use super::{PlanRead, Synced};
+use super::{PlanRead, SyncTry, Synced};
 use crate::command::copies::{CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, LoadRefused};
 use crate::command::seams::MachineRefusal;
 use crate::command::tests::{id, manager, roots_of};
@@ -117,6 +118,11 @@ pub(super) struct Server {
     clock: Cell<i64>,
     /// The count of the commands, which names each one.
     count: Cell<usize>,
+    /// The number of the last try of a sync that [`Server::sync_as`] made.
+    tries: Cell<u32>,
+    /// The id of the row that each sync of [`Server::sync_as`] wrote, by the name that the test
+    /// gave it.
+    named: RefCell<HashMap<String, CommandId>>,
     /// Whether the preflight refuses every revision.
     pub(super) refuse: Arc<AtomicBool>,
     /// Whether the commit hook panics, as a hook of the server that fails after the flip.
@@ -153,6 +159,8 @@ impl Server {
             live,
             clock: Cell::new(NOW + 10),
             count: Cell::new(0),
+            tries: Cell::new(0),
+            named: RefCell::new(HashMap::new()),
             refuse,
             panic_commit,
         }
@@ -217,11 +225,70 @@ impl Server {
         }
     }
 
-    /// Sync the catalog as the command `name`.
-    pub(super) fn sync_as(&self, name: &str) -> Result<Synced, CommandError> {
-        let command = self.sync_command(name, None);
+    /// Try `attempt` of a sync of the catalog now, which releases `release` where it names a
+    /// digest.
+    pub(super) fn sync_try(
+        &self,
+        release: Option<zone::catalog::PlanDigest>,
+        attempt: u32,
+    ) -> Result<Synced, CommandError> {
         let now = self.now();
-        self.manager().zones().submit_catalog_sync(command, 0, now)
+        self.sync_try_at(release, attempt, 0, now)
+    }
+
+    /// Try `attempt` of a sync of the catalog at `now`, with `added_in_window` new names in the
+    /// window.
+    pub(super) fn sync_try_at(
+        &self,
+        release: Option<zone::catalog::PlanDigest>,
+        attempt: u32,
+        added_in_window: usize,
+        now: i64,
+    ) -> Result<Synced, CommandError> {
+        let sync = SyncTry {
+            catalog: catalog_id(),
+            release,
+            attempt,
+        };
+        self.manager()
+            .zones()
+            .submit_catalog_sync(sync, added_in_window, now)
+    }
+
+    /// Sync the catalog as a new try, and name the row that it writes `name`
+    /// ([`Server::named`]).
+    pub(super) fn sync_as(&self, name: &str) -> Result<Synced, CommandError> {
+        let attempt = self.tries.get() + 1;
+        self.tries.set(attempt);
+        let before = self.newest_row();
+        let synced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.sync_try(None, attempt)
+        }));
+        let after = self.newest_row();
+        if let Some(row) = after.filter(|row| Some(&row.id) != before.as_ref().map(|row| &row.id))
+            && matches!(row.origin, ChangeOrigin::Catalog { .. })
+        {
+            self.named.borrow_mut().insert(name.to_string(), row.id);
+        }
+        synced.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// The newest row of a revision, as a crash leaves it too.
+    fn newest_row(&self) -> Option<state::Recorded> {
+        self.manager()
+            .control
+            .revisions(None, 1)
+            .ok()
+            .and_then(|rows| rows.into_iter().next())
+    }
+
+    /// The id of the row that the sync `name` of [`Server::sync_as`] wrote, or the id `name`.
+    pub(super) fn named(&self, name: &str) -> CommandId {
+        self.named
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| id(name))
     }
 
     /// Sync the catalog as a new command, and give the revision that it applied.

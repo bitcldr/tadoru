@@ -546,6 +546,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
             unmarked: record.unmarked,
             thaws: record.thaws,
             moves: record.moves,
+            catalogs: Default::default(),
         };
         let bound = record_bound(
             record.revision,
@@ -901,6 +902,7 @@ fn the_longest_record_of_short_paths_fits_the_ledger() {
                 replaced: [u8::MAX; 32],
             })
             .collect(),
+        catalogs: Default::default(),
     };
     let bound = record_bound(u64::MAX, Some(u64::MAX), manifest, &deletions, &marks).unwrap();
     assert!(bound <= state::MAX_GENERATION_BYTES, "{bound}");
@@ -943,6 +945,7 @@ fn a_restored_set_holds_the_count_and_the_record() {
         unmarked: Vec::new(),
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: None,
     };
     let mut older = over.clone();
@@ -1043,6 +1046,7 @@ fn a_restore_counts_the_moves_that_its_record_carries() {
         unmarked: Vec::new(),
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: Some([7; 16]),
     };
     admit_restored(name, &files, Some(&record)).expect("one move for each zone fits");

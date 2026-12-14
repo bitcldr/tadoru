@@ -132,16 +132,12 @@ fn list(running: &Running, from: SocketAddr, serial: u32, label: &str) {
         .unwrap();
 }
 
-/// Sync the members of the catalog as the command `name`, and give its plan.
-fn sync(running: &Running, name: &str) -> zone::catalog::Planned {
-    let sync = config::Command {
-        id: config::CommandId::new(name).unwrap(),
-        origin: config::ChangeOrigin::Filesystem,
-        revision: None,
-        payload: Payload::CatalogSync {
-            catalog: catalog(),
-            release: None,
-        },
+/// Sync the members of the catalog as its try `attempt`, and give its plan.
+fn sync(running: &Running, attempt: u32) -> zone::catalog::Planned {
+    let sync = config::SyncTry {
+        catalog: catalog(),
+        release: None,
+        attempt,
     };
     let now = wall_seconds(running);
     match running.manager.zones().submit_catalog_sync(sync, 0, now) {
@@ -181,7 +177,7 @@ async fn a_reset_member_takes_a_whole_transfer() {
     let primary = Primary::new(&[(APEX, Served::at(10))]).await;
     let running = started_catalog(primary.address);
     list(&running, primary.address, 1, "x699065");
-    let first = sync(&running, "first");
+    let first = sync(&running, 1);
     assert_eq!(first.add().len(), 1, "{first:?}");
     running
         .until("the first copy", Duration::from_secs(600), |running| {
@@ -199,7 +195,7 @@ async fn a_reset_member_takes_a_whole_transfer() {
         .await
         .unwrap();
     list(&running, primary.address, 2, "x903718");
-    let reset = sync(&running, "reset");
+    let reset = sync(&running, 2);
     assert_eq!(reset.reset(), [member()]);
     assert_eq!(served(&running), None, "the member is unloaded");
     running

@@ -54,6 +54,7 @@ fn a_generation_keeps_its_marks() {
         unmarked: vec!["lab".into()],
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: None,
     };
     let bytes = generation.to_bytes().unwrap();
@@ -92,6 +93,7 @@ fn the_stored_record_of_marks_is_this_toml() {
         unmarked: vec!["lab".into()],
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: None,
     };
     let fixture = "revision = 2\n\
@@ -144,6 +146,7 @@ fn a_mark_of_the_wrong_length_does_not_read() {
         unmarked: Vec::new(),
         thaws: Vec::new(),
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: None,
     };
     let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
@@ -183,6 +186,7 @@ fn a_generation_keeps_its_thaws() {
         unmarked: Vec::new(),
         thaws: vec![thaw],
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: None,
     };
     let bytes = generation.to_bytes().unwrap();
@@ -229,6 +233,7 @@ fn the_serials_of_a_generation_are_plain_numbers() {
             serial_after: Serial::new(7),
             replaced: [5; 32],
         }],
+        catalogs: Default::default(),
         nonce: None,
     };
     let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
@@ -280,6 +285,7 @@ fn a_generation_keeps_its_moves() {
             serial_after: Serial::new(8),
             replaced: [5; 32],
         }],
+        catalogs: Default::default(),
         nonce: None,
     };
     let bytes = generation.to_bytes().unwrap();
@@ -834,6 +840,7 @@ fn each_field_of_a_fixed_length_reads_at_its_length() {
             bumped_from: None,
         }],
         moves: Vec::new(),
+        catalogs: Default::default(),
         nonce: None,
     };
     let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
@@ -1890,4 +1897,69 @@ fn a_generation_records_what_the_parent_had_and_it_does_not() {
         .unwrap();
     assert_eq!(staged.generation().deletions, gone);
     assert_eq!(staged.generation().parent_revision, Some(1));
+}
+
+/// The catalog record goes into the record and reads back. A record of an older build reads with
+/// none, an empty one writes no field, and a digest that is not 32 octets does not read. Break: the
+/// digest read with no check of its length.
+#[test]
+fn a_generation_keeps_its_catalogs() {
+    let generation = ConfigGeneration {
+        revision: 2,
+        parent_revision: Some(1),
+        manifest: Vec::new(),
+        deletions: Vec::new(),
+        journals: Vec::new(),
+        unmarked: Vec::new(),
+        thaws: Vec::new(),
+        moves: Vec::new(),
+        catalogs: Catalogs {
+            members: vec![CatalogMembers {
+                zone: "catalog-test".into(),
+                digest: [44; 32],
+            }],
+            sync: Some(SyncRecord {
+                zone: "catalog-test".into(),
+                serial: Serial::new(9),
+                new_names: 3,
+            }),
+        },
+        nonce: None,
+    };
+    let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
+    assert_eq!(
+        ConfigGeneration::from_bytes(text.as_bytes()).unwrap(),
+        generation
+    );
+    assert_eq!(
+        generation.catalogs.last_sync("catalog-test"),
+        Some([44; 32])
+    );
+    assert_eq!(generation.catalogs.last_sync("catalog-other"), None);
+    let older = "revision = 1\nmanifest = []\ndeletions = []\n";
+    assert!(
+        ConfigGeneration::from_bytes(older.as_bytes())
+            .unwrap()
+            .catalogs
+            .is_empty()
+    );
+    let empty = ConfigGeneration {
+        catalogs: Catalogs::default(),
+        ..generation.clone()
+    };
+    let written = String::from_utf8(empty.to_bytes().unwrap()).unwrap();
+    assert!(!written.contains("catalogs"), "{written}");
+
+    let whole = format!("[{}]", ["44"; 32].join(", "));
+    assert!(text.contains(&whole), "{whole} in {text}");
+    for bad in [
+        format!("[{}]", ["44"; 31].join(", ")),
+        format!("[{}]", ["44"; 33].join(", ")),
+    ] {
+        let changed = text.replacen(&whole, &bad, 1);
+        assert!(
+            ConfigGeneration::from_bytes(changed.as_bytes()).is_err(),
+            "{bad} read in place of {whole}"
+        );
+    }
 }

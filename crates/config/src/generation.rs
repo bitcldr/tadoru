@@ -9,6 +9,7 @@
 //! entry made under an older configuration is stale by definition, so a lookup
 //! misses instead of the cache being walked for entries to throw away.
 
+pub mod catalogs;
 pub mod marks;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,7 @@ pub use crate::file_set::{Digests, FileSet, Scope};
 
 use crate::atomic;
 use crate::error::ConfigError;
+pub use catalogs::{CatalogMembers, Catalogs, SyncRecord};
 use zone_store::journal::exactly;
 pub use zone_store::journal::{JournalMark, ZoneMarks};
 
@@ -116,6 +118,10 @@ pub struct ConfigGeneration {
     /// before the witness reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<MoveRecord>,
+    /// The secondary catalog zones of the set, with the members that the last sync of each wrote.
+    /// A generation written before the record of a sync reads with none.
+    #[serde(default, skip_serializing_if = "Catalogs::is_empty")]
+    pub catalogs: Catalogs,
     /// 16 random bytes of this record alone, which the entity tag of a read of the configuration
     /// names. A restore rolls the count of revisions back, so a revision number can come
     /// again for other files, and its record then has another nonce. A record that an older build
@@ -217,6 +223,8 @@ pub struct Marks {
     pub thaws: Vec<ThawRecord>,
     /// The serials that the generation moved in its texts ([`ConfigGeneration::moves`]).
     pub moves: Vec<MoveRecord>,
+    /// The secondary catalog zones of the set ([`ConfigGeneration::catalogs`]).
+    pub catalogs: Catalogs,
 }
 
 /// A nonce as the record holds it: exactly 16 bytes ([`exactly`]).
@@ -535,6 +543,7 @@ impl Generations {
                     unmarked: marks.unmarked,
                     thaws: marks.thaws,
                     moves: marks.moves,
+                    catalogs: marks.catalogs,
                     nonce: Some(new_nonce()),
                 };
                 // Read back what was written. A full disk truncates without
@@ -1432,6 +1441,7 @@ pub(crate) fn record_bound(
         unmarked: marks.unmarked.clone(),
         thaws: marks.thaws.clone(),
         moves: marks.moves.clone(),
+        catalogs: marks.catalogs.clone(),
         nonce: Some([u8::MAX; 16]),
     };
     record.to_bytes().map(|bytes| bytes.len())

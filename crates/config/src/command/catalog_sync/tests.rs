@@ -50,27 +50,27 @@ pub(super) fn fail_after_removal() -> Result<(), CommandError> {
 const PROFILES: &str = "[[group]]\nname = \"g\"\n[[group]]\nname = \"h\"\n";
 
 /// The member `one.partner.example` at the label `m1`.
-const ONE: Listed<'static> = ("m1", "one.partner.example", &[]);
+pub(super) const ONE: Listed<'static> = ("m1", "one.partner.example", &[]);
 
 /// The member `two.partner.example` at the label `m2`.
-const TWO: Listed<'static> = ("m2", "two.partner.example", &[]);
+pub(super) const TWO: Listed<'static> = ("m2", "two.partner.example", &[]);
 
 /// `example.com` at `x699065`, and at `x903718`: two labels whose ids meet.
 const BEFORE_RESET: Listed<'static> = ("x699065", "example.com", &[]);
 const AFTER_RESET: Listed<'static> = ("x903718", "example.com", &[]);
 
 /// The id of the listed member `listed`.
-fn id_of(listed: Listed<'_>) -> ZoneId {
+pub(super) fn id_of(listed: Listed<'_>) -> ZoneId {
     member(listed.1, listed.0)
 }
 
 /// The path of the `zone.toml` of zone `id`.
-fn meta_path(id: &ZoneId) -> PathBuf {
+pub(super) fn meta_path(id: &ZoneId) -> PathBuf {
     PathBuf::from(format!("zones/{id}/zone.toml"))
 }
 
 /// The revision and the plan of a sync that applied.
-fn applied(synced: Result<Synced, CommandError>) -> (u64, Planned) {
+pub(super) fn applied(synced: Result<Synced, CommandError>) -> (u64, Planned) {
     match synced {
         Ok(Synced::Applied { applied, planned }) => (applied.revision, planned),
         other => panic!("the sync did not apply: {other:?}"),
@@ -78,7 +78,7 @@ fn applied(synced: Result<Synced, CommandError>) -> (u64, Planned) {
 }
 
 /// The ending of a sync that wrote nothing.
-fn ended(synced: Result<Synced, CommandError>) -> SyncEnded {
+pub(super) fn ended(synced: Result<Synced, CommandError>) -> SyncEnded {
     match synced {
         Ok(Synced::Ended(ended)) => ended,
         other => panic!("the sync did not end: {other:?}"),
@@ -86,7 +86,7 @@ fn ended(synced: Result<Synced, CommandError>) -> SyncEnded {
 }
 
 /// The plan of a read that plans and does not wait.
-fn ready(read: PlanRead) -> Planned {
+pub(super) fn ready(read: PlanRead) -> Planned {
     match read {
         PlanRead::Planned {
             plan: CatalogPlan::Ready(planned),
@@ -97,17 +97,17 @@ fn ready(read: PlanRead) -> Planned {
 }
 
 /// The ids that `planned` adds.
-fn adds(planned: &Planned) -> Vec<ZoneId> {
+pub(super) fn adds(planned: &Planned) -> Vec<ZoneId> {
     planned.add().iter().map(NewMember::id).cloned().collect()
 }
 
-/// The row of the command `name`.
-fn row(server: &Server, name: &str) -> Option<state::Recorded> {
-    server.manager().control.get(&id(name)).unwrap()
+/// The row of the command `name`, or of the sync that [`Server::sync_as`] named so.
+pub(super) fn row(server: &Server, name: &str) -> Option<state::Recorded> {
+    server.manager().control.get(&server.named(name)).unwrap()
 }
 
 /// The count of the rows of the revisions.
-fn rows(server: &Server) -> usize {
+pub(super) fn rows(server: &Server) -> usize {
     server
         .manager()
         .control
@@ -117,7 +117,7 @@ fn rows(server: &Server) -> usize {
 }
 
 /// Load the copy of the catalog at `serial` that lists `members`.
-fn list(server: &Server, serial: u32, members: &[Listed<'_>]) {
+pub(super) fn list(server: &Server, serial: u32, members: &[Listed<'_>]) {
     server
         .load(&catalog_id(), catalog_copy(serial, members))
         .unwrap();
@@ -383,11 +383,7 @@ fn a_catalog_with_no_usable_copy_gives_no_plan() {
             .catalog_plan(&catalog_id(), 0, now)
             .unwrap();
         assert_eq!(read, PlanRead::Unplanned(unplanned.clone()));
-        let command = server.sync_command(&format!("no-plan-{now}"), None);
-        let synced = server
-            .manager()
-            .zones()
-            .submit_catalog_sync(command, 0, now);
+        let synced = server.sync_try_at(None, 1, 0, now);
         assert_eq!(ended(synced), SyncEnded::Unplanned(unplanned));
         assert_eq!((server.revision(), rows(server)), (revision, count));
         assert!(server.meta(&id_of(ONE)).is_none());
@@ -546,7 +542,7 @@ const PAST: Listed<'static> = ("b", "past.partner.example", &[]);
 const OTHER: &str = "other.partner.example";
 
 /// The reason why `planned` refuses the name `apex`, or `None`.
-fn refusal(planned: &Planned, apex: &str) -> Option<Reason> {
+pub(super) fn refusal(planned: &Planned, apex: &str) -> Option<Reason> {
     planned
         .refused()
         .iter()
@@ -608,13 +604,13 @@ fn a_catalog_stopped_by_the_witness_gives_no_plan() {
 }
 
 /// The id of the other secondary catalog zone `x.test`.
-fn other_id() -> ZoneId {
+pub(super) fn other_id() -> ZoneId {
     ZoneId::new("catalog-x").unwrap()
 }
 
 /// The copy of `x.test` at `serial` that lists [`ONE`], with a `coo` of it to `catalog.test` where
 /// `coo` says so.
-fn other_copy(serial: u32, coo: bool) -> zone::copy::Copy {
+pub(super) fn other_copy(serial: u32, coo: bool) -> zone::copy::Copy {
     let mut text = format!(
         "$TTL 0\n@ IN SOA invalid. invalid. {serial} 3600 600 {WEEK} 0\n@ IN NS invalid.\n\
          version IN TXT \"2\"\nm1.zones IN PTR one.partner.example.\n"
@@ -627,7 +623,7 @@ fn other_copy(serial: u32, coo: bool) -> zone::copy::Copy {
 
 /// Make the other secondary catalog zone `x.test`, load its copy that lists [`ONE`], and sync it,
 /// so [`ONE`] is a member of `x.test`.
-fn other_synced(server: &Server) {
+pub(super) fn other_synced(server: &Server) {
     server
         .revise(Payload::CreateFile {
             path: meta_path(&other_id()),
@@ -637,20 +633,13 @@ fn other_synced(server: &Server) {
         })
         .unwrap();
     server.load(&other_id(), other_copy(5, false)).unwrap();
-    let command = Command {
-        payload: Payload::CatalogSync {
-            catalog: other_id(),
-            release: None,
-        },
-        ..server.sync_command("sync-x", None)
+    let sync = super::SyncTry {
+        catalog: other_id(),
+        release: None,
+        attempt: 1,
     };
     let now = server.now();
-    let (_, planned) = applied(
-        server
-            .manager()
-            .zones()
-            .submit_catalog_sync(command, 0, now),
-    );
+    let (_, planned) = applied(server.manager().zones().submit_catalog_sync(sync, 0, now));
     assert_eq!(adds(&planned), [id_of(ONE)]);
 }
 
@@ -1086,6 +1075,7 @@ fn a_held_plan_applies_at_its_release() {
     let (_, first) = applied(server.sync_as("first"));
     let other = *first.digest();
     list(&server, 2, &[ONE]);
+    let count = rows(&server);
     let held = match ended(server.sync_as("held")) {
         SyncEnded::Held(_, held) => {
             assert_eq!(held.reason(), HoldReason::Removals);
@@ -1093,9 +1083,7 @@ fn a_held_plan_applies_at_its_release() {
         }
         other => panic!("not held: {other:?}"),
     };
-    let moved = server.sync_command("moved", Some(other));
-    let now = server.now();
-    let synced = server.manager().zones().submit_catalog_sync(moved, 0, now);
+    let synced = server.sync_try(Some(other), 1);
     assert_eq!(
         ended(synced),
         SyncEnded::CatalogMoved {
@@ -1103,24 +1091,19 @@ fn a_held_plan_applies_at_its_release() {
             plan: held,
         }
     );
-    assert!(row(&server, "held").is_none() && row(&server, "moved").is_none());
-
-    let release = server.sync_command("release", Some(held));
-    let now = server.now();
-    let (_, planned) = applied(
-        server
-            .manager()
-            .zones()
-            .submit_catalog_sync(release, 0, now),
+    assert_eq!(
+        rows(&server),
+        count,
+        "neither the held plan nor the move wrote a row"
     );
+
+    let (_, planned) = applied(server.sync_try(Some(held), 1));
     assert_eq!(planned.remove().len(), 3);
     assert!(server.meta(&id_of(TWO)).is_none());
 
     list(&server, 3, &[ONE, TWO]);
     let ready_digest = *ready(server.plan()).digest();
-    let stale = server.sync_command("stale", Some(other));
-    let now = server.now();
-    let synced = server.manager().zones().submit_catalog_sync(stale, 0, now);
+    let synced = server.sync_try(Some(other), 1);
     assert_eq!(
         ended(synced),
         SyncEnded::CatalogMoved {
@@ -1130,10 +1113,10 @@ fn a_held_plan_applies_at_its_release() {
     );
 }
 
-/// A sync sent to `submit`, and any entry but its own, is refused before a row, and so is any other
-/// payload sent to the entry of the sync. So is a sync inside a batch, and a sync that the refusal
-/// of a route names, with no row and no revision spent. Break: only the outer payload checked.
-/// Second break: no check of a sync in the refusal of a route.
+/// A sync sent to `submit`, and any entry but its own, is refused before a row. So is a sync
+/// inside a batch, and a sync that the refusal of a route names, with no row and no revision
+/// spent. The entry of the sync takes a try, so no other payload reaches it. Break: only the outer
+/// payload checked. Second break: no check of a sync in the refusal of a route.
 #[test]
 fn a_sync_goes_through_its_own_entry_alone() {
     let server = Server::new("");
@@ -1153,21 +1136,6 @@ fn a_sync_goes_through_its_own_entry_alone() {
     }
     assert!(row(&server, "sent").is_none());
     assert_eq!(rows(&server), count);
-    let other = Command {
-        id: id("other"),
-        origin: ChangeOrigin::Filesystem,
-        revision: None,
-        payload: Payload::DeleteFile {
-            path: meta_path(&catalog_id()),
-        },
-    };
-    let now = server.now();
-    let refused = server.manager().zones().submit_catalog_sync(other, 0, now);
-    assert!(
-        matches!(refused, Err(CommandError::Invalid(_))),
-        "{refused:?}"
-    );
-    assert!(server.meta(&catalog_id()).is_some());
 
     // A sync inside a batch or a thaw at any depth, and a sync that the refusal of a route
     // records, are refused before a row and before a revision.

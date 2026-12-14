@@ -171,6 +171,8 @@ pub enum RevisionOrigin {
     Witness,
     /// An expiry sweep, which never makes a revision, so no revision of the history has it.
     Expiry,
+    /// A sync of the members of a secondary catalog zone, with the catalog as its actor.
+    Catalog,
 }
 
 impl From<&tadoru_core::ChangeOrigin> for RevisionOrigin {
@@ -184,6 +186,7 @@ impl From<&tadoru_core::ChangeOrigin> for RevisionOrigin {
             Origin::Acme { .. } => Self::Acme,
             Origin::Witness { .. } => Self::Witness,
             Origin::Expiry { .. } => Self::Expiry,
+            Origin::Catalog { .. } => Self::Catalog,
         }
     }
 }
@@ -485,6 +488,7 @@ mod tests {
             (ChangeOrigin::Acme { zone: "z".into() }, "acme"),
             (ChangeOrigin::Witness { zone: "z".into() }, "witness"),
             (ChangeOrigin::Expiry { zone: "z".into() }, "expiry"),
+            (ChangeOrigin::Catalog { zone: "z".into() }, "catalog"),
         ];
         for (origin, literal) in &origins {
             assert_eq!(word(RevisionOrigin::from(origin)), *literal);

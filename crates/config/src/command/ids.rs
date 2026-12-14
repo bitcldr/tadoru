@@ -60,6 +60,62 @@ pub fn command_id_against(prefix: &str, payload: &Payload, against: &Against) ->
     named(prefix, hasher)
 }
 
+/// What the identifier of one try of the sync of a secondary catalog zone is made of
+/// ([`catalog_sync_id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SyncParts<'a> {
+    pub catalog: &'a zone::ZoneId,
+    /// The serial of the copy of the catalog that the plan read.
+    pub serial: dns_proto::Serial,
+    /// The digest of the content of that copy ([`zone::Zone::digest`]).
+    pub copy: [u8; 32],
+    /// The tag of the revision in force, or `None` where its record does not read.
+    pub base: Option<super::RecordTag>,
+    /// The digest of the plan.
+    pub plan: [u8; 32],
+    /// The digest of the plan that the try releases.
+    pub release: Option<[u8; 32]>,
+    /// The number of the try.
+    pub attempt: u32,
+}
+
+/// The identifier of one try of the sync of a secondary catalog zone.
+///
+/// A sync is no command of an operator, so its identifier comes from what the sync reads. Each part
+/// has its reason. The same try, on the same base and the same copy, is one command, so a retry
+/// after a crash between the submit and its answer gets the first answer and writes nothing. A new
+/// base is another command, as after a rollback, a restore or a revision that ends a clash, so the
+/// sync runs again on the same copy. The serial alone does not name a copy, so the digest of the
+/// copy goes in too. A release is another command than the plan that waited. And a try that a
+/// check refused is spent, so the caller takes the next number. Each part goes in through
+/// [`field`], with a mark for each part that can be absent, so no two lists of parts give one
+/// stream.
+pub(crate) fn catalog_sync_id(parts: &SyncParts<'_>) -> CommandId {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/catalog-sync/1");
+    field(parts.catalog.as_str().as_bytes(), &mut hasher);
+    field(&parts.serial.value().to_le_bytes(), &mut hasher);
+    field(&parts.copy, &mut hasher);
+    match &parts.base {
+        Some(base) => {
+            field(b"base", &mut hasher);
+            field(&base.revision.to_le_bytes(), &mut hasher);
+            field(&base.record, &mut hasher);
+        }
+        None => field(b"no base", &mut hasher),
+    }
+    field(&parts.plan, &mut hasher);
+    match &parts.release {
+        Some(release) => {
+            field(b"release", &mut hasher);
+            field(release, &mut hasher);
+        }
+        None => field(b"no release", &mut hasher),
+    }
+    field(&parts.attempt.to_le_bytes(), &mut hasher);
+    named("catalog", hasher)
+}
+
 /// A hash, as the identifier a submitter is known by.
 fn named(prefix: &str, hasher: sha2::Sha256) -> CommandId {
     use sha2::Digest as _;

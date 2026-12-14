@@ -3256,6 +3256,7 @@ pub fn admit_restored(
         unmarked: Vec::new(),
         thaws: Vec::new(),
         moves,
+        catalogs: crate::generation::Catalogs::default(),
     };
     let bound = crate::generation::record_bound(
         u64::MAX,
@@ -5800,6 +5801,7 @@ impl crate::command::Locked<'_> {
             unmarked: generation.unmarked.clone(),
             thaws: generation.thaws.clone(),
             moves: generation.moves.clone(),
+            catalogs: generation.catalogs.clone(),
         };
         let (snapshot, replay) =
             self.replay_for_generation(checked, &marks, &changed, Run::Save)?;
