@@ -1614,8 +1614,18 @@ fn gate_holds_every_job(ci: &str) {
         (all, "skipped skipped", "pull_request", false),
         (all, "failure skipped", "push", false),
         ("success skipped success", "success success", "push", false),
-        ("success failure success", "success success", "pull_request", false),
-        ("success cancelled success", "success success", "push", false),
+        (
+            "success failure success",
+            "success success",
+            "pull_request",
+            false,
+        ),
+        (
+            "success cancelled success",
+            "success success",
+            "push",
+            false,
+        ),
     ] {
         let ran = std::process::Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
@@ -1624,7 +1634,11 @@ fn gate_holds_every_job(ci: &str) {
             .env("EVENT", event)
             .output()
             .expect("bash starts");
-        assert_eq!(ran.status.success(), passes, "{results} / {late} on {event}");
+        assert_eq!(
+            ran.status.success(),
+            passes,
+            "{results} / {late} on {event}"
+        );
     }
 }
 
