@@ -750,6 +750,31 @@ fn files_under(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The count of a new set that the tests of a set past the count give, in place of
+/// `config::command::MAX_FILES`. Each file of a stage and of a restore is flushed to the disk, so a
+/// set of 2,500 files took minutes. The tests of `config` hold the real count.
+#[cfg(debug_assertions)]
+const SMALL: usize = 100;
+
+/// The count of [`SMALL`] on this thread while this is held, and the real count again after.
+#[cfg(debug_assertions)]
+struct SmallLimit;
+
+#[cfg(debug_assertions)]
+impl SmallLimit {
+    fn set() -> Self {
+        config::limit_files_for_tests(Some(SMALL));
+        Self
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for SmallLimit {
+    fn drop(&mut self) {
+        config::limit_files_for_tests(None);
+    }
+}
+
 /// Make the running set of `roots` hold `total` files with list files that no source names, as
 /// an earlier build could, and give its revision.
 #[cfg(debug_assertions)]
@@ -833,14 +858,15 @@ fn installation_of(
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_refuses_an_active_set_past_the_count_before_its_mark() {
+    let _small = SmallLimit::set();
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
-    older_set_of(&roots, config::command::MAX_FILES + 1, "n");
+    older_set_of(&roots, SMALL + 1, "n");
     archive_without_a_ledger(&roots, &archive);
 
     let other = adopted();
     let before = installation_of(&other.1);
-    let words = "holds 2001 files, and a restored configuration holds 2000 at most where the \
+    let words = "holds 101 files, and a restored configuration holds 100 at most where the \
                  ledger of the archive does not record them";
     for yes in [false, true] {
         let refused = restore(&other.1, &archive, None, yes, "0.1.0")
@@ -862,16 +888,18 @@ fn a_restore_refuses_an_active_set_past_the_count_before_its_mark() {
     );
 }
 
-/// A server that an older build left with 2,500 files restores its own backup on this build:
+/// A server that an older build left with more files than the count restores its own backup on
+/// this build, at the count of [`SMALL`] with 125 files:
 /// the record of the archive holds the set. A stop after the mark, then the same archive again,
 /// ends with no mark. A change that grows the set is still refused. Break: the count of a new
 /// set on a set that the record holds, and the restore is refused.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
+    let _small = SmallLimit::set();
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
-    older_set_of(&roots, 2_500, "b");
+    older_set_of(&roots, 125, "b");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
 
     let other = adopted();
@@ -879,7 +907,7 @@ fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
     assert!(!state::backup::unfinished(&other.1.state.path));
     let manager = open(&other.1).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    assert_eq!(manager.files_of(running).unwrap().len(), 2_500);
+    assert_eq!(manager.files_of(running).unwrap().len(), 125);
     let grown = manager
         .submit(
             config::Command {
@@ -895,7 +923,7 @@ fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
         )
         .expect_err("a set that grows");
     assert!(
-        grown.to_string().contains("would hold 2501 files"),
+        grown.to_string().contains("would hold 126 files"),
         "{grown}"
     );
     drop(manager);
@@ -1130,14 +1158,15 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
+    let _small = SmallLimit::set();
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
-    let larger = older_set_of(&roots, 2_500, "h");
+    let larger = older_set_of(&roots, 125, "h");
     {
         let manager = open(&roots).unwrap();
-        let down = (0..600)
+        let down = (0..30)
             .map(|at| Payload::DeleteFile {
-                path: PathBuf::from(format!("blocklists/h{:05}.txt", 2_500 - 1 - at)),
+                path: PathBuf::from(format!("blocklists/h{:05}.txt", 125 - 1 - at)),
             })
             .collect();
         let applied = manager
@@ -1151,7 +1180,7 @@ fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
                 200,
             )
             .unwrap();
-        assert_eq!(manager.files_of(applied.revision).unwrap().len(), 1_900);
+        assert_eq!(manager.files_of(applied.revision).unwrap().len(), 95);
     }
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     std::fs::remove_dir_all(&roots.config.path).unwrap();
@@ -1160,8 +1189,8 @@ fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
     let refused = rollback(&roots, larger).expect_err("the rollback to the larger set");
     assert!(
         refused.contains(&format!(
-            "revision {larger} holds 2500 files, more than the files that run now, and a \
-             configuration holds 2000 at most, so a rollback cannot put it back"
+            "revision {larger} holds 125 files, more than the files that run now, and a \
+             configuration holds 100 at most, so a rollback cannot put it back"
         )),
         "{refused}"
     );

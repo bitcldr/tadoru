@@ -14,6 +14,7 @@ use super::super::{ControlStore, JournalPlace};
 use super::audit::{
     AUDIT_COUNT, JournalBases, JournalSpan, PINNED_DAMAGED, PINNED_PENDING, PINNED_PLACES,
 };
+use super::fresh_copy::{closed, copy_of};
 use super::insert::{
     RecordAdmission, RecordClass, RecordLimits, RecordQuota, RecordRequest, RecordStart,
     RecordStarted,
@@ -1033,9 +1034,10 @@ fn holds_command(store: &ControlStore, id: &str) -> bool {
 /// where it admits, the start writes its row. The expired row of the key, which the start deletes
 /// first, frees its command from the count of the audit in both. So an audit bound of 6 holds the
 /// count, one of 5 makes both prune the free command, which the admission rolls back, and one of
-/// 4 is `AuditFull`.
+/// 4 is `AuditFull`. Each of the 96 cases opens a copy of one ledger, made once.
 #[test]
 fn the_admission_gives_the_bound_that_the_start_meets() {
+    let made = closed(admission_ledger());
     let named = bases(&[(1, 0), (3, 0)]);
     let mut seen = std::collections::BTreeSet::new();
     for caller_journal in [1, u64::MAX] {
@@ -1053,7 +1055,7 @@ fn the_admission_gives_the_bound_that_the_start_meets() {
                                 audit_seconds: bound(u64::MAX),
                                 ..WIDE
                             };
-                            let (_dir, store) = admission_ledger();
+                            let (_dir, store) = copy_of(&made);
                             let request = request(10, "a-test");
                             let before = rows(&store);
                             let admitted = store

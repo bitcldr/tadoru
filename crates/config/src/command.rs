@@ -435,8 +435,8 @@ pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 pub use hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    hold_applier_for_tests, hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
-    set_checkpoint_limits_for_tests, take_local_roots_for_tests,
+    hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
+    publish_view_for_tests, set_checkpoint_limits_for_tests, take_local_roots_for_tests,
 };
 use ids::adopt_id;
 pub(crate) use ids::summarize;
@@ -2600,7 +2600,8 @@ impl ConfigManager {
         files: &FileSet,
     ) -> Result<(), CommandError> {
         let count = files.len();
-        if count <= MAX_FILES || as_an_older_build() {
+        let limit = hooks::max_files();
+        if count <= limit || as_an_older_build() {
             return Ok(());
         }
         let running = match current {
@@ -2615,14 +2616,14 @@ impl ConfigManager {
         let problem = match (payload, running) {
             (Payload::Rollback { to }, _) => format!(
                 "revision {to} holds {count} files, more than the files that run now, and a \
-                 configuration holds {MAX_FILES} at most, so a rollback cannot put it back"
+                 configuration holds {limit} at most, so a rollback cannot put it back"
             ),
-            (_, Some(running)) if running > MAX_FILES => format!(
-                "would hold {count} files, and a configuration holds {MAX_FILES} at most. The \
+            (_, Some(running)) if running > limit => format!(
+                "would hold {count} files, and a configuration holds {limit} at most. The \
                  {running} files that run now can keep their count or shrink: remove files until \
-                 fewer than {MAX_FILES} are left"
+                 fewer than {limit} are left"
             ),
-            _ => format!("would hold {count} files, and a configuration holds {MAX_FILES} at most"),
+            _ => format!("would hold {count} files, and a configuration holds {limit} at most"),
         };
         Err(CommandError::Invalid(ConfigError::invalid(
             &self.roots.config.path,
@@ -3193,6 +3194,7 @@ pub fn admit_restored(
     record: Option<&ConfigGeneration>,
 ) -> Result<(), ConfigError> {
     let count = files.len();
+    let limit = hooks::max_files();
     let recorded = record.is_some_and(|record| {
         let named: BTreeSet<&Path> = record
             .manifest
@@ -3201,12 +3203,12 @@ pub fn admit_restored(
             .collect();
         files.keys().all(|path| named.contains(path.as_path()))
     });
-    if count > MAX_FILES && !recorded {
+    if count > limit && !recorded {
         return Err(ConfigError::invalid(
             name,
             "configuration",
             format!(
-                "holds {count} files, and a restored configuration holds {MAX_FILES} at most where \
+                "holds {count} files, and a restored configuration holds {limit} at most where \
                  the ledger of the archive does not record them"
             ),
         ));

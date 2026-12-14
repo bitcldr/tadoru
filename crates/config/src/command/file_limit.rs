@@ -2,6 +2,12 @@
 //! set holds [`MAX_FILES`], a set that a build before it left with more keeps its count or shrinks,
 //! and a record past `state::MAX_GENERATION_BYTES` is refused before the stage, by a dry run and a
 //! save alike.
+//!
+//! Each file of a stage is flushed to the disk, so a set of thousands takes minutes. The tests of
+//! the room of a larger set run at a count of [`SMALL`] that the test gives, and a set of 125
+//! files stands for the 2,500 of an older build. A new set at the real count, an older set at the
+//! start and one in the recovery stay at 2,000 and 2,500 files: the start and the recovery read
+//! the count of a recorded set, which no small count can stand for.
 
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
@@ -75,6 +81,311 @@ fn older_set_of(manager: &ConfigManager, total: usize, prefix: &str) -> u64 {
     applied.revision
 }
 
+/// The count of a new set that a test of the room of a larger set gives, in place of
+/// [`MAX_FILES`].
+const SMALL: usize = 100;
+
+/// The count of [`SMALL`] on this thread while this is held, and the real count again after.
+struct SmallLimit;
+
+impl SmallLimit {
+    fn set() -> Self {
+        limit_files_for_tests(Some(SMALL));
+        Self
+    }
+}
+
+impl Drop for SmallLimit {
+    fn drop(&mut self) {
+        limit_files_for_tests(None);
+    }
+}
+
+/// The real count holds where no test gives one, and a count that a test gives holds on its
+/// thread alone until it goes. Break: `MAX_FILES` at 2,001, or the count of the test left in
+/// place.
+#[test]
+fn the_count_of_a_new_set_is_2000_where_no_test_gives_one() {
+    assert_eq!(MAX_FILES, 2_000);
+    assert_eq!(hooks::max_files(), MAX_FILES);
+    {
+        let _small = SmallLimit::set();
+        assert_eq!(hooks::max_files(), SMALL);
+        let elsewhere = std::thread::spawn(hooks::max_files).join().unwrap();
+        assert_eq!(elsewhere, MAX_FILES, "another thread keeps the real count");
+    }
+    assert_eq!(hooks::max_files(), MAX_FILES);
+}
+
+/// The lines of `lines` where code, not a comment, names `MAX_FILES` itself, not `MAX_FILES_READ`
+/// nor the count of a list of changes, each with its number from 1.
+fn reads_of_the_count<'a>(lines: impl Iterator<Item = (usize, &'a str)>) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (number, line) in lines {
+        let code = line.split("//").next().unwrap_or_default();
+        let mut rest = code;
+        while let Some(at) = rest.find("MAX_FILES") {
+            let after = &rest[at + "MAX_FILES".len()..];
+            let named = !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                && !rest[..at].ends_with("Changes::");
+            if named {
+                found.push((number, line.trim().to_owned()));
+            }
+            rest = after;
+        }
+    }
+    found
+}
+
+/// Each `.rs` file under `dir`, with its text.
+fn sources_under(dir: &Path, into: &mut Vec<(PathBuf, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources_under(&path, into);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            into.push((path, text));
+        }
+    }
+}
+
+/// Whether the inside of a `cfg`, such as `test` or `all(test, unix)`, holds in a test build
+/// alone. A `cfg` that this does not read counts as one that holds outside a test too, so its
+/// code is read.
+fn needs_test(inside: &str) -> bool {
+    let inside = inside.trim();
+    if inside == "test" {
+        return true;
+    }
+    let Some(parts) = inside
+        .strip_prefix("all(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let (mut depth, mut start) = (0usize, 0);
+    for (at, c) in parts.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                if parts[start..at].trim() == "test" {
+                    return true;
+                }
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts[start..].trim() == "test"
+}
+
+/// The attributes above line `at` of `lines`, joined: the lines up to the end of the item before.
+fn attributes_above(lines: &[&str], at: usize) -> String {
+    let mut first = at;
+    while first > 0 {
+        let line = lines[first - 1].trim();
+        if line.is_empty()
+            || line.starts_with("//")
+            || line.ends_with(';')
+            || line.ends_with('{')
+            || line.ends_with('}')
+        {
+            break;
+        }
+        first -= 1;
+    }
+    lines[first..at].concat()
+}
+
+/// Whether a `cfg` of `attributes` needs a test build.
+fn under_test(attributes: &str) -> bool {
+    let mut rest = attributes;
+    while let Some(at) = rest.find("#[cfg(") {
+        let after = &rest[at + "#[cfg(".len()..];
+        let mut depth = 1usize;
+        let end = after.char_indices().find_map(|(at, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(at)
+        });
+        let Some(end) = end else { return false };
+        if needs_test(&after[..end]) {
+            return true;
+        }
+        rest = &after[end..];
+    }
+    false
+}
+
+/// The name of the module that `line` declares, and whether its body is in a file of its own.
+fn declared(line: &str) -> Option<(&str, bool)> {
+    let mut rest = line.trim();
+    if let Some(after) = rest.strip_prefix("pub") {
+        rest = match after.strip_prefix('(') {
+            Some(scope) => scope.split_once(')')?.1,
+            None => after,
+        }
+        .trim_start();
+    }
+    let rest = rest.strip_prefix("mod ")?;
+    if let Some(name) = rest.strip_suffix(';') {
+        return Some((name.trim(), true));
+    }
+    rest.strip_suffix('{').map(|name| (name.trim(), false))
+}
+
+/// The file of the module `name` that `parent` declares, where `attributes` are its attributes.
+fn module_file(parent: &Path, name: &str, attributes: &str) -> PathBuf {
+    let here = parent.parent().unwrap();
+    if let Some(at) = attributes.find("#[path = \"") {
+        let given = &attributes[at + "#[path = \"".len()..];
+        return here.join(given.split('"').next().unwrap());
+    }
+    let stem = parent.file_stem().unwrap();
+    let children = if ["lib", "main", "mod"].iter().any(|root| stem == *root) {
+        here.to_path_buf()
+    } else {
+        here.join(stem)
+    };
+    let alone = children.join(format!("{name}.rs"));
+    if alone.exists() {
+        alone
+    } else {
+        children.join(name).join("mod.rs")
+    }
+}
+
+/// The files of the modules that a test build alone compiles: each module that a `cfg` of a test
+/// declares, and each module that one of them declares in turn.
+fn test_files(sources: &[(PathBuf, String)]) -> std::collections::BTreeSet<PathBuf> {
+    let mut tests = std::collections::BTreeSet::new();
+    loop {
+        let before = tests.len();
+        for (path, text) in sources {
+            let lines: Vec<&str> = text.lines().collect();
+            let whole = tests.contains(path);
+            for (at, line) in lines.iter().enumerate() {
+                let Some((name, true)) = declared(line) else {
+                    continue;
+                };
+                let attributes = attributes_above(&lines, at);
+                if whole || under_test(&attributes) {
+                    tests.insert(module_file(path, name, &attributes));
+                }
+            }
+        }
+        if tests.len() == before {
+            return tests;
+        }
+    }
+}
+
+/// The lines of `text` outside each module of its own text that a test build alone compiles, each
+/// with its number from 1. Such a module ends at the first `}` at the indent of its start.
+fn outside_inline_tests(text: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = Vec::new();
+    let mut close: Option<String> = None;
+    for (at, line) in lines.iter().enumerate() {
+        if let Some(end) = &close {
+            if *line == end.as_str() {
+                close = None;
+            }
+            continue;
+        }
+        if let Some((_, false)) = declared(line)
+            && under_test(&attributes_above(&lines, at))
+        {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            close = Some(format!("{indent}}}"));
+            continue;
+        }
+        kept.push((at + 1, *line));
+    }
+    kept
+}
+
+/// Each check of the count of a new set reads it through `hooks::max_files`, so no check passes by
+/// the count that a test gives and goes untested. The code outside the tests of `config` and of
+/// the server names `MAX_FILES` in three places alone: its definition in `command.rs`, the body of
+/// `max_files` in `hooks.rs`, and the count of a list of changes, a constant of its own, in
+/// `changes.rs`. Break: `admit_files` with `MAX_FILES`, or a read of `super::MAX_FILES` in another
+/// file of `command`.
+#[test]
+fn each_check_of_the_count_reads_it_through_the_hook() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = crate_dir.parent().unwrap().parent().unwrap();
+    let mut sources = Vec::new();
+    sources_under(&crate_dir.join("src"), &mut sources);
+    sources_under(&workspace.join("tadoru/src"), &mut sources);
+    let tests = test_files(&sources);
+    for (file, test) in [
+        ("crates/config/src/command/file_limit.rs", true),
+        ("crates/config/src/command/tests.rs", true),
+        ("tadoru/src/cli/tests/restore.rs", true),
+        ("crates/config/src/command.rs", false),
+        ("crates/config/src/command/hooks.rs", false),
+        ("tadoru/src/cli.rs", false),
+    ] {
+        assert_eq!(tests.contains(&workspace.join(file)), test, "{file}");
+    }
+    assert!(sources.len() > 300, "the walk found the sources");
+    let mut found = std::collections::BTreeMap::new();
+    for (path, text) in sources.iter().filter(|(path, _)| !tests.contains(path)) {
+        let reads = reads_of_the_count(outside_inline_tests(text).into_iter());
+        if !reads.is_empty() {
+            let name = path.strip_prefix(workspace).unwrap();
+            found.insert(name.to_string_lossy().replace('\\', "/"), reads);
+        }
+    }
+    let lines = |file: &str| -> Vec<String> {
+        found
+            .get(file)
+            .into_iter()
+            .flatten()
+            .map(|(_, line)| line.clone())
+            .collect()
+    };
+    assert_eq!(
+        found.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "crates/config/src/changes.rs",
+            "crates/config/src/command.rs",
+            "crates/config/src/command/hooks.rs",
+        ],
+        "a file outside the tests reads the count past the hook: {found:?}"
+    );
+    assert_eq!(
+        lines("crates/config/src/command.rs"),
+        ["pub const MAX_FILES: usize = 2_000;"]
+    );
+    assert_eq!(
+        lines("crates/config/src/changes.rs"),
+        ["pub const MAX_FILES: usize = 64;"]
+    );
+    assert_eq!(
+        lines("crates/config/src/command/hooks.rs"),
+        ["super::MAX_FILES"]
+    );
+    let hooks = std::fs::read_to_string(crate_dir.join("src/command/hooks.rs")).unwrap();
+    let hooks: Vec<&str> = hooks.lines().collect();
+    let start = hooks
+        .iter()
+        .position(|line| line.starts_with("pub(super) fn max_files() -> usize {"))
+        .unwrap();
+    let end = start + hooks[start..].iter().position(|line| *line == "}").unwrap();
+    let read = found["crates/config/src/command/hooks.rs"][0].0;
+    assert!(
+        start < read && read <= end,
+        "hooks.rs reads the count outside max_files, at line {read}"
+    );
+}
+
 /// The words of a refusal that must be a configuration that does not validate.
 fn invalid(error: CommandError) -> String {
     match error {
@@ -143,18 +454,20 @@ fn a_new_set_holds_the_count_and_no_more() {
     assert_eq!(running_count(&manager), MAX_FILES);
 }
 
-/// A server that an older build left with 2,500 files keeps its count: an edit by hand and a
-/// checkpoint of a zone pass, and a growth to 2,501 is refused. A pass of the watcher that removes
-/// five notes takes each one out with a command of its own, and a change that removes 495 more
-/// brings the set down to 2,000, each step under the bound of its record. `record_bound` of the
+/// A server that an older build left with more files than the count keeps its count: at the count
+/// of [`SMALL`], with 125 files, an edit by hand and a checkpoint of a zone pass, and a growth to
+/// 126 is refused. A pass of the watcher that removes five notes takes each one out with a command
+/// of its own, and a change that removes 20 more brings the set down to the count, each step under
+/// the bound of its record. `record_bound` of the
 /// parts of each record is never below the record that the ledger holds, and at most 32 bytes past
 /// it. Then the count of a new set holds again. Break: no room for a larger set that keeps its
 /// count or shrinks, and the edit, the checkpoint and the first deletion are refused. Break: the
 /// nonce of the bound at its shortest, and the bound falls below a record.
 #[test]
 fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
+    let _small = SmallLimit::set();
     let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
-    older_set_of(&manager, 2_500, "k");
+    older_set_of(&manager, 125, "k");
 
     manager
         .submit(
@@ -181,16 +494,16 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
         220,
     ) {
         Ok(Checkpointed::Made(_)) => {}
-        other => panic!("a checkpoint is made at 2,500 files: {other:?}"),
+        other => panic!("a checkpoint is made at 125 files: {other:?}"),
     }
-    assert_eq!(running_count(&manager), 2_500);
+    assert_eq!(running_count(&manager), 125);
 
     let grown = manager
         .submit(command("grow", notes("g", 0, 1)), 230)
         .unwrap_err();
     assert!(invalid(grown).ends_with(
-        "would hold 2501 files, and a configuration holds 2000 at most. The 2500 files that \
-             run now can keep their count or shrink: remove files until fewer than 2000 are left"
+        "would hold 126 files, and a configuration holds 100 at most. The 125 files that run \
+             now can keep their count or shrink: remove files until fewer than 100 are left"
     ));
 
     let config = &roots_of(&dir).config.path;
@@ -203,21 +516,21 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
         .unwrap();
     assert!(reconciled.refused.is_empty(), "{:?}", reconciled.refused);
     assert_eq!(reconciled.applied.len(), 5, "a command for each deletion");
-    assert_eq!(running_count(&manager), 2_495);
+    assert_eq!(running_count(&manager), 120);
     let rest = Payload::Batch(
-        (6..=500)
+        (6..=25)
             .map(|at| Payload::DeleteFile {
                 path: note("k", at),
             })
             .collect(),
     );
     let down = manager.submit(command("down", rest), 310).unwrap();
-    assert_eq!(running_count(&manager), 2_000);
+    assert_eq!(running_count(&manager), SMALL);
     let again = manager
         .submit(command("again", notes("g", 0, 1)), 320)
         .unwrap_err();
     assert!(
-        invalid(again).ends_with("would hold 2001 files, and a configuration holds 2000 at most")
+        invalid(again).ends_with("would hold 101 files, and a configuration holds 100 at most")
     );
     let rows = manager.control.revisions(None, 1_000).unwrap();
     let steps = reconciled.applied.iter().map(|(_, revision)| revision);
@@ -250,46 +563,49 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     }
 }
 
-/// A rollback has the room of any command: from 2,600 files to a target of 2,500 it passes, and
-/// from 1,000 files to that target it is refused, because the set would grow. Break: the strict
+/// A rollback has the room of any command: at the count of [`SMALL`], from 130 files to a target
+/// of 125 it passes, and from 50 files to that target it is refused, because the set would grow. Break: the strict
 /// rollback, and the first rollback is refused.
 #[test]
 fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
+    let _small = SmallLimit::set();
     let (_dir, manager) = manager();
-    let target = older_set_of(&manager, 2_500, "o");
-    older_set_of(&manager, 2_600, "p");
+    let target = older_set_of(&manager, 125, "o");
+    older_set_of(&manager, 130, "p");
     manager
         .submit(command("back", Payload::Rollback { to: target }), 300)
         .expect("a rollback that shrinks the set");
-    assert_eq!(running_count(&manager), 2_500);
+    assert_eq!(running_count(&manager), 125);
 
     let down = Payload::Batch(
-        (1..=1_500)
+        (1..=75)
             .map(|at| Payload::DeleteFile {
                 path: note("o", at),
             })
             .collect(),
     );
     manager.submit(command("down", down), 310).unwrap();
-    assert_eq!(running_count(&manager), 1_000);
+    assert_eq!(running_count(&manager), 50);
     let refused = manager
         .submit(command("grow", Payload::Rollback { to: target }), 320)
         .unwrap_err();
     assert!(invalid(refused).ends_with(&format!(
-        "revision {target} holds 2500 files, more than the files that run now, and a \
-         configuration holds 2000 at most, so a rollback cannot put it back"
+        "revision {target} holds 125 files, more than the files that run now, and a \
+         configuration holds 100 at most, so a rollback cannot put it back"
     )));
-    assert_eq!(running_count(&manager), 1_000);
+    assert_eq!(running_count(&manager), 50);
 }
 
-/// A server that an older build left with 2,500 files, whose running directory is damaged, refuses
-/// an edit, and a rollback to an earlier revision of as many files is the way out: the count of the
+/// A server that an older build left with more files than the count (125 at the count of
+/// [`SMALL`]), whose running directory is damaged, refuses an edit, and a rollback to an earlier
+/// revision of as many files is the way out: the count of the
 /// running set comes from its record in the ledger, not from the directory. Then the server starts.
 /// Break: the strict rollback, and the rollback is refused.
 #[test]
 fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
+    let _small = SmallLimit::set();
     let (dir, manager) = manager();
-    let target = older_set_of(&manager, 2_500, "d");
+    let target = older_set_of(&manager, 125, "d");
     let edited = manager
         .submit(
             command(
@@ -320,7 +636,7 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
         .submit(command("back", Payload::Rollback { to: target }), 220)
         .expect("the way out")
         .revision;
-    assert_eq!(running_count(&manager), 2_500);
+    assert_eq!(running_count(&manager), 125);
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(300).unwrap();
@@ -346,12 +662,20 @@ fn the_record_holds_its_bound_and_not_a_byte_more() {
 /// A name of four parts, each of 245 control characters and a five-digit number. TOML writes six
 /// bytes for each control character.
 fn escaped_path(at: usize) -> PathBuf {
+    escaped_under(0, at)
+}
+
+/// [`escaped_path`] under the three directories of the numbers `first` to `first + 2`. Four parts
+/// are as deep as a path of the configuration goes.
+fn escaped_under(first: usize, at: usize) -> PathBuf {
     let part = |n: usize| {
         let mut text: String = std::iter::repeat_n('\u{1}', 245).collect();
         text.push_str(&format!("{n:05}"));
         text
     };
-    [part(0), part(1), part(2), part(at)].iter().collect()
+    [part(first), part(first + 1), part(first + 2), part(at)]
+        .iter()
+        .collect()
 }
 
 /// The bound of the record of `files` with `deletions`, as the next save of `manager` stages them
@@ -429,57 +753,58 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
     assert!(row.problem.unwrap().contains(words));
 }
 
-/// A step down from 2,500 files of long paths to 1,000 other files deletes more than 2,000 files,
-/// and the deletions take the record past the bound where its manifest alone fits. A dry run says
-/// so before the stage. Break: the deletions left out of the bound, and the dry run passes.
+/// A step down from an older set past the count deletes more files than the count, and the
+/// deletions take the record past the bound where its manifest alone fits. A dry run says so
+/// before the stage. At the count of [`SMALL`], 125 old files under names that TOML escapes step
+/// down to 80 others: the old record and the new manifest each fit the bound, and the new manifest
+/// with the deletions does not. Break: the deletions left out of the bound, and the dry run passes.
 #[test]
 fn the_deletions_of_a_step_down_count_in_the_record() {
+    let _small = SmallLimit::set();
     let (_dir, manager) = manager();
-    let old = |at: usize| PathBuf::from(format!("blocklists/{}{at:05}.txt", "o".repeat(150)));
-    let new = |at: usize| {
-        PathBuf::from(format!(
-            "new/{}/{}{at:05}.txt",
-            "n".repeat(220),
-            "m".repeat(220)
-        ))
-    };
+    let old = |at: usize| escaped_under(0, at);
+    let new = |at: usize| escaped_under(10, at);
+    let base = manager
+        .current_files(manager.generations.current().unwrap())
+        .unwrap()
+        .len();
     admit_any_count_for_tests(true);
-    manager
-        .submit(
-            command(
-                "old",
-                Payload::Batch(
-                    (0..2_500)
-                        .map(|at| Payload::CreateFile {
-                            path: old(at),
-                            content: "x\n".into(),
-                        })
-                        .collect(),
-                ),
+    let staged = manager.submit(
+        command(
+            "old",
+            Payload::Batch(
+                (0..125)
+                    .map(|at| Payload::CreateFile {
+                        path: old(at),
+                        content: "x\n".into(),
+                    })
+                    .collect(),
             ),
-            100,
-        )
-        .unwrap();
+        ),
+        100,
+    );
     admit_any_count_for_tests(false);
-    let running = manager
-        .files_of(manager.generations.current().unwrap().unwrap())
-        .unwrap();
+    let running = manager.files_of(staged.unwrap().revision).unwrap();
+    assert_eq!(running.len(), base + 125, "the old set staged whole");
+    assert!((0..125).all(|at| running.contains_key(&old(at))));
+    let olds: BTreeSet<PathBuf> = (0..125).map(old).collect();
     let mut files: FileSet = running
         .into_iter()
-        .filter(|(path, _)| !path.starts_with(crate::LIST_DIR))
+        .filter(|(path, _)| !olds.contains(path))
         .collect();
-    for at in 0..1_000 {
+    for at in 0..80 {
         files.insert(new(at), (b"x\n".to_vec(), Scope::Shared));
     }
-    let deletions: Vec<PathBuf> = (0..2_500).map(old).collect();
-    assert!(bound_of(&manager, &files, &[]) <= state::MAX_GENERATION_BYTES);
+    let deletions: Vec<PathBuf> = olds.into_iter().collect();
+    let alone = bound_of(&manager, &files, &[]);
+    assert!(alone <= state::MAX_GENERATION_BYTES, "{alone}");
     let bound = bound_of(&manager, &files, &deletions);
     assert!(bound > state::MAX_GENERATION_BYTES, "{bound}");
 
-    let mut step: Vec<Payload> = (0..2_500)
+    let mut step: Vec<Payload> = (0..125)
         .map(|at| Payload::DeleteFile { path: old(at) })
         .collect();
-    step.extend((0..1_000).map(|at| Payload::CreateFile {
+    step.extend((0..80).map(|at| Payload::CreateFile {
         path: new(at),
         content: "x\n".into(),
     }));

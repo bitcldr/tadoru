@@ -11,6 +11,8 @@ mod audit;
 #[cfg(test)]
 mod era;
 mod era_move;
+#[cfg(test)]
+mod fresh_copy;
 mod insert;
 mod kinds;
 mod placed;

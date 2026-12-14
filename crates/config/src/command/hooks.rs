@@ -132,3 +132,35 @@ pub fn take_local_roots_for_tests(mut manager: ConfigManager) -> ConfigManager {
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn take_local_roots_for_tests() {}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// The count of files of a new set on this thread, where a test gave one in place of
+    /// [`super::MAX_FILES`].
+    static FILE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make a new set on this thread hold `limit` files at most in place of [`super::MAX_FILES`], in
+/// the judgment of a command and in a restore, until it is `None` again. A test of a set past the
+/// count then writes a set of a few files, not thousands. The count of a set already recorded does
+/// not change.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn limit_files_for_tests(limit: Option<usize>) {
+    FILE_LIMIT.with(|held| held.set(limit));
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn limit_files_for_tests() {}
+
+/// How many files a new set may hold: [`super::MAX_FILES`], or the count that a test gave on this
+/// thread. Each check of the count of a new set reads it here.
+pub(super) fn max_files() -> usize {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    if let Some(limit) = FILE_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    super::MAX_FILES
+}

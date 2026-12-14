@@ -165,6 +165,11 @@ fn the_counts_of_the_worst_hour_fit_the_budget() {
     assert_eq!(widest_bands(0).encode().len(), 1 + bands::BANDS);
     let log = log();
     let connection = &log.writer;
+    // No flush of the 24,000 commits, which took most of the time of the test. The pages and the
+    // checkpoints of the log stay the same, so what the measure counts stays the same too.
+    connection
+        .execute_batch("PRAGMA synchronous = OFF")
+        .unwrap();
     let before = allocated(connection);
     for at in 0..HOURS {
         let hour = HOUR + at * HOUR_MS;

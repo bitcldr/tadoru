@@ -9,6 +9,7 @@ use dns_proto::Serial;
 
 use super::super::{ControlStore, Durability, JournalPlace, MIGRATIONS, open};
 use super::era::loosen;
+use super::fresh_copy::{closed, copy_of};
 use super::insert::{
     CALLER_JOURNAL, CALLER_QUIET, RecordAdmission, RecordBound, RecordClass, RecordLimits,
     RecordOverQuota, RecordQuota, RecordRequest, RecordStart, RecordStarted, SERVER_JOURNAL,
@@ -126,25 +127,6 @@ fn over(started: &Result<RecordStarted, StoreError>) -> Option<(RecordQuota, Opt
 
 fn fresh() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::state_file::testing::control(dir.path()).unwrap();
-    (dir, store)
-}
-
-/// A state root that [`fresh`] made, with its store closed, for [`copy_of`].
-fn made() -> tempfile::TempDir {
-    let (dir, store) = fresh();
-    drop(store);
-    dir
-}
-
-/// A store as [`fresh`] gives, opened on a copy of each file of `made`. The bytes are those of a
-/// fresh state file, and the copy takes a few milliseconds where the make takes most of a second.
-fn copy_of(made: &tempfile::TempDir) -> (tempfile::TempDir, ControlStore) {
-    let dir = tempfile::tempdir().unwrap();
-    for entry in std::fs::read_dir(made.path()).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
-    }
     let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
@@ -615,7 +597,7 @@ fn each_quota_counts_its_era_and_its_window_alone() {
 /// of the range of the time. Each of the 80 cases starts from a copy of one fresh store.
 #[test]
 fn the_window_of_each_count_is_answers_at() {
-    let made = made();
+    let made = closed(fresh());
     let nows = [
         10_000,
         i64::MIN + 5,
