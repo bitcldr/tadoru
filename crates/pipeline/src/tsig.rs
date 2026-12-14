@@ -1,4 +1,5 @@
-//! The TSIG step of every request (RFC 8945 section 5.2), and its refusals.
+//! The TSIG step of every request (RFC 8945 section 5.2), its refusals, and the signature of the
+//! answer to a request that passed (section 5.3).
 //!
 //! Every request meets one step after the rate limit and before the route of a NOTIFY, the branch
 //! of an update and the parse, so no path of a request can skip it. The step reads the header,
@@ -18,6 +19,12 @@
 //! octets. A refusal to a client outside the recursion list meets the table of strangers, and past
 //! its bar it is dropped. A signed refusal goes only to a request that passed the MAC check. Over a
 //! stream, every refusal goes out. A refusal is never padded: its OPT record holds no option.
+//!
+//! Every answer to a request that passed is signed at one place, the exit of the entry point,
+//! whatever path wrote it: a zone, the cache, the resolver, a refusal of a rule, the slip of a
+//! stranger, an update and a NOTIFY. Each writer keeps the room of the record in its budget
+//! ([`QueryContext::room`]), so the record always fits. A transfer is not signed yet, so a signed
+//! request of one gets a signed REFUSED.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,12 +32,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use dns_proto::{Header, Message, Opcode, RecordType};
-use metrics::counter;
+use metrics::{counter, gauge};
 use tadoru_core::TsigKeys;
 use tadoru_core::tsig::{Judged, Replays, Signed, TsigRefusal, judge};
 
 use crate::policy::Policy;
-use crate::{DnsService, QueryContext, Response, notify, stranger, telemetry, update};
+use crate::{DnsService, QueryContext, Response, Streamed, notify, stranger, telemetry, update};
 
 /// The target of the log lines of the step.
 const TARGET: &str = "pipeline";
@@ -185,6 +192,55 @@ impl DnsService {
         meters.count_response(ctx.transport(), refusal.rcode());
         meters.record_duration(ctx.transport(), ctx.received_at().elapsed());
         Response::Answered
+    }
+}
+
+impl DnsService {
+    /// Set the gauge of the keys that the set holds, which the secret task sets at each publish of
+    /// the set. The binary calls it once the recorder of the metrics runs, since the start reads
+    /// the key file before the recorder exists.
+    pub fn note_tsig_keys(&self) {
+        let held = self.inner.tsig.keys.load().len();
+        gauge!(telemetry::TSIG_KEYS).set(f64::from(u32::try_from(held).unwrap_or(u32::MAX)));
+    }
+}
+
+/// The one exit of a request that passed the TSIG step: the TSIG record of the answer in `out`,
+/// signed now, where `response` sends one. A request with no signer, and a response that sends
+/// nothing, go as they are. A record that does not fit, which the room of every budget rules out,
+/// drops the answer: an answer to a signed request never goes unsigned.
+pub(crate) fn sealed(signed: Option<&Signed>, response: Response, out: &mut Vec<u8>) -> Response {
+    let Some(signed) = signed else {
+        return response;
+    };
+    match response {
+        Response::Answered | Response::AnsweredThenClose => match signed.sign(out, unix_now()) {
+            Ok(()) => response,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "could not sign an answer");
+                out.clear();
+                Response::Drop
+            }
+        },
+        Response::Drop | Response::Close => response,
+    }
+}
+
+/// [`sealed`] for the stream entry. No transfer of a signed request comes here: its decision
+/// answers a signed REFUSED, so a transfer here gives its places back and sends nothing.
+pub(crate) fn sealed_stream(
+    signed: Option<&Signed>,
+    streamed: Streamed,
+    out: &mut Vec<u8>,
+) -> Streamed {
+    match streamed {
+        Streamed::Once(response) => Streamed::Once(sealed(signed, response, out)),
+        Streamed::Transfer(transfer) if signed.is_some() => {
+            drop(transfer);
+            out.clear();
+            Streamed::Once(Response::Drop)
+        }
+        Streamed::Transfer(transfer) => Streamed::Transfer(transfer),
     }
 }
 

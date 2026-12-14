@@ -119,6 +119,19 @@ impl DnsService {
             )
             .increment(1);
         }
+        // A signed answer over UDP to a sender outside the recursion list meets the table of
+        // strangers, as every signed answer does. Past it the answer goes no more, and the update
+        // stays as the applier left it.
+        if ctx.room() > 0
+            && ctx.transport().is_datagram()
+            && !policy.settings.resolves_for(ctx)
+            && let Err(over) =
+                self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now())
+        {
+            crate::stranger::note_dropped(&over);
+            out.clear();
+            return Streamed::Once(Response::Drop);
+        }
         {
             let meters = self.inner.meters.now();
             meters.count_response(ctx.transport(), rcode);
@@ -297,7 +310,17 @@ impl DnsService {
         // The codes the client received, for the counter and for the row. The failure path
         // below leaves it empty, because the failure carries no code.
         let mut sent = Vec::new();
-        let outcome = match write_answer(response, request, ctx.transport(), out, budget) {
+        // A signed answer that cannot hold its question and its OPT record within the budget goes
+        // as the TC answer with no OPT record at once: the writer keeps both or fails.
+        if ctx.signed().is_some() && !fits_with_opt(request, budget) {
+            return self.signed_truncated(response, request, ctx, out, budget, false);
+        }
+        let outcome = match write_answer(response, request, ctx, out, budget) {
+            Ok(written) if written.truncated && ctx.signed().is_some() => {
+                // The question alone, with TC set and NOERROR (RFC 8945 section 5.3), so a client
+                // asks again over TCP and finds every record there.
+                return self.signed_truncated(response, request, ctx, out, budget, true);
+            }
             Ok(written) => {
                 if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
@@ -330,7 +353,7 @@ impl DnsService {
                 *response = self.failure(request, ctx, policy);
                 replaced = true;
                 out.clear();
-                match write_answer(response, request, ctx.transport(), out, budget) {
+                match write_answer(response, request, ctx, out, budget) {
                     Ok(_) => Response::Answered,
                     Err(_) => {
                         out.clear();
@@ -343,6 +366,46 @@ impl DnsService {
             outcome,
             replaced,
             sent,
+        }
+    }
+
+    /// The TC answer of a signed request in `out`: the question alone, TC set, NOERROR, and the
+    /// OPT record of this server with no option where `with_opt`, as `response` from here on. It
+    /// has no OPT record where the question and the record together pass the budget: the TSIG
+    /// record must fit, and the question must stay. Without the OPT record it always fits, since
+    /// the budget keeps room for the longest TSIG record under the payload of 512 octets.
+    fn signed_truncated<'a>(
+        &self,
+        response: &mut Message<'a>,
+        request: &Message<'a>,
+        ctx: &QueryContext,
+        out: &mut Vec<u8>,
+        budget: usize,
+        with_opt: bool,
+    ) -> Finalized {
+        let mut truncated = Message::response_to(request, ctx.max_udp_payload());
+        truncated.set_rcode(Rcode::NOERROR);
+        truncated.flags = truncated.flags.with_truncated(true);
+        if !with_opt {
+            truncated.edns = None;
+        }
+        *response = truncated;
+        out.clear();
+        let outcome = match write_answer(response, request, ctx, out, budget) {
+            Ok(_) => {
+                counter!(telemetry::TRUNCATED).increment(1);
+                Response::Answered
+            }
+            Err(error) => {
+                tracing::warn!(target: "pipeline", %error, "could not write the TC answer of a signed request");
+                out.clear();
+                Response::Drop
+            }
+        };
+        Finalized {
+            outcome,
+            replaced: false,
+            sent: Vec::new(),
         }
     }
 
@@ -508,6 +571,17 @@ pub(crate) fn message_refusal<'a>(request: &Message<'_>) -> Option<Answer<'a>> {
 
 /// The decision of a question from a client this server does not resolve for: REFUSED where its
 /// route asks elsewhere, and else the route of a zone, which `answer` takes.
+/// Whether the header, the first question and an OPT record of this server with no option, where
+/// the request had one, fit within `budget`: the least that the writer of an answer keeps.
+fn fits_with_opt(request: &Message<'_>, budget: usize) -> bool {
+    let question = request
+        .questions
+        .first()
+        .map_or(0, |asked| asked.name.wire_len() + 4);
+    let opt = if request.edns.is_some() { 11 } else { 0 };
+    dns_proto::Header::LEN + question + opt <= budget
+}
+
 pub(crate) fn stranger_decision<'a, 'p>(
     question: &Question<'_>,
     request: &Message<'_>,

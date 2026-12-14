@@ -1116,6 +1116,47 @@ fn the_trailer_bounds_what_the_signature_adds() {
     }
 }
 
+/// `appended_len` is what `sign` adds to an answer, by the first question of the answer alone: a
+/// key name in full, a key name that shares the labels of the question (`k.a.` and `a.`, and
+/// `key.example.com.` and `example.com.`), and an answer with no question, where the key name goes
+/// in full. The request of each was a query of another name, so the count comes from the answer.
+///
+/// Break: `appended_len` gives `trailer_len`.
+#[test]
+fn the_appended_length_is_what_the_signature_adds_to_the_answer() {
+    let long = format!("{}.{}.", "a".repeat(63), "b".repeat(62));
+    for algorithm in TsigAlgorithm::ALL {
+        for text in [long.as_str(), "key.example.com.", "k.a."] {
+            let key = key_of(text, algorithm);
+            let keys = set(&[&key]);
+            let wire = Sign::by(&key).of(&request(0x1234, QUERY, "other.test.", SOA));
+            let judged = judge_at(&wire, &keys, NOW);
+            let Judged::Signed(signed) = &judged else {
+                panic!("not signed: {judged:?}");
+            };
+            for asked in ["example.com.", "a.", "other.test."] {
+                let mut answer = request(0x1234, QUERY, asked, SOA);
+                answer[2] |= 0x80;
+                let before = answer.len();
+                signed.sign(&mut answer, NOW).unwrap();
+                assert_eq!(
+                    answer.len() - before,
+                    signed.appended_len(Some(&name(asked))),
+                    "{} {text} {asked}",
+                    algorithm.name()
+                );
+            }
+            let mut bare = vec![0x12, 0x34, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            signed.sign(&mut bare, NOW).unwrap();
+            assert_eq!(bare.len() - 12, signed.appended_len(None), "{text}");
+            assert_eq!(signed.appended_len(None), signed.trailer_len(), "{text}");
+            if text == "k.a." {
+                assert!(signed.appended_len(Some(&name("a."))) < signed.trailer_len());
+            }
+        }
+    }
+}
+
 /// An answer names the algorithm name of its request, in lower case, and checks. A key of the
 /// truncated form takes its own name and the name of its hash, and `hmac-sha1-96` takes
 /// `hmac-sha1` alone.

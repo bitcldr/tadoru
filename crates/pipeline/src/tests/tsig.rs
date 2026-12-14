@@ -66,7 +66,7 @@ pub(crate) fn held() -> TsigKeys {
 
 /// The settings of these tests: the zone, its transfer rule, the recursion list of [`NAMED`],
 /// every address may ask the zone, and no limit. A test of a limit writes its own.
-fn settings_with(rates: tadoru_core::RateLimits) -> Settings {
+pub(crate) fn settings_with(rates: tadoru_core::RateLimits) -> Settings {
     let named = dns_proto::IpNet::parse(NAMED).expect("a range");
     let zone = zone::Zone::read(
         zone::ZoneId::new("example-test").expect("an id"),
@@ -423,8 +423,9 @@ impl Asking {
 /// A refusal cell: the code, the error and the form of the refusal; its ID, opcode, RD and
 /// question; no update in the channel; no count of a query; one count of its word. A replay and a
 /// full book refuse only the requests that the book takes: an UPDATE, an AXFR, and an IXFR off UDP.
-/// Every other request passes both and gets what the same request unsigned gets, with its count of
-/// a query and `valid`. Break: the book takes every opcode, and a replay of a query is refused.
+/// Every other request passes both and gets what the same request unsigned gets, signed, with its
+/// count of a query and `valid`. A transfer that passes gets a signed REFUSED, since its stream is
+/// not signed yet. Break: the book takes every opcode, and a replay of a query is refused.
 /// Break: the branch of an update runs before the step, and an update with a fault reaches the
 /// channel.
 #[test]
@@ -508,15 +509,42 @@ async fn unsigned_shape(asked: Asking, transport: Transport) -> String {
     shape(&ask(&service, &asked.unsigned(), NAMED, transport).await)
 }
 
+/// `unsigned` signed by `key` now, and the client side that checks its answer.
+fn checked_by(mut unsigned: Vec<u8>, key: &Arc<TsigKey>) -> (Vec<u8>, ClientSide) {
+    let client = ClientSide::sign(&mut unsigned, Arc::clone(key), now()).expect("a signature");
+    (unsigned, client)
+}
+
+/// That `answered` is what a signed request of a passing cell gets: the answer of `control`, the
+/// same request unsigned, signed and checked by `client`. A transfer of a signed request gets a
+/// signed REFUSED in place of its stream.
+fn passes(answered: &(Streamed, Vec<u8>), control: &str, client: &ClientSide, cell: &str) {
+    let wanted = match control {
+        "a transfer" => format!("{:?}", Rcode::REFUSED),
+        other => other.to_owned(),
+    };
+    assert_eq!(shape(answered), wanted, "{cell}");
+    if let (Streamed::Once(Response::Answered), out) = answered {
+        client
+            .check_reply(out, now())
+            .unwrap_or_else(|fault| panic!("{cell}: the answer does not check: {fault:?}"));
+    }
+}
+
 /// The replay cell: the same signed octets twice.
 async fn replayed_cell(asked: Asking, transport: Transport, tally: &Tally) {
     let (service, _, _updates) = with_updates();
     let ours = key(KEY, TsigAlgorithm::HmacSha256);
-    let query = signed_by(asked.unsigned(), &ours, now());
+    let (query, client) = checked_by(asked.unsigned(), &ours);
     let cell = format!("{asked:?} {transport:?} replayed");
     let control = unsigned_shape(asked, transport).await;
     let first = ask(&service, &query, NAMED, transport).await;
-    assert_eq!(shape(&first), control, "{cell}: the first copy");
+    passes(
+        &first,
+        &control,
+        &client,
+        &format!("{cell}: the first copy"),
+    );
     let queries = tally.of(telemetry::QUERIES, "");
     let second = ask(&service, &query, NAMED, transport).await;
     if asked.booked(transport) {
@@ -532,7 +560,7 @@ async fn replayed_cell(asked: Asking, transport: Transport, tally: &Tally) {
             "{cell}"
         );
     } else {
-        assert_eq!(shape(&second), control, "{cell}");
+        passes(&second, &control, &client, &cell);
         assert_eq!(
             tally.of(telemetry::TSIG_REQUESTS, "outcome=valid"),
             2,
@@ -552,7 +580,7 @@ async fn full_book_cell(asked: Asking, transport: Transport, tally: &Tally) {
     let (service, book, _updates) = with_updates();
     fill(&book);
     let ours = key(KEY, TsigAlgorithm::HmacSha256);
-    let query = signed_by(asked.unsigned(), &ours, now());
+    let (query, client) = checked_by(asked.unsigned(), &ours);
     let cell = format!("{asked:?} {transport:?} full book");
     let control = unsigned_shape(asked, transport).await;
     let queries = tally.of(telemetry::QUERIES, "");
@@ -570,7 +598,7 @@ async fn full_book_cell(asked: Asking, transport: Transport, tally: &Tally) {
             "{cell}"
         );
     } else {
-        assert_eq!(shape(&answered), control, "{cell}");
+        passes(&answered, &control, &client, &cell);
         assert_eq!(
             tally.of(telemetry::TSIG_REQUESTS, "outcome=valid"),
             1,

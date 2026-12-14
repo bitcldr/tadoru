@@ -190,6 +190,19 @@ impl QueryContext {
         self.signed = Some(signed);
     }
 
+    /// The request that passed the TSIG step and the signer of its answer, where it was signed.
+    pub(crate) fn signed(&self) -> Option<&Arc<Signed>> {
+        self.signed.as_ref()
+    }
+
+    /// The octets that the TSIG record of the answer takes at most, the key name in full: the room
+    /// that the budget of every answer to a signed request keeps for it. 0 for an unsigned request.
+    pub(crate) fn room(&self) -> usize {
+        self.signed
+            .as_ref()
+            .map_or(0, |signed| signed.trailer_len())
+    }
+
     /// Lower the largest UDP response to `most`, where `most` is lower.
     pub(crate) fn cap_udp_payload(&mut self, most: u16) {
         self.max_udp_payload = self.max_udp_payload.min(most);

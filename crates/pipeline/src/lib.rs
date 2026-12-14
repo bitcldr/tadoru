@@ -1967,8 +1967,11 @@ impl DnsService {
     /// [`Settings::ixfr`], gets the SOA of its zone here, which is one answer and no transfer.
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
         let clock = stop::Clock::new();
-        let streamed = self.answer(query, ctx, out, Entry::Single, &clock).await;
-        stop::single(streamed, out)
+        let mut signer = None;
+        let streamed = self
+            .answer(query, ctx, out, (Entry::Single, &clock), &mut signer)
+            .await;
+        tsig::sealed(signer.as_deref(), stop::single(streamed, out), out)
     }
 
     /// Answer one query of a stream transport: one message, as [`DnsService::handle`] answers it,
@@ -1981,7 +1984,11 @@ impl DnsService {
         out: &mut Vec<u8>,
     ) -> Streamed {
         let clock = stop::Clock::new();
-        self.answer(query, ctx, out, Entry::Stream, &clock).await
+        let mut signer = None;
+        let streamed = self
+            .answer(query, ctx, out, (Entry::Stream, &clock), &mut signer)
+            .await;
+        tsig::sealed_stream(signer.as_deref(), streamed, out)
     }
 
     /// The body of both entry points.
@@ -1990,13 +1997,16 @@ impl DnsService {
     /// question, stay here, and each step before or after them is synchronous. The TSIG step comes
     /// after the rate limit, and every later step reads the request without its TSIG record where
     /// it was signed.
+    ///
+    /// `signer` gets the signer of the answer where the TSIG step passed the request, so the entry
+    /// point signs whatever this writes, at the one exit of every path.
     async fn answer(
         &self,
         query: &[u8],
         mut ctx: QueryContext,
         out: &mut Vec<u8>,
-        entry: Entry,
-        clock: &stop::Clock,
+        (entry, clock): (Entry, &stop::Clock),
+        signer: &mut Option<Arc<tadoru_core::tsig::Signed>>,
     ) -> Streamed {
         // The rate limit, before the bytes are parsed, so a flood of malformed packets costs a
         // client its budget exactly as a flood of queries does. The address comes from the socket,
@@ -2050,6 +2060,9 @@ impl DnsService {
             Ok(verdict) => verdict,
             Err(response) => return Streamed::Once(response),
         };
+        if let tsig::Verdict::Signed(signed) = &verdict {
+            *signer = Some(Arc::clone(signed));
+        }
         let query = verdict.request(query);
 
         // A NOTIFY goes its own way where the service takes one, before the parse.
@@ -2171,7 +2184,8 @@ impl DnsService {
         // TCP, and no row, as for every query that a limit stops.
         let stranger = !recursion && ctx.transport().is_datagram();
         let (slip_rcode, slip_authoritative) = (answer.rcode, answer.authoritative);
-        let carries_nothing = answer.carries_nothing(request.edns.is_some());
+        // A signed answer carries its record, so it is charged as an answer that carries something.
+        let carries_nothing = answer.carries_nothing(request.edns.is_some()) && ctx.room() == 0;
         if stranger
             && !carries_nothing
             && let Some(response) = self.slip(
@@ -2254,13 +2268,14 @@ impl DnsService {
     ///
     /// On UDP the peer's advertised EDNS size and our own limit both apply. A
     /// peer that did not ask for EDNS is held to the original 512 bytes. On a
-    /// stream transport the only limit is what the wire can express.
+    /// stream transport the only limit is what the wire can express. A signed request keeps the
+    /// room of its TSIG record out of either, so the signed answer still fits.
     fn budget(&self, request: &Message<'_>, ctx: &QueryContext) -> usize {
-        if ctx.transport().is_datagram() {
-            usize::from(request.effective_payload_size(ctx.max_udp_payload()))
-        } else {
-            MAX_MESSAGE_LEN
-        }
+        let whole = match ctx.transport().is_datagram() {
+            true => usize::from(request.effective_payload_size(ctx.max_udp_payload())),
+            false => MAX_MESSAGE_LEN,
+        };
+        whole.saturating_sub(ctx.room())
     }
 
     /// Decide what the answer is, without awaiting anything.

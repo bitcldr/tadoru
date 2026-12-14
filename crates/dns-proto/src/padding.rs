@@ -14,6 +14,7 @@ use crate::message::{MAX_MESSAGE_LEN, Message};
 pub struct Padding {
     block: NonZeroU16,
     ceiling: u16,
+    room: u16,
 }
 
 /// Where the padding of an answer stops.
@@ -34,7 +35,19 @@ impl Padding {
 
     /// Pad to a multiple of `block`, and never past `ceiling` octets.
     pub fn new(block: NonZeroU16, ceiling: u16) -> Self {
-        Self { block, ceiling }
+        Self {
+            block,
+            ceiling,
+            room: 0,
+        }
+    }
+
+    /// The same, for a message that gets `room` more octets after the writer is done, such as the
+    /// TSIG record that a signer appends (RFC 8945 section 5.3). The writer pads so that the
+    /// message with those octets ends on the block, and stays under the ceiling with them.
+    #[must_use]
+    pub fn with_room(self, room: u16) -> Self {
+        Self { room, ..self }
     }
 
     /// Blocks of 128, and no ceiling but the message limit.
@@ -62,6 +75,11 @@ impl Padding {
     /// The longest padded message.
     pub fn ceiling(&self) -> u16 {
         self.ceiling
+    }
+
+    /// The octets that come after the padded message, which the block and the ceiling count.
+    pub fn room(&self) -> u16 {
+        self.room
     }
 
     /// A constant that is not zero, as a `NonZeroU16`.
@@ -212,6 +230,66 @@ mod tests {
             }
             assert_eq!(Message::parse(&bytes).unwrap().answers.len(), 1);
         }
+    }
+
+    /// With room kept for octets that come after it, a padded message plus the room ends on the
+    /// block, for each room from 0 to 468, and stays under the ceiling with them. Where the ceiling
+    /// less the room leaves no space for the option, the message goes out unpadded, as it was. A message with
+    /// no OPT record ignores the room. Near the limit of a stream, the limit of the write, which the
+    /// caller keeps the room out of, does not take the room a second time. Break: the room is left
+    /// out of the ceiling, or taken off the limit of the write too.
+    #[test]
+    fn a_padded_message_with_its_room_ends_on_the_block() {
+        let block = usize::from(Padding::RESPONSE_BLOCK);
+        for room in 0..=468_u16 {
+            for (len, ceiling) in [(100, 1232), (300, 1232), (900, 1232), (100, 65535)] {
+                let answer = answer_of(len, true);
+                let padding = Padding::new(Padding::block_of(Padding::RESPONSE_BLOCK), ceiling)
+                    .with_room(room);
+                let mut out = Vec::new();
+                let written = answer
+                    .write_within_padded(&mut out, 65535, padding)
+                    .unwrap();
+                let total = out.len() + usize::from(room);
+                match written.padded {
+                    Padded::Yes => {
+                        assert!(total <= usize::from(ceiling), "{len} {room} {ceiling}");
+                        assert!(
+                            total.is_multiple_of(block) || total == usize::from(ceiling),
+                            "{len} {room} {ceiling}: {total}"
+                        );
+                    }
+                    Padded::NoRoom => {
+                        assert!(len + 4 + usize::from(room) > usize::from(ceiling));
+                        assert_eq!(out.len(), len, "{len} {room}: unpadded");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        // Near the limit of a stream: the caller keeps the 241 octets of the longest record out of
+        // its limit, and the record of this answer takes 226. The message pads to 65,294, and with
+        // the record it ends on the block of 65,520: the limit and the ceiling of the padding count
+        // the room once each, not twice.
+        let near = Padding::new(Padding::block_of(Padding::RESPONSE_BLOCK), 65535).with_room(226);
+        let mut out = Vec::new();
+        let written = answer_of(65_100, true)
+            .write_within_padded(&mut out, 65_535 - 241, near)
+            .unwrap();
+        assert_eq!(written.padded, Padded::Yes);
+        assert_eq!(out.len() + 226, 65_520);
+        let tight = Padding::new(Padding::block_of(Padding::RESPONSE_BLOCK), 1232).with_room(200);
+        let mut out = Vec::new();
+        let written = answer_of(1100, true)
+            .write_within_padded(&mut out, 65535, tight)
+            .unwrap();
+        assert_eq!(written.padded, Padded::NoRoom);
+        assert_eq!(out.len(), 1100);
+        let mut out = Vec::new();
+        let written = answer_of(100, false)
+            .write_within_padded(&mut out, 65535, tight)
+            .unwrap();
+        assert_eq!(written.padded, Padded::NoOptRecord);
     }
 
     /// A message with no OPT record goes out as `write_within` writes it.

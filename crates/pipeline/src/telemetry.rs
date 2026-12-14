@@ -169,6 +169,9 @@ pub const NOTIFY_RECEIVED: &str = "dns_notify_received_total";
 /// out longer than its request.
 pub const TSIG_REQUESTS: &str = "dns_tsig_requests_total";
 
+/// The TSIG keys that the key set holds, set at each publish of the set.
+pub const TSIG_KEYS: &str = "dns_tsig_keys";
+
 /// Queries a rate limit refused, by `limit` and by `scope`, which is `address`, `prefix` or
 /// `network`, the IPv6 `/48` of the open connections, or `server` for the budget of every client
 /// outside the recursion list over UDP together. Over UDP such a query gets no answer, or the
@@ -460,6 +463,7 @@ mod tests {
         TRUNCATED,
         PADDED,
         TSIG_REQUESTS,
+        TSIG_KEYS,
         TCP_CONNECTIONS,
         TCP_REFUSED,
         PROXY_HEADERS,
@@ -610,6 +614,7 @@ mod tests {
         assert!(!TRANSFERS_IN_FLIGHT.ends_with("_total"));
         assert!(!NOTIFY_WAITING.ends_with("_total"));
         assert!(!SECONDARY_ZONES.ends_with("_total"));
+        assert!(!TSIG_KEYS.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

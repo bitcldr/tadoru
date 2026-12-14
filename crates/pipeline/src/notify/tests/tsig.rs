@@ -217,3 +217,51 @@ async fn a_signed_refusal_of_a_notify_meets_the_table_of_strangers() {
         }
     }
 }
+
+/// A signed NOTIFY passes the one exit of the entry point, on each path that answers it: the
+/// NOERROR of its commit over UDP and TCP, the REFUSED of a sender that the zone does not allow
+/// over TCP, and the REFUSED over DoT. Each answer checks at the client. Over UDP, past the bar of
+/// the table of strangers, the signed NOERROR goes out no more. Break: the route of a NOTIFY
+/// returns before the exit, and the NOTIFY path skips the charge of a signed answer.
+#[tokio::test]
+async fn a_signed_notify_is_signed_on_each_path() {
+    let ours = key(crate::tests::tsig::KEY, TsigAlgorithm::HmacSha256);
+    let check = |mut unsigned: Vec<u8>| {
+        let asked = tadoru_core::tsig::Asked::sign(&mut unsigned, Arc::clone(&ours), now())
+            .expect("a signature");
+        (unsigned, asked)
+    };
+    let (service, wake, _) = keyed();
+    for (sender, transport, rcode) in [
+        (PRIMARY, Transport::Udp, Rcode::NOERROR),
+        (PRIMARY, Transport::Tcp, Rcode::NOERROR),
+        (STRANGER, Transport::Tcp, Rcode::REFUSED),
+        (PRIMARY, Transport::Tls, Rcode::REFUSED),
+    ] {
+        let (query, asked) = check(notify());
+        let (response, out) = of(&service, &query, sender, transport).await;
+        assert_eq!(response, Response::Answered, "{sender} {transport:?}");
+        let without = asked
+            .check_reply(&out, now())
+            .unwrap_or_else(|fault| panic!("{sender} {transport:?}: {fault:?}"));
+        assert_eq!(Message::parse(&without).unwrap().rcode(), rcode);
+    }
+    assert_eq!(wake.pending(), 1);
+    let mut settings = settings_of(standard());
+    settings.rates = tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0);
+    let (notifies, _wake) = Notifies::new();
+    let limited = DnsService::new()
+        .built_with(settings)
+        .with_notifies(notifies)
+        .with_tsig(
+            Arc::new(ArcSwap::from_pointee(held())),
+            Arc::new(Replays::new()),
+        );
+    let (query, _) = check(notify());
+    let (first, _) = of(&limited, &query, PRIMARY, Transport::Udp).await;
+    assert_eq!(first, Response::Answered);
+    let (query, _) = check(notify());
+    let (second, out) = of(&limited, &query, PRIMARY, Transport::Udp).await;
+    assert_eq!(second, Response::Drop, "past the bar");
+    assert!(out.is_empty());
+}

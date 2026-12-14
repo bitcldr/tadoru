@@ -425,6 +425,58 @@ fn an_unknown_write_serves_no_key_until_the_disk_is_read_again() {
     }
 }
 
+/// The gauge of the keys follows each publish of the set: two keys at the start, then 0 after a
+/// write whose result is not known, which calls `unsettle`, then the keys that the next change
+/// reads from the disk. A start over a file that does not read shows 0, and the stand-in handle
+/// of the secret task, which serves nothing, sets nothing. Break: the gauge counts `Held::Set`
+/// alone, so it stays at 2 for a set that does not read. Break: every publish sets it, so the
+/// stand-in hides the keys of the start.
+#[cfg(debug_assertions)]
+#[test]
+fn the_gauge_of_the_keys_follows_each_publish() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let gauge = || {
+        let page = handle.render();
+        page.lines()
+            .find_map(|line| line.strip_prefix("dns_tsig_keys "))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no gauge in {page}"))
+    };
+    metrics::with_local_recorder(&recorder, || {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(dir.path().to_owned());
+        written(&files, &["one.example", "two.example"]);
+        let served = TsigServed::open(&files);
+        assert_eq!(gauge(), "2");
+        let _stand_in = TsigServed::of(Held::Unset);
+        assert_eq!(gauge(), "2", "the stand-in sets nothing");
+        let pair = changes(&files, &served);
+        files.faults.fail(Step::Rename, When::Before);
+        files.faults.fail(Step::Look, When::Before);
+        let added = change(&pair).add(
+            given("three.example", TsigAlgorithm::HmacSha256, MARKER),
+            NOW,
+        );
+        assert!(matches!(added, Err(KeyFailure::Unknown(_))), "{added:?}");
+        assert_eq!(gauge(), "0", "a write whose result is not known");
+        files.faults.clear();
+        change(&pair)
+            .add(
+                given("four.example", TsigAlgorithm::HmacSha256, MARKER),
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(gauge(), "3");
+        let damaged = tempfile::tempdir().unwrap();
+        let other = Files::new(damaged.path().to_owned());
+        written(&other, &["one.example"]);
+        set_mode(&key_file(damaged.path()), 0o644);
+        let _served = TsigServed::open(&other);
+        assert_eq!(gauge(), "0", "a file that does not read");
+    });
+}
+
 /// A write while the file does not read is refused, and the file stays as it is. Once the mode is
 /// set right by hand, the next write reads the file again and keeps its keys. The same holds for
 /// a fault of the text.

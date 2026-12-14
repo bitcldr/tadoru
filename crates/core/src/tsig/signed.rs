@@ -71,6 +71,25 @@ impl Signed {
     pub fn trailer_len(&self) -> usize {
         self.signer.trailer_len()
     }
+
+    /// The exact octets that [`Self::sign`] adds to an answer whose first question has the name
+    /// `question`, or that has no question. The key name goes as a pointer into that name where
+    /// the two share a suffix, and in full otherwise.
+    ///
+    /// The count reads only the header and the first question name, and a writer always writes
+    /// that name in full right after the header, since nothing comes before it to point at. So a
+    /// writer counts this from the message that it writes, before the message exists. A writer
+    /// that pads the answer to a block keeps this much room, so the answer with its record ends on
+    /// the block.
+    pub fn appended_len(&self, question: Option<&Name<'_>>) -> usize {
+        let mut head = vec![0; 12];
+        if let Some(name) = question {
+            head[5] = 1;
+            head.extend_from_slice(name.wire());
+            head.extend_from_slice(&[0; 4]);
+        }
+        self.signer.appended_len(&head)
+    }
 }
 
 impl std::fmt::Debug for Signed {
@@ -131,6 +150,22 @@ impl Signer {
             self.original_id,
         )
         .map_or(0, |record| record.with_mac(mac).wire_len())
+    }
+
+    /// The octets that the record of [`Self::seal`] adds to `message`, by the header and the first
+    /// question name of `message`.
+    fn appended_len(&self, message: &[u8]) -> usize {
+        let mac = ZEROS.get(..self.mac_size()).unwrap_or(&ZEROS);
+        Tsig::new(
+            self.key.name().borrowed(),
+            self.algorithm.borrowed(),
+            0,
+            FUDGE,
+            self.original_id,
+        )
+        .map_or(0, |record| {
+            tsig::appended_len(message, &record.with_mac(mac))
+        })
     }
 
     /// Append to `answer` the record of these fields, signed by the key over the request MAC.

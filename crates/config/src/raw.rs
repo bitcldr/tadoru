@@ -449,10 +449,11 @@ pub struct Server {
     /// over plain UDP, times `rate_window_minutes` in its window. A UDP source can be forged, and
     /// the answer goes to the address it names, so past this bar such a client gets an empty
     /// answer with the TC bit set, and a real client asks again over TCP. An answer with no record
-    /// in it, such as a bare REFUSED, is not counted. 0 to 1000000, and 60 by default. Zero turns
-    /// this bar off. The subnet of `rate_prefix` is allowed eight times as many. A client over
-    /// TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it, and neither is a client in
-    /// `rate_bypass`.
+    /// in it, such as a bare REFUSED, is not counted. A signed answer is counted, an update and a
+    /// NOTIFY included, and past the bar a signed update, a signed NOTIFY and a TSIG error get no
+    /// answer. 0 to 1000000, and 60 by default. Zero turns this bar off. The subnet of
+    /// `rate_prefix` is allowed eight times as many. A client over TCP, DoT, DoH, DoQ or DoH over
+    /// HTTP/3 is not held to it, and neither is a client in `rate_bypass`.
     pub rate_stranger_answers_per_minute: Option<u32>,
     /// How many answers of a zone every client outside `allow_recursion` gets together in one
     /// second over plain UDP. Past it, each such client gets an empty answer with the TC bit set

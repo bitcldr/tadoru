@@ -661,9 +661,11 @@ impl DnsService {
         // Every transfer query on plain TCP is a start of its client, a FORMERR and a refusal
         // included. The limit of the starts is enforced after the descendants, so a code decided
         // before it wins, and a stranger never meets it. An IXFR over UDP spends no start, since it
-        // takes no place and no octet of a transfer.
+        // takes no place and no octet of a transfer. A signed query spends its start below, once
+        // it passed the rules, so the signed REFUSED of a transfer that needs a stream spends none.
         let now = std::time::Instant::now();
-        if !datagram {
+        let signed = ctx.signed().is_some();
+        if !datagram && !signed {
             self.inner.transfers.start(ctx.client_ip(), now);
         }
         // 2. The shape. Neither query holds a record in its answer section, nor an additional
@@ -774,6 +776,25 @@ impl DnsService {
                 "refused a zone transfer at a limit");
             Decision::answer(Answer::code(Rcode::SERVFAIL))
         };
+        let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
+        // A transfer of a signed request waits for the signature of each message of its stream.
+        // A signed AXFR, and a signed IXFR that needs a stream, get a signed REFUSED with code 21
+        // before they spend a start, so no stream goes out unsigned and a refused retry costs the
+        // client no limit. A signed IXFR that is current keeps its one signed SOA below.
+        let current = |serial: Serial| client_serial == serial || client_serial.is_ahead_of(serial);
+        let streams =
+            question.qtype != RecordType::IXFR || whole_zone_time || !current(zone.soa().serial);
+        if signed && streams {
+            counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_TRANSFER).increment(1);
+            tracing::debug!(%name, client = %ctx.client_ip(), reason = "signed",
+                "refused a zone transfer");
+            return Decision::answer(
+                Answer::code(Rcode::REFUSED).with_extended(InfoCode::NOT_SUPPORTED),
+            );
+        }
+        if signed {
+            self.inner.transfers.start(ctx.client_ip(), now);
+        }
         if let Err(limit) = self.inner.transfers.starts_within(requester.address(), now) {
             return busy(limit);
         }
@@ -788,12 +809,9 @@ impl DnsService {
         // does not. Under the gate `Whole` no list is read. Inside the whole-zone time of its apex,
         // every IXFR gets the whole zone, a client at the serial of the zone or ahead of it too: a
         // new history can reuse the serial of an old content that the client still holds.
-        let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
         let kind = match question.qtype {
             RecordType::IXFR => {
-                let serial = zone.soa().serial;
-                let held = client_serial == serial || client_serial.is_ahead_of(serial);
-                if held && !whole_zone_time {
+                if current(zone.soa().serial) && !whole_zone_time {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
                     // before.
                     outcome(TransferKind::IxfrWhole.family(), "sent");

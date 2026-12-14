@@ -582,16 +582,29 @@ fn in_wire_order(extended: &mut Vec<ExtendedError<'static>>) {
 /// Write `response` to `query` within `budget`, padded where the query arrived over an encrypted
 /// transport and carried an OPT record. A padded answer
 /// moves [`telemetry::PADDED`].
+///
+/// The answer to a signed request is padded less the octets of its TSIG record, counted from the
+/// first question of this answer, so the answer with its record ends on the block.
 pub(crate) fn write_answer(
     response: &Message<'_>,
     query: &Message<'_>,
-    transport: Transport,
+    ctx: &QueryContext,
     out: &mut Vec<u8>,
     budget: usize,
 ) -> Result<Written, ProtoError> {
-    let written = match padding_for(query, transport) {
-        Some(padding) => response.write_within_padded(out, budget, padding),
-        None => response.write_within(out, budget),
+    let transport = ctx.transport();
+    let written = match (padding_for(query, transport), ctx.signed()) {
+        // The budget keeps the room of the longest record, and this answer takes `appended`. So
+        // the write of a padded answer takes the room back and keeps `appended` alone, and a
+        // record shorter than its bound leaves no gap under the last block.
+        (Some(padding), Some(signed)) => {
+            let appended = signed.appended_len(response.questions.first().map(|asked| &asked.name));
+            let padding = padding.with_room(u16::try_from(appended).unwrap_or(u16::MAX));
+            let budget = (budget + ctx.room()).saturating_sub(appended);
+            response.write_within_padded(out, budget, padding)
+        }
+        (Some(padding), None) => response.write_within_padded(out, budget, padding),
+        (None, _) => response.write_within(out, budget),
     };
     if let Ok(Written {
         padded: Padded::Yes,
@@ -639,9 +652,9 @@ pub(crate) fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u
         && write_answer(
             &refusal.response,
             &refusal.query,
-            ctx.transport(),
+            ctx,
             out,
-            MAX_MESSAGE_LEN,
+            MAX_MESSAGE_LEN - ctx.room(),
         )
         .is_ok()
     {
@@ -660,6 +673,11 @@ pub(crate) fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u
 ///
 /// It is never longer than `query`, the datagram that asked: a question that pointed into the
 /// header grows when it is written out in full, and such an answer is dropped rather than sent.
+///
+/// For a signed request it also keeps the room of its TSIG record out of the payload size of the
+/// client, so the signed slip fits. Where it does not fit with its OPT record, it goes without
+/// one. A code that needs the OPT record, such as BADVERS, then has nothing to go in, and the slip
+/// is dropped: the writer refuses such a code without the record, and never sends its low bits.
 pub(crate) fn truncated_reply(
     query: &[u8],
     request: &Message<'_>,
@@ -676,13 +694,25 @@ pub(crate) fn truncated_reply(
         .with_authoritative(authoritative)
         .with_truncated(true)
         .with_recursion_available(false);
-    match response.write_within(out, usize::from(ctx.max_udp_payload())) {
-        Ok(_) if out.len() <= query.len() => Response::Answered,
-        _ => {
-            out.clear();
-            Response::Drop
-        }
+    let room = ctx.room();
+    let bound = match room {
+        0 => query.len(),
+        _ => query.len().min(
+            usize::from(request.effective_payload_size(ctx.max_udp_payload())).saturating_sub(room),
+        ),
+    };
+    let whole = usize::from(ctx.max_udp_payload());
+    if response.write_within(out, whole).is_ok() && out.len() <= bound {
+        return Response::Answered;
     }
+    out.clear();
+    if room > 0 && response.edns.take().is_some() {
+        if response.write_within(out, bound).is_ok() && out.len() <= bound {
+            return Response::Answered;
+        }
+        out.clear();
+    }
+    Response::Drop
 }
 
 /// A REFUSED with nothing in it but a header, built from the query's first bytes without

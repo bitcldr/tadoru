@@ -774,7 +774,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     let (_owner, mut state_opened) = (claim_state(&roots)?, state_open::opened(&roots)?);
     let opened = open_node(&roots, state_opened.auth()?)?;
-    let mut path = build_query_path();
+    let mut path = build_query_path(&opened.secrets.tsig);
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
     let manager = open_manager(&roots, state_opened.control()?, &path, &reloading)?;
     if let Some(signal) = stops.pending() {
@@ -1013,6 +1013,10 @@ fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn st
             .entry(tadoru_core::NodeSecret::OutboundProxyPassword)
             .held,
     );
+    // The keys of TSIG, read before the query path is built and the first revision applies, so
+    // the first request meets them. A key file that does not read is a warning and the word of the
+    // health, never a stop: the server then holds no key.
+    let tsig = secrets::tsig::TsigServed::open(&secret_files);
 
     // What proves a caller, opened from the open of the state file. Held here because two things
     // need it: the API, and the setup token this start may have to write.
@@ -1028,9 +1032,12 @@ fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn st
     Ok(Opened {
         runtime,
         auth,
-        proxy_ways,
-        secret_book,
-        secret_files,
+        secrets: secret_tasks::SecretParts {
+            tsig,
+            proxy_ways,
+            book: secret_book,
+            files: secret_files,
+        },
     })
 }
 
@@ -1046,16 +1053,12 @@ struct Opened {
     runtime: tokio::runtime::Runtime,
     /// The store of the accounts.
     auth: Arc<state::AuthStore>,
-    /// The handles of the outbound proxy, which the secret task takes.
-    proxy_ways: outbound_ways::Ways,
     /// The secrets that this start read, which the secret task takes.
-    secret_book: Arc<secrets::SecretBook>,
-    /// The files of the secrets, which the secret task takes.
-    secret_files: secrets::Files,
+    secrets: secret_tasks::SecretParts,
 }
 
-/// What the query path answers with, before any configuration is read.
-fn build_query_path() -> QueryPath {
+/// What the query path answers with, before any configuration is read, with the keys of TSIG.
+fn build_query_path(tsig: &secrets::tsig::TsigServed) -> QueryPath {
     // The query log. Its writer thread waits for its place, which the running revision gives below,
     // settles it, opens the database and runs its migrations, so neither a mount nor a long upgrade
     // holds DNS. Until the open ends, rows wait in its queue and the routes of the log answer 503
@@ -1091,6 +1094,7 @@ fn build_query_path() -> QueryPath {
         .with_updates(update_channel)
         .with_learned_stubs(Arc::clone(&learned_stubs))
         .with_notifies(notifies)
+        .with_tsig(tsig.keys(), tsig.replays())
         .with_query_log(telemetry.log.clone());
     QueryPath {
         service,
@@ -1209,7 +1213,7 @@ fn build_reload(
         MAX_UDP_PAYLOAD,
         opened.runtime.handle().clone(),
         roots.runtime.path.clone(),
-        Arc::clone(&opened.secret_book),
+        Arc::clone(&opened.secrets.book),
     );
     listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
     let trust = trust_store::TrustStore::load();
@@ -1228,7 +1232,7 @@ fn build_reload(
     let updates = release_check(
         opened.runtime.handle().clone(),
         release_check::Feed::github(trust.roots()),
-        &opened.proxy_ways,
+        &opened.secrets.proxy_ways,
     );
     let reload = Arc::new(Reload {
         learned: learned::Start::new(roots.state.path.clone(), Arc::clone(&path.learned_stubs)),
@@ -1243,7 +1247,7 @@ fn build_reload(
             negative,
             anchors: trust_anchors,
             encrypted,
-            proxy_password: opened.proxy_ways.forwarders().clone(),
+            proxy_password: opened.secrets.proxy_ways.forwarders().clone(),
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),
@@ -1256,7 +1260,7 @@ fn build_reload(
         serving: nothing_served(&clock),
         telemetry: std::sync::OnceLock::new(),
         auth: Some(Arc::clone(&opened.auth)),
-        ways: opened.proxy_ways.clone(),
+        ways: opened.secrets.proxy_ways.clone(),
         release_check: Some(updates),
     });
     Reloading {
@@ -1756,13 +1760,7 @@ fn serve_and_stop(
     };
 
     let routes = spawn_routes(&opened.runtime, &path.service, &snapshots, &reloading);
-    let secret_tasks = secret_tasks::spawn_secrets(
-        &opened.runtime,
-        opened.secret_files,
-        opened.secret_book,
-        opened.proxy_ways,
-        &reloading,
-    );
+    let secret_tasks = secret_tasks::spawn_secrets(&opened.runtime, opened.secrets, &reloading);
 
     let outcome = match going_on {
         Err(error) => Err(error),
@@ -3548,6 +3546,8 @@ impl Reload {
                 // The buffers of the UDP sockets that the start bound, which it set before the
                 // recorder ran, so the gauge shows them.
                 self.listeners.publish_buffers();
+                // And the gauge of the TSIG keys, which the start read before the recorder ran.
+                self.service.note_tsig_keys();
                 // And the gauges of the lists of differences of the zones in force.
                 self.service.note_differences();
                 // And the state of the cut of the log of the accounts, which the start set

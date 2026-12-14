@@ -162,10 +162,11 @@ impl crate::DnsService {
         out: &mut Vec<u8>,
         clock: &Clock,
     ) -> crate::Response {
+        let mut signer = None;
         let streamed = self
-            .answer(query, ctx, out, crate::Entry::Single, clock)
+            .answer(query, ctx, out, (crate::Entry::Single, clock), &mut signer)
             .await;
-        single(streamed, out)
+        crate::tsig::sealed(signer.as_deref(), single(streamed, out), out)
     }
 
     /// [`crate::DnsService::probe`] with `first` and `last` as the clocks of its two looks, and no

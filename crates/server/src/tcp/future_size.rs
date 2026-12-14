@@ -5,8 +5,9 @@
 use super::*;
 
 /// The bytes that the future of one query of a stream may take. It holds the future of
-/// `handle_stream` (3,344 bytes), the future that streams a zone transfer and the state of the
-/// answer, and measures 3,664. The budget is the measure with a margin of about 7 percent.
+/// `handle_stream` (3,392 bytes with the signer of a signed answer), the future that streams a zone
+/// transfer and the state of the answer, and measures 3,704. The budget was the measure of 3,664
+/// with a margin of about 7 percent, and keeps 6 percent over the measure now.
 const QUERY_FUTURE_BUDGET: usize = 3_936;
 
 /// Each query of a connection spawns this future, so its size is reserved for each query in

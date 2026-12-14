@@ -55,7 +55,18 @@ impl TsigServed {
         if let Held::Unreadable(fault) = &held {
             tracing::warn!(target: TARGET, fault = fault.word(), "the TSIG key file does not read, so the server holds no TSIG key: {fault}");
         }
-        Self::of(held)
+        let served = Self::of(held);
+        served.count();
+        served
+    }
+
+    /// Set the gauge of the keys to the set that this handle serves. The start, each change, a
+    /// read again and a write whose result is not known set it, after the set that it counts. The
+    /// stand-in handle that the secret task holds before it takes this one sets nothing, so it
+    /// does not hide the keys of the start.
+    fn count(&self) {
+        let count = u32::try_from(self.keys.load().len()).unwrap_or(u32::MAX);
+        metrics::gauge!(pipeline::telemetry::TSIG_KEYS).set(f64::from(count));
     }
 
     /// A handle that serves `held`, with an empty replay book.
@@ -122,6 +133,7 @@ impl TsigServed {
     /// reads the disk again.
     fn unsettle(&self) {
         self.publish(Held::Unreadable(TsigFileFault::Unsettled));
+        self.count();
     }
 }
 
@@ -259,6 +271,7 @@ impl Changes<'_> {
     fn base(&self) -> Result<KeyFile, KeyFailure> {
         if matches!(*self.served.held(), Held::Unreadable(_)) {
             self.served.publish(self.file.read());
+            self.served.count();
         }
         match &*self.served.held() {
             Held::Set(file) => Ok(file.copy()),
@@ -273,6 +286,7 @@ impl Changes<'_> {
         match self.file.write(&next) {
             Outcome::Committed { synced, .. } => {
                 self.served.publish(Held::Set(next));
+                self.served.count();
                 if let Err(failed) = synced {
                     tracing::warn!(target: TARGET, error = %failed, "a change of the TSIG keys is in place, and the sync after it failed, so a crash can still lose it");
                 }

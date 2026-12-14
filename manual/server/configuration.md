@@ -1076,6 +1076,12 @@ Past either one, such a client gets an empty answer with the TC bit set and the 
 it would have got. So a real client asks again over TCP and gets its answer there. Zero turns each
 one off, and `rate_bypass` exempts a client from both.
 
+A signed answer to such a client counts too, whatever it holds, because its TSIG record makes it
+longer than its query. Past either limit, the signed answer of a question is the empty answer with
+the TC bit set, signed. The signed answer of an update or of a NOTIFY, and a TSIG error, get no
+answer. An updater outside `allow_recursion` that signs its updates over plain UDP goes in
+`rate_bypass`, or sends its updates over TCP.
+
 These two settings came with this version, and a server that never wrote them takes their defaults
 after the upgrade. Before, a stranger had the bar of a client of your network over UDP,
 `rate_udp_queries_per_minute`, 1000 a minute by default, and no budget of the server. To keep that,
@@ -1255,8 +1261,8 @@ it is about one machine.
 | `recursion_parallel`          | `1`                | 1 to 3                                   | How many addresses of the name servers of a zone the walk asks at once at its first exchange with the zone, for a question that a client waits for. The first reply of use wins. With 2 or 3 it asks up to that many: fewer where fewer addresses are known or the walk is short of queries, and one alone on a turn of exploration or where the query carries part of a client's address. The name servers get up to that many times the queries of a first exchange, and a walk spends its 64 queries sooner. A group counts nothing in `dns_hedged_queries_total`. Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge` is on. `hedge = false` leaves the groups on |
 | `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute over every transport but plain UDP, and over UDP too where `rate_udp_queries_per_minute` is not set. Zero turns this bar off |
 | `rate_udp_queries_per_minute` | The value of `rate_queries_per_minute` | 0 to 1000000         | A second bar on the same count, for a query over plain UDP. A query over TCP spends what UDP can send too. Zero turns this bar off |
-| `rate_stranger_answers_per_minute` | `60`          | 0 to 1000000                             | Answers of your zones that one client address outside `allow_recursion` gets in a minute over plain UDP. Past it, the empty answer with the TC bit set. Zero turns this bar off |
-| `rate_stranger_answers_per_second` | `500`         | 0 to 1000000                             | Answers of your zones that all clients outside `allow_recursion` get together in a second over plain UDP. Past it, the empty answer with the TC bit set. Zero turns this budget off |
+| `rate_stranger_answers_per_minute` | `60`          | 0 to 1000000                             | Answers of your zones that one client address outside `allow_recursion` gets in a minute over plain UDP, a signed answer of any kind included. Past it, the empty answer with the TC bit set, and no answer to a signed update, a signed NOTIFY or a TSIG error. Zero turns this bar off |
+| `rate_stranger_answers_per_second` | `500`         | 0 to 1000000                             | Answers of your zones that all clients outside `allow_recursion` get together in a second over plain UDP, a signed answer of any kind included. Past it, the empty answer with the TC bit set, and no answer to a signed update, a signed NOTIFY or a TSIG error. Zero turns this budget off |
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP and QUIC connections one client address can hold open at once. A closed QUIC connection counts until it is gone, three probe timeouts after its close, longer for a slow client |

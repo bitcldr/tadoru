@@ -1056,15 +1056,19 @@ pub(crate) fn write(
         }
     }
     let budget = match ctx.transport().is_datagram() {
-        true => usize::from(asked.effective_payload_size(ctx.max_udp_payload())).min(query.len()),
-        false => dns_proto::MAX_MESSAGE_LEN,
+        // The room of a TSIG record comes off the payload size, never off the length of the
+        // update: the signed answer goes only to an update that passed its MAC.
+        true => usize::from(asked.effective_payload_size(ctx.max_udp_payload()))
+            .saturating_sub(ctx.room())
+            .min(query.len()),
+        false => dns_proto::MAX_MESSAGE_LEN - ctx.room(),
     };
-    if crate::reply::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
+    if crate::reply::write_answer(&response, &asked, ctx, out, budget).is_err() {
         // Without the zone section, and with the OPT record, which holds the upper bits of
         // BADVERS. The update held both, so the two fit where it fit. Review found BADVERS sent
         // as NOERROR by a header alone.
         response.questions.clear();
-        if crate::reply::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
+        if crate::reply::write_answer(&response, &asked, ctx, out, budget).is_err() {
             // Not reached: the header and the OPT record of the response fit where the update
             // fit. The header alone carries the code of the verdict, because it cannot carry
             // BADVERS.

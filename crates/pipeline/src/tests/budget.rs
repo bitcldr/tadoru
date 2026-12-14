@@ -223,8 +223,14 @@ fn the_helper_pads_a_servfail_as_it_pads_an_answer() {
     let mut failure = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
     failure.set_rcode(Rcode::SERVFAIL);
     let mut out = Vec::new();
-    let written = write_answer(&failure, &query, Transport::Tls, &mut out, MAX_MESSAGE_LEN)
-        .expect("the failure writes");
+    let written = write_answer(
+        &failure,
+        &query,
+        &context(Transport::Tls),
+        &mut out,
+        MAX_MESSAGE_LEN,
+    )
+    .expect("the failure writes");
     assert_eq!(written.padded, dns_proto::Padded::Yes);
     assert_eq!(out.len(), 468);
     assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);

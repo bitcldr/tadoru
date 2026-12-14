@@ -540,6 +540,18 @@ impl DnsService {
         policy: &Policy,
         out: &mut Vec<u8>,
     ) -> Response {
+        // A signed answer over UDP to a sender outside the recursion list meets the table of
+        // strangers, as every answer that carries something does.
+        if ctx.signed().is_some()
+            && ctx.transport().is_datagram()
+            && !policy.settings.resolves_for(ctx)
+            && let Err(over) =
+                self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now())
+        {
+            crate::stranger::note_dropped(&over);
+            out.clear();
+            return Response::Drop;
+        }
         let Some(sent) = write(query, read, rcode, ctx, out) else {
             out.clear();
             return Response::Drop;
@@ -624,11 +636,16 @@ fn write(
                 .map(|edns| edns.with_extended_errors(&[error]));
         }
     }
+    // A signed request keeps the room of its TSIG record out of the payload size and of the
+    // limit of a stream, never out of the length of the request: the signed answer of a NOTIFY
+    // goes only to a request that passed its MAC.
     let budget = match ctx.transport().is_datagram() {
-        true => usize::from(asked.effective_payload_size(ctx.max_udp_payload())).min(query.len()),
-        false => dns_proto::MAX_MESSAGE_LEN,
+        true => usize::from(asked.effective_payload_size(ctx.max_udp_payload()))
+            .saturating_sub(ctx.room())
+            .min(query.len()),
+        false => dns_proto::MAX_MESSAGE_LEN - ctx.room(),
     };
-    crate::reply::write_answer(&response, &asked, ctx.transport(), out, budget).ok()?;
+    crate::reply::write_answer(&response, &asked, ctx, out, budget).ok()?;
     Some(response.rcode())
 }
 

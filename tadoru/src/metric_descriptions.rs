@@ -184,6 +184,7 @@ pub(crate) fn register() {
         pipeline::ZONE_DIFFERENCES => "Changes of the zones that the server keeps in memory to answer IXFR.",
         pipeline::ZONE_DIFFERENCES_BYTES => "Memory of the changes kept to answer IXFR, in bytes, under a limit of 64 MiB.",
         pipeline::NOTIFY_WAITING => "Rounds that notify a secondary and wait or run now.",
+        pipeline::TSIG_KEYS => "TSIG keys that the key set of the server holds.",
         pipeline::SECONDARY_ZONES => "Secondary zones of the revision in force, by state: unloaded, fresh, due, retrying, expired, pending, or off.",
         pipeline::RESOLUTIONS_IN_FLIGHT => "Resolutions that run now across all clients.",
         pipeline::TCP_CONNECTIONS => "TCP connections open now, by transport: tcp or tls.",

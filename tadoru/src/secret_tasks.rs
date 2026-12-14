@@ -7,19 +7,34 @@ use front::{outbound_ways, secrets};
 
 use super::Reloading;
 
+/// What the start read of the secrets under the owner lock, before the first revision applies,
+/// which the secret task takes. The fields are in the reverse order of their making, for the drop
+/// order.
+pub(super) struct SecretParts {
+    /// The keys of TSIG, which the query path reads and the secret task writes: one set and one
+    /// replay book for both.
+    pub(super) tsig: secrets::tsig::TsigServed,
+    /// The handles of the outbound proxy.
+    pub(super) proxy_ways: outbound_ways::Ways,
+    /// The secrets of the node, which the listeners read too.
+    pub(super) book: Arc<secrets::SecretBook>,
+    /// The files of the secrets.
+    pub(super) files: secrets::Files,
+}
+
 /// The secret task, the one writer of `secrets/node/` and `secrets/tsig/` while the server runs,
 /// and the task of its routes.
 pub(super) fn spawn_secrets(
     runtime: &tokio::runtime::Runtime,
-    secret_files: secrets::Files,
-    secret_book: Arc<secrets::SecretBook>,
-    proxy_ways: outbound_ways::Ways,
+    parts: SecretParts,
     reloading: &Reloading,
 ) -> SecretTasks {
-    // The keys of TSIG, read under the owner lock, with the temporary file of a stopped write
-    // removed. A key file that does not read is a warning and the word of the health, never a
-    // stop: the server then holds no key.
-    let tsig = secrets::tsig::TsigServed::open(&secret_files);
+    let SecretParts {
+        tsig,
+        proxy_ways,
+        book: secret_book,
+        files: secret_files,
+    } = parts;
     let tsig_health = tsig.health();
     // The list of the routes of the keys reads what the file holds now, from the same handle.
     let tsig_listed = tsig.clone();

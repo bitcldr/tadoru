@@ -650,6 +650,12 @@ impl<'a> Message<'a> {
     /// So padding never drops a record, never cuts an Extended DNS Error, and never sets TC. The
     /// ceiling is the smaller of `limit` and the ceiling of `padding`. The length excludes the TCP
     /// length field (RFC 8467 section 3), which the writer never sees.
+    ///
+    /// Where `padding` keeps room ([`Padding::with_room`]), the block and the ceiling of `padding`
+    /// count it: the message plus the room ends on the block, and stays under that ceiling. `limit`
+    /// bounds the message alone, since a caller that keeps room for a record keeps it out of its
+    /// limit already. A signer then appends that many octets, and the signed message ends on the
+    /// block (RFC 8467, RFC 8945).
     pub fn write_within_padded(
         &self,
         out: &mut Vec<u8>,
@@ -670,7 +676,10 @@ impl<'a> Message<'a> {
         };
         let chosen = plan.edns.as_ref().unwrap_or(base);
         let len = out.len() - start;
-        let ceiling = limit.min(usize::from(padding.ceiling()));
+        // The octets that come after the message count in the block and in the ceiling of the
+        // padding. `limit` bounds the message alone: a caller keeps the room out of it already.
+        let room = usize::from(padding.room());
+        let ceiling = limit.min(usize::from(padding.ceiling()).saturating_sub(room));
         if len + OPTION_HEADER_LEN > ceiling {
             return Ok(Written {
                 padded: Padded::NoRoom,
@@ -678,9 +687,10 @@ impl<'a> Message<'a> {
             });
         }
         let block = usize::from(padding.block());
-        let target = (len + OPTION_HEADER_LEN)
+        let target = (len + OPTION_HEADER_LEN + room)
             .div_ceil(block)
             .saturating_mul(block)
+            .saturating_sub(room)
             .min(ceiling);
         let mut pad = target - len - OPTION_HEADER_LEN;
 

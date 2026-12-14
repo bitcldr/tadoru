@@ -18,10 +18,10 @@ use std::net::SocketAddr;
 
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Transport};
 
-/// The bytes that each future may take. `handle` measures 3,376 bytes and `handle_stream` 3,368, the
-/// same in a test build and a release build. Before the boxes they measured 6,928 and 6,920. The
-/// budget is about 6 percent above the measure: room for a field or two, and none for a value of a
-/// kilobyte kept across an await. A change that lowers the size lowers this number in the same
+/// The bytes that each future may take. `handle` and `handle_stream` measure 3,392 bytes each, with
+/// the TSIG step and the slot of the signer of a signed answer, the same in a test build and a
+/// release build. Before the boxes they measured 6,928 and 6,920. The budget is about 2 percent
+/// above the measure: room for a field, and none for a value of a kilobyte kept across an await. A change that lowers the size lowers this number in the same
 /// commit.
 const BUDGET: usize = 3_472;
 

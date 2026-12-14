@@ -991,7 +991,8 @@ A transfer goes over plain TCP alone. DNS over TLS, HTTPS and QUIC refuse it. A 
 network of an address, and is no proof of who sent the request: TCP proves that the reply reached
 the address, and not which program on that machine asked. So keep this server and its secondaries
 on a network that you trust, such as a VPN between them. This build has no signed transfer and no
-transfer over TLS.
+transfer over TLS. A signed transfer request gets REFUSED with code 21 (Not Supported), and a
+signed IXFR that holds the serial of the zone gets the one SOA of the zone, signed.
 
 Each client gets a share of the server. One address runs at most 2 transfers at once and starts at
 most 6 a minute. One range, a `/24` of IPv4 or a `/56` of IPv6, runs at most 2 at once and starts
