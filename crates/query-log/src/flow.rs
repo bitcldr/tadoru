@@ -49,6 +49,8 @@ mod restart_tests;
 #[cfg(test)]
 mod rollup_tests;
 #[cfg(test)]
+mod start_bound_tests;
+#[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
 pub(crate) mod testing;

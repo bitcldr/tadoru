@@ -520,9 +520,11 @@ fn two_sampled_frames(run: &mut Run) {
 
 /// A start whose close before a frame of a later hour seals the open segment by its size, with
 /// the hourly lists of the hour that it closes: the next segment starts at one in 1, so its rows
-/// kept as one in 4 take a run frame first, and weigh 4 in the lists after a restart. Its head
-/// holds no bound, as the start of the rollups held them. Breaks: give the writer the run of the
-/// segment that the start read, and give that head the bound of the rollups that the start reads.
+/// kept as one in 4 take a run frame first, and weigh 4 in the lists after a restart. The start of
+/// the rollups held them at that roll, so its head holds the bound from the data: the hour before
+/// the latest row, two hours past the seals. Breaks: give the writer the run of the segment that
+/// the start read, give that head the bound of the rollups that the start reads, and give it
+/// `Unknown` at the start of the rollups.
 #[test]
 fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
     let mut run = Run::started();
@@ -551,14 +553,18 @@ fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
         "the close of the start seals the first segment"
     );
     // The start of the rollups held them at that roll, with frames left to count: the head of
-    // the next segment holds no bound.
+    // the next segment holds the bound from the data.
     let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
     let second = crate::segment::survey(&tree)
         .unwrap()
         .into_iter()
         .find(|known| known.number == Some(2))
         .unwrap();
-    assert_eq!(second.bound, Some(crate::frame::HeadBound::Unknown));
+    let bound = crate::frame::HeadBound::Open {
+        hour: NOW + HOUR_MS,
+        policy: false,
+    };
+    assert_eq!(second.bound, Some(bound));
     let now = NOW + 3 * HOUR_MS;
     let feed = run.flow().feed();
     for n in 6..9 {

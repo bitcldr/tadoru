@@ -672,3 +672,81 @@ fn a_start_that_a_backup_holds_reads_its_bound_once() {
     });
     assert_eq!(hooks::reads_of(&run.telemetry()), before + 1);
 }
+
+/// Segments 1 and 3 with no seal, whose segment 2 went, and whose segment 3 holds rows of three
+/// hours before NOW: the start has no base. Its replay closes the hours of those rows, and that
+/// seal waits on an error of I/O. While the replay waits, the bound roll that the start owes finds
+/// no bound, as nothing bounds what segment 2 held, and no head past segment 3 holds one. Break:
+/// the bound of the replay with no base and no rule of a hole.
+#[test]
+fn a_replay_that_waits_with_no_base_gives_no_bound() {
+    use crate::flow::testing::{HOUR, NOW, Run, free};
+    let mut run = Run::new();
+    let mut rows = asked(NOW - 3 * HOUR + 5 * MINUTE, 2);
+    for (row, id) in rows.iter_mut().zip(1..) {
+        row.id = id;
+    }
+    no_seal_log(run.root.path(), HeadBound::Unknown, Vec::new(), &[], false);
+    let tree = tree(run.root.path());
+    let mut third = segment::open_next_with(
+        &tree,
+        STORE,
+        3,
+        (NOW, segment_bytes(1024)),
+        HeadBound::Unknown,
+    )
+    .unwrap();
+    third.append(&Body::Rows(rows)).unwrap();
+    third.sync().unwrap();
+    drop(third);
+    drop(tree);
+    let second = run
+        .root
+        .path()
+        .join("telemetry")
+        .join(path_of(run.root.path(), 2));
+    std::fs::remove_file(second).unwrap();
+    assert_eq!(bound_of(run.root.path()).base, None);
+    for step in [crate::durable::Step::Create, crate::durable::Step::Write] {
+        for _ in 0..40 {
+            run.recorder.fail(
+                step,
+                "telemetry/rollups/2026-12.rollup",
+                rustix::io::Errno::IO,
+            );
+        }
+    }
+    run.start(free());
+    run.until_started();
+    for _ in 0..4 {
+        run.step(crate::flow::FLUSH_EVERY);
+        idle(&run);
+        idle(&run);
+    }
+    assert!(
+        run.flow()
+            .shared()
+            .seal_waits
+            .load(std::sync::atomic::Ordering::Acquire),
+        "the seal of the replay waits"
+    );
+    let past: Vec<_> = heads(run.root.path())
+        .into_iter()
+        .filter(|(number, _)| *number > 3)
+        .collect();
+    assert!(
+        past.iter().all(|(_, bound)| *bound == HeadBound::Unknown),
+        "{past:?}"
+    );
+}
+
+/// Wait until the writer of `run` waits with nothing due at the time of the clock.
+fn idle(run: &crate::flow::testing::Run) {
+    let (told, heard) = std::sync::mpsc::channel();
+    run.flow().shared().idle.set(move || {
+        let _ = told.send(());
+    });
+    heard
+        .recv_timeout(crate::flow::testing::PATIENCE)
+        .expect("the writer waits with nothing due");
+}

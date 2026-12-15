@@ -1,6 +1,7 @@
 //! The bound in the heads that the writer writes. Each live open takes the open hour of the
 //! rollups. The bound roll comes once for each start whose segment holds none. It does not come
-//! where the rollups are off, where a job of a redaction is in work, or where no room stands.
+//! where the rollups are off and the start had no bound from the data, where a job of a redaction
+//! is in work, where no room stands, while a seal waits for room, or at a stop.
 //! Each start here takes no bound from the data, by the hook of a read of the bound that fails, so
 //! its heads hold none until the bound roll.
 

@@ -66,8 +66,8 @@ use crate::frame::{
 use crate::part::{Ids, Part};
 use crate::reads::Reads;
 use crate::rollup::{
-    Closed, Found, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment, StartBound, StartError,
-    hour_of, target_before,
+    Base, Closed, Found, Latest, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment,
+    StartBound, StartError, hour_of, latest_of, target_before,
 };
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
@@ -193,11 +193,18 @@ pub(crate) struct Writer {
     /// A close or the start of the rollups holds them, apart from the writer.
     closing: bool,
     /// The bound of the rollups at the time that a close took them. A segment that opens in the
-    /// close takes it. The start of the rollups saves `Unknown`, as its frames wait for their
-    /// count.
+    /// close takes it. The start of the rollups saves the bound from the data, as its frames wait
+    /// for their count.
     taken_bound: HeadBound,
     /// The start opened its segment with no bound, and the bound roll has not run yet.
     bound_owed: bool,
+    /// The latest hour of a question of the frames past the position that the last valid seal of
+    /// the start covers: from the read of the start, raised by each frame of input that the writer
+    /// appends.
+    latest: Latest,
+    /// The base of the bound from the data, where the start had one: the open hour after its last
+    /// valid seal, or the bound of the first head past a gap that it met.
+    data_base: Option<Base>,
     /// The segments that a prune deleted while a close held the rollups: they forget them at
     /// their next append, before their daily lists, or once the close ends.
     forgotten: Vec<u64>,
@@ -374,6 +381,14 @@ fn serve(
     ));
     writer.stats_days = stats_days;
     writer.room = room;
+    writer.latest = bound.latest;
+    writer.data_base = bound.base;
+    // A head of the start with no bound rolls once a bound is known, also where the rollups do
+    // not start.
+    writer.bound_owed = writer
+        .open
+        .as_ref()
+        .is_some_and(|open| !open.bound().is_known());
     writer.last_sealed_file = found.months.last_file();
     writer.redaction.wake_with(waker);
     writer.resume(job);
@@ -493,6 +508,8 @@ impl Writer {
             closing: false,
             taken_bound: HeadBound::Unknown,
             bound_owed: false,
+            latest: Latest::Unknown,
+            data_base: None,
             forgotten: Vec::new(),
             redaction: redact::Redaction::default(),
             room: None,
@@ -534,7 +551,9 @@ impl Writer {
         }
         let now = self.shared.clock.wall_ms();
         self.closing = true;
-        self.taken_bound = HeadBound::Unknown;
+        // The frames of the start wait for their count, so a roll in its closes takes the bound
+        // from the data.
+        self.taken_bound = self.data_bound();
         let purge = purge.map(|(columns, boundary)| (columns.as_slice(), *boundary));
         // A job in work keeps no copy of a month file in `set-aside/`, with a purge or not: a
         // request that purges can still join it, and its step 1 does not run again.
@@ -603,7 +622,7 @@ impl Writer {
         let shown = view::shown(&rollups);
         self.busy_again = None;
         self.closing = true;
-        self.taken_bound = rollups.open_bound();
+        self.taken_bound = self.rollups_bound(&rollups);
         let closed = match (target, early) {
             (_, true) => rollups.close_early(self, now).ok(),
             (Some(target), false) => Some(rollups.close_to(self, now, target)),
@@ -982,6 +1001,8 @@ impl Writer {
                 self.close(self.shared.clock.wall_ms(), None);
             }
             if self.seal_waits.is_some() {
+                // The bound roll writes no input, so it can run while the seal holds the appends.
+                self.bound_roll();
                 return;
             }
         }
@@ -1095,11 +1116,13 @@ impl Writer {
         if self.aside_due && !slot {
             self.trim_aside();
         }
-        // While the rollups are off, no head that the run writes has a bound, so the prune keeps no
-        // carrier. Where a redaction starts the rollups again in this run, the bound comes back
-        // only with the next head that the roll writes. A carrier that the prune took before then
-        // is gone, so that span has no bound, as after a crash before the next open head.
-        let carry = self.rollups.is_some() || self.closing;
+        // While the rollups are off, a head that the run writes holds the bound from the data where
+        // its start had one, so the prune keeps the carrier then. Where the start had none, no head
+        // of the run holds a bound, and the prune keeps no carrier. Where a redaction starts the
+        // rollups again in such a run, the bound comes back only with the next head that the roll
+        // writes. A carrier that the prune took before then is gone, so that span has no bound, as
+        // after a crash before the next open head.
+        let carry = self.rollups.is_some() || self.closing || self.data_base.is_some();
         let deleted = self.retain.turn(
             &self.tree,
             self.redaction.held(),
@@ -1331,6 +1354,9 @@ impl Writer {
             self.rows_one_in = None;
             match appended {
                 Ok(at) => {
+                    // A roll that the append needed came before the frame, so its head needs
+                    // no hour of it, and a frame that dropped raises nothing.
+                    self.latest = self.latest.with(latest_of(&body));
                     if let (Some(rollups), Body::Rows(rows)) = (self.rollups.as_mut(), &body) {
                         rollups
                             .counting_mut()
@@ -1428,6 +1454,9 @@ impl Writer {
             }
             let body = Body::Counts(groups);
             let appended = self.append(&body);
+            if appended.is_ok() {
+                self.latest = self.latest.with(latest_of(&body));
+            }
             let Body::Counts(groups) = body else {
                 break Ok(());
             };
@@ -1637,23 +1666,49 @@ impl Writer {
     }
 
     /// The bound of the head of a segment that opens now. It is the open hour of the rollups where
-    /// they counted every frame, and the bound at the take where a close holds them. It is
-    /// `Unknown` where they are off or the start still holds them.
+    /// they counted every frame. While their replay waits, it is the later of their open hour and
+    /// the hour before the latest question. Where a close holds them, it is the bound at the take.
+    /// Where they are off, it is the bound from the data, where the start had one. Each bound
+    /// that needs the latest question is `Unknown` where that is not known.
     fn head_bound(&self) -> HeadBound {
         match (&self.rollups, self.closing) {
-            (Some(rollups), _) => rollups.open_bound(),
+            (Some(rollups), _) => self.rollups_bound(rollups),
             (None, true) => self.taken_bound,
-            (None, false) => HeadBound::Unknown,
+            (None, false) => self.data_bound(),
         }
     }
 
-    /// The bound roll. Where the start opened its segment with no bound, it seals that segment once
-    /// the rollups counted every frame. The next head then takes their open hour. It runs once for
-    /// each start. It waits for a turn where the trailer, a new head and a slot of the count fit.
-    /// It also waits while a job of a redaction runs. A roll that fails drops no input: the next
-    /// turn tries again.
+    /// The bound of a head while `rollups` hold the frames: their open hour once they counted
+    /// every frame. While their replay waits, the bound of the replay, only where the start had a
+    /// base or the rule of a hole set the dark hours: else nothing bounds what a missing number or
+    /// a file with no head held, and the head is `Unknown` until the replay is done.
+    fn rollups_bound(&self, rollups: &Rollups) -> HeadBound {
+        match self.data_base.is_some() || rollups.uncounted().is_some() {
+            true => rollups.open_bound_with(self.latest),
+            false => rollups.open_bound(),
+        }
+    }
+
+    /// The bound from the data: the later of the base of the start and the hour before the latest
+    /// question. `Unknown` where the start had no base, or the latest question is not known.
+    fn data_bound(&self) -> HeadBound {
+        self.data_base
+            .and_then(|base| self.latest.bound(base.hour, base.policy))
+            .unwrap_or(HeadBound::Unknown)
+    }
+
+    /// The bound roll. Where the open segment of the start holds no bound, it seals that segment
+    /// once the writer knows one: the open hour of the rollups once they counted every frame, the
+    /// bound of the replay while it waits, or the bound from the data with the rollups off. It runs
+    /// once for each start. It waits for a turn where the trailer, a new head and a slot of the
+    /// count fit, while a job of a redaction runs, while a seal of the rollups waits for room, and
+    /// at a stop. A roll that fails drops no input: the next turn tries again.
     fn bound_roll(&mut self) {
-        if !self.bound_owed {
+        if !self.bound_owed || self.shared.is_stopping() {
+            return;
+        }
+        // A seal that waits for room takes the room first.
+        if self.rollups.as_ref().is_some_and(Rollups::full) {
             return;
         }
         let Some(open) = self.open.as_ref() else {

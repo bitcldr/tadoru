@@ -769,6 +769,9 @@ impl Rollups {
     /// `log` or a hold of its own. Each one that is made leaves `lost`. Where one does not, the
     /// rest wait, and so does each seal: a backup that holds the lock, or a step that failed.
     fn mark_lost(&mut self, log: &dyn Log, lost: &mut Vec<(i32, u8)>) -> Closed {
+        // Each try says again whether it waits for room, so a wait for room of an earlier try does
+        // not stay where this one waits for another cause.
+        self.full = false;
         let tree = log.tree();
         let waits =
             |why: String| Closed::Waits(format!("the mark of a month whose file went: {why}"));
@@ -795,7 +798,7 @@ impl Rollups {
                     return Closed::Stop(format!("the mark of a month whose file went: {error}"));
                 }
                 Err(error) => {
-                    self.full |= error.no_space();
+                    self.full = error.no_space();
                     tracing::warn!(target: TARGET, year, month = number, %error, "the file of a month whose file went is not made again yet, and the seals wait");
                     return waits(error.to_string());
                 }

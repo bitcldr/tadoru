@@ -243,6 +243,13 @@ fn latest_past(
     Ok(latest)
 }
 
+/// The latest hour of a question of `body`, for a frame that the writer appends: none for a frame
+/// that holds no question.
+#[must_use]
+pub fn latest_of(body: &crate::frame::Body<'_>) -> Option<i64> {
+    hours_of(body).map(|(_, most)| most)
+}
+
 /// A read of the bound that fails, for the tests.
 #[cfg(test)]
 pub(crate) mod hooks {

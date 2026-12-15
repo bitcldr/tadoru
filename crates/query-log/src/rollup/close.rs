@@ -38,6 +38,7 @@ use crate::frame::{
     Seal, UNKNOWN_PARTS,
 };
 
+use super::bound::Latest;
 use super::count::{Counting, Plan};
 use super::frames::{Segment, hourly_lists};
 use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourly};
@@ -674,6 +675,23 @@ impl Rollups {
                 policy: self.counting.policy_mark(),
             },
             false => HeadBound::Unknown,
+        }
+    }
+
+    /// [`Self::open_bound`], or while the frames of the start wait for their count, the later of
+    /// the open hour and the hour before `latest`, the latest question of the frames past the last
+    /// valid seal of the start. Each such frame counts its questions into their own hours, and
+    /// each frame before it into hours of the open hour and the next hour at most. `Unknown` where
+    /// `latest` is not known.
+    #[must_use]
+    pub(crate) fn open_bound_with(&self, latest: Latest) -> HeadBound {
+        let hour = self.counting.open().start();
+        match (self.replay.is_some(), hour.rem_euclid(HOUR_MS) == 0) {
+            (false, _) => self.open_bound(),
+            (true, true) => latest
+                .bound(Some(hour), self.counting.policy_mark())
+                .unwrap_or(HeadBound::Unknown),
+            (true, false) => HeadBound::Unknown,
         }
     }
 
