@@ -332,6 +332,19 @@ pub(crate) fn taken(run: &Run) {
     });
 }
 
+/// Step the clock by `by`, past a tick of the intake first: so the writer sees each row that the
+/// intake took before the clock passes the end of an hour, as it does at the speed of a real
+/// clock. Without it, a flush can close the hour before the rows of that hour show.
+pub(crate) fn step_shown(run: &Run, by: Duration) {
+    let tick = super::PUBLISH_EVERY.min(by);
+    run.step(tick);
+    let shared = Arc::clone(run.flow().shared());
+    until("the intake showed the rows that it took", move || {
+        shared.open_rows.load(Ordering::Acquire) == 0
+    });
+    run.step(by - tick);
+}
+
 /// Step the clock a second, so that the intake shows the rows that it took, and wait until `n`
 /// rows wait in the snapshot. A flush takes only the rows that the snapshot shows.
 pub(crate) fn shown(run: &Run, n: usize) {

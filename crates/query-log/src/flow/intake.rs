@@ -287,6 +287,10 @@ impl Intake {
         self.open.bytes += bytes;
         self.open.encoded += row.encoded_bytes();
         self.open.rows.push(row);
+        #[cfg(test)]
+        shared
+            .open_rows
+            .store(self.open.rows.len(), Ordering::Release);
         if self.open.rows.len() >= PUBLISH_ROWS {
             publish(&mut self.open, shared, &mut state);
         }
@@ -393,6 +397,8 @@ fn publish(open: &mut Open, shared: &Shared, state: &mut State) {
         taken: open.taken.unwrap_or_default(),
     }));
     shared.publish(state);
+    #[cfg(test)]
+    shared.open_rows.store(0, Ordering::Release);
     let due = state.fresh_rows >= FLUSH_ROWS || state.fresh_bytes >= FLUSH_BYTES;
     if due || shared.is_stopping() {
         shared.turned.notify_all();

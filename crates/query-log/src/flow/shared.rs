@@ -334,6 +334,9 @@ pub(crate) struct Shared {
     pub(crate) sent: AtomicUsize,
     #[cfg(test)]
     pub(crate) handled: AtomicUsize,
+    /// The rows that the intake took and holds open, which no snapshot shows yet.
+    #[cfg(test)]
+    pub(crate) open_rows: AtomicUsize,
     /// The kinds of the next frames that the writer finds it cannot encode, each once.
     #[cfg(test)]
     pub(crate) unencodable: Mutex<Vec<crate::frame::Kind>>,
@@ -622,6 +625,8 @@ impl Shared {
             sent: AtomicUsize::new(0),
             #[cfg(test)]
             handled: AtomicUsize::new(0),
+            #[cfg(test)]
+            open_rows: AtomicUsize::new(0),
             #[cfg(test)]
             unencodable: Mutex::new(Vec::new()),
             #[cfg(test)]

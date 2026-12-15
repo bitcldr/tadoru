@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use rustix::io::Errno;
 
 use super::testing::{
-    NOW, PATIENCE, Run, all_frames, count, free, row, send, shown, taken, until, valid_end,
+    NOW, PATIENCE, Run, all_frames, count, free, row, send, shown, step_shown, taken, until,
+    valid_end,
 };
 use super::{FLUSH_EVERY, TAKE_BOUND};
 use crate::OneIn;
@@ -84,7 +85,7 @@ fn the_writer_counts_each_frame_and_closes_the_hour() {
     taken(&run);
     // The rows show before the clock moves, so the close of the hour counts them.
     shown(&run, 5);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     let seal = until_sealed(&run, NOW);
     assert_eq!(seal.counters.queries, 8);
     assert!(seal.lists.is_some() && seal.covers.is_some());
@@ -131,7 +132,7 @@ fn a_run_frame_comes_where_the_n_of_the_rows_changes() {
         feed.record(row(NOW + 2, n).kept_one_in(OneIn::EVERY));
     }
     taken(&run);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     let seal = until_sealed(&run, NOW);
     let kinds: Vec<Kind> = all_frames(&run)
         .iter()
@@ -167,7 +168,7 @@ fn a_seal_that_finds_no_room_holds_the_appends() {
     taken(&run);
     let from = run.recorder.mark();
     run.recorder.fail(Step::Write, MONTH, Errno::NOSPC);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("full", |flow| flow.health().full);
     let on_disk = run.ids_on_disk().len();
     assert_eq!(on_disk, 4);
@@ -198,7 +199,7 @@ fn a_seal_that_finds_no_room_holds_the_appends() {
     );
     send(&run, 20, 2, NOW + HOUR_MS + 10 * 60_000);
     taken(&run);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     until_sealed(&run, NOW + HOUR_MS);
     let order: Vec<i64> = seals(&run).iter().map(|seal| seal.hour).collect();
     assert_eq!(order, [NOW - 10 * HOUR_MS, NOW, NOW + HOUR_MS], "{order:?}");
@@ -231,7 +232,7 @@ fn a_seal_that_waits_holds_the_rows_taken_before_it() {
             shared.handled.load(Ordering::Acquire) == shared.sent.load(Ordering::Acquire)
         });
     });
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("full", |flow| flow.health().full);
     run.flush_until("the seal", |flow| !flow.health().full);
     assert_eq!(sealed(&run, NOW).unwrap().counters.queries, 4);
@@ -277,7 +278,7 @@ fn a_start_after_a_seal_that_waited_counts_its_hour_again() {
     send(&run, 0, 4, NOW + 1);
     taken(&run);
     run.recorder.fail(Step::Write, MONTH, Errno::NOSPC);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("full", |flow| flow.health().full);
     assert!(run.stop());
     assert!(sealed(&run, NOW).is_none());
@@ -329,7 +330,7 @@ fn a_downgrade_writes_no_seal_and_every_question_counts_once_after_the_upgrade()
     let mut run = Run::started();
     send(&run, 0, 2, NOW + 1);
     taken(&run);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     until_sealed(&run, NOW);
     assert!(run.stop());
     let place = seal_frame(&run, NOW);
@@ -341,7 +342,7 @@ fn a_downgrade_writes_no_seal_and_every_question_counts_once_after_the_upgrade()
     for (n, count) in [(1, 3), (2, 2), (3, 2)] {
         send(&run, 10 * n as u64, count, NOW + n * HOUR_MS + 5 * 60_000);
         taken(&run);
-        run.step(ONE_HOUR);
+        step_shown(&run, ONE_HOUR);
     }
     run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 9);
     run.step(FLUSH_EVERY * 3);
@@ -393,7 +394,7 @@ fn a_segment_frame_of_a_later_version_keeps_the_rollups_off() {
     let mut run = Run::started();
     send(&run, 0, 2, NOW + 1);
     taken(&run);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     until_sealed(&run, NOW);
     send(&run, 10, 3, NOW + HOUR_MS + 60_000);
     taken(&run);
@@ -410,7 +411,7 @@ fn a_segment_frame_of_a_later_version_keeps_the_rollups_off() {
     assert!(run.flow().health().rollups_stopped.is_some());
     send(&run, 20, 2, NOW + HOUR_MS + 10 * 60_000);
     taken(&run);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 4);
     run.step(FLUSH_EVERY * 3);
     assert_eq!(std::fs::read(run.root.path().join(MONTH)).unwrap(), before);
@@ -432,7 +433,7 @@ fn the_health_says_why_a_seal_waits() {
     send(&run, 0, 2, NOW + 1);
     taken(&run);
     run.recorder.fail(Step::Write, MONTH, Errno::IO);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("the wait", |flow| flow.health().rollups_waits.is_some());
     assert!(!run.flow().health().full);
     run.flush_until("the seal", |flow| flow.health().rollups_waits.is_none());
@@ -448,7 +449,7 @@ fn a_seal_that_waits_drops_the_items_at_the_bound_of_the_intake() {
     send(&run, 0, 2, NOW + 1);
     taken(&run);
     run.recorder.fail(Step::Write, MONTH, Errno::NOSPC);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("full", |flow| flow.health().full);
     let shared = Arc::clone(run.flow().shared());
     shared.add_pending(TAKE_BOUND);
@@ -474,7 +475,7 @@ fn the_health_counts_the_hourly_lists_that_drop() {
         segment_paths(&run.telemetry()).pop().unwrap()
     );
     run.recorder.fail(Step::Write, &segment, Errno::NOSPC);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     run.flush_until("the dropped lists", |flow| flow.health().lists_dropped == 1);
     let seal = until_sealed(&run, NOW);
     assert_eq!((seal.counters.queries, seal.lists), (2, None));
@@ -586,7 +587,7 @@ fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
     assert!(run.stop());
     run.start(free());
     run.until_started();
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     let seal = until_sealed(&run, now);
     assert_eq!(seal.counters.queries, 3);
     let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
@@ -619,7 +620,7 @@ fn a_row_days_ahead_of_the_clock_counts_into_a_correction() {
     send(&run, 1, 3, NOW + 5);
     taken(&run);
     run.flush_until("the rows", |_| run.ids_on_disk().len() == 4);
-    run.step(ONE_HOUR);
+    step_shown(&run, ONE_HOUR);
     let seal = until_sealed(&run, NOW);
     assert_eq!(seal.counters.queries, 3);
     assert!(
