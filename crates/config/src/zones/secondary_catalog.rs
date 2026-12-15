@@ -384,6 +384,20 @@ fn settings_of(
         .as_deref()
         .map(|entries| crate::notify::list_of(meta, &setting("notify"), entries))
         .transpose()?;
+    // A member that takes these rules would name a key in a file that does not write it, so a
+    // rule of a profile names no key in this build. The `zone.toml` of the member can.
+    let written = table
+        .transfer
+        .as_ref()
+        .and_then(|table| table.allow.as_deref());
+    if let Some(at) = written.and_then(|rules| rules.iter().position(|rule| rule.key.is_some())) {
+        return Err(ConfigError::invalid(
+            meta,
+            &setting(&format!("transfer.allow[{at}].key")),
+            "a rule of a member names no key in this build. Write the rule with its key in the \
+             zone.toml of the member",
+        ));
+    }
     let transfer =
         crate::transfer::rules_of(meta, &setting("transfer.allow"), table.transfer.as_ref())?;
     let notify_from = table

@@ -33,15 +33,24 @@ impl raw::ZoneTransfer {
 }
 
 impl raw::TransferAllow {
-    /// The rule of each key of one `[[transfer.allow]]`.
-    pub const RULES: &'static [Rule] = &[Rule::of(
-        "from",
-        &[
-            Limit::LeastItems(1),
-            Limit::MostItems(TransferRule::MAX_NETWORKS),
-        ],
-    )
-    .required()];
+    /// The rule of each key of one `[[transfer.allow]]`. Neither is required alone: a rule names
+    /// `from`, `key` or both, which [`rules_of`] checks.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of(
+            "from",
+            &[
+                Limit::LeastItems(1),
+                Limit::MostItems(TransferRule::MAX_NETWORKS),
+            ],
+        ),
+        Rule::of(
+            "key",
+            &[
+                Limit::LeastItems(1),
+                Limit::MostItems(TransferRule::MAX_KEYS),
+            ],
+        ),
+    ];
 }
 
 /// The rules of one `[transfer]` table of `file`, checked, or `None` where the file writes no
@@ -75,40 +84,152 @@ pub(crate) fn rules_of(
     }
     let mut rules = Vec::with_capacity(written.len());
     for (at, rule) in written.iter().enumerate() {
-        let place = format!("{setting}[{at}].from");
-        let entries = rule.from.as_deref().unwrap_or_default();
-        if entries.is_empty() {
+        if rule.from.is_none() && rule.key.is_none() {
             return Err(ConfigError::invalid(
                 file,
-                &place,
-                "names no network. A rule names the networks that can transfer the zone, one at \
-                 least",
+                &format!("{setting}[{at}]"),
+                "names no network and no key. A rule names who can transfer the zone: the \
+                 networks of `from`, the TSIG keys of `key`, or both",
             ));
         }
-        // The bound of a rule, with the words that `client_ranges` uses for its own, so the two
-        // bounds cannot drift apart.
-        if entries.len() > TransferRule::MAX_NETWORKS {
-            return Err(ConfigError::invalid(
+        let networks = match rule.from.as_deref() {
+            None => Vec::new(),
+            Some(entries) => networks_of_rule(file, &format!("{setting}[{at}].from"), entries)?,
+        };
+        let keys = match rule.key.as_deref() {
+            None => Vec::new(),
+            Some(names) => keys_of_rule(file, &format!("{setting}[{at}].key"), names)?,
+        };
+        // The checks above leave `TransferRule::with_keys` nothing to refuse. Its guard stays, so
+        // a rule of no condition, which would allow every client, cannot be built anywhere else.
+        let checked = TransferRule::with_keys(networks, keys).ok_or_else(|| {
+            ConfigError::invalid(
                 file,
-                &place,
-                format!(
-                    "holds {} entries, and this file carries {}",
-                    entries.len(),
-                    TransferRule::MAX_NETWORKS
-                ),
-            ));
-        }
-        let networks = crate::node::client_ranges(file, &place, entries)?;
-        // The checks above leave `TransferRule::new` nothing to refuse. Its guard stays, so a rule
-        // that allows nobody cannot be built anywhere else either.
-        let checked = TransferRule::new(networks).ok_or_else(|| {
-            ConfigError::invalid(file, &place, "is not a rule: a rule holds 1 to 64 networks")
+                &format!("{setting}[{at}]"),
+                "is not a rule: a rule holds 1 to 64 networks, 1 to 8 keys, or both",
+            )
         })?;
         rules.push(checked);
     }
     TransferRules::new(rules)
         .map(Some)
         .ok_or_else(|| ConfigError::invalid(file, setting, "holds more than 16 rules"))
+}
+
+/// The networks of the `from` of one rule, at `place`.
+fn networks_of_rule(
+    file: &Path,
+    place: &str,
+    entries: &[String],
+) -> Result<Vec<IpNet>, ConfigError> {
+    if entries.is_empty() {
+        return Err(ConfigError::invalid(
+            file,
+            place,
+            "names no network. A rule names the networks that can transfer the zone, one at \
+             least",
+        ));
+    }
+    // The bound of a rule, with the words that `client_ranges` uses for its own, so the two
+    // bounds cannot drift apart.
+    if entries.len() > TransferRule::MAX_NETWORKS {
+        return Err(ConfigError::invalid(
+            file,
+            place,
+            format!(
+                "holds {} entries, and this file carries {}",
+                entries.len(),
+                TransferRule::MAX_NETWORKS
+            ),
+        ));
+    }
+    crate::node::client_ranges(file, place, entries)
+}
+
+/// The names of the `key` of one rule, at `place`, each in lower case. The rules of a name are
+/// those of a key of the set, so a rule never names a key that the set cannot hold. A refusal of
+/// one name names its place in the list, such as `transfer.allow[0].key[1]`.
+fn keys_of_rule(
+    file: &Path,
+    place: &str,
+    names: &[String],
+) -> Result<Vec<Name<'static>>, ConfigError> {
+    if names.is_empty() {
+        return Err(ConfigError::invalid(
+            file,
+            place,
+            "names no key. Write the names of 1 to 8 TSIG keys, or take out `key`",
+        ));
+    }
+    if names.len() > TransferRule::MAX_KEYS {
+        return Err(ConfigError::invalid(
+            file,
+            place,
+            format!(
+                "holds {} names, and a rule names {} keys at most",
+                names.len(),
+                TransferRule::MAX_KEYS
+            ),
+        ));
+    }
+    let mut keys: Vec<Name<'static>> = Vec::with_capacity(names.len());
+    for (at, text) in names.iter().enumerate() {
+        let here = format!("{place}[{at}]");
+        let name = key_name(text).map_err(|why| ConfigError::invalid(file, &here, why))?;
+        if keys.contains(&name) {
+            return Err(ConfigError::invalid(
+                file,
+                &here,
+                format!(
+                    "{} is named twice in this rule, in some case",
+                    shown_key(&name)
+                ),
+            ));
+        }
+        keys.push(name);
+    }
+    Ok(keys)
+}
+
+/// The name of a TSIG key, read by the rules of a key of the set, in lower case.
+pub(crate) fn key_name(text: &str) -> Result<Name<'static>, String> {
+    let name = Name::from_text(text).ok_or_else(|| {
+        format!("{text:?} is not a domain name. Write it as labels joined by dots")
+    })?;
+    if name.is_root() {
+        return Err(String::from("a key name cannot be the root"));
+    }
+    if name.wire_len() > tadoru_core::TsigKey::NAME_MAX {
+        return Err(format!(
+            "a key name takes at most {} octets in wire format, and this one has {}",
+            tadoru_core::TsigKey::NAME_MAX,
+            name.wire_len()
+        ));
+    }
+    Ok(lower_case(&name))
+}
+
+/// `name` in ASCII lower case, as the key set keeps its names.
+fn lower_case(name: &Name<'_>) -> Name<'static> {
+    let folded = dns_proto::LowercaseName::of(name);
+    folded
+        .suffixes()
+        .next()
+        .and_then(|whole| Name::parse(whole.bytes(), 0).ok())
+        .map_or_else(
+            || name.clone().into_owned(),
+            |(lower, _)| lower.into_owned(),
+        )
+}
+
+/// A key name as the list of the keys and the warnings show it: in presentation form, without its
+/// last dot.
+pub fn shown_key(name: &Name<'_>) -> String {
+    let mut text = name.to_string();
+    if text.len() > 1 {
+        text.pop();
+    }
+    text
 }
 
 /// The most ranges that one warning names, before it counts the rest.
@@ -280,6 +401,69 @@ pub enum TransferWarning {
         rtype: RecordType,
         more: usize,
     },
+    /// A rule names a TSIG key that the key set does not hold, so the name allows nobody. `id` is
+    /// the zone whose `zone.toml` names it, and `None` for `[[zones.transfer.allow]]` of
+    /// `server.toml`.
+    #[error("{}", unheld(id.as_ref(), key))]
+    UnheldKey {
+        id: Option<ZoneId>,
+        key: Name<'static>,
+    },
+}
+
+/// The words of a key that the set does not hold, named by the rules of `id`, or of `[zones]`.
+pub fn unheld(id: Option<&ZoneId>, key: &Name<'_>) -> String {
+    let named = match id {
+        Some(id) => format!("zone {id}"),
+        None => String::from("[[zones.transfer.allow]]"),
+    };
+    format!(
+        "{named} names the key {}, which this server does not hold",
+        shown_key(key)
+    )
+}
+
+/// The warnings of each key that a rule of `defaults` or of a zone of `zones` names and `keys` does
+/// not hold: those of `server.toml` first, then each zone of an operator in the order of the set,
+/// a zone turned off included. Each name once for each file, in the order of its first rule.
+pub fn key_warnings(
+    defaults: &ZoneDefaults,
+    zones: &Zones,
+    keys: &tadoru_core::TsigKeys,
+) -> Vec<(PathBuf, TransferWarning)> {
+    let mut out = Vec::new();
+    let mut of = |id: Option<&ZoneId>, rules: &TransferRules, path: PathBuf| {
+        let mut named: Vec<&Name<'static>> = Vec::new();
+        for key in rules.rules().iter().flat_map(TransferRule::keys) {
+            if keys.get(key).is_none() && !named.contains(&key) {
+                named.push(key);
+                out.push((
+                    path.clone(),
+                    TransferWarning::UnheldKey {
+                        id: id.cloned(),
+                        key: key.clone(),
+                    },
+                ));
+            }
+        }
+    };
+    of(
+        None,
+        defaults.transfer(),
+        PathBuf::from(crate::server::FILE),
+    );
+    for zone in zones
+        .iter()
+        .filter(|zone| zone.origin() == Origin::Operator)
+    {
+        if let Some(rules) = zone.overrides().transfer() {
+            let path = Path::new(crate::zones::DIR)
+                .join(zone.id().as_str())
+                .join(crate::zones::META);
+            of(Some(zone.id()), rules, path);
+        }
+    }
+    out
 }
 
 /// The words after an oversized record for `more` such records beside it.
@@ -298,20 +482,35 @@ pub const LOGGED_WARNINGS: usize = 64;
 /// ([`catalog_warnings`]), and then those about its NOTIFY ([`crate::notify::warnings`]), at the
 /// level `warn`, each with its file. At most [`LOGGED_WARNINGS`] of the three together, then one
 /// line that counts the rest, so a large set cannot fill the log at each revision. No revision is in
-/// force before it, so no catalog zone has changed its name.
+/// force before it, so no catalog zone has changed its name. With no key set, no warning names a
+/// key.
 pub fn log_warnings(snapshot: &crate::Snapshot) {
-    log_revision_warnings(None, snapshot);
+    log_revision_warnings(None, snapshot, None);
 }
 
 /// [`log_warnings`] of `snapshot` after `before`, the revision in force before it, where there is
 /// one. [`crate::Live::publish_after`] calls it once for each new revision, after the revision
-/// runs.
-pub fn log_revision_warnings(before: Option<&crate::Snapshot>, snapshot: &crate::Snapshot) {
+/// runs, with the key set of that moment.
+///
+/// The warnings of a key that `keys` does not hold come first ([`key_warnings`]): a missing key
+/// fails closed with no other sign, so the cap never drops its line for the sake of another.
+pub fn log_revision_warnings(
+    before: Option<&crate::Snapshot>,
+    snapshot: &crate::Snapshot,
+    keys: Option<&tadoru_core::TsigKeys>,
+) {
     let defaults = snapshot.server.zone_defaults();
-    let mut transfers: Vec<(PathBuf, String)> = warnings(defaults, &snapshot.zones)
+    let mut transfers: Vec<(PathBuf, String)> = keys
+        .map(|keys| key_warnings(defaults, &snapshot.zones, keys))
+        .unwrap_or_default()
         .into_iter()
         .map(|(path, warning)| (path, warning.to_string()))
         .collect();
+    transfers.extend(
+        warnings(defaults, &snapshot.zones)
+            .into_iter()
+            .map(|(path, warning)| (path, warning.to_string())),
+    );
     transfers.extend(
         catalog_warnings(snapshot, before)
             .into_iter()
@@ -368,10 +567,14 @@ pub(crate) fn warnings_with(
         .filter(|zone| zone.origin() == Origin::Operator && zone.enabled())
     {
         let rules = zone.overrides().transfer().unwrap_or(defaults.transfer());
-        let networks = networks_of(rules);
-        if networks.is_empty() {
+        // A zone with no rule transfers to nobody, so nothing below is about it. A rule of a key
+        // alone reaches no network and still transfers, so its zone keeps its warnings.
+        if rules.rules().is_empty() {
             continue;
         }
+        // The networks of every rule with `from`, keyed or not, which `query_from` and the zones
+        // below judge. A rule of a key alone names no network, so these leave it out.
+        let networks = networks_of(rules);
         let id = zone.id();
         let path = match zone.overrides().transfer() {
             Some(_) => Path::new(crate::zones::DIR)
@@ -379,7 +582,9 @@ pub(crate) fn warnings_with(
                 .join(crate::zones::META),
             None => PathBuf::from(crate::server::FILE),
         };
-        for warning in family_warnings(id, &networks) {
+        // A rule with `key` reaches the holders of a key alone, whatever its `from`, so the reach of
+        // a family counts the rules without `key`.
+        for warning in family_warnings(id, &unkeyed_networks_of(rules)) {
             out.push((path.clone(), warning));
         }
         // The networks that each list refuses in part, by the list, for the zone and the zones
@@ -493,11 +698,21 @@ fn oversized_in(zone: &Zone) -> impl Iterator<Item = (Name<'static>, RecordType)
         .map(|record| (record.name.clone(), record.record_type()))
 }
 
-/// The networks of every rule of `rules`, each once, in the order of their addresses.
+/// The networks of every rule of `rules`, keyed or not, each once, in the order of their
+/// addresses.
 fn networks_of(rules: &TransferRules) -> Vec<IpNet> {
+    sorted(rules.rules().iter())
+}
+
+/// The networks of the rules of `rules` without `key`, each once, in the order of their
+/// addresses: the clients that need no key.
+pub(crate) fn unkeyed_networks_of(rules: &TransferRules) -> Vec<IpNet> {
+    sorted(rules.rules().iter().filter(|rule| rule.keys().is_empty()))
+}
+
+/// The networks of `rules`, each once, in the order of their addresses.
+fn sorted<'r>(rules: impl Iterator<Item = &'r TransferRule>) -> Vec<IpNet> {
     let mut networks: Vec<IpNet> = rules
-        .rules()
-        .iter()
         .flat_map(|rule| rule.networks().iter().copied())
         .collect();
     networks.sort_by_key(|net| {
@@ -510,8 +725,8 @@ fn networks_of(rules: &TransferRules) -> Vec<IpNet> {
 
 /// The warnings of a family that the rules reach whole or nearly: the whole family where the
 /// networks together hold it, and else the first network wider than the floor of its family. One at
-/// most per family. The rules are OR'd, so their reach is the union of their networks (the TSIG key
-/// rules decide what a rule with a key reaches).
+/// most per family. The rules are OR'd, so their reach is the union of their networks. The caller
+/// gives the networks of the rules without `key`.
 fn family_warnings(id: &ZoneId, networks: &[IpNet]) -> Vec<TransferWarning> {
     let reach = Coverage::of(networks);
     let mut out = Vec::new();
@@ -679,3 +894,7 @@ fn bounds(net: &IpNet) -> (bool, u128, u128) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_tests;

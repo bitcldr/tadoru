@@ -783,6 +783,7 @@ mod tests {
             | "outbound_proxy_bypass"
             | "subnets"
             | "from" => format!("\"10.{at}.0.0/16\""),
+            "key" => format!("\"k{at}.example\""),
             "addresses" => format!("\"192.0.2.{}\"", at + 1),
             "arrived_on" => format!("\"198.51.100.{}\"", at + 1),
             "client" => format!(

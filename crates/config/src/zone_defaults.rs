@@ -855,7 +855,14 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
                         .rules()
                         .iter()
                         .map(|rule| raw::TransferAllow {
-                            from: Some(rule.networks().iter().map(ToString::to_string).collect()),
+                            from: (!rule.networks().is_empty())
+                                .then(|| rule.networks().iter().map(ToString::to_string).collect()),
+                            key: (!rule.keys().is_empty()).then(|| {
+                                rule.keys()
+                                    .iter()
+                                    .map(|key| crate::transfer::shown_key(key))
+                                    .collect()
+                            }),
                         })
                         .collect(),
                 ),

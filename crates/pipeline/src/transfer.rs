@@ -705,8 +705,12 @@ impl DnsService {
             return Decision::answer(Answer::code(Rcode::FORMERR));
         };
         // 3. The zone and the client, by the rule of the update path: a client learns that a zone
-        // exists only where the zone allows it. The address is the one that `query_from` judges.
-        let requester = zone::Requester::new(ctx.client_ip());
+        // exists only where the zone allows it. The address is the one that `query_from` judges,
+        // and the key the one whose signature passed every check, which a rule of `key` reads.
+        let requester = match ctx.signed_by() {
+            Some(key) => zone::Requester::new(ctx.client_ip()).with_key(key.clone()),
+            None => zone::Requester::new(ctx.client_ip()),
+        };
         let settings = &policy.settings;
         let zones = &settings.zones;
         // A zone turned off answers no name, and a stub holds no record of its zone, so each

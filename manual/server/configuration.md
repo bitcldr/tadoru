@@ -2366,8 +2366,9 @@ another server, a secondary, over plain TCP. [Zone transfers](zones.md#zone-tran
 transfer sends, and how to test one with `dig`.
 
 No address can transfer a zone until a rule names it, loopback included. A rule is one block. A
-client that one rule allows can transfer the zone. Inside one rule, every condition must match.
-`from` is the one condition of this release. Write the blocks after every other key of `[zones]`.
+client that one rule allows can transfer the zone. Inside one rule, every condition must match. A
+rule has two conditions, `from` and `key`, and names one of them at least. Write the blocks after
+every other key of `[zones]`.
 In TOML, a key written below a `[[zones.transfer.allow]]` block belongs to that rule, and the server
 refuses the file:
 
@@ -2380,16 +2381,35 @@ from = ["192.0.2.53", "2001:db8::53"]
 
 [[zones.transfer.allow]]
 from = ["198.51.100.0/28"]
+
+[[zones.transfer.allow]]
+key = ["xfr.example.com"]                # any address, signed by the key
+
+[[zones.transfer.allow]]
+from = ["203.0.113.0/24"]
+key = ["backup.example.com"]             # an address of the range, signed by the key
 ```
 
-| Key    | Default | Range                       | What it does                     |
-| ------ | ------- | --------------------------- | -------------------------------- |
-| `from` |         | 1 to 64 addresses or ranges | The networks a client comes from |
+| Key    | Default | Range                       | What it does                                  |
+| ------ | ------- | --------------------------- | --------------------------------------------- |
+| `from` |         | 1 to 64 addresses or ranges | The networks a client comes from              |
+| `key`  |         | 1 to 8 names of TSIG keys   | The keys that sign the request of a client    |
 
 - `from` takes the forms of `query_from`: an address, or a range such as `198.51.100.0/28`. An
   entry named twice is refused, and so is an IPv4 address or range written in IPv6 form. Unlike
   `[[update.allow]]`, a rule takes `0.0.0.0/0` and `::/0`, so a zone can be open to every address.
-- A key that a rule does not take is refused, such as `key`, which a later release adds.
+- `key` names TSIG keys of the server, which `tadoru tsig add` or `POST /api/tsig-keys` makes. A
+  name is a domain name of at most 128 octets in wire format, with or without its last dot, in any
+  case. A name named twice in one rule, in any case, is refused, and so is the root. A request
+  signed by one of the keys matches. An unsigned request never matches a rule with `key`, and a
+  signed request matches a rule of `from` alone.
+- A rule with `key` and no `from` takes the key from any address. `query_from` still holds: a key
+  holder outside it is refused.
+- A name that the server holds no key of allows nobody, and the server warns. Removing a key that a
+  rule names is refused while the rule is there.
+- A viewer reads the names of the keys of the rules, as it reads their networks. The list of the
+  keys stays for an operator or an admin.
+- A key that a rule does not take is refused.
 - These rules cover every zone whose `zone.toml` names no rules of its own
   ([Transfers: `[[transfer.allow]]`](#transfers-transferallow)).
 
@@ -2406,6 +2426,7 @@ a record, also where a file that it includes holds the record.
 
 | What it means                                                       | Warning                                                                                 |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| A rule names a key that the server does not hold, which allows nobody | `zone home names the key xfr.example.com, which this server does not hold`            |
 | The rules together hold the whole family                            | `zone home can be transferred by every address of IPv4`                                 |
 | One network holds more than a `/8` of IPv4, or a `/16` of IPv6      | `zone home can be transferred by 10.0.0.0/7, a network wider than a /8 of IPv4`         |
 | A client there is refused, because `query_from` leaves it out       | `zone home transfers to 10.0.0.0/8, and query_from refuses part of it`                  |
@@ -2413,8 +2434,15 @@ a record, also where a file that it includes holds the record.
 | The zone is refused to every client                                 | `zone home holds an ANAME, and no transfer carries it`                                  |
 | No message holds the record, so a transfer ends with SERVFAIL there | `zone home holds a TXT record at big.home.arpa. too large for a transfer`               |
 
+A rule with `key` reaches only the holders of the key, so the two warnings of a family count the
+rules without `key` alone. The warnings of `query_from` and of the zones below count every rule with
+`from`, keyed or not, and leave out a rule of a key alone, which names no network. A rule of
+`[[zones.transfer.allow]]` that names a key that the server does not hold warns once, as
+`[[zones.transfer.allow]] names the key ...`, and a `zone.toml` once for each such name. The server
+reads its keys when each revision starts to run, so a key removed later warns at the next revision.
+
 A list names 8 ranges and counts the rest, and the warning of the zones below names 8 zones with 4
-ranges each. A revision logs 64 such warnings at most, together with those of `notify`, and then one
+ranges each. A revision logs 64 such warnings at most, the warnings of a missing key first, together with those of `notify`, and then one
 line that counts the rest. An update of a zone logs none again. The next revision logs what it
 still finds.
 
@@ -3563,7 +3591,7 @@ name of a secondary:
 | `primaries`   | 1 to 8 addresses, port 53 when left out                 | Where a member copies its records from       |
 | `query_from`  | Up to 64 entries                                        | The networks whose clients get answers there |
 | `notify`      | Up to 16 entries                                        | The secondaries that a member notifies       |
-| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most | Who can transfer a member |
+| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `key` | Who can transfer a member |
 | `notify_from` | Up to 64 entries                                        | Who, beside its primaries, can notify it     |
 | `min_refresh` | 60 to 2147483647 seconds                                | The least time between two checks of a copy  |
 | `max_refresh` | `min_refresh` to 2147483647 seconds                     | The most time between two checks of a copy   |
@@ -3575,7 +3603,9 @@ A refusal names the place of the setting, such as `member.min_refresh` or `group
 a `max_retry` below the `min_retry`. `[member]` and a `[[group]]` refuse every other key of
 `zone.toml`: a key of a primary or of a stub with the words of its kind, `enabled`, because a
 member turns off in its own `zone.toml`, and `zonemd`, because a member takes it from its own
-`zone.toml` or from `[zones]`.
+`zone.toml` or from `[zones]`. A rule of `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
+names no TSIG key in this release, and `key` there is refused at its place, such as
+`member.transfer.allow[0].key`. Write a rule with a key in the `zone.toml` of the member.
 
 Each `[[group]]` is a profile for one value of the `group` property of the members:
 
@@ -3710,6 +3740,9 @@ from = ["192.0.2.53"]
 
 [[transfer.allow]]
 from = ["198.51.100.0/28"]
+
+[[transfer.allow]]
+key = ["xfr.example.com"]
 ```
 
 | Key              | Default | Range                      | What it does                                      |
@@ -3724,7 +3757,8 @@ from = ["198.51.100.0/28"]
 - The rules stand on a primary alone. A stub zone refuses them.
 
 `PATCH /api/zones/{id}` changes the rules of the zone as one list, such as
-`{"transfer.allow": [{"from": ["192.0.2.53"]}]}`, written as `[[transfer.allow]]` blocks. Here
+`{"transfer.allow": [{"from": ["192.0.2.53"]}, {"key": ["xfr.example.com"]}]}`, written as
+`[[transfer.allow]]` blocks. Here
 `[]` and `null` differ. `{"transfer.allow": []}` keeps or writes a `[transfer]` table with no rule,
 so the zone is closed. `{"transfer.allow": null}` takes the `[transfer]` table out, so the zone
 takes the rules of `[zones]` again. A list that checks to the rules of the file changes nothing.
@@ -3732,7 +3766,8 @@ takes the rules of `[zones]` again. A list that checks to the rules of the file 
 and `[]` are refused with 422 as a key of a primary zone, and `null` changes nothing.
 
 `GET /api/zones/{id}` answers the rules of the zone in `replication.transfer`. `{"allow": [...]}`
-holds the rules of `zone.toml`, in the order of the file. `null` means that the zone writes no
+holds the rules of `zone.toml`, in the order of the file. A rule leaves out `from` or `key` where it
+names none, and names each key in lower case without its last dot. `null` means that the zone writes no
 `[transfer]`, so it takes the rules of `[zones]`, which `GET /api/server` answers. `{"allow": []}`
 means that the zone is closed. Send `allow` back as `transfer.allow`, or `null` where
 `replication.transfer` is `null`, and the `PATCH` changes nothing.

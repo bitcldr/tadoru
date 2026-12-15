@@ -2069,10 +2069,23 @@ mod tests {
         let from = &schemas["TransferAllow"]["properties"]["from"];
         assert_eq!(from["minItems"], 1, "{from}");
         assert_eq!(from["maxItems"], 64, "{from}");
-        assert_eq!(
-            schemas["TransferAllow"]["required"],
-            serde_json::json!(["from"])
+        let key = &schemas["TransferAllow"]["properties"]["key"];
+        assert_eq!(key["minItems"], 1, "{key}");
+        assert_eq!(key["maxItems"], 8, "{key}");
+        // A rule names `from`, `key` or both, so neither is required alone.
+        assert!(
+            schemas["TransferAllow"]["required"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{}",
+            schemas["TransferAllow"]
         );
+        let row = &schemas["TransferRuleRow"];
+        assert!(
+            row["required"].as_array().is_none_or(Vec::is_empty),
+            "{row}"
+        );
+        assert!(row["properties"]["key"].is_object(), "{row}");
     }
 
     /// The socket is served, answers, and carries the mode that keeps it to the

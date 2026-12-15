@@ -2232,7 +2232,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing |
+| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -8260,7 +8260,8 @@ One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `from` | array of string | yes | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required. |
+| `from` | array of string | no | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key` or both. |
+| `key` | array of string | no | The TSIG keys that sign the request: the names of 1 to 8 keys, each a domain name of at most 128 octets in wire format, with or without its last dot, in any case. A request signed by one of them matches, from any address unless `from` names the networks too. An unsigned request never matches a rule with `key`. A name that the server holds no key of allows nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and `[[group.transfer.allow]]` of a secondary catalog zone refuse it. |
 
 <a id="schema-transferrow"></a>
 
@@ -8278,11 +8279,12 @@ of `[zones]` whole.
 ### TransferRuleRow
 
 One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
-transfer the zone.
+transfer the zone. A rule has `from`, `key` or both.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `from` | array of string | yes | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. |
+| `from` | array of string | no | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. Absent where the rule names no network, so a client of any address matches it. |
+| `key` | array of string | no | The TSIG keys that sign the request, in the order of the file: 1 to 8 names, each in lower case without its last dot. Absent where the rule names no key, so an unsigned request matches it. |
 
 <a id="schema-tryoutcome"></a>
 

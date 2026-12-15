@@ -1692,8 +1692,8 @@ fn the_optional_fields_of_a_row_are_never_null() {
 
 /// Each field of `replication` is required and nullable in the structure of the schema, so a
 /// client generated from it tells `null`, which takes what `[zones]` names, from a value. The
-/// table holds `allow`, never null, and a rule holds `from`. Control: `#[schema(nullable =
-/// false)]` on a field fails it.
+/// table holds `allow`, never null, and a rule holds `from`, `key` or both, so neither is
+/// required alone. Control: `#[schema(nullable = false)]` on a field fails it.
 #[test]
 fn the_fields_of_replication_are_required_and_nullable() {
     use utoipa::OpenApi as _;
@@ -1716,7 +1716,17 @@ fn the_fields_of_replication_are_required_and_nullable() {
     let table = &schemas["TransferRow"];
     assert_eq!(required(table), ["allow"]);
     assert!(!crate::reference::nullable(&table["properties"]["allow"]));
-    assert_eq!(required(&schemas["TransferRuleRow"]), ["from"]);
+    let rule = &schemas["TransferRuleRow"];
+    assert!(
+        rule["required"].as_array().is_none_or(Vec::is_empty),
+        "{rule}"
+    );
+    for field in ["from", "key"] {
+        assert!(
+            !crate::reference::nullable(&rule["properties"][field]),
+            "{field}: {rule}"
+        );
+    }
 }
 
 /// `set` of `ns_ttl` is required and nullable in the schema, so a client tells an inherited

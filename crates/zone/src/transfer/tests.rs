@@ -150,6 +150,146 @@ mod rules {
         assert_eq!(TransferRules::new(list(17)), None, "17 rules");
     }
 
+    /// A key name, as the check of the file gives it.
+    fn key(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// A rule of `from` and `keys`.
+    fn keyed(from: &[&str], keys: &[&str]) -> TransferRule {
+        TransferRule::with_keys(
+            from.iter().map(|text| net(text)).collect(),
+            keys.iter().map(|text| key(text)).collect(),
+        )
+        .unwrap()
+    }
+
+    /// `who` signed by the key `name`.
+    fn signed(address: &str, name: &str) -> Requester {
+        who(address).with_key(key(name))
+    }
+
+    /// The denial first: an unsigned request never matches a rule with `key`, with `from` or not,
+    /// and from inside its `from`. Break: `allows` skips the key condition of a requester with no
+    /// key.
+    #[test]
+    fn an_unsigned_request_never_matches_a_rule_with_a_key() {
+        let alone = keyed(&[], &["xfr.example.com"]);
+        let both = keyed(&["192.0.2.0/24"], &["xfr.example.com"]);
+        assert!(!alone.allows(&who("192.0.2.53")), "a key alone");
+        assert!(!both.allows(&who("192.0.2.53")), "inside the from");
+        assert!(
+            alone.allows(&signed("192.0.2.53", "xfr.example.com")),
+            "the control"
+        );
+    }
+
+    /// A request of another key is refused, and the key of the rule in another case matches. Break:
+    /// a compare of the exact case, or any key taken as a match.
+    #[test]
+    fn a_request_of_another_key_is_refused_and_the_case_does_not_count() {
+        let rule = keyed(&[], &["xfr.example.com", "backup.example.com"]);
+        assert!(!rule.allows(&signed("192.0.2.53", "other.example.com")));
+        assert!(
+            !rule.allows(&signed("192.0.2.53", "example.com")),
+            "a suffix"
+        );
+        assert!(
+            rule.allows(&signed("192.0.2.53", "XFR.Example.COM")),
+            "another case"
+        );
+        assert!(
+            rule.allows(&signed("2001:db8::1", "backup.example.com")),
+            "the second key"
+        );
+    }
+
+    /// Inside one rule, both conditions must match: the right key from outside `from` is refused,
+    /// and so is the right address with no key or another key. A signed request matches a rule of
+    /// `from` alone. Break: `allows` as an OR of the two conditions.
+    #[test]
+    fn inside_a_rule_every_condition_must_match() {
+        let rule = keyed(&["198.51.100.0/28"], &["xfr.example.com"]);
+        assert!(
+            !rule.allows(&signed("198.51.100.16", "xfr.example.com")),
+            "outside the from"
+        );
+        assert!(!rule.allows(&who("198.51.100.1")), "no key");
+        assert!(
+            !rule.allows(&signed("198.51.100.1", "other.example.com")),
+            "another key"
+        );
+        assert!(
+            rule.allows(&signed("198.51.100.1", "xfr.example.com")),
+            "both"
+        );
+        let from = super::rule(&["198.51.100.0/28"]);
+        assert!(
+            from.allows(&signed("198.51.100.1", "any.example.com")),
+            "a rule of from alone"
+        );
+    }
+
+    /// Across rules one is enough: a rule of a key and a rule of an address each allow their own
+    /// client. Break: the rules read as one rule, or the first rule alone.
+    #[test]
+    fn across_rules_one_rule_of_a_key_or_of_an_address_is_enough() {
+        let rules = TransferRules::new(vec![
+            super::rule(&["192.0.2.53"]),
+            keyed(&[], &["xfr.example.com"]),
+        ])
+        .unwrap();
+        assert!(rules.allows(&who("192.0.2.53")), "the address");
+        assert!(
+            rules.allows(&signed("203.0.113.9", "xfr.example.com")),
+            "the key"
+        );
+        assert!(!rules.allows(&who("203.0.113.9")), "neither");
+        assert!(
+            !rules.allows(&signed("203.0.113.9", "other.example.com")),
+            "another key"
+        );
+    }
+
+    /// A rule with no condition would allow every client, so it is never built, and the bounds of
+    /// a rule hold. Break: the constructor takes a rule of neither condition.
+    #[test]
+    fn a_rule_of_no_condition_is_never_built() {
+        assert_eq!(TransferRule::with_keys(Vec::new(), Vec::new()), None);
+        let keys = |count: usize| -> Vec<Name<'static>> {
+            (0..count).map(|n| key(&format!("k{n}.example"))).collect()
+        };
+        assert_eq!(
+            TransferRule::with_keys(Vec::new(), keys(8))
+                .unwrap()
+                .keys()
+                .len(),
+            8
+        );
+        assert_eq!(TransferRule::with_keys(Vec::new(), keys(9)), None, "9 keys");
+        let networks: Vec<IpNet> = (0..65u8)
+            .map(|last| IpNet::new(IpAddr::from([10, 0, 0, last]), 32).unwrap())
+            .collect();
+        assert_eq!(
+            TransferRule::with_keys(networks, keys(1)),
+            None,
+            "65 networks"
+        );
+    }
+
+    /// A rule reaches an address that its `from` holds, whatever its key, and every address where
+    /// it has no `from`. For the warnings of NOTIFY.
+    #[test]
+    fn a_rule_reaches_its_from_or_every_address() {
+        let rules =
+            TransferRules::new(vec![keyed(&["192.0.2.0/24"], &["xfr.example.com"])]).unwrap();
+        assert!(rules.reach(ip("192.0.2.53")));
+        assert!(!rules.reach(ip("198.51.100.1")));
+        let any = TransferRules::new(vec![keyed(&[], &["xfr.example.com"])]).unwrap();
+        assert!(any.reach(ip("198.51.100.1")));
+        assert!(any.reach(ip("::ffff:198.51.100.1")));
+    }
+
     /// An IPv4 client that a dual-stack socket gives in its IPv6 form is the IPv4 client.
     #[test]
     fn an_ipv4_client_in_its_ipv6_form_is_read_as_ipv4() {

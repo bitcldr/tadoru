@@ -17,6 +17,8 @@ mod reflection;
 mod stranger_budget;
 /// The TSIG step of every request, and its refusals.
 pub(crate) mod tsig;
+/// The condition `key` of the rules of transfers.
+mod tsig_rules;
 /// The signature of every answer to a signed request.
 mod tsig_signed;
 /// The walk of work that nobody waits on. The routes of the walk need debug

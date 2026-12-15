@@ -355,6 +355,25 @@ pub struct Live {
     local_root: ArcSwap<LocalRootState>,
     /// A count that each publish of [`Live::local_root`] moves.
     local_root_changed: watch::Sender<u64>,
+    /// The TSIG keys that the server holds, which the secret task publishes, set once by the
+    /// binary ([`Live::serve_tsig_keys`]). The warnings of a revision read it after its store.
+    /// Unset, no warning names a key: nothing here knows the set.
+    tsig_keys: std::sync::OnceLock<Arc<ArcSwap<tadoru_core::TsigKeys>>>,
+    /// A test's step right after the store of a new revision, before its warnings.
+    #[cfg(test)]
+    pub(crate) after_store: AfterStore,
+}
+
+/// The step of [`Live::after_store`].
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct AfterStore(pub(crate) std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for AfterStore {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("AfterStore")
+    }
 }
 
 impl Live {
@@ -398,7 +417,21 @@ impl Live {
             record_reserve: zone::RecordReserve::new(),
             local_root: ArcSwap::from_pointee(LocalRootState::starting()),
             local_root_changed: watch::Sender::new(0),
+            tsig_keys: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            after_store: AfterStore::default(),
         }
+    }
+
+    /// Read the TSIG keys of the server from `keys` at each new revision, for its warnings. The
+    /// binary calls it once, before the first revision. A second call changes nothing.
+    pub fn serve_tsig_keys(&self, keys: Arc<ArcSwap<tadoru_core::TsigKeys>>) {
+        let _ = self.tsig_keys.set(keys);
+    }
+
+    /// The TSIG keys that the server holds now, or `None` where nothing serves them.
+    pub fn tsig_keys(&self) -> Option<Arc<tadoru_core::TsigKeys>> {
+        self.tsig_keys.get().map(|keys| keys.load_full())
     }
 
     /// The state of the local root: the local root of a revision, its use, its token, the
@@ -504,6 +537,16 @@ impl Live {
         activate(&snapshot);
         let published = Arc::new(snapshot);
         self.current.store(Arc::clone(&published));
+        #[cfg(test)]
+        if let Some(step) = self
+            .after_store
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut step| step.take())
+        {
+            step();
+        }
         drop(held);
         // A send with no receivers is not a failure. Nothing has to be
         // reconciled on a server with no listeners to reconcile, and the
@@ -517,8 +560,14 @@ impl Live {
         // publication, so a line names a revision that serves, and outside the lock, so the walk of
         // the records holds back no other writer. An update of
         // the zones alone, `publish_zones`, logs nothing again.
+        // The key set is read here, after the store, never at the check of the revision. A remove
+        // of a key reads the revision in force after it publishes the set without the key
+        // (`front::secrets::tsig::routes`). So of a store and a remove that cross, one of the two
+        // reads sees the other, and a revision that names a removed key always warns. That rests on
+        // the one order of every operation on an `ArcSwap` under its default strategy.
         if new {
-            crate::transfer::log_revision_warnings(Some(&before), &published);
+            let keys = self.tsig_keys();
+            crate::transfer::log_revision_warnings(Some(&before), &published, keys.as_deref());
         }
     }
 

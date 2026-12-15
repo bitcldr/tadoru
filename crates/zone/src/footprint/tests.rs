@@ -172,6 +172,18 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
     let net = size_of::<IpNet>();
     let opened = zone("").with_overrides(overrides.clone());
     assert!(more(&opened, &base) >= 17 * 64 * net, "the overrides");
+    // The keys of a rule, each a name of 20 octets in wire format.
+    let keys: Vec<dns_proto::Name<'static>> = (0..8)
+        .map(|n| dns_proto::Name::from_text(&format!("k{n}.xfr.example.com")).unwrap())
+        .collect();
+    let keyed = TransferRules::new(vec![TransferRule::with_keys(Vec::new(), keys).unwrap(); 16]);
+    let keyed = zone("").with_overrides(Overrides::new(None, None, None).with_transfer(keyed));
+    // Each name holds its 20 wire octets on the heap, beside its slot in the list.
+    let name = size_of::<dns_proto::Name<'static>>();
+    assert!(
+        more(&keyed, &base) >= 16 * 8 * (name + 20),
+        "the keys of the rules and their names"
+    );
     let targets: Vec<std::net::SocketAddr> = (1..=16u8)
         .map(|n| std::net::SocketAddr::new([192, 0, 2, n].into(), 53))
         .collect();

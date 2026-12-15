@@ -1146,12 +1146,12 @@ fn build_reload(
     pipe: &logging::Pipe,
     log: logging::Log,
 ) -> Reloading {
-    // Where the running configuration is published, what binds a listener before
-    // a generation becomes current, and what starts serving it afterwards.
-    // All three are installed before the manager applies
-    // anything, because the first command of this start has to go through them
-    // like any other.
+    // Where the running configuration is published, what binds a listener before a generation
+    // becomes current, and what starts serving it afterwards. All three are installed before the
+    // manager applies anything, as the first command of this start goes through them like the rest.
+    // The warnings of each revision read the TSIG keys that the secret task serves.
     let live = Arc::new(config::Live::starting());
+    live.serve_tsig_keys(opened.secrets.tsig.keys());
     // The clock gate, built before the first generation is applied, because the first answer is
     // validated against it. The window starts at the longest a revision may ask for, and the first
     // revision shortens it to its own value: `shorten` only moves the deadline earlier, so a

@@ -235,12 +235,21 @@ pub struct TransferRow {
 }
 
 /// One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
-/// transfer the zone.
+/// transfer the zone. A rule has `from`, `key` or both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TransferRuleRow {
     /// The networks that a client comes from, in the order of the file: 1 to 64, each an address
     /// alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
-    pub from: Vec<String>,
+    /// Absent where the rule names no network, so a client of any address matches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub from: Option<Vec<String>>,
+    /// The TSIG keys that sign the request, in the order of the file: 1 to 8 names, each in lower
+    /// case without its last dot. Absent where the rule names no key, so an unsigned request
+    /// matches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub key: Option<Vec<String>>,
 }
 
 /// One ANAME owner of a zone, and where its set stands.
@@ -814,7 +823,14 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
                 .rules()
                 .iter()
                 .map(|rule| TransferRuleRow {
-                    from: rule.networks().iter().map(ToString::to_string).collect(),
+                    from: (!rule.networks().is_empty())
+                        .then(|| rule.networks().iter().map(ToString::to_string).collect()),
+                    key: (!rule.keys().is_empty()).then(|| {
+                        rule.keys()
+                            .iter()
+                            .map(|key| config::transfer::shown_key(key))
+                            .collect()
+                    }),
                 })
                 .collect(),
         }),

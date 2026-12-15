@@ -810,8 +810,16 @@ pub struct ZoneTransfer {
 #[serde(deny_unknown_fields)]
 pub struct TransferAllow {
     /// The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
-    /// `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required.
+    /// `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key` or
+    /// both.
     pub from: Option<Vec<String>>,
+    /// The TSIG keys that sign the request: the names of 1 to 8 keys, each a domain name of at most
+    /// 128 octets in wire format, with or without its last dot, in any case. A request signed by
+    /// one of them matches, from any address unless `from` names the networks too. An unsigned
+    /// request never matches a rule with `key`. A name that the server holds no key of allows
+    /// nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and
+    /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+    pub key: Option<Vec<String>>,
 }
 
 /// One `[[forward]]`: a suffix, and where the names inside it go.
@@ -1871,6 +1879,7 @@ mod tests {
         out.push(String::from("transfer.allow"));
         out.extend(settings(&TransferAllow {
             from: Some(vec![String::from("192.0.2.53")]),
+            key: Some(vec![String::from("xfr.example.com")]),
         }));
         out
     }

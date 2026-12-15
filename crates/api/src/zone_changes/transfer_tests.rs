@@ -397,11 +397,11 @@ async fn the_rules_then_a_key_of_zones_keep_the_shipped_file_in_order() {
     assert_eq!(snapshot.server.zone_defaults().default_ttl(), 600);
 }
 
-/// The check bounds the rules: 17 rules, a rule with an empty `from`, a rule with no `from`, a rule
+/// The check bounds the rules: 17 rules, a rule with an empty `from`, a rule of no condition, a rule
 /// with an unknown key, and a rule of 65 networks are each 422 on both routes, with nothing
 /// written. Each rule case names its own setting under the list and its own detail, so a refusal of
 /// one kind cannot stand in for another. Control: 16 rules, and 64 networks, are written. Breaks:
-/// `TransferRules::MAX_RULES` of 17, a rule with no `from` let through, and no check of the keys of
+/// `TransferRules::MAX_RULES` of 17, a rule of no condition let through, and no check of the keys of
 /// a block, which the check of the file then refuses with other words.
 #[tokio::test]
 async fn the_check_bounds_the_rules_of_a_patch() {
@@ -420,8 +420,10 @@ async fn the_check_bounds_the_rules_of_a_patch() {
     };
     let no_network = "names no network. A rule names the networks that can transfer the zone, \
                       one at least";
+    let no_condition = "names no network and no key. A rule names who can transfer the zone: the \
+                        networks of `from`, the TSIG keys of `key`, or both";
     let unknown =
-        "holds the key \"note\", which is not a key of a [[{list}]] block. A block takes from";
+        "holds the key \"note\", which is not a key of a [[{list}]] block. A block takes from, key";
     // The list, the status, and for a rule case the setting under the list and the detail. In a
     // detail, `{list}` is the name of the list of the route.
     let cases = [
@@ -434,7 +436,7 @@ async fn the_check_bounds_the_rules_of_a_patch() {
         (
             r#"[{}]"#.to_owned(),
             StatusCode::UNPROCESSABLE_ENTITY,
-            Some(("[0].from", no_network)),
+            Some(("[0]", no_condition)),
         ),
         (
             r#"[{"from": ["192.0.2.53"], "note": "x"}]"#.to_owned(),

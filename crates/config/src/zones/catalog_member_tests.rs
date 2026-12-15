@@ -1157,3 +1157,91 @@ fn a_zone_carries_the_keys_that_its_file_writes() {
     );
     assert_eq!(query_from("cat2"), Some(1));
 }
+
+/// The files of a catalog zone whose transfer rules are `read_by`, and of one member whose
+/// `zone.toml` writes `rules`.
+fn read_by(read_by: &str, rules: &str) -> Vec<(String, String)> {
+    let mut files = vec![catalog("catalog", "catalog.invalid", read_by)];
+    files.extend(primary(
+        "example-com",
+        "example.com",
+        &format!("catalog = \"catalog\"\n{rules}"),
+        "",
+    ));
+    files
+}
+
+/// A consumer that signs with one key is never taken for one that signs with another: a catalog
+/// read by the key `k` from a network, and a member that takes that network for the key `j` alone,
+/// warn with the key. Break: the compare by networks alone, which finds the same network on both
+/// sides.
+#[test]
+fn a_member_that_takes_another_key_warns_with_the_key() {
+    let files = read_by(
+        "[[transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\nkey = [\"k.example\"]\n",
+        "[[transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\nkey = [\"j.example\"]\n",
+    );
+    assert_eq!(
+        warned(&files, ""),
+        [(
+            PathBuf::from("zones/example-com/zone.toml"),
+            String::from(
+                "zone example-com is a member of catalog catalog, and its transfer rules refuse \
+                 10.0.0.0/8 with the key k.example, which can read the catalog"
+            )
+        )]
+    );
+    // A catalog of a key alone reaches any address with it.
+    let any = read_by(
+        "[[transfer.allow]]\nkey = [\"k.example\"]\n",
+        "[[transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\nkey = [\"k.example\"]\n",
+    );
+    assert_eq!(
+        warned(&any, "")
+            .into_iter()
+            .map(|(_, warning)| warning)
+            .collect::<Vec<_>>(),
+        [String::from(
+            "zone example-com is a member of catalog catalog, and its transfer rules refuse any \
+             address with the key k.example, which can read the catalog"
+        )]
+    );
+}
+
+/// A member that takes each consumer of its catalog gives no warning, however its rules cover the
+/// key: a rule of the key with no `from`, the key from both families in two rules, or a rule with
+/// no key for one family beside a rule of the key for the other. Break: the reach of the key read
+/// from the networks alone, or from the rules without a key alone.
+#[test]
+fn a_member_that_takes_each_consumer_of_a_key_does_not_warn() {
+    let keyed = "[[transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\nkey = [\"k.example\"]\n";
+    let alone = "[[transfer.allow]]\nkey = [\"k.example\"]\n";
+    let members = [
+        (keyed, "[[transfer.allow]]\nkey = [\"k.example\"]\n"),
+        (keyed, "[[transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\n"),
+        (
+            alone,
+            "[[transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n\
+             [[transfer.allow]]\nfrom = [\"::/0\"]\nkey = [\"k.example\"]\n",
+        ),
+        (
+            alone,
+            "[[transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\nkey = [\"k.example\"]\n\
+             [[transfer.allow]]\nfrom = [\"::/0\"]\nkey = [\"k.example\"]\n",
+        ),
+    ];
+    for (catalog_rules, member) in members {
+        assert_eq!(warned(&read_by(catalog_rules, member), ""), [], "{member}");
+    }
+    // The control: the member of the last case without its rule of IPv6.
+    let half = "[[transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\nkey = [\"k.example\"]\n";
+    assert_eq!(warned(&read_by(alone, half), "").len(), 1);
+}
+
+/// A catalog zone and a member that a key alone can transfer are read: no `Unread`, and the ANAME
+/// warning of the member comes from its transfers. Break: the old test of "no network".
+#[test]
+fn a_catalog_of_a_key_alone_is_read() {
+    let alone = "[[transfer.allow]]\nkey = [\"k.example\"]\n";
+    assert_eq!(warned(&read_by(alone, alone), ""), []);
+}

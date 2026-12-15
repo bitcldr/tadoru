@@ -144,14 +144,23 @@ fn the_rules_are_named_by_a_key_path() {
         SERVER,
         "",
         "zones.transfer.allow",
-        Some(r#"[{ key = "k" }]"#),
+        Some(r#"[{ note = "k" }]"#),
     )
     .unwrap_err()
     .to_string();
     assert!(
-        refused.contains("zones.transfer.allow[0]: holds the key \"key\""),
+        refused.contains("zones.transfer.allow[0]: holds the key \"note\""),
         "{refused}"
     );
+    // `key` is a key of a rule, so the blocks take it.
+    let keyed = edit(
+        SERVER,
+        "",
+        "zones.transfer.allow",
+        Some(r#"[{ key = ["xfr.example"] }]"#),
+    )
+    .unwrap();
+    assert_eq!(keyed, "[[zones.transfer.allow]]\nkey = [\"xfr.example\"]\n");
     // The table that holds the rules is a table, and is not put back whole.
     assert!(edit(ZONE, "name = \"home.arpa\"\n[transfer]\n", "transfer", None).is_err());
 }

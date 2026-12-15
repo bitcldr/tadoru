@@ -676,3 +676,27 @@ fn a_secondary_catalog_is_a_secondary_of_the_set() {
         vec![ZoneId::new("partner").unwrap()]
     );
 }
+
+/// A rule of `[member]` or of a `[[group]]` names no TSIG key in this build, at the place of the
+/// rule: a member that takes the rule would name a key in a file that does not write it. The
+/// control: the same rule with `from` alone is taken. Break: the refusal left out.
+#[test]
+fn a_rule_of_a_profile_names_no_key() {
+    for (group, place) in [(false, "member"), (true, "group[1]")] {
+        let keyed = "[[member.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n\n\
+                     [[member.transfer.allow]]\nkey = [\"xfr.example\"]";
+        let line = match group {
+            false => keyed.to_owned(),
+            true => keyed.replace("member.transfer", "group.transfer"),
+        };
+        let (setting, words) = refusal(checked(&with_setting(&line, group)));
+        assert_eq!(
+            setting.as_deref(),
+            Some(format!("{place}.transfer.allow[1].key").as_str()),
+            "{words}"
+        );
+        assert!(words.contains("a rule of a member names no key"), "{words}");
+        let plain = line.replace("key = [\"xfr.example\"]", "from = [\"198.51.100.0/24\"]");
+        assert!(checked(&with_setting(&plain, group)).is_ok(), "{plain}");
+    }
+}

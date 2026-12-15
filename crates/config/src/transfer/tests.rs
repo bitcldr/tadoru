@@ -61,14 +61,17 @@ fn each_refusal_of_a_rule_names_its_place() {
             "{file}: {refused}"
         );
 
-        // A rule with no `from`, at its own index, and one with an empty `from`.
+        // A rule of no condition, at its own index, and one with an empty `from`.
         let refused = check(file, &text(head, table, &[ok.clone(), String::new()])).unwrap_err();
         assert_eq!(
             refused.setting.as_deref(),
-            Some(format!("{table}[1].from").as_str()),
+            Some(format!("{table}[1]").as_str()),
             "{file}"
         );
-        assert!(refused.problem.contains("names no network"), "{refused}");
+        assert!(
+            refused.problem.contains("names no network and no key"),
+            "{refused}"
+        );
         let refused = check(file, &text(head, table, &[from(&[])])).unwrap_err();
         assert_eq!(
             refused.setting.as_deref(),
@@ -112,14 +115,16 @@ fn each_refusal_of_a_rule_names_its_place() {
         .unwrap_err();
         assert!(refused.problem.contains("is named twice"), "{refused}");
 
-        // A key that a rule does not take, such as the `key` that a TSIG entry adds, is refused by
-        // the reader of the file, with its line.
+        // A key that a rule does not take is refused by the reader of the file, with its line.
         let refused = check(
             file,
-            &text(head, table, &[format!("{ok}key = \"secondary\"\n")]),
+            &text(head, table, &[format!("{ok}note = \"secondary\"\n")]),
         )
         .unwrap_err();
-        assert!(refused.problem.contains("unknown field `key`"), "{refused}");
+        assert!(
+            refused.problem.contains("unknown field `note`"),
+            "{refused}"
+        );
     }
 }
 
@@ -207,8 +212,8 @@ fn the_server_settings_answer_the_rules() {
     assert_eq!(
         answer["zones"]["transfer"],
         serde_json::json!({"allow": [
-            {"from": ["192.0.2.53", "2001:db8::53"]},
-            {"from": ["198.51.100.0/28"]},
+            {"from": ["192.0.2.53", "2001:db8::53"], "key": null},
+            {"from": ["198.51.100.0/28"], "key": null},
         ]})
     );
     let again = toml::to_string(&crate::raw::Server::from(&server)).unwrap();

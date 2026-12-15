@@ -8,7 +8,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use zone::{NotifyTargets, Origin, Requester, Zone, ZoneId, Zones};
+use zone::{NotifyTargets, Origin, Zone, ZoneId, Zones};
 
 use crate::error::ConfigError;
 use crate::node::Node;
@@ -442,14 +442,15 @@ pub fn warnings(
 
 /// Whether a client at `address` can transfer `zone` by its own rules and its own `query_from`:
 /// those of the zone where it names them, and else those of `[zones]`, as the query path reads
-/// them.
+/// them. A target is a secondary, which signs where a rule asks for a key, so a rule with `key`
+/// reaches each address of its `from`, or every address where it has none.
 fn reaches(zone: &Zone, defaults: &ZoneDefaults, address: IpAddr) -> bool {
     let rules = zone.overrides().transfer().unwrap_or(defaults.transfer());
     let query_from = zone
         .overrides()
         .query_from()
         .unwrap_or(defaults.query_from());
-    rules.allows(&Requester::new(address)) && query_from.iter().any(|net| net.contains(address))
+    rules.reach(address) && query_from.iter().any(|net| net.contains(address))
 }
 
 #[cfg(test)]
