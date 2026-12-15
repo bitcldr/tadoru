@@ -280,6 +280,7 @@ impl Writer {
             starts: 0,
             next: None,
             room: None,
+            split: Vec::new(),
         };
         let bytes = job_bytes(&job).map_err(|error| JobError::Frame(error.to_string()))?;
         self.tree.replace(out, JOB_FILE, &bytes)?;

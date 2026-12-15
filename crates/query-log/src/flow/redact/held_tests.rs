@@ -202,6 +202,7 @@ fn a_start_whose_step_1_stops_holds_the_lists_and_shows_them() {
         starts: 0,
         next: None,
         room: None,
+        split: Vec::new(),
     };
     std::fs::write(run.telemetry().join(JOB_FILE), job_bytes(&job).unwrap()).unwrap();
     let open = run.telemetry().join("set-aside/open");

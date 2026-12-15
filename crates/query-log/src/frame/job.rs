@@ -27,6 +27,15 @@ pub const DELETED_BYTES: usize = 64 * 1024;
 /// The bits of the id of a job: 63, so that it fits a signed integer of the record.
 pub const JOB_ID_BITS: u32 = 63;
 
+/// The segments that a job splits at once, at most: the reserve of one roll.
+pub(crate) const JOB_SPLITS: usize = 64;
+
+/// The parts past the first of one split, at most.
+pub(crate) const SPLIT_PARTS: u32 = 1024;
+
+/// The milliseconds of a day, for the folder of the day of a split.
+const DAY_MS: i64 = 24 * 3_600_000;
+
 /// A job of a redaction, with its next job, as its file holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -51,6 +60,38 @@ pub struct Job {
     /// The room of the window of its purge, in memory mode alone. A job on the disk holds none,
     /// and its file ends after `next`, as before.
     pub room: Option<JobRoom>,
+    /// The segments of step 4 that one trailer cannot hold, each with the numbers that the roll
+    /// of the writer reserved for its parts past the first. A job with none ends after `room`, as
+    /// before.
+    pub split: Vec<Split>,
+}
+
+/// A segment of step 4 that one trailer cannot hold, which step 4 writes as parts: the first part
+/// keeps its number, and the part `i` past it takes the number `first + i`, in the folder of the day
+/// of `day` at the slot `slots[i]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split {
+    pub segment: u64,
+    /// The first number of the reserve, past the open segment of the roll.
+    pub first: u64,
+    /// The numbers of the reserve, from 1 to [`SPLIT_PARTS`].
+    pub count: u32,
+    /// The wall clock at the roll of the reserve, in milliseconds since the Unix epoch: the parts
+    /// past the first are written at the latest 6 hours after it.
+    pub rolled_at: i64,
+    /// The time of the open of the segment, whose day names the folder of its parts.
+    pub day: i64,
+    /// The slot of each part past the first in that folder, or none before the turn that writes
+    /// the parts names them. `count` slots.
+    pub slots: Vec<Option<u32>>,
+}
+
+impl Split {
+    /// The last number of the reserve.
+    #[must_use]
+    pub fn last(&self) -> u64 {
+        self.first.saturating_add(u64::from(self.count) - 1)
+    }
 }
 
 /// The room of the window of a purge in memory mode: P at the start of the try of the window that
@@ -186,13 +227,28 @@ pub(super) fn encode_job(job: &Job) -> Out {
             encode_requests(&mut out, &next.requests);
         }
     }
-    // The room comes last, and only where it is there: a job file of the disk keeps its bytes.
+    // The room and the splits come last, each only where it is there and each with its tag: a
+    // job file of the disk with neither keeps its bytes.
     if let Some(room) = &job.room {
         out.byte(1);
         out.some(room.before);
         out.varint(room.spent);
         for file in room.files {
             out.some(file.and_then(month_index));
+        }
+    }
+    if !job.split.is_empty() {
+        out.byte(2);
+        out.varint(job.split.len() as u64);
+        for split in &job.split {
+            out.varint(split.segment);
+            out.varint(split.first);
+            out.varint(split.count.into());
+            out.signed(split.rolled_at);
+            out.signed(split.day);
+            for slot in &split.slots {
+                out.some(slot.map(u64::from));
+            }
         }
     }
     out
@@ -286,9 +342,17 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
         }),
         _ => return Err(stream.fault(Fault::Bound)),
     };
-    let room = match stream.left() {
-        0 => None,
-        _ => match stream.byte()? {
+    // The tags of the fields at the end rise, and each comes once at most.
+    let mut room = None;
+    let mut split = Vec::new();
+    let mut last_tag = 0;
+    while stream.left() != 0 {
+        let tag = stream.byte()?;
+        if tag <= last_tag {
+            return Err(stream.fault(Fault::Order));
+        }
+        last_tag = tag;
+        match tag {
             1 => {
                 let before = stream.some(u64::MAX - 1)?;
                 let spent = stream.varint()?;
@@ -296,15 +360,16 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
                 for file in &mut files {
                     *file = stream.some(MONTH_INDEX)?.map(month_at);
                 }
-                Some(JobRoom {
+                room = Some(JobRoom {
                     before,
                     spent,
                     files,
-                })
+                });
             }
+            2 => split = decode_splits(&mut stream)?,
             _ => return Err(stream.fault(Fault::Bound)),
-        },
-    };
+        }
+    }
     stream.end()?;
     Ok(Job {
         id,
@@ -317,7 +382,60 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
         starts,
         next,
         room,
+        split,
     })
+}
+
+/// The splits of a job: 1 to [`JOB_SPLITS`], each of 1 to [`SPLIT_PARTS`] numbers past its
+/// segment that overflow no number, no two of one segment, no two whose numbers meet, and no two
+/// parts at one slot of one folder.
+fn decode_splits(stream: &mut In<'_>) -> Result<Vec<Split>, Refusal> {
+    let count = stream.count(JOB_SPLITS)?;
+    if count == 0 {
+        return Err(stream.fault(Fault::Bound));
+    }
+    let mut splits: Vec<Split> = Vec::with_capacity(count);
+    let mut slots = std::collections::BTreeSet::new();
+    for _ in 0..count {
+        let segment = stream.varint()?;
+        let first = stream.varint()?;
+        let parts = u32::try_from(stream.bounded(SPLIT_PARTS.into())?)
+            .map_err(|_| stream.fault(Fault::Bound))?;
+        let rolled_at = stream.signed()?;
+        let day = stream.signed()?;
+        if parts == 0 || first <= segment || first.checked_add(u64::from(parts)).is_none() {
+            return Err(stream.fault(Fault::Bound));
+        }
+        let mut held = Vec::with_capacity(parts as usize);
+        for _ in 0..parts {
+            let slot = stream
+                .some(u32::MAX.into())?
+                .map(|slot| u32::try_from(slot).unwrap_or(u32::MAX));
+            if slot == Some(0)
+                || slot.is_some_and(|slot| !slots.insert((day.div_euclid(DAY_MS), slot)))
+            {
+                return Err(stream.fault(Fault::Bound));
+            }
+            held.push(slot);
+        }
+        let split = Split {
+            segment,
+            first,
+            count: parts,
+            rolled_at,
+            day,
+            slots: held,
+        };
+        let meets = splits.iter().any(|other| {
+            other.segment == split.segment
+                || (other.first <= split.last() && split.first <= other.last())
+        });
+        if meets {
+            return Err(stream.fault(Fault::Order));
+        }
+        splits.push(split);
+    }
+    Ok(splits)
 }
 
 fn decode_requests(stream: &mut In<'_>) -> Result<Vec<Request>, Refusal> {

@@ -207,6 +207,17 @@ impl Writer {
             }
         };
         drop(bytes);
+        // A segment that one trailer cannot hold needs parts, which this build does not write
+        // yet: its first part alone would lose the rows of the others.
+        if !cleared.rest.is_empty() {
+            return Err(Failed {
+                write: Write::Clear,
+                why: format!(
+                    "{path}: the segment needs parts past its first, which this build does not write"
+                ),
+                lasting: true,
+            });
+        }
         done(&mut self.redaction.work, Write::Clear);
         let counts = (cleared.name_rows, cleared.client_rows);
         self.name_in_work(file, number, counts, None)?;

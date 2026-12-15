@@ -424,6 +424,22 @@ fn random_job(rng: &mut StdRng) -> Job {
                     .then(|| (rng.random_range(0..=9_999), rng.random_range(1..=12))),
             ],
         }),
+        split: (0..rng.random_range(0..3u64))
+            .map(|n| {
+                let count = rng.random_range(1..=4);
+                let day = rng.random_range(0..1_000_000_000_000);
+                crate::frame::Split {
+                    segment: n * 100 + 1,
+                    first: n * 100 + 50,
+                    count,
+                    rolled_at: rng.random(),
+                    day,
+                    slots: (0..count)
+                        .map(|slot| rng.random_bool(0.5).then_some(n as u32 * 10 + slot + 1))
+                        .collect(),
+                }
+            })
+            .collect(),
     }
 }
 
@@ -500,6 +516,7 @@ fn a_job_keeps_its_room_and_a_job_of_the_disk_its_bytes() {
     let mut rng = StdRng::seed_from_u64(0x7a0e);
     let mut job = random_job(&mut rng);
     job.room = None;
+    job.split = Vec::new();
     let plain = job::encode_job(&job).0;
     for room in [
         JobRoom::default(),

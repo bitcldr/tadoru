@@ -817,6 +817,7 @@ impl Writer {
                     starts: 0,
                     next: None,
                     room: None,
+                    split: Vec::new(),
                 }
             }
         };
@@ -1053,6 +1054,7 @@ impl Writer {
                     starts: 0,
                     next: None,
                     room: None,
+                    split: Vec::new(),
                 };
                 Ok(Choice::Write(Box::new(file), ticket))
             }
@@ -2033,6 +2035,7 @@ mod tests {
                 starts: 0,
                 next: None,
                 room: None,
+                split: Vec::new(),
             };
             let bytes = job_bytes(&job).unwrap();
             assert!(matches!(job_of(&bytes), Found::Job(read) if *read == job));
@@ -2062,6 +2065,7 @@ mod tests {
             starts: 0,
             next: None,
             room: None,
+            split: Vec::new(),
         };
         let mut redaction = Redaction {
             work: Some(Work::new(job, Step::Strays, false)),

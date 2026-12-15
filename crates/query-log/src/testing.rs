@@ -311,6 +311,7 @@ pub fn write_job(tree: &std::path::Path, job: &crate::backup::PendingJob, starte
             requests: requests(&next.requests),
         }),
         room: None,
+        split: Vec::new(),
     };
     let bytes = crate::frame::write(0, &crate::frame::Body::Job(Box::new(raw)))
         .expect("a job of the tests writes");

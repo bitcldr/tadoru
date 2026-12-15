@@ -49,6 +49,10 @@ mod rewrite_tests;
 #[cfg(test)]
 mod room_tests;
 #[cfg(test)]
+pub(in crate::flow) mod split_clear_tests;
+#[cfg(test)]
+mod split_refusal_tests;
+#[cfg(test)]
 mod step_one_tests;
 #[cfg(test)]
 mod strays_tests;

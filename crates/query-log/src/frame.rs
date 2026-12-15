@@ -44,6 +44,8 @@ mod counts_tests;
 #[cfg(test)]
 pub(crate) mod decode_bound_tests;
 #[cfg(test)]
+mod job_tests;
+#[cfg(test)]
 mod rows_tests;
 #[cfg(test)]
 mod seeds;
@@ -64,10 +66,14 @@ pub use header::crc_for;
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header};
 #[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub use job::JOB_FORM;
+#[cfg(test)]
+pub use job::Split;
 pub use job::{
     Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
     JobRoom, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
 };
+#[cfg(test)]
+pub(crate) use job::{JOB_SPLITS, SPLIT_PARTS};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
 pub use small::{Begin, Gap, GapCause, Head, HeadBound, Mark, Run};

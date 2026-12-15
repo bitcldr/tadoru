@@ -455,6 +455,7 @@ fn a_start_with_the_cursor_in_the_months_writes_no_segment_again() {
         starts: 0,
         next: None,
         room: None,
+        split: Vec::new(),
     };
     std::fs::write(run.telemetry().join(JOB_FILE), job_bytes(&job).unwrap()).unwrap();
     attach_again(&mut run);
