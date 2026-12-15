@@ -544,7 +544,10 @@ fn a_close_brings_its_seal_into_the_view() {
     let run = Run::started();
     send_many(&run, 0, 5, NOW + 5);
     viewed(&run, 5);
-    assert_eq!(hour_in(&hours(&run), NOW), Some((5, true)));
+    // A view that the writer built in the flush before the rows were counted can end `viewed`.
+    run.step_until("the open hour in the view", VIEW_EVERY * 2, |_| {
+        hour_in(&hours(&run), NOW) == Some((5, true))
+    });
     run.step(Duration::from_secs(3_600));
     run.step_until("the hour sealed", FLUSH_EVERY * 3, |_| {
         hour_in(&hours(&run), NOW) == Some((5, false))

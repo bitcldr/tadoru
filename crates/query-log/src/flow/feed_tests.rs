@@ -180,7 +180,10 @@ fn two_segments() -> Run {
     send_carrying(&run, 5, NOW + 2);
     taken(&run);
     on_disk(&run, 10);
-    assert_eq!(run.flow().snapshot().waiting().count(), 0);
+    // The rows are on the disk before the sync of the flush lets them go from the snapshot.
+    run.until("no row waits", |flow| {
+        flow.snapshot().waiting().count() == 0
+    });
     assert_eq!(run.flow().snapshot().segment(), Some(2));
     run
 }
