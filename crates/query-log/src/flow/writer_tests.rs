@@ -535,9 +535,11 @@ fn a_disk_held_still_keeps_the_query_path_moving_and_loses_no_kept_row() {
         sender.join().unwrap();
     }
     taken(&run);
+    // The intake can still hold open rows that no snapshot shows, fewer than it publishes at once.
     run.flush_until("every item that waits", |flow| {
+        let open = flow.shared().open_rows.load(Ordering::Acquire);
         let state = flow.shared().lock();
-        state.chunks.is_empty() && state.counts.is_empty() && state.in_flight.is_none()
+        open == 0 && state.chunks.is_empty() && state.counts.is_empty() && state.in_flight.is_none()
     });
     let ids = run.ids_on_disk();
     once(&ids);
