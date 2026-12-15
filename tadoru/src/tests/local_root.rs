@@ -696,6 +696,11 @@ fn the_task_loads_the_copy_and_the_walk_answers_from_it() {
     let rig = Rig::start(&runtime, Start::new(Fault::None, Task::Of, Loop::Binary));
     runtime.block_on(async {
         rig.until_in_force(SERIAL).await;
+        // The read of the zone says the same, through the end of the refresh that the binary
+        // makes, once the report of the task names the local root.
+        let read = rig.until_read(Duration::from_secs(10), None).await;
+        assert_eq!(read["in_use"], true, "{read}");
+        assert_eq!(read["serial"], SERIAL, "{read}");
         // What the task saw: a copy that loaded, with no refusal.
         let tries = rig.copies.as_ref().unwrap().tries();
         assert_eq!(tries.state_of(&root_id()), CopyState::Fresh);

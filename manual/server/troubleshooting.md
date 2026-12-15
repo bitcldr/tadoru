@@ -21,6 +21,7 @@ lists the common cases first.
 - [A listener that cannot read or accept](#a-listener-that-cannot-read-or-accept)
 - [Every name fails validation, because of the root keys](#every-name-fails-validation-because-of-the-root-keys)
 - [Signed names fail, and the server does not trust the clock](#signed-names-fail-and-the-server-does-not-trust-the-clock)
+- [The local root is not in use](#the-local-root-is-not-in-use)
 
 **One name fails**
 
@@ -772,6 +773,37 @@ that became a secondary zone between the two gets the refusal of the configurati
 records and a merge get `422` with the rule `kind`, and a freeze, a thaw and a checkpoint get `422
 invalid-configuration` with the setting `kind`. A key keeps that `422`. Send the request again
 under a new key, and it gets the `409`.
+
+## The local root is not in use
+
+A local root is a copy of the root zone that the walk of this server reads in place of the root
+servers. Where the walk does not read the copy, it asks the root servers, as with no local root.
+`GET /api/zones/{id}` of the local root says why in `local_root.reason`, and `GET /api/zones` says
+it in the row of the zone. The health report names a local root that has been out of use for more
+than 15 minutes for a fault, in `local_root.not_in_use`.
+
+| `reason`         | Means                                                                                         | Do                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `off`            | `zone.toml` turns the local root off                                                          | Set `enabled = true`, or delete the zone                                                 |
+| `forwarding`     | `resolution` is `forward`, so no question walks from the root                                 | Set `resolution = "recurse"` in `server.toml` to use the copy                            |
+| `not-validating` | `dnssec_validation` is `false`, and the walk reads no copy that it cannot check               | Set `dnssec_validation = true` in `server.toml` to use the copy                          |
+| `pending`        | The server does not follow the local root yet, as for a moment after a change. The copy of the revision before stays as it was | Read the zone again. No field of the tries shows until the server follows it |
+| `unloaded`       | No copy is in force yet                                                                       | Check that a source answers a transfer of `.`. `secondary.last_try` names each source that failed |
+| `expired`        | The copy passed its deadline with no check of a source that worked, or the signatures over its apex ended | Check the sources and the path to them. A check that works, or a new copy, puts it back in use |
+| `withdrawn`      | A set that the root signed failed from the copy, so the walk took the copy out. `local_root.withdrawn` names the set and why | A new copy from a source puts it back in use. A refresh with `{"full": true}` asks for one now. Check the trust anchors of the root |
+| `no-anchor`      | The trust anchors of the root hold no key                                                     | Fix the trust anchors. The health report names them in `dnssec.anchors`                  |
+| `clock`          | The server does not trust its clock, so an old copy could look current                       | Set the clock. The health report names its state in `clock`                              |
+
+A copy that a source sends goes in force only where each check passes. `secondary.last_try` names
+the step that refused a copy, and the log says `a copy of the root did not pass its checks`:
+
+| Step         | Means                                                                                       | Do                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `shape`      | The copy is not the shape of a root zone: a name below the apex that is not a cut or the address of a server, or an alias or a wildcard | The source sends another zone. Use another source |
+| `root_nsec3` | The copy holds NSEC3, and the root zone is signed with NSEC                                 | Use another source                                                      |
+| `apex`       | The SOA or the ZONEMD of the copy has no signature that the trust anchors of the root prove. The word after it says why, as for ZONEMD below | Check the trust anchors and the clock. Use another source |
+| `zonemd`     | The digest of the copy does not match its ZONEMD record. The word after it is the `reason` of [A copy fails its ZONEMD verification](#a-copy-fails-its-zonemd-verification) | The copy is not the root zone. Use another source |
+| `witness`    | The copy is behind the copy in force or the serial witness, or has the same serial with other records | A source replays an old root. Use another source. The ways out of the witness are in [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) |
 
 ## A copy fails its ZONEMD verification
 

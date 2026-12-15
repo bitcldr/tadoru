@@ -186,6 +186,49 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub query_from: Option<Vec<String>>,
+    /// For the local root: whether the walk reads its copy now, and why not. The list gives
+    /// `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its
+    /// serial, and the withdraw of the walk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub local_root: Option<crate::zone_local_root::LocalRootField>,
+}
+
+impl ZoneRow {
+    /// The row of the local root `zone`, with none of the fields of its copy or its use. A local
+    /// root that `zone.toml` turns off says so in `serving`.
+    pub(crate) fn local_root(zone: &config::zones::LocalRootZone) -> Self {
+        Self {
+            id: zone.id().as_str().to_owned(),
+            name: String::from("."),
+            kind: ZoneKind::LocalRoot,
+            enabled: zone.enabled(),
+            state: ZoneEdits::Static,
+            frozen_since: None,
+            serving: (!zone.enabled()).then_some(ZoneState::Off),
+            reason: (!zone.enabled()).then(|| String::from(crate::zone_local_root::OFF_WORDS)),
+            serial: None,
+            records: None,
+            records_off: None,
+            stub: None,
+            secondary: None,
+            anames: None,
+            replication: None,
+            served_serial: None,
+            first_serial: None,
+            ns_ttl: None,
+            record_expiry: None,
+            expiry: None,
+            journal: None,
+            catalog: None,
+            member_of: None,
+            catalog_groups: None,
+            catalog_leaving: None,
+            catalog_epoch: None,
+            query_from: None,
+            local_root: None,
+        }
+    }
 }
 
 /// The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
@@ -308,6 +351,10 @@ pub enum ZoneKind {
     /// A secondary zone: the server copies its records from its primaries by zone transfer. It
     /// takes no update and no change of records, so its `state` is `static`.
     Secondary,
+    /// The local root: a copy of the root zone that the walk of this server reads in place of the
+    /// root servers. It answers no client, takes no update and no change of records, and no route
+    /// reads its records, so its `state` is `static`.
+    LocalRoot,
 }
 
 /// The servers of a stub zone, and where its last refresh stands.
@@ -483,7 +530,7 @@ pub enum ZoneEdits {
         (
             status = 200,
             body = Vec<ZoneRow>,
-            description = "Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed",
+            description = "Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed",
             example = json!([{"id": "example-net", "name": "example.net.", "kind": "primary", "enabled": true, "state": "dynamic", "serial": 2026101801, "records": 12, "records_off": 1}, {"id": "lab-test", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "frozen", "frozen_since": 1789137404, "serial": 7, "records": 3, "records_off": 0}]),
         ),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -519,7 +566,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -528,7 +575,7 @@ pub async fn list(
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no local root with this id"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The read of the zones did not finish"),
     ),
@@ -552,7 +599,28 @@ pub async fn one(
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
-    match rows_in(&view, Some(&id)) {
+    // The local root has a read of its own: no set of zones holds it.
+    if let Some(local) = view
+        .snapshot
+        .local_root
+        .as_ref()
+        .filter(|zone| zone.id() == &id)
+    {
+        if let Err(problem) = statuses_of(&view) {
+            return problem.into_response();
+        }
+        let journal = journal_of(&state, &id).await;
+        let mut row = crate::zone_local_root::one_of(
+            &state,
+            &view.snapshot,
+            local,
+            std::time::SystemTime::now(),
+        );
+        row.journal = Some(journal);
+        let answer = tagged(&state, view.snapshot.revision, Json(row)).await;
+        return ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response();
+    }
+    match rows_in(&state, &view, Some(&id)) {
         Ok(rows) => match rows.into_iter().next() {
             Some(mut row) => {
                 let revision = view.snapshot.revision;
@@ -683,7 +751,7 @@ const JOURNAL_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
 /// [`JOURNAL_LOOK`]. It takes no lock of the applier. With no place free it does not wait. A look
 /// that fails, that runs out of time or whose task ends without an answer reads as a trace, as the
 /// convert counts a look that fails. The look keeps its place until it ends, past its time too.
-async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
+pub(crate) async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
     let Ok(place) = Arc::clone(&state.looking).try_acquire_owned() else {
         return true;
     };
@@ -705,7 +773,7 @@ async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
 /// one whose revision has no record that reads, is a 503 rather than a zone that reads as healthy.
 fn rows(state: &ApiState, only: Option<&zone::ZoneId>) -> Result<(u64, Vec<ZoneRow>), Problem> {
     let view = view_of(state)?;
-    Ok((view.snapshot.revision, rows_in(&view, only)?))
+    Ok((view.snapshot.revision, rows_in(state, &view, only)?))
 }
 
 /// The tries of the learned stub `stub` that is on, from `tried`, the report of the refresh task,
@@ -734,8 +802,10 @@ fn with_tries(
         .map(crate::zone_refresh::seconds_up);
 }
 
-/// The rows of [`rows`], from `view`: the zones of an operator, and the stub zones, by id.
+/// The rows of [`rows`], from `view`: the zones of an operator, the stub zones and the local root,
+/// by id. The row of the local root reads the look of its slot through `state`.
 fn rows_in(
+    state: &ApiState,
     view: &config::command::view::ZoneView,
     only: Option<&zone::ZoneId>,
 ) -> Result<Vec<ZoneRow>, Problem> {
@@ -771,6 +841,20 @@ fn rows_in(
             .iter()
             .filter(|stub| only.is_none_or(|only| stub.id() == only))
             .map(stub_row_of),
+    );
+    rows.extend(
+        view.snapshot
+            .local_root
+            .iter()
+            .filter(|zone| only.is_none_or(|only| zone.id() == only))
+            .map(|zone| {
+                crate::zone_local_root::row_of(
+                    state,
+                    &view.snapshot,
+                    zone,
+                    std::time::SystemTime::now(),
+                )
+            }),
     );
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(rows)
@@ -809,6 +893,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         catalog_leaving: None,
         catalog_epoch: None,
         query_from: None,
+        local_root: None,
     }
 }
 
@@ -1058,6 +1143,7 @@ fn row_of(
         catalog_leaving: None,
         catalog_epoch: None,
         query_from: None,
+        local_root: None,
     }
 }
 

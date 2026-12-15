@@ -182,6 +182,11 @@ const WRITES: &[Write] = &[
                 "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
             ),
             (
+                "crates/api/src/zone_local_root/tests/harness.rs",
+                "a fixture: the temporary file of a copy of the root that a load takes, as the task \
+                 of a local root stages it",
+            ),
+            (
                 "crates/config/src/command/witness/tests/root_loads.rs",
                 "a fixture: the temporary file of a copy of the root that a load takes, as the task \
                  of a local root stages it",
@@ -2140,6 +2145,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "the start opens the store and hands it to the server",
             ),
             ("tadoru/src/tests/held_read.rs", "through ApiState::auth"),
+            (
+                "tadoru/src/tests/local_root/api_read.rs",
+                "a test of the read of the local root through the API, over a store of its own",
+            ),
         ],
     ),
     (

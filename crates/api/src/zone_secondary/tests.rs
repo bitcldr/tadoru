@@ -886,7 +886,7 @@ fn the_values_of_a_secondary_are_named_by_literal() {
     for (schema, values) in [
         (
             "ZoneKind",
-            json!(["primary", "stub", "catalog", "secondary"]),
+            json!(["primary", "stub", "catalog", "secondary", "local_root"]),
         ),
         (
             "ZoneState",
@@ -913,7 +913,9 @@ fn the_values_of_a_secondary_are_named_by_literal() {
         ),
         (
             "SecondaryState",
-            json!(["unloaded", "fresh", "due", "retrying", "expired", "pending"]),
+            json!([
+                "unloaded", "fresh", "due", "retrying", "expired", "pending", "idle"
+            ]),
         ),
         ("CopyTryOutcome", json!(["loaded", "current", "failed"])),
         ("CopyTransfer", json!(["none", "ixfr", "axfr"])),

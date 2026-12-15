@@ -81,6 +81,12 @@ pub struct Health {
     /// than a day. None of them takes a dynamic update. Absent where every zone takes updates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
+    /// The local root, where the revision holds one that is on and not idle: `not_in_use` says why
+    /// the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local
+    /// root, and for one that is off or idle. A dashboard alerts on `not_in_use`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub local_root: Option<crate::zone_local_root::LocalRootHealth>,
     /// What blocks the removal of records at their expiry times: the zone clock and the clock
     /// gate once, and each zone whose last sweep a check refused or that failed. Absent where
     /// nothing blocks, and on the answer that needs no credential.
@@ -1103,6 +1109,7 @@ pub(super) async fn health(
             .as_ref()
             .and_then(|report| discovery_health(&report.load())),
         zones,
+        local_root: crate::zone_local_root::health_of(&state, &snapshot, wall),
         expiry: crate::expiry::health_of(
             state
                 .expiry

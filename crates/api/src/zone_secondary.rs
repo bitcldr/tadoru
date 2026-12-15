@@ -19,7 +19,7 @@ use zone::copy::{
 
 use crate::{ApiState, Published};
 
-mod zonemd;
+pub(crate) mod zonemd;
 
 pub use zonemd::{ZonemdPolicy, ZonemdReason, ZonemdVerificationOutcome, ZonemdVerificationRow};
 
@@ -87,6 +87,19 @@ impl CopyRefresh {
             local_root: Some(look),
             ..self
         }
+    }
+
+    /// The look of the slot of the local root, where the binary handed one in.
+    pub(crate) fn local_root(&self) -> Option<&dyn crate::zone_local_root::LocalRootLook> {
+        self.local_root.as_deref()
+    }
+
+    /// The report that the task published last, whether or not it still reads its asks, and
+    /// whether it still reads them. A closed queue keeps the last report, which says what the task
+    /// followed last. Two samples hold the same report where the task published none between.
+    pub(crate) fn sample(&self) -> (Arc<CopyTries>, bool) {
+        let open = !self.asks.is_closed();
+        (arc_swap::Guard::into_inner(self.tries.load()), open)
     }
 
     /// The report of the tries that the task published last. Once the task no longer reads its
@@ -174,7 +187,8 @@ pub struct SecondaryRow {
     pub verification: Option<ZonemdVerificationRow>,
     /// Where the copy stands, from the report of the refresh task. `pending` where the task does
     /// not follow the zone yet, as for a moment after a revision, or where no task reports.
-    /// Absent for a zone that `zone.toml` turns off: the task does not follow it.
+    /// Absent for a zone that `zone.toml` turns off: the task does not follow it. `idle` for a
+    /// local root while the resolver forwards or does not check its answers by DNSSEC.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub state: Option<SecondaryState>,
@@ -318,10 +332,13 @@ pub enum SecondaryState {
     /// The refresh task does not follow the zone yet, as for a moment after a revision, or no task
     /// reports. The zone answers as the zone in force answers.
     Pending,
+    /// A local root that the task does not follow because the resolver forwards, or does not check
+    /// its answers by DNSSEC: it takes no copy.
+    Idle,
 }
 
 impl SecondaryState {
-    fn of(state: CopyState) -> Self {
+    pub(crate) fn of(state: CopyState) -> Self {
         match state {
             CopyState::Unloaded => Self::Unloaded,
             CopyState::Fresh => Self::Fresh,
@@ -444,7 +461,7 @@ pub(crate) fn row_of(
 }
 
 /// The tries of `tried` into `row`, with the time of the next refresh judged at `now`.
-fn with_tries(row: &mut SecondaryRow, tried: &CopyTry, now: SystemTime) {
+pub(crate) fn with_tries(row: &mut SecondaryRow, tried: &CopyTry, now: SystemTime) {
     row.next_check_at = tried.next_check_at.map(crate::zone_refresh::seconds_up);
     row.last_try = tried.last_try.as_ref().map(|last| CopyLastTryRow {
         at: UnixSeconds::of(last.at()),
@@ -466,7 +483,7 @@ fn with_tries(row: &mut SecondaryRow, tried: &CopyTry, now: SystemTime) {
         .map(crate::zone_refresh::seconds_up);
 }
 
-fn bounds_row(bounds: CopyBounds) -> CopyBoundsRow {
+pub(crate) fn bounds_row(bounds: CopyBounds) -> CopyBoundsRow {
     CopyBoundsRow {
         min_refresh: bounds.min_refresh().as_secs(),
         max_refresh: bounds.max_refresh().as_secs(),
@@ -475,7 +492,7 @@ fn bounds_row(bounds: CopyBounds) -> CopyBoundsRow {
     }
 }
 
-fn timers_row(timers: &CopyTimers) -> CopyTimersRow {
+pub(crate) fn timers_row(timers: &CopyTimers) -> CopyTimersRow {
     CopyTimersRow {
         refresh: timers.refresh().as_secs(),
         retry: timers.retry().as_secs(),

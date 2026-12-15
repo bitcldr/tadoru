@@ -26,6 +26,7 @@ use crate::list_upload::read::ListFileIsBinary;
 use crate::list_upload::route::RefusalsAreEither;
 use crate::problem::Problem;
 use crate::setting_rules::SettingRules;
+use crate::zone_local_root::LocalRootFieldIsEither;
 use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
 
 #[path = "routes/accounts.rs"]
@@ -1305,6 +1306,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_clock_resume::ZoneClockResumed,
         ZoneState,
         ZoneHealthState,
+        crate::zone_local_root::LocalRootHealth,
+        crate::zone_local_root::NotInUse,
         QueryLogHealth,
         crate::telemetry_health::TelemetryStorage,
         crate::telemetry_health::OffReason,
@@ -1342,6 +1345,7 @@ pub(crate) fn now_seconds() -> i64 {
         &TheGuardAnswers,
         &HealthIsEither,
         &RefusalsAreEither,
+        &LocalRootFieldIsEither,
         &ListFileIsBinary,
         &SettingRules
     ),

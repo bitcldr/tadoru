@@ -1,6 +1,125 @@
-//! The look of the slot that the binary hands to the API.
+//! The read of the local root through the API of a server of the test: `GET /api/zones/{id}` over
+//! the socket, with the end of the refresh that the binary makes and the look of the slot that
+//! `Refresh::of` attaches. And the look of the slot itself.
 
 use super::*;
+
+impl Rig {
+    /// The state of an API over the manager, the live state and the end of the refresh of this
+    /// server, with an auth store of its own and nothing else behind it.
+    fn api_state(&self) -> api::ApiState {
+        let auth = state::testing::auth_store(&self.roots().state.path).unwrap();
+        api::ApiState {
+            config: Arc::clone(&self.manager),
+            live: Arc::clone(&self.live),
+            auth: Arc::new(auth),
+            attempts: Arc::default(),
+            auth_reads: Arc::default(),
+            writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
+            checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
+            looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
+            hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
+            comparing: Arc::new(tokio::sync::Semaphore::new(
+                api::difference::COMPARING_AT_ONCE,
+            )),
+            scanning: Arc::new(tokio::sync::Semaphore::new(api::SCANNING_AT_ONCE)),
+            bodies: Arc::default(),
+            queries: None,
+            query_log: None,
+            blocking: None,
+            switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
+            cache: None,
+            search: None,
+            dns_client: None,
+            signatures: None,
+            clock: Some(Arc::clone(&self.gate)),
+            zone_clock: None,
+            expiry: None,
+            lifted: Arc::default(),
+            anchors: None,
+            certificates: None,
+            discovery: None,
+            secrets: None,
+            tsig_keys: None,
+            listener_devices: None,
+            node_secrets: None,
+            tsig_control: None,
+            stubs_in_force: api::Published::default(),
+            stub_refresh: None,
+            secondary_refresh: self.copies.clone(),
+            anames: api::Published::default(),
+            info: None,
+            serving: None,
+            logs: None,
+        }
+    }
+
+    /// `GET /api/zones/root` over the socket of an API served for this read, as the uid of the
+    /// test, which is the server's own uid: its object `local_root`.
+    pub(super) async fn local_root_read(&self) -> serde_json::Value {
+        use http_body_util::BodyExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_dir = dir.path().join("run");
+        std::fs::create_dir(&runtime_dir).unwrap();
+        std::fs::set_permissions(
+            &runtime_dir,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let socket = runtime_dir.join(api::SOCKET);
+        let state = self.api_state();
+        let served_dir = runtime_dir.clone();
+        let serving = tokio::spawn(async move { api::serve(&served_dir, state).await });
+        let bound = Duration::from_secs(10);
+        let read = tokio::time::timeout(bound, async {
+            while !socket.exists() {
+                assert!(
+                    !serving.is_finished(),
+                    "the socket of the API did not serve"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            let request = hyper::Request::builder()
+                .uri("/api/zones/root")
+                .header("host", "localhost")
+                .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+                .unwrap();
+            let answer = sender.send_request(request).await.unwrap();
+            let status = answer.status().as_u16();
+            let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(status, 200, "{bytes:?}");
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        })
+        .await
+        .expect("an answer within the bound");
+        serving.abort();
+        read["local_root"].clone()
+    }
+
+    /// Wait until the read of the local root says `reason`, at most `most` of real time, and give
+    /// the last read.
+    pub(super) async fn until_read(
+        &self,
+        most: Duration,
+        reason: Option<&str>,
+    ) -> serde_json::Value {
+        let end = std::time::Instant::now() + most;
+        loop {
+            let read = self.local_root_read().await;
+            let said = read.get("reason").and_then(serde_json::Value::as_str);
+            if said == reason || std::time::Instant::now() >= end {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
 
 /// The look of the slot of the binary is a timed look: a slot with no copy, looked at once at
 /// `t1`, says it is out of use since `t1`, and a second look keeps `t1` and counts the time since

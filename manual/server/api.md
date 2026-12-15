@@ -2026,7 +2026,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed |
+| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -2175,10 +2175,10 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no local root with this id |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -6152,6 +6152,7 @@ Whether the server is answering, and what it is answering with.
 | `listen` | array of string | yes | Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@` with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`. |
 | `listener_devices` | array of [`ListenerDeviceHealth`](#schema-listenerdevicehealth) | no | Each served listener with a device whose sockets do not all hold the index of the device of the name of its entry, as the server last read them, every 10 seconds. It lists the faults that a read saw, not every listener. A socket on an index that no device has takes no query. A restart binds the device of the name, once a device has it. It gives the kernel index of the device of the sockets, the index of the device that has the name now, and the new name of a renamed device. Absent where every socket holds the device of its name, on a system that is not Linux, and on the answer that needs no credential. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
+| `local_root` | [`LocalRootHealth`](#schema-localroothealth) | no | The local root, where the revision holds one that is on and not idle: `not_in_use` says why the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local root, and for one that is off or idle. A dashboard alerts on `not_in_use`. |
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
@@ -6520,6 +6521,77 @@ The open answer of `/api/health` on a TCP door, to a caller with no credential.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `live` | boolean | yes | Always `true`: a server that cannot answer this does not answer at all. |
+
+<a id="schema-localrootbrief"></a>
+
+### LocalRootBrief
+
+The local root in a row of `GET /api/zones`: whether the walk reads the copy, and why not.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `in_use` | boolean | yes | Whether the walk answers from the copy now. |
+| `reason` | [`LocalRootReason`](#schema-localrootreason) | no | Why not, where `in_use` is false. |
+
+<a id="schema-localrootfield"></a>
+
+### LocalRootField
+
+The key `local_root` of a zone row: `LocalRootBrief` in the list, and `LocalRootRow`, which holds `sources`, in the read of one zone
+
+No fields.
+
+<a id="schema-localroothealth"></a>
+
+### LocalRootHealth
+
+The local root in the health report.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `not_in_use` | [`NotInUse`](#schema-notinuse) | no | The warning of a copy that is out of use for more than 15 minutes for a fault. Absent while the walk reads the copy, and for a moment after a change. |
+| `zone` | string | yes | The id of the zone. |
+
+<a id="schema-localrootreason"></a>
+
+### LocalRootReason
+
+Why the walk does not read the copy of the root now.
+
+One of `off`, `forwarding`, `not-validating`, `unloaded`, `expired`, `withdrawn`, `no-anchor`, `clock`, `pending`.
+
+<a id="schema-localrootrow"></a>
+
+### LocalRootRow
+
+The local root in `GET /api/zones/{id}`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `in_use` | boolean | yes | Whether the walk answers from the copy now. While the refresh task does not follow this local root yet, it is what the slot of the walk says, and the copy of the revision before stays as it was. |
+| `reason` | [`LocalRootReason`](#schema-localrootreason) | no | Why not, where `in_use` is false. |
+| `serial` | integer | no | The serial of the copy in force, of the copy that the walk withdrew, or of the copy that the server holds. Absent with no copy. |
+| `sources` | [`LocalRootSources`](#schema-localrootsources) | yes | Where the copy comes from. |
+| `withdrawn` | [`LocalRootWithdrawn`](#schema-localrootwithdrawn) | no | When and why the walk withdrew the copy. Absent where it withdrew none, or where a copy loaded since. |
+
+<a id="schema-localrootsources"></a>
+
+### LocalRootSources
+
+Where a local root copies the root zone from.
+
+One of `built-in`, `listed`.
+
+<a id="schema-localrootwithdrawn"></a>
+
+### LocalRootWithdrawn
+
+When and why the walk withdrew the copy of the root.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | integer | yes | When, in seconds since 1970. |
+| `detail` | string | yes | The set that failed and why, at most 512 bytes. |
 
 <a id="schema-loglevel"></a>
 
@@ -6892,6 +6964,18 @@ What `GET /api/node/secrets` answers: every name of the closed set, in its order
 Why a record of a reply does not go into a zone (`zone::NotAddable`).
 
 One of `class`, `soa`, `signer-type`, `opt`, `not-data`, `data`.
+
+<a id="schema-notinuse"></a>
+
+### NotInUse
+
+Why the walk has not read the copy of the root for more than 15 minutes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | [`LocalRootReason`](#schema-localrootreason) | yes |  |
+| `since` | integer | yes | When the server first saw the copy out of use, in seconds since 1970, by the wall clock of that moment. |
+| `words` | string | yes | What it means, in plain words. |
 
 <a id="schema-noteitem"></a>
 
@@ -7569,7 +7653,7 @@ Where a secondary zone copies its records from, and where its copy and its tries
 | `notify_from` | array of string or `null` | yes | The `notify_from` of `zone.toml`: the networks that can notify the zone beside its primaries. `null` where the file names none, so the zone takes `zones.notify_from` of `server.toml`. The primaries can always notify it. |
 | `primaries` | array of string | yes | The primaries, in the order of `zone.toml`, each an address with its port, such as `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4 address. |
 | `running` | boolean | no | Whether a try of the zone runs. Absent where the task does not follow the zone. |
-| `state` | [`SecondaryState`](#schema-secondarystate) | no | Where the copy stands, from the report of the refresh task. `pending` where the task does not follow the zone yet, as for a moment after a revision, or where no task reports. Absent for a zone that `zone.toml` turns off: the task does not follow it. |
+| `state` | [`SecondaryState`](#schema-secondarystate) | no | Where the copy stands, from the report of the refresh task. `pending` where the task does not follow the zone yet, as for a moment after a revision, or where no task reports. Absent for a zone that `zone.toml` turns off: the task does not follow it. `idle` for a local root while the resolver forwards or does not check its answers by DNSSEC. |
 | `timers` | [`CopyTimersRow`](#schema-copytimersrow) | no | The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is. |
 | `verification` | [`ZonemdVerificationRow`](#schema-zonemdverificationrow) | no | The last ZONEMD verification of a copy, by a try or by the start, from the report of the refresh task. Absent before the first verification of this run of the server, where the `zonemd` in force is `off`, and where the task does not follow the zone. |
 | `zonemd` | [`ZonemdPolicy`](#schema-zonemdpolicy) | no | The `zonemd` of `zone.toml`: what a copy needs of its ZONEMD record to load. `null` where the file names none, so the zone takes `zones.zonemd` of `server.toml`. Absent where `bounds` is: the read of the `zone.toml` of the revision failed, did not end within 2 seconds, or did not start. |
@@ -7580,7 +7664,7 @@ Where a secondary zone copies its records from, and where its copy and its tries
 
 Where the copy of a secondary zone stands.
 
-One of `unloaded`, `fresh`, `due`, `retrying`, `expired`, `pending`.
+One of `unloaded`, `fresh`, `due`, `retrying`, `expired`, `pending`, `idle`.
 
 <a id="schema-secretchanged"></a>
 
@@ -8624,7 +8708,7 @@ One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen
 
 What kind of zone it is.
 
-One of `primary`, `stub`, `catalog`, `secondary`.
+One of `primary`, `stub`, `catalog`, `secondary`, `local_root`.
 
 <a id="schema-zonerow"></a>
 
@@ -8646,6 +8730,7 @@ One zone of an operator, as the server runs it.
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 | `journal` | boolean | no | Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger, a statement of a freeze state, or history of a journal tied to it. A convert that keeps the id, or that moves another zone to it, is refused while it holds one, so a client asks for a new id first. `true` also where the look failed, did not end within 2 seconds, or found no free place, so it errs on the side of a new id. A change can land after the read, and the convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read yet, takes no convert at any id, whatever this says. History of a journal that no zone is tied to counts under every id, so then every id reads `true`. Present on `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out, because each look reads the ledger and the state root. |
 | `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
+| `local_root` | [`LocalRootField`](#schema-localrootfield) | no | For the local root: whether the walk reads its copy now, and why not. The list gives `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its serial, and the withdraw of the walk. |
 | `member_of` | string | no | The id of the catalog zone of this server that lists the zone, the `catalog` of its `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and it still lists the zone. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |

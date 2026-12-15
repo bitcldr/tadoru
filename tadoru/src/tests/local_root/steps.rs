@@ -195,6 +195,11 @@ fn a_copy_past_its_deadline_sends_the_walk_to_the_root_servers() {
         })
         .await;
         assert!(came, "the copy is still in force: {:?}", rig.in_force());
+        let read = rig
+            .until_read(Duration::from_secs(10), Some("expired"))
+            .await;
+        assert_eq!(read["reason"], "expired", "{read}");
+        assert_eq!(read["in_use"], false, "{read}");
         rig.flush();
         let answer = rig.ask("no-such-tld.", RecordType::A, AD).await;
         assert_eq!(answer.rcode(), Rcode::NXDOMAIN);
@@ -281,6 +286,8 @@ fn a_restart_under_an_unconfirmed_clock_asks_the_root_servers() {
         })
         .await;
         assert!(came, "{:?}", rig.in_force());
+        let read = rig.until_read(Duration::from_secs(10), Some("clock")).await;
+        assert_eq!(read["reason"], "clock", "{read}");
         rig.flush();
         let _ = rig.ask("no-such-tld.", RecordType::A, AD).await;
         assert!(rig.servers.root.queries() > 0, "the walk read the copy");
