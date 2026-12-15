@@ -195,6 +195,7 @@ fn definition_of(zone: &LocalRootZone) -> Definition {
         primaries: zone.sources().iter().copied().collect(),
         bounds: zone.bounds(),
         zonemd: ZonemdPolicy::Require,
+        catalog: false,
     }
 }
 

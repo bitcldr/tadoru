@@ -1192,7 +1192,8 @@ pub fn stubs_in(
 
 /// A secondary zone of a set: its id, its name, its primaries, and the bounds of its timers and its
 /// `zonemd` in force, from its `zone.toml` and else from `[zones]`, beside the `zonemd` that its
-/// `zone.toml` writes. Only [`secondaries_in`] makes one.
+/// `zone.toml` writes, and whether it is a secondary catalog zone. Only [`secondaries_in`] makes
+/// one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecondaryZone {
     id: ZoneId,
@@ -1201,6 +1202,7 @@ pub struct SecondaryZone {
     bounds: zone::copy::CopyBounds,
     zonemd: ZonemdPolicy,
     written_zonemd: Option<ZonemdPolicy>,
+    catalog: bool,
 }
 
 impl SecondaryZone {
@@ -1231,6 +1233,12 @@ impl SecondaryZone {
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
     pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
         self.written_zonemd
+    }
+
+    /// Whether the zone is a secondary catalog zone: its copy lists the members that its sync
+    /// makes.
+    pub fn is_catalog(&self) -> bool {
+        self.catalog
     }
 }
 
@@ -1282,6 +1290,7 @@ pub fn secondaries_in(
             bounds,
             zonemd: copy.zonemd(defaults),
             written_zonemd: copy.written_zonemd,
+            catalog: matches!(checked.kind(), ZoneKind::SecondaryCatalog(_)),
         });
     }
     Ok(secondaries)

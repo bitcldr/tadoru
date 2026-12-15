@@ -205,6 +205,9 @@ pub struct Planned {
     moving: Vec<Moving>,
     arrived: Vec<Arrived>,
     new_names: usize,
+    /// The window of [`NEW_APEXES`] is the side of the budget that limits the plan, not the free
+    /// rows of the witness.
+    by_window: bool,
     digest: PlanDigest,
     after: Vec<(ZoneId, MembersDigest)>,
 }
@@ -457,11 +460,19 @@ impl<'a> Budget<'a> {
     /// take one when they load: the smaller of the window and the free rows less those and
     /// [`WITNESS_RESERVE`].
     fn left(&self, outstanding: usize) -> usize {
-        let rows = self
-            .free_rows
+        self.window.min(self.rows(outstanding))
+    }
+
+    /// Whether the window is the smaller side of [`Budget::left`].
+    fn by_window(&self, outstanding: usize) -> bool {
+        self.window <= self.rows(outstanding)
+    }
+
+    /// The free rows of the witness less `outstanding` and [`WITNESS_RESERVE`].
+    fn rows(&self, outstanding: usize) -> usize {
+        self.free_rows
             .saturating_sub(outstanding)
-            .saturating_sub(WITNESS_RESERVE);
-        self.window.min(rows)
+            .saturating_sub(WITNESS_RESERVE)
     }
 }
 
@@ -540,6 +551,12 @@ impl Planned {
         self.new_names
     }
 
+    /// Whether the window of [`NEW_APEXES`] limits the plan, so a refusal `witness-budget` waits
+    /// for the window to move. Where it is `false`, the free rows of the witness limit it.
+    pub fn by_window(&self) -> bool {
+        self.by_window
+    }
+
     pub fn digest(&self) -> &PlanDigest {
         &self.digest
     }
@@ -597,6 +614,15 @@ impl MemberChange {
 }
 
 impl Refused {
+    /// The refusal of the member at `label` whose name is `name`, for `reason`.
+    pub fn new(name: Name<'static>, label: Label, reason: Reason) -> Self {
+        Self {
+            name,
+            label,
+            reason,
+        }
+    }
+
     /// The name, as the catalog writes it.
     pub fn name(&self) -> &Name<'static> {
         &self.name
@@ -859,6 +885,7 @@ struct Planner<'a> {
     planned: HashSet<ZoneId>,
     id_of: IdOf,
     left: usize,
+    by_window: bool,
     new_names: usize,
 }
 
@@ -887,6 +914,7 @@ impl<'a> Planner<'a> {
             planned: HashSet::new(),
             id_of,
             left: budget.left(outstanding),
+            by_window: budget.by_window(outstanding),
             new_names: 0,
         }
     }
@@ -1257,6 +1285,7 @@ impl<'a> Planner<'a> {
             moving: self.moving,
             arrived: self.arrived,
             new_names: self.new_names,
+            by_window: self.by_window,
             digest,
             after,
         };

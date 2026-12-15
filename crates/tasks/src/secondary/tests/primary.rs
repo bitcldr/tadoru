@@ -72,6 +72,18 @@ pub(super) struct Served {
     pub(super) www: Option<u32>,
     /// A whole zone carries an address outside the zone too, which the reader refuses.
     pub(super) outside: bool,
+    /// The records of the zone after its SOA, in place of those of every zone, sent in messages
+    /// of a count of records each, as a catalog zone of a test holds them.
+    pub(super) content: Option<Arc<Content>>,
+}
+
+/// The records of a zone that a test gives, and how many go in one message.
+#[derive(Debug)]
+pub(super) struct Content {
+    pub(super) records: Vec<Record<'static>>,
+    pub(super) per_message: usize,
+    /// The answer to IXFR from this serial: the records that it deletes and those that it adds.
+    pub(super) ixfr: Option<(u32, Vec<Record<'static>>, Vec<Record<'static>>)>,
 }
 
 impl Served {
@@ -88,6 +100,7 @@ impl Served {
             zonemd: Digest::None,
             www: None,
             outside: false,
+            content: None,
         }
     }
 }
@@ -352,6 +365,45 @@ impl Primary {
         self.most.fetch_max(now, Ordering::SeqCst);
         let _place = self.gate.acquire().await.unwrap();
         let apex = name(&apex);
+        if let Some(content) = served.as_ref().and_then(|served| served.content.clone()) {
+            let served = served.unwrap_or_else(|| Served::at(0));
+            let asked = query
+                .authorities
+                .first()
+                .and_then(|record| match &record.rdata {
+                    RData::Soa(soa) => Some(soa.serial.value()),
+                    _ => None,
+                });
+            let top = soa(&apex, served.serial, served.timers);
+            let mut answers = vec![top.clone()];
+            match &content.ixfr {
+                Some((from, deleted, added))
+                    if qtype == RecordType::IXFR && asked == Some(*from) =>
+                {
+                    answers.push(soa(&apex, *from, served.timers));
+                    answers.extend(deleted.iter().cloned());
+                    answers.push(top.clone());
+                    answers.extend(added.iter().cloned());
+                }
+                _ => answers.extend(content.records.iter().cloned()),
+            }
+            answers.push(top);
+            for chunk in answers.chunks(content.per_message.max(1)) {
+                let mut message = reply.clone();
+                message.answers = chunk.to_vec();
+                let mut out = Vec::new();
+                message.write(&mut out).unwrap();
+                let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
+                framed.extend(out);
+                if stream.write_all(&framed).await.is_err() {
+                    break;
+                }
+                self.sent.fetch_add(framed.len() - 2, Ordering::SeqCst);
+            }
+            let _ = stream.shutdown().await;
+            self.open.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         match served {
             Some(served) if !served.refused => {
                 let whole = |reply: &mut Message<'static>| {

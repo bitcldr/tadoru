@@ -396,6 +396,7 @@ fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
         primaries: primaries.to_vec(),
         bounds: zone::copy::CopyBounds::DEFAULT,
         zonemd: config::zones::ZonemdPolicy::Off,
+        catalog: false,
     }
 }
 

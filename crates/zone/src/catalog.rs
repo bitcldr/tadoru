@@ -43,6 +43,7 @@ use crate::{Zone, canonical_data};
 mod build;
 mod digest;
 mod plan;
+mod report;
 
 pub use build::{BuildError, Epoch, Listing, Salted, Timers, build, build_salted, label_of};
 pub use digest::{Changed, Listed, MembersDigest, PlanDigest, member_id};
@@ -50,6 +51,10 @@ pub use plan::{
     Arrived, Bound, Budget, CatalogPlan, Held, HoldReason, InForce, Inputs, MemberChange, Moving,
     NEW_APEXES, NewMember, Other, Over, Planned, Profile, Reason, Refused, Role, Scope, Standing,
     WITNESS_RESERVE,
+};
+pub use report::{
+    CatalogRelease, CatalogReleased, CatalogReport, CatalogReports, CatalogState, LastSync,
+    REFUSED_REPORT, SyncOutcome,
 };
 
 #[cfg(test)]
@@ -164,7 +169,18 @@ pub enum Broken {
         below(&[COO, .label.as_bytes(), ZONES], .apex)
     )]
     OwnSelf { apex: Name<'static>, label: Label },
+    /// A secondary copy past [`CATALOG_RECORDS`], which no sync plans, however it came: a
+    /// transfer, the copy of a disk, or a zone that turned into a catalog zone.
+    #[error(
+        "the catalog holds {records} records, and a catalog zone holds at most {}",
+        CATALOG_RECORDS
+    )]
+    Records { apex: Name<'static>, records: usize },
 }
+
+/// The records of a copy of a secondary catalog zone: 200 members with a PTR, a `coo` and 8 groups
+/// each is 2,000, and the rest leaves room for `ext`.
+pub const CATALOG_RECORDS: usize = 20_000;
 
 /// The records of one member node and of its properties, as the walk of the zone finds them.
 #[derive(Default)]

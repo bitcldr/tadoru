@@ -296,6 +296,7 @@ fn definition(apex: &str) -> Definition {
         primaries: vec![SocketAddr::from(([127, 0, 0, 1], 53))],
         bounds: zone::copy::CopyBounds::DEFAULT,
         zonemd: config::zones::ZonemdPolicy::Off,
+        catalog: false,
     }
 }
 

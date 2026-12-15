@@ -86,6 +86,7 @@ use zone::copy::{
 };
 
 mod attempt;
+mod catalog;
 mod meters;
 mod notified;
 mod root;
@@ -95,6 +96,7 @@ mod tests;
 mod zonemd;
 
 use attempt::{Places, Tried, Way, Why};
+pub use catalog::{CATALOG_MESSAGES, CATALOG_OCTETS, CATALOG_RECORDS};
 
 /// The target of the log events of this module: the path that it would have in the crate
 /// `tadoru`, as the other tasks name theirs.
@@ -215,13 +217,17 @@ enum Act {
 }
 
 /// What the task follows of one secondary of the revision: its name, its primaries in the order of
-/// `zone.toml`, the bounds of its timers, and what a copy needs of its ZONEMD record to load.
+/// `zone.toml`, the bounds of its timers, what a copy needs of its ZONEMD record to load, and
+/// whether it is a catalog zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Definition {
     apex: Name<'static>,
     primaries: Vec<SocketAddr>,
     bounds: CopyBounds,
     zonemd: ZonemdPolicy,
+    /// Whether the zone is a secondary catalog zone, whose transfer and copy take the bounds of
+    /// [`catalog`].
+    catalog: bool,
 }
 
 impl Definition {
@@ -231,6 +237,7 @@ impl Definition {
             primaries: secondary.primaries().iter().copied().collect(),
             bounds: secondary.bounds(),
             zonemd: secondary.zonemd(),
+            catalog: secondary.is_catalog(),
         }
     }
 }

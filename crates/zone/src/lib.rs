@@ -74,6 +74,7 @@ mod warning;
 mod witness;
 pub mod zonemd;
 
+pub use catalog::CatalogReports;
 pub use difference::{DifferenceError, Owners};
 pub use differences::{DIFFERENCES_BUDGET, Differences, MAX_DIFFERENCES};
 pub use digest::ContentDigest;

@@ -118,6 +118,8 @@ fn outcome(read: &Result<Catalog, Broken>) -> Outcome {
         Err(Broken::OwnSelf { label, .. }) => Outcome::OwnSelf {
             label: label.as_bytes().to_vec(),
         },
+        // The reader of a catalog counts no records: the plan of a secondary holds that bound.
+        Err(Broken::Records { .. }) => unreachable!("the reader of a catalog counts no records"),
     }
 }
 

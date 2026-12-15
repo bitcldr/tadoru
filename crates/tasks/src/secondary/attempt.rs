@@ -672,14 +672,12 @@ impl With<'_> {
                             "no place of a transfer from the primary came free in the time of the try",
                         )))
                     })?;
+                let limits = match self.definition.catalog {
+                    true => super::catalog::catalog_limits(),
+                    false => limits(),
+                };
                 self.client
-                    .transfer(
-                        self.primary,
-                        &self.definition.apex,
-                        ask,
-                        limits(),
-                        self.until,
-                    )
+                    .transfer(self.primary, &self.definition.apex, ask, limits, self.until)
                     .await
             };
             let (turn, ended) = self.turn(transferred, incremental, start, copy).await;
@@ -713,6 +711,17 @@ impl With<'_> {
             }) if incremental.is_some() => {
                 tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %rcode, "the primary refused IXFR, so the try asks for AXFR");
                 return (Turn::Whole, Ended::Refused);
+            }
+            // The differences of a catalog zone can pass a bound of its transfer where its whole
+            // zone does not, so the try asks for AXFR once, and the copy holds to the bound.
+            Err(
+                error @ TransferFailed::Stream {
+                    source: TransferError::TooLarge(_),
+                    ..
+                },
+            ) if incremental.is_some() && self.definition.catalog => {
+                tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %error, "the IXFR of a catalog zone passed a bound, so the try asks for AXFR");
+                return (Turn::Whole, failure_class(&error));
             }
             Err(error) => return (Turn::Done(Err(failed(&error))), failure_class(&error)),
         };
@@ -761,6 +770,8 @@ impl With<'_> {
                     }
                     Err((stop, ended)) => return (Turn::Done(Err(stop)), ended),
                 };
+                // A whole copy of a catalog zone needs no check of its records: the reader of its
+                // stream stops at the bound, which counts both SOA records.
                 let mark = match self.judged(judged) {
                     Ok(mark) => mark,
                     Err(refusal) => {
@@ -778,6 +789,10 @@ impl With<'_> {
                 let transfer = CopyTransfer::incremental(&differences);
                 let base = Arc::clone(from.copy());
                 match self.built(move || base.apply(&differences)).await {
+                    // AXFR gives the same zone, so a copy past the bound asks the next primary.
+                    Ok(Ok((copy, _))) if let Some(stop) = self.oversized(&copy) => {
+                        (Turn::Done(Err(stop)), Ended::Build)
+                    }
                     Ok(Ok((copy, judged))) => match self.judged(judged) {
                         Ok(mark) => Turn::loaded(self.load(copy, transfer, expire, mark).await),
                         // A primary whose differences were wrong can still hold the true
@@ -799,6 +814,14 @@ impl With<'_> {
                 Ended::Stream,
             ),
         }
+    }
+
+    /// The refusal of `copy`, a copy of a catalog zone past the bound of its records, with the words
+    /// of the bound, or `None` where the zone is no catalog zone or the copy holds to the bound.
+    fn oversized(&self, copy: &Copy) -> Option<Stop> {
+        let words =
+            super::catalog::oversized(copy.zone().records()).filter(|_| self.definition.catalog)?;
+        Some(Stop::Next(Why::Other(words)))
     }
 
     /// A check that worked at the serial of `held`, whose answer carried the EDNS EXPIRE
