@@ -114,7 +114,15 @@ pub use command::convert::{
     convert_source,
 };
 // The sync of a secondary catalog zone, which the task of a secondary calls.
-pub use command::catalog_sync::{PlanRead, SyncEnded, SyncTry, Synced, Unplanned};
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use command::catalog_sync::fail_next_activation_for_tests;
+pub use command::catalog_sync::{
+    PlanRead, Ran, SyncClock, SyncEnded, SyncRows, SyncSeen, SyncTry, Synced, Unplanned,
+};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use command::catalog_sync::{
+    fail_catalog_reads_for_tests, refuse_catalog_syncs_for_tests, seed_witness_rows_for_tests,
+};
 // The deletion of the files of a copy, which the task of a secondary calls.
 pub use command::copies::CopyFiles;
 // The load and the check that the refresh task of a secondary asks for.

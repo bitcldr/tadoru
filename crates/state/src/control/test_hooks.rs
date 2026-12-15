@@ -330,3 +330,43 @@ impl ControlStore {
         OnOpen { number }
     }
 }
+
+/// The databases whose next write of `activated` fails, set by
+/// [`ControlStore::fail_next_activation_for_tests`].
+static FAIL_ACTIVATION: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+impl ControlStore {
+    /// The next write of the state `activated` of this ledger fails, as a full disk fails it,
+    /// after the revision of the command is in force.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn fail_next_activation_for_tests(&self) {
+        FAIL_ACTIVATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(self.path.clone());
+    }
+}
+
+/// The failure of a write of `state` that [`ControlStore::fail_next_activation_for_tests`] asked
+/// for on the ledger at `path`, once.
+pub(super) fn activation_fails(
+    path: &Path,
+    state: tadoru_core::CommandState,
+) -> Result<(), StoreError> {
+    if state != tadoru_core::CommandState::Activated {
+        return Ok(());
+    }
+    let mut failing = FAIL_ACTIVATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match failing.iter().position(|failing| failing == path) {
+        Some(at) => {
+            failing.remove(at);
+            Err(StoreError::Failed {
+                operation: "setting a command's state",
+                problem: String::from("a test fails the write of activated"),
+            })
+        }
+        None => Ok(()),
+    }
+}

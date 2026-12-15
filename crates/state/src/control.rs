@@ -23,6 +23,8 @@ use crate::open::Durability;
 use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
+mod catalog_rows;
+pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;
 mod read_alone;
 #[cfg(any(test, feature = "test-support"))]
@@ -1336,6 +1338,8 @@ impl ControlStore {
                     .to_string(),
             });
         }
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        test_hooks::activation_fails(&self.path, state)?;
         let problem = problem.map(|text| truncated(text, MAX_TEXT));
         let finished = (!state.needs_recovery()).then_some(now.value());
         self.update(

@@ -2217,9 +2217,10 @@ impl ConfigManager {
                 }
 
                 #[cfg(not(test))]
-                let finished_at = now;
+                let finished_at = self.finished_at(now);
                 #[cfg(test)]
-                let finished_at = now + record_times::FINISHED_LATER.with(std::cell::Cell::get);
+                let finished_at =
+                    self.finished_at(now) + record_times::FINISHED_LATER.with(std::cell::Cell::get);
                 self.control.set_state(
                     &command.id,
                     CommandState::Activated,
@@ -5072,7 +5073,7 @@ impl ConfigManager {
                         self.control.set_state(
                             &command.id,
                             CommandState::Activated,
-                            None,
+                            catalog_sync::recovered(&command.origin),
                             UnixSeconds::new(now),
                         )?;
                         tracing::warn!(
@@ -5109,7 +5110,7 @@ impl ConfigManager {
                         self.control.set_state(
                             &command.id,
                             CommandState::Failed,
-                            Some("a later revision is running, so this one was overtaken"),
+                            Some(catalog_sync::OVERTAKEN),
                             UnixSeconds::new(now),
                         )?;
                         tracing::warn!(

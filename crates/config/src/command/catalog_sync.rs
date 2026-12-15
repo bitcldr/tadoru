@@ -49,7 +49,23 @@ use crate::error::ConfigError;
 use crate::generation::Catalogs;
 use crate::live::Snapshot;
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
+/// A build without debug assertions holds no hooks of the sync. A twin of their name makes such a
+/// build fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+mod hooks {}
 mod record;
+mod window;
+
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use hooks::fail_next_activation_for_tests;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use hooks::{
+    fail_catalog_reads_for_tests, refuse_catalog_syncs_for_tests, seed_witness_rows_for_tests,
+};
+pub(in crate::command) use window::{OVERTAKEN, recovered};
+pub use window::{Ran, SyncRows, SyncSeen};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -66,6 +82,19 @@ mod records;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod clock_tests;
+
+// The tests read hooks of `state` that a build with debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod window_tests;
+
+/// The wall clock of a sync, in seconds since 1970, which the applier reads under its lock and
+/// again after the publish of the revision ([`ZonesHandle::submit_catalog_sync_with_clock`]).
+pub type SyncClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// Why a secondary catalog zone gives no plan. Its members stay as they are, and serve on their
 /// own timers (RFC 9432 section 5.1).
@@ -142,13 +171,25 @@ pub enum SyncEnded {
 
 /// The sync that [`ZonesHandle::submit_catalog_sync`] lowered under the lock, which the stage of
 /// its revision takes: the batch of the files of the members, and each fresh member with its apex.
-#[derive(Debug)]
 pub(in crate::command) struct Prepared {
     catalog: ZoneId,
     batch: Payload,
     fresh: Vec<(ZoneId, Name<'static>)>,
     /// What the record of the revision keeps of the sync.
     facts: record::SyncFacts,
+    /// The wall clock of the sync, which stamps the row once the revision is published.
+    clock: SyncClock,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Prepared")
+            .field("catalog", &self.catalog)
+            .field("batch", &self.batch)
+            .field("fresh", &self.fresh)
+            .field("facts", &self.facts)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The read of the plan of one secondary catalog zone under the lock: the serial of its copy, what
@@ -243,6 +284,24 @@ impl ZonesHandle<'_> {
         added_in_window: usize,
         now: i64,
     ) -> Result<Synced, CommandError> {
+        self.submit_catalog_sync_with_clock(sync, added_in_window, Arc::new(move || now))
+    }
+
+    /// [`ZonesHandle::submit_catalog_sync`], with the wall clock read from `clock` once the lock of
+    /// the applier is held, and again once the revision is published. So the deadline of the copy
+    /// is judged at the moment that the sync plans, however long it waited for the lock, and the
+    /// row says `finished_at` no earlier than the publish: a reader of the ledger never takes the
+    /// revision for older than it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`ZonesHandle::submit_catalog_sync`].
+    pub fn submit_catalog_sync_with_clock(
+        self,
+        sync: SyncTry,
+        added_in_window: usize,
+        clock: SyncClock,
+    ) -> Result<Synced, CommandError> {
         let manager = self.manager;
         let SyncTry {
             catalog,
@@ -254,6 +313,7 @@ impl ZonesHandle<'_> {
             step(manager);
         }
         let mut tried = manager.hold_applying_tried()?;
+        let now = clock();
         let locked = tried.locked();
         let PlanBasis {
             serial,
@@ -321,6 +381,7 @@ impl ZonesHandle<'_> {
             batch,
             fresh,
             facts: record::SyncFacts::of(&planned, serial),
+            clock,
         });
         let clear = ClearPrepared { manager };
         let applied = manager.apply_locked(tried.generation(), command, Again::Never, now);
@@ -333,6 +394,14 @@ impl ZonesHandle<'_> {
 }
 
 impl ConfigManager {
+    /// The `finished_at` of the row of a command that the applier finishes at `now`: for a sync, the
+    /// clock of the sync read after the publish, and never before `now`.
+    pub(in crate::command) fn finished_at(&self, now: i64) -> i64 {
+        self.prepared_sync()
+            .as_ref()
+            .map_or(now, |prepared| (prepared.clock)().max(now))
+    }
+
     /// The cell of the sync that the applier prepared under its lock.
     fn prepared_sync(&self) -> std::sync::MutexGuard<'_, Option<Prepared>> {
         self.catalog_sync
@@ -442,6 +511,8 @@ impl Locked<'_> {
     /// temporaries at the id of each fresh member, as the module documentation says. A deletion
     /// that fails refuses the sync, which names the directory of the member.
     pub(in crate::command) fn fresh_copies_removed(&self) -> Result<(), CommandError> {
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        hooks::refused(self)?;
         for (id, _) in self.fresh_of_sync() {
             #[cfg(test)]
             if tests::fails_removal_of(&id) {
@@ -657,6 +728,13 @@ impl Locked<'_> {
             return Err(Unplanned::Expired);
         }
         let copy = held.copy().zone();
+        // The bound of a copy holds here, however the copy came: a transfer, the disk at a start,
+        // or a zone whose kind turned it into a catalog zone with the copy that it held.
+        let records = copy.records();
+        if records > zone::catalog::CATALOG_RECORDS {
+            let apex = copy.apex().clone();
+            return Err(Unplanned::Broken(Broken::Records { apex, records }));
+        }
         Catalog::read(copy)
             .map(|catalog| (copy.soa().serial, held.digest().octets(), catalog))
             .map_err(Unplanned::Broken)
