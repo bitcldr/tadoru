@@ -64,6 +64,9 @@ mod secondary_catalog_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod update_key_tests;
 mod zonemd;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -2098,10 +2101,13 @@ fn stub_refusal(meta: &Path) -> ConfigError {
 /// The update policy that `[[update.allow]]` of `zone.toml` writes, checked, or `None` where the
 /// file writes no rule and the zone takes no update.
 ///
-/// Each rule names at least one network and one name. A network is an address or a canonical
-/// range, and an IPv4 address or range written in IPv6 form is refused, because a sender
-/// of it arrives as an IPv4 address. A name is the name itself or `*.` and a name, at or
-/// below the apex. A type is a name of a type that a record can have, or `*` alone for every type.
+/// Each rule names `from`, `key` or both, and at least one name. A network is an address or a
+/// canonical range, and an IPv4 address or range written in IPv6 form is refused, because a sender
+/// of it arrives as an IPv4 address. A key is read by the rules of a key of the set, and a zone
+/// holds [`UpdatePolicy::MAX_KEYED_RULES`] rules with `key` at most. A name is the name itself or
+/// `*.` and a name, at or below the apex. A type is a name of a type that a record can have, or
+/// `*` alone for every type. `udp` is off unless set for a rule without `key`, and on unless set
+/// for a rule with `key`.
 pub fn policy_of(
     raw: &raw::Zone,
     meta: &Path,
@@ -2119,7 +2125,32 @@ pub fn policy_of(
         ));
     }
     let mut checked = Vec::with_capacity(rules.len());
-    for rule in rules {
+    let mut keyed = 0;
+    for (at, rule) in rules.iter().enumerate() {
+        let place = format!("update.allow[{at}]");
+        if rule.from.is_none() && rule.key.is_none() {
+            return Err(ConfigError::invalid(
+                meta,
+                &place,
+                "names no network and no key. A rule names who can update the zone: the \
+                 networks of `from`, the TSIG keys of `key`, or both",
+            ));
+        }
+        let keys = match rule.key.as_deref() {
+            None => Vec::new(),
+            Some(names) => crate::transfer::keys_of_rule(meta, &format!("{place}.key"), names)?,
+        };
+        keyed += usize::from(!keys.is_empty());
+        if keyed > UpdatePolicy::MAX_KEYED_RULES {
+            return Err(ConfigError::invalid(
+                meta,
+                &place,
+                format!(
+                    "is a rule with `key` past the {} that a zone holds",
+                    UpdatePolicy::MAX_KEYED_RULES
+                ),
+            ));
+        }
         let mut networks = Vec::new();
         for written in rule.from.as_deref().unwrap_or_default() {
             let net = IpNet::parse(written).ok_or_else(|| {
@@ -2174,7 +2205,7 @@ pub fn policy_of(
             }
             names.push(pattern);
         }
-        if networks.is_empty() {
+        if rule.from.is_some() && networks.is_empty() {
             return Err(ConfigError::invalid(
                 meta,
                 "from",
@@ -2189,12 +2220,12 @@ pub fn policy_of(
             ));
         }
         let types = types_of(rule.types.as_deref().unwrap_or_default(), meta)?;
-        // The two checks above leave `UpdateRule::new` nothing to refuse. Its guard stays, so a
+        // A signature proves the sender, so a rule of a key takes UDP unless it says not to.
+        let udp = rule.udp.unwrap_or(!keys.is_empty());
+        // The checks above leave `UpdateRule::with_keys` nothing to refuse. Its guard stays, so a
         // rule that covers nothing cannot be built anywhere else either.
-        let checked_rule = UpdateRule::new(networks, names, types, rule.udp.unwrap_or(false))
-            .ok_or_else(|| {
-                ConfigError::invalid(meta, "update.allow", "covers no network or no name")
-            })?;
+        let checked_rule = UpdateRule::with_keys(networks, keys, names, types, udp)
+            .ok_or_else(|| ConfigError::invalid(meta, &place, "covers no sender or no name"))?;
         checked.push(checked_rule);
     }
     let aging = update
@@ -4012,7 +4043,7 @@ pub(crate) mod tests {
             Some("names")
         );
         let missing = "[[update.allow]]\nnames = [\"x.home.arpa\"]\ntypes = [\"A\"]\n";
-        assert_eq!(refused(missing).as_deref(), Some("from"));
+        assert_eq!(refused(missing).as_deref(), Some("update.allow[0]"));
     }
 
     /// `[update.aging]` reads into the aging of the policy. Each interval is 7 days unless

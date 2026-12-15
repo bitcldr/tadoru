@@ -1493,18 +1493,26 @@ pub struct UpdateAging {
     pub refresh_interval: Option<String>,
 }
 
-/// One `[[update.allow]]`: who can change which names and types of the zone.
+/// One `[[update.allow]]`: who can change which names and types of the zone. A rule names
+/// `from`, `key` or both, and every condition must match.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateAllow {
     /// The networks a sender comes from, as addresses or ranges, such as `192.168.1.2/32`.
     pub from: Option<Vec<String>>,
+    /// The TSIG keys that sign the update: the names of 1 to 8 keys, each a domain name of at most
+    /// 128 octets in wire format, with or without its last dot, in any case. An unsigned update
+    /// never matches a rule with `key`. Only a rule with `key` covers the SOA and the NS set at
+    /// the apex, where `types` names them. A zone holds 16 rules with `key` at most. A name that
+    /// the server holds no key of allows nobody, and the revision warns.
+    pub key: Option<Vec<String>>,
     /// The names the rule covers: a name, or `*.` and a name for every name below it.
     pub names: Option<Vec<String>>,
     /// The types the rule covers, by name, or `*` for every type.
     pub types: Option<Vec<String>>,
-    /// Whether the rule takes an update over UDP, where a sender can forge its address. Off
-    /// unless set.
+    /// Whether the rule takes an update over UDP, where a sender can forge its address. Off unless
+    /// set for a rule without `key`, and on unless set for a rule with `key`, whose signature
+    /// proves the sender.
     pub udp: Option<bool>,
 }
 
@@ -1859,6 +1867,7 @@ mod tests {
         };
         let rule = UpdateAllow {
             from: Some(vec![String::from("192.168.1.2")]),
+            key: Some(vec![String::from("dhcp.home.arpa")]),
             names: Some(vec![String::from("*.dhcp.home.arpa")]),
             types: Some(vec![String::from("A")]),
             udp: Some(true),

@@ -31,20 +31,30 @@ const ROUTE: &str = "/api/tsig-keys";
 /// The keys of the largest list take under 256 KiB: 256 keys, each with a name of 128 octets that
 /// are each written `\DDD`, and so `\\DDD` in JSON, in 640 bytes, and its other members in under
 /// 256. The settings of `used_by` take at most [`MOST_USES`] of [`USE_BYTES`] each.
-pub(super) const LIST_LIMIT: usize = 4 * 1024 * 1024;
+pub(super) const LIST_LIMIT: usize = 8 * 1024 * 1024;
 
 /// The bytes of the keys of the largest list, without their settings.
 pub(super) const KEYS_BYTES: usize = 256 * 1024;
 
 /// The most settings that the uses of every key of one list hold together: one for each name of a
-/// key in each rule of transfers, in `server.toml` and in the `zone.toml` of each zone.
+/// key in each rule of transfers, in `server.toml` and in the `zone.toml` of each zone, and in each
+/// rule of updates with `key` of each zone.
 pub(super) const MOST_USES: usize =
-    (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS;
+    (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS
+        + zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS;
+
+/// The longest setting that names a key. A setting of the rules of updates, whose index has up to
+/// [`super::reply::INDEX_DIGITS`] digits, is no longer.
+const LONGEST_SETTING: &str = "zones.transfer.allow[15].key";
+
+const _: () = assert!(
+    "update.allow[".len() + super::reply::INDEX_DIGITS + "].key".len() <= LONGEST_SETTING.len()
+);
 
 /// The most bytes of one setting of `used_by` in JSON: the longest zone id and the longest
 /// setting, with the comma after it.
 pub(super) const USE_BYTES: usize =
-    r#"{"zone":"","setting":"zones.transfer.allow[15].key"},"#.len() + zone::ZoneId::MAX;
+    r#"{"zone":"","setting":""},"#.len() + LONGEST_SETTING.len() + zone::ZoneId::MAX;
 
 const _: () = assert!(KEYS_BYTES + MOST_USES * USE_BYTES <= LIST_LIMIT);
 

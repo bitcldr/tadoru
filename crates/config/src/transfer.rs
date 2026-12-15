@@ -24,6 +24,10 @@ pub use catalog::{CatalogWarning, catalog_warnings};
 // client list of the file carries must not be below the bound of a rule.
 const _: () = assert!(TransferRule::MAX_NETWORKS <= crate::node::MAX_ALLOW_RECURSION);
 
+// The rules of updates read their keys with [`keys_of_rule`], whose words name the bound of a rule
+// of transfers.
+const _: () = assert!(zone::UpdateRule::MAX_KEYS == TransferRule::MAX_KEYS);
+
 impl raw::ZoneTransfer {
     /// The rule of each key of a `[transfer]` table.
     pub const RULES: &'static [Rule] = &[Rule::of(
@@ -149,7 +153,7 @@ fn networks_of_rule(
 /// The names of the `key` of one rule, at `place`, each in lower case. The rules of a name are
 /// those of a key of the set, so a rule never names a key that the set cannot hold. A refusal of
 /// one name names its place in the list, such as `transfer.allow[0].key[1]`.
-fn keys_of_rule(
+pub(crate) fn keys_of_rule(
     file: &Path,
     place: &str,
     names: &[String],
@@ -425,16 +429,17 @@ pub fn unheld(id: Option<&ZoneId>, key: &Name<'_>) -> String {
 
 /// The warnings of each key that a rule of `defaults` or of a zone of `zones` names and `keys` does
 /// not hold: those of `server.toml` first, then each zone of an operator in the order of the set,
-/// a zone turned off included. Each name once for each file, in the order of its first rule.
+/// a zone turned off included. Each name once for each file, in the order of its first rule: the
+/// rules of transfers, then those of updates.
 pub fn key_warnings(
     defaults: &ZoneDefaults,
     zones: &Zones,
     keys: &tadoru_core::TsigKeys,
 ) -> Vec<(PathBuf, TransferWarning)> {
     let mut out = Vec::new();
-    let mut of = |id: Option<&ZoneId>, rules: &TransferRules, path: PathBuf| {
+    let mut of = |id: Option<&ZoneId>, named_keys: Vec<&Name<'static>>, path: PathBuf| {
         let mut named: Vec<&Name<'static>> = Vec::new();
-        for key in rules.rules().iter().flat_map(TransferRule::keys) {
+        for key in named_keys {
             if keys.get(key).is_none() && !named.contains(&key) {
                 named.push(key);
                 out.push((
@@ -447,20 +452,31 @@ pub fn key_warnings(
             }
         }
     };
+    fn transfer_keys(rules: &TransferRules) -> Vec<&Name<'static>> {
+        rules.rules().iter().flat_map(TransferRule::keys).collect()
+    }
     of(
         None,
-        defaults.transfer(),
+        transfer_keys(defaults.transfer()),
         PathBuf::from(crate::server::FILE),
     );
     for zone in zones
         .iter()
         .filter(|zone| zone.origin() == Origin::Operator)
     {
-        if let Some(rules) = zone.overrides().transfer() {
+        let mut named = zone
+            .overrides()
+            .transfer()
+            .map(transfer_keys)
+            .unwrap_or_default();
+        if let Some(policy) = zone.policy() {
+            named.extend(policy.rules().iter().flat_map(zone::UpdateRule::keys));
+        }
+        if !named.is_empty() {
             let path = Path::new(crate::zones::DIR)
                 .join(zone.id().as_str())
                 .join(crate::zones::META);
-            of(Some(zone.id()), rules, path);
+            of(Some(zone.id()), named, path);
         }
     }
     out

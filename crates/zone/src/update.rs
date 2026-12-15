@@ -6,7 +6,6 @@
 //! failed update gives no zone at all, so a caller cannot serve half of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::IpAddr;
 use std::time::SystemTime;
 
 use dns_proto::Serial;
@@ -19,8 +18,8 @@ use crate::export::TIME_SLACK;
 use crate::journal::Noted;
 use crate::notes::NotesAfter;
 use crate::{
-    Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, Transport, UpdatePolicy,
-    Zone, ZoneError, ZoneWarning, key_of, record_key,
+    Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, Sender, SerialScheme, UpdatePolicy, Zone,
+    ZoneError, ZoneWarning, key_of, record_key,
 };
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
@@ -592,7 +591,7 @@ impl Zone {
         self.update_as(update, scheme, now, Mode::Rfc2136, None)
     }
 
-    /// [`Zone::update`] of a client at `sender`, over `transport`, with `reading`, the
+    /// [`Zone::update`] of the client `sender`, with `reading`, the
     /// clock of aging read once for this update. In a zone whose policy has `[update.aging]`, each
     /// record that the update adds new, and that the zone before did not serve by its identity,
     /// takes the time of `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and
@@ -616,13 +615,11 @@ impl Zone {
         scheme: SerialScheme,
         now: SystemTime,
         reading: AgingNow,
-        sender: IpAddr,
-        transport: Transport,
+        sender: &Sender,
     ) -> Result<Applied, UpdateError> {
         let client = Client {
             reading,
-            sender,
-            transport,
+            sender: sender.clone(),
         };
         self.update_as(update, scheme, now, Mode::Rfc2136, Some(client))
     }
@@ -737,9 +734,9 @@ impl Zone {
                 }
             }
             let mut moved: Vec<(RecordKey, Record<'static>)> = Vec::new();
-            // The rules of the sender over its transport, once for the update, as `Zone::allows`
-            // takes them, and the answer of each owner and type that a refresh asked.
-            let rules = self.rules_of(client.sender, client.transport);
+            // The rules of the sender, once for the update, as `Zone::allows` takes them, and the
+            // answer of each owner and type that a refresh asked.
+            let rules = self.rules_of(&client.sender);
             let mut covers: HashMap<(Vec<u8>, RecordType), bool> = HashMap::new();
             for (group, traced) in triggered {
                 // The snapshot of the group: its timed members in the zone before that the sets
@@ -1884,13 +1881,12 @@ impl Replaying {
     }
 }
 
-/// The client of an aged update: the reading of the clock of aging, and the sender and transport
-/// whose rules a refresh of a group is held to.
-#[derive(Debug, Clone, Copy)]
+/// The client of an aged update: the reading of the clock of aging, and the sender whose rules a
+/// refresh of a group is held to.
+#[derive(Debug, Clone)]
 struct Client {
     reading: AgingNow,
-    sender: IpAddr,
-    transport: Transport,
+    sender: Sender,
 }
 
 /// How an update reads the changes that RFC 2136 ignores.

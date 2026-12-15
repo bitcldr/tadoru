@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dns_proto::{LowercaseName, Name};
-use zone::{Origin, TransferRules, ZoneId};
+use zone::{Origin, TransferRule, TransferRules, ZoneId};
 
 use crate::command::{CommandError, ConfigManager};
 use crate::error::ConfigError;
@@ -22,7 +22,8 @@ pub struct KeyUse {
     /// The zone whose `zone.toml` names the key, or `None` for `server.toml`.
     pub zone: Option<ZoneId>,
     /// The setting, as it is spelled in its file: the rule that names the key, such as
-    /// `transfer.allow[0].key`, or `zones.transfer.allow[0].key` in `server.toml`.
+    /// `transfer.allow[0].key` or `update.allow[0].key`, or `zones.transfer.allow[0].key` in
+    /// `server.toml`.
     pub setting: String,
 }
 
@@ -35,10 +36,13 @@ pub struct KeyUses {
 /// The setting of the rules of `server.toml`, and of a `zone.toml`.
 const SERVER_RULES: &str = "zones.transfer.allow";
 const ZONE_RULES: &str = "transfer.allow";
+/// The setting of the rules of updates of a `zone.toml`.
+const UPDATE_RULES: &str = "update.allow";
 
 impl KeyUses {
     /// The places of `snapshot`: `server.toml` first, then the zones of an operator in the order of
-    /// their ids, a zone turned off too, and inside a file the rules in their order.
+    /// their ids, a zone turned off too. Inside a file come the rules of transfers in their order,
+    /// then the rules of updates in theirs.
     pub fn of(snapshot: &crate::Snapshot) -> Self {
         let mut uses = Self::default();
         uses.add(
@@ -55,6 +59,10 @@ impl KeyUses {
         for zone in zones {
             if let Some(rules) = zone.overrides().transfer() {
                 uses.add(Some(zone.id()), ZONE_RULES, rules);
+            }
+            if let Some(policy) = zone.policy() {
+                let keys = policy.rules().iter().map(zone::UpdateRule::keys);
+                uses.add_keys(Some(zone.id()), UPDATE_RULES, keys);
             }
         }
         uses
@@ -89,6 +97,8 @@ impl KeyUses {
             if let Some(rules) = rules_in(&path, ZONE_RULES, table.get("transfer"))? {
                 uses.add(Some(&id), ZONE_RULES, &rules);
             }
+            let keys = update_keys_in(&path, table.get("update"))?;
+            uses.add_keys(Some(&id), UPDATE_RULES, keys.iter().map(Vec::as_slice));
         }
         Ok(uses)
     }
@@ -102,8 +112,18 @@ impl KeyUses {
 
     /// Each place of `rules`, the rules of `setting` in the file of `zone`.
     fn add(&mut self, zone: Option<&ZoneId>, setting: &str, rules: &TransferRules) {
-        for (at, rule) in rules.rules().iter().enumerate() {
-            for key in rule.keys() {
+        self.add_keys(zone, setting, rules.rules().iter().map(TransferRule::keys));
+    }
+
+    /// Each place of the keys of each rule of `setting` in the file of `zone`, in order.
+    fn add_keys<'k>(
+        &mut self,
+        zone: Option<&ZoneId>,
+        setting: &str,
+        rules: impl Iterator<Item = &'k [Name<'static>]>,
+    ) {
+        for (at, keys) in rules.enumerate() {
+            for key in keys {
                 self.by_key.entry(folded(key)).or_default().push(KeyUse {
                     zone: zone.cloned(),
                     setting: format!("{setting}[{at}].key"),
@@ -161,6 +181,55 @@ fn rules_in(
         .try_into()
         .map_err(|error: toml::de::Error| ConfigError::invalid(path, setting, error.to_string()))?;
     crate::transfer::rules_of(path, setting, Some(&table))
+}
+
+/// The keys of each rule of the `[update]` table `update` of the `zone.toml` at `path`, in order,
+/// empty for a rule without `key`. Each `key` goes through the reader of the keys of the policy,
+/// and the count of the rules with `key` meets its cap, so a file that the check of a revision
+/// refuses for its keys is an error here too. Only the table is read.
+fn update_keys_in(
+    path: &Path,
+    update: Option<&toml::Value>,
+) -> Result<Vec<Vec<Name<'static>>>, ConfigError> {
+    let Some(update) = update else {
+        return Ok(Vec::new());
+    };
+    let table: raw::ZoneUpdate = update
+        .clone()
+        .try_into()
+        .map_err(|error: toml::de::Error| {
+            ConfigError::invalid(path, UPDATE_RULES, error.to_string())
+        })?;
+    let mut keyed = 0;
+    let mut out = Vec::new();
+    for (at, rule) in table.allow.iter().flatten().enumerate() {
+        let keys = match rule.key.as_deref() {
+            None => Vec::new(),
+            Some(names) => {
+                let place = format!("{UPDATE_RULES}[{at}].key");
+                crate::transfer::keys_of_rule(path, &place, names)?
+            }
+        };
+        keyed += usize::from(!keys.is_empty());
+        if keyed > zone::UpdatePolicy::MAX_KEYED_RULES {
+            let place = format!("{UPDATE_RULES}[{at}]");
+            return Err(ConfigError::invalid(
+                path,
+                &place,
+                "is past the cap of rules with `key`",
+            ));
+        }
+        out.push(keys);
+    }
+    Ok(out)
+}
+
+/// [`update_keys_in`] of a `zone.toml`, for a test of a table that does not read.
+#[cfg(test)]
+pub(crate) fn update_keys_for_tests(
+    update: Option<&toml::Value>,
+) -> Result<Vec<Vec<Name<'static>>>, ConfigError> {
+    update_keys_in(Path::new("zones/home/zone.toml"), update)
 }
 
 /// [`rules_in`] of a `zone.toml`, for a test of a file whose rules do not read.

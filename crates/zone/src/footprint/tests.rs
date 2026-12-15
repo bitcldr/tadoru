@@ -163,6 +163,19 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
     .unwrap();
     let policed = zone("").with_policy(UpdatePolicy::new(vec![rule]));
     assert!(more(&policed, &base) >= 30 * 32, "a policy");
+    // The keys of 16 rules of updates, each a name of 20 octets in wire format.
+    let names = vec![NamePattern::parse("*.home.arpa").unwrap()];
+    let update_keys: Vec<dns_proto::Name<'static>> = (0..8)
+        .map(|n| dns_proto::Name::from_text(&format!("k{n}.upd.example.com")).unwrap())
+        .collect();
+    let keyed_rule =
+        UpdateRule::with_keys(Vec::new(), update_keys, names, UpdateTypes::Every, false).unwrap();
+    let keyed_policy = zone("").with_policy(UpdatePolicy::new(vec![keyed_rule; 16]));
+    let name = size_of::<dns_proto::Name<'static>>();
+    assert!(
+        more(&keyed_policy, &base) >= 16 * 8 * (name + 20),
+        "the keys of the rules of updates"
+    );
 
     let networks: Vec<IpNet> = (0..64u8)
         .map(|n| IpNet::new([10, 0, 0, n].into(), 32).unwrap())

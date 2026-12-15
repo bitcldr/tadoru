@@ -424,7 +424,7 @@ fn policy_refusal(
     } else {
         zone::Transport::Stream
     };
-    (!zone.allows(update, sender, over_wire)).then(|| {
+    (!zone.allows(update, &zone::Sender::new(sender, over_wire))).then(|| {
         format!(
             "the update policy of zone {id} does not let this sender make this update over {over}"
         )
@@ -4000,7 +4000,7 @@ fn unserved_rcode(
                 .iter()
                 .any(|range| range.contains(sender))
                 && zone.policy().is_some_and(|policy| {
-                    policy.rules().iter().any(|rule| rule.covers_sender(sender))
+                    policy.names_sender(&zone::Sender::new(sender, zone::Transport::Stream))
                 })
         });
     match named {

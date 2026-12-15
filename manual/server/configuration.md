@@ -2438,7 +2438,8 @@ A rule with `key` reaches only the holders of the key, so the two warnings of a 
 rules without `key` alone. The warnings of `query_from` and of the zones below count every rule with
 `from`, keyed or not, and leave out a rule of a key alone, which names no network. A rule of
 `[[zones.transfer.allow]]` that names a key that the server does not hold warns once, as
-`[[zones.transfer.allow]] names the key ...`, and a `zone.toml` once for each such name. The server
+`[[zones.transfer.allow]] names the key ...`. A `zone.toml` warns once for each such name that its
+rules of transfers or of updates name, whichever list names it. The server
 reads its keys when each revision starts to run, so a key removed later warns at the next revision.
 
 A list names 8 ranges and counts the rest, and the warning of the zones below names 8 zones with 4
@@ -3682,8 +3683,9 @@ the disk, and the next query reads it.
 
 A zone takes no update until its `zone.toml` names who can send one. An update is a DNS message
 that adds or removes records, such as the one a DHCP server sends for the name of a laptop. Each
-`[[update.allow]]` is one rule: the networks a sender comes from, and the names and the types it
-can change.
+`[[update.allow]]` is one rule: the networks a sender comes from, the TSIG keys that sign its
+updates, and the names and the types it can change. A rule names `from`, `key` or both, and every
+condition of a rule must match. One rule that covers the update is enough.
 
 ```toml
 # zones/home-arpa/zone.toml
@@ -3700,6 +3702,11 @@ udp = true
 from = ["192.168.1.0/24"]
 names = ["printer.home.arpa"]
 types = ["A"]
+
+[[update.allow]]
+key = ["admin.home.arpa"]                # any address, signed by the key
+names = ["home.arpa", "*.home.arpa"]
+types = ["*"]                            # the SOA and the NS set at the apex too
 ```
 
 | Key            | Default | Range                                              | What it does                                |
@@ -3707,9 +3714,10 @@ types = ["A"]
 | `update`       |         | A table that holds `allow`                         | Who can update the zone. Without it, nobody |
 | `update.allow` |         | One rule or more                                   | The rules, one `[[update.allow]]` each      |
 | `from`         |         | Addresses or ranges, one at least                  | The networks a sender comes from            |
+| `key`          |         | 1 to 8 names of TSIG keys                          | The keys that sign the update               |
 | `names`        |         | Names in the zone or `*.` and a name, one at least | The names the rule covers                   |
 | `types`        |         | Type names, one at least, or `*` alone             | The types the rule covers                   |
-| `udp`          | `false` | `true` or `false`                                  | Whether the rule takes an update over UDP   |
+| `udp`          | `false`, or `true` with `key` | `true` or `false`            | Whether the rule takes an update over UDP   |
 
 - `*.dhcp.home.arpa` covers every name below `dhcp.home.arpa`, and not that name itself.
 - A range is written as `192.168.1.0/24`, and its address has no bit set past its prefix. An IPv4
@@ -3721,9 +3729,21 @@ types = ["A"]
 - `types` names types that a record has. A type that only a question or a message carries, such
   as `ANY`, `AXFR`, `OPT` or `TSIG`, is refused. So is a type that only signing a zone makes,
   such as `RRSIG` or `DNSKEY`.
-- A sender over UDP can forge its address, so a rule takes an update over UDP only with
-  `udp = true`. Over TCP, the connection proves that a reply reached the address. That is trust in
-  a network, not proof of a sender: any program on that machine, or behind that NAT, can send.
+- A sender over UDP can forge its address, so a rule without `key` takes an update over UDP only
+  with `udp = true`. Over TCP, the connection proves that a reply reached the address. That is
+  trust in a network, not proof of a sender: any program on that machine, or behind that NAT, can
+  send.
+- A TSIG signature proves the sender. So a rule with `key` takes an update over UDP unless it says
+  `udp = false`, and an unsigned update never matches it. An update signed by another key does not
+  match it either. With `from` beside `key`, the update must come from one of the networks too.
+- Only a rule with `key` covers the SOA and the NS set at the apex, where its `types` names them
+  or is `*`, and `names` holds the apex. A rule without `key` never covers them, whatever its
+  `types`. Such a rule can replace the SOA and change the name servers of the zone, so give its key
+  to an administrator alone. The server keeps the rules of RFC 2136: the last NS record stays, and
+  a new SOA must move the serial ahead.
+- A key name is a domain name of at most 128 octets in wire format, with or without its last dot,
+  in any case. A zone holds 16 rules with `key` at most. A rule that names a key that the server
+  does not hold allows nobody by it, and the revision warns.
 
 ### Transfers: `[[transfer.allow]]`
 

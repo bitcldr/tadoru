@@ -3001,8 +3001,8 @@ A list whose `fault` is not `null` holds no key, because the key file does not r
 the word of `tsig_keys` in the health report.
 
 A `warn` line `zone home names the key xfr.example.com, which this server does not hold`, or
-`[[zones.transfer.allow]] names the key ...`, means that a rule names a key that the server does not
-hold, so the name allows nobody. The line comes when a revision starts to run, and after a remove
+`[[zones.transfer.allow]] names the key ...`, means that a rule of transfers or of updates names a
+key that the server does not hold, so the name allows nobody. A file warns once for each such name. The line comes when a revision starts to run, and after a remove
 of a key that a revision named while the remove ran. Add the key again with the secret of the peer,
 or take the name out of the rule.
 

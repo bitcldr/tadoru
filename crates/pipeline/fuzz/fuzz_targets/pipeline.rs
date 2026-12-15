@@ -642,7 +642,9 @@ fn expected(
                 zone::Transport::Stream
             };
             let allowed = !transport.is_http()
-                && held.is_some_and(|zone| zone.allows(&update, sender, over_wire));
+                && held.is_some_and(|zone| {
+                    zone.allows(&update, &zone::Sender::new(sender, over_wire))
+                });
             match (allowed, frozen) {
                 (true, false) => (Rcode::NOTIMP, None),
                 (true, true) => (Rcode::REFUSED, coded.then_some(FROZEN)),

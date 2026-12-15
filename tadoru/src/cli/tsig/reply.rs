@@ -257,12 +257,17 @@ fn setting(text: &str, in_zone: bool) -> Option<&str> {
     }
 }
 
+/// The most digits of the index of a rule. A file of a zone holds fewer rules than `u32::MAX`, the
+/// largest number of ten digits that it reaches: a rule takes more than one octet of the 4 MiB of
+/// a file. The rules of updates have no cap of their own, so their index can pass five digits.
+pub(super) const INDEX_DIGITS: usize = 10;
+
 /// What follows `N]`, where `text` begins with an index: a number with no zero before it, of at
-/// most five digits.
+/// most [`INDEX_DIGITS`] digits.
 fn index(text: &str) -> Option<&str> {
     let (digits, rest) = text.split_once(']')?;
     let good = !digits.is_empty()
-        && digits.len() <= 5
+        && digits.len() <= INDEX_DIGITS
         && digits.bytes().all(|byte| byte.is_ascii_digit())
         && (digits == "0" || !digits.starts_with('0'));
     good.then_some(rest)

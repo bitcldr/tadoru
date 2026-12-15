@@ -1862,6 +1862,34 @@ async fn a_remove_of_a_key_in_use_answers_each_place() {
     assert_eq!(status, StatusCode::OK, "the control: {body}");
 }
 
+/// Through the real router, a `DELETE` of a key that only a rule of updates names answers 409
+/// `tsig-key-in-use` with its place, `update.allow[1].key`, and the list names it in `used_by`. It
+/// reaches no task. Break: `KeyUses::of` that skips the policy of a zone.
+#[tokio::test]
+async fn a_remove_of_a_key_of_a_rule_of_updates_answers_its_place() {
+    let (_dir, state, manager, token, script) = served_listing(&["up.example"]);
+    let rules = "\n[[update.allow]]\nfrom = [\"192.0.2.53\"]\nnames = [\"*.home.arpa\"]\n\
+                 types = [\"A\"]\n\n[[update.allow]]\nkey = [\"UP.example\"]\n\
+                 names = [\"home.arpa\"]\ntypes = [\"*\"]\n";
+    applied(&manager, "updates", zone_with("home", "home.arpa", rules));
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (status, _, body) = call(
+        &router,
+        request("DELETE", "/api/tsig-keys/up.example", proof, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body = json(&body);
+    assert_eq!(body["type"], "/problems/tsig-key-in-use");
+    let place = serde_json::json!([{"zone": "home", "setting": "update.allow[1].key"}]);
+    assert_eq!(body["used_by"], place);
+    assert!(script.seen().is_empty(), "no task met the refused remove");
+    let (status, _, body) = call(&router, request("GET", "/api/tsig-keys", proof, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["keys"][0]["used_by"], place);
+}
+
 /// The list names the places of each key from the revision in force: `used_by` of a key that no
 /// rule names is empty. Break: the uses of `server.toml` left out.
 #[tokio::test]

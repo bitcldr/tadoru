@@ -284,8 +284,7 @@ fn a_change_of_times_alone_judges_same() {
             scheme,
             at(NOW),
             reading(NOW),
-            sender,
-            zone::Transport::Stream,
+            &zone::Sender::new(sender, zone::Transport::Stream),
         )
         .unwrap()
         .zone;
@@ -304,8 +303,7 @@ fn a_change_of_times_alone_judges_same() {
             scheme,
             at(later),
             reading(later),
-            sender,
-            zone::Transport::Stream,
+            &zone::Sender::new(sender, zone::Transport::Stream),
         )
         .unwrap();
     assert_eq!(refreshed.zone.soa().serial, 2);

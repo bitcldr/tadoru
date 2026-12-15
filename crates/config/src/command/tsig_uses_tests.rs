@@ -105,3 +105,59 @@ fn a_generation_whose_rules_do_not_read_is_an_error() {
     let read = super::super::tsig_uses::rules_for_tests(table.get("transfer"));
     assert!(read.is_err(), "{read:?}");
 }
+
+/// The rules of updates name a key at `update.allow[N].key`, after the rules of transfers of the
+/// same file, with the index of each rule among all the rules of updates. The snapshot in force and
+/// the files of its generation give the same places. Breaks: the read of the snapshot that skips
+/// the policy, or the read of the generation that skips `[update]`.
+#[test]
+fn the_rules_of_updates_name_their_keys_in_both_reads() {
+    let (_dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager.with_live(Arc::clone(&live));
+    let batch = Payload::Batch(vec![
+        created(
+            "zones/zeta/zone.toml",
+            "name = \"zeta.test\"\n\n[[transfer.allow]]\nkey = [\"xfr.example\"]\n\n\
+             [[update.allow]]\nfrom = [\"192.0.2.53\"]\nnames = [\"*.zeta.test\"]\ntypes = [\"A\"]\n\n\
+             [[update.allow]]\nkey = [\"UP.example\", \"xfr.example\"]\nnames = [\"zeta.test\"]\n\
+             types = [\"*\"]\n",
+        ),
+        created("zones/zeta/records.zone", &records()),
+    ]);
+    let applied = manager.submit(command("updates", batch), 100).unwrap();
+    let of_snapshot = KeyUses::of(&live.snapshot());
+    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    assert_eq!(of_snapshot, of_files);
+    assert_eq!(
+        of_files.of_key(&named("xfr.example")),
+        [
+            at(Some("zeta"), "transfer.allow[0].key"),
+            at(Some("zeta"), "update.allow[1].key"),
+        ]
+    );
+    assert_eq!(
+        of_files.of_key(&named("up.example")),
+        [at(Some("zeta"), "update.allow[1].key")]
+    );
+}
+
+/// A `zone.toml` of the generation whose `[update]` does not read, or whose keys break a rule, is
+/// an error, never no use. Break: a table that does not read taken for one with no rule.
+#[test]
+fn a_generation_whose_rules_of_updates_do_not_read_is_an_error() {
+    for text in [
+        "[update]\nallow = [{ key = [] }]\n",
+        "[update]\nallow = [{ key = 3 }]\n",
+        "[update]\nallow = [{ keys = [\"a.test\"] }]\n",
+    ] {
+        let table: toml::Table = toml::from_str(text).unwrap();
+        let read = super::super::tsig_uses::update_keys_for_tests(table.get("update"));
+        assert!(read.is_err(), "{text}: {read:?}");
+    }
+    let table: toml::Table =
+        toml::from_str("[update]\nallow = [{ key = [\"a.test\"] }, { from = [\"192.0.2.1\"] }]\n")
+            .unwrap();
+    let read = super::super::tsig_uses::update_keys_for_tests(table.get("update")).unwrap();
+    assert_eq!(read, [vec![named("a.test")], Vec::new()]);
+}

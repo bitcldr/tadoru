@@ -7,6 +7,7 @@ use std::net::Ipv4Addr;
 
 mod aging;
 mod apex_ns;
+mod keys;
 mod times;
 
 const ZONE: &str = "$TTL 300
@@ -2068,7 +2069,7 @@ fn seeds_for_the_zone_update_target() {
 /// The cover rules of a policy (`Zone::allows`), on the zone of these tests.
 mod cover {
     use super::*;
-    use crate::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
+    use crate::{NamePattern, Sender, Transport, UpdatePolicy, UpdateRule, UpdateTypes};
     use dns_proto::{Dhcid, IpNet};
 
     fn rule(from: &str, names: &[&str], types: Option<&[RecordType]>, udp: bool) -> UpdateRule {
@@ -2121,7 +2122,7 @@ mod cover {
         };
         let bytes = message(prerequisites, updates);
         let update = Update::parse(&bytes).unwrap();
-        zone.allows(&update, sender.parse().unwrap(), transport)
+        zone.allows(&update, &Sender::new(sender.parse().unwrap(), transport))
     }
 
     fn dhcid() -> RData<'static> {
@@ -2180,8 +2181,8 @@ mod cover {
         let bytes = message(&[], &[data("printer", IN, 300, a(7))]);
         let update = Update::parse(&bytes).unwrap();
         let sender = "192.168.1.7".parse().unwrap();
-        assert!(zone.allows(&update, sender, Transport::Stream));
-        assert!(!zone.allows(&update, sender, Transport::Udp));
+        assert!(zone.allows(&update, &Sender::new(sender, Transport::Stream)));
+        assert!(!zone.allows(&update, &Sender::new(sender, Transport::Udp)));
     }
 
     /// A rule without `udp` takes an update over TCP and not over UDP.

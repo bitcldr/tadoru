@@ -379,8 +379,7 @@ fn a_change_of_times_alone_keeps_the_list() {
                 SerialScheme::Increment,
                 at(seconds),
                 reading(seconds),
-                sender,
-                zone::Transport::Stream,
+                &zone::Sender::new(sender, zone::Transport::Stream),
             )
             .unwrap();
         assert!(!applied.change.is_empty());

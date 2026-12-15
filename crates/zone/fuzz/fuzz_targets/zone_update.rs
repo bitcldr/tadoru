@@ -105,11 +105,13 @@ const BELOW: [RecordType; 4] = [
     RecordType::MX,
 ];
 
-/// One rule of a policy as written: `from`, one name or pattern, the types (`None` is every type),
-/// and `udp`. The target builds an `UpdatePolicy` from it, and [`expected`] reads it on its own.
-/// Its `from` holds [`SENDER`] where it is written as `192.0.2.1`, by the text alone.
+/// One rule of a policy as written: `from` (empty for none), whether it names the key [`KEY`],
+/// one name or pattern, the types (`None` is every type), and `udp`. The target builds an
+/// `UpdatePolicy` from it, and [`expected`] reads it on its own. Its `from` holds [`SENDER`] where
+/// it is written as `192.0.2.1`, by the text alone.
 struct Written {
     from: &'static str,
+    key: bool,
     name: &'static str,
     types: Option<&'static [RecordType]>,
     udp: bool,
@@ -119,12 +121,14 @@ struct Written {
 const WHOLE: [Written; 2] = [
     Written {
         from: "192.0.2.1",
+        key: false,
         name: "*.home.arpa",
         types: Some(&BELOW),
         udp: false,
     },
     Written {
         from: "192.0.2.1",
+        key: false,
         name: APEX,
         types: None,
         udp: false,
@@ -136,12 +140,14 @@ const WHOLE: [Written; 2] = [
 const EVERY: [Written; 2] = [
     Written {
         from: "192.0.2.1",
+        key: false,
         name: "*.home.arpa",
         types: None,
         udp: false,
     },
     Written {
         from: "192.0.2.1",
+        key: false,
         name: APEX,
         types: None,
         udp: false,
@@ -153,62 +159,121 @@ const EVERY: [Written; 2] = [
 const HOLED: [Written; 5] = [
     Written {
         from: "192.0.2.1",
+        key: false,
         name: "*.dhcp.home.arpa",
         types: None,
         udp: true,
     },
     Written {
         from: "192.0.2.1",
+        key: false,
         name: "nas.home.arpa",
         types: Some(&[RecordType::A]),
         udp: false,
     },
     Written {
         from: "192.0.2.1",
+        key: false,
         name: "nas.home.arpa",
         types: Some(&[RecordType::TXT]),
         udp: false,
     },
     Written {
         from: "192.0.2.1",
+        key: false,
         name: APEX,
         types: Some(&[RecordType::MX, RecordType::NS]),
         udp: true,
     },
     Written {
         from: "198.51.100.0/24",
+        key: false,
         name: "*.home.arpa",
         types: None,
         udp: true,
     },
 ];
 
+/// The key that a rule of [`KEYED`] names, and that signs where a sender is signed.
+const KEY: &str = "up.home.arpa.";
+
+/// A policy of the key: the apex for every type over UDP, with no `from`, and the A records below
+/// the apex from [`SENDER`] over TCP. So the SOA and the NS set at the apex are open to the key
+/// alone, and a signed sender meets an AND of `from` and `key`.
+const KEYED: [Written; 3] = [
+    Written {
+        from: "",
+        key: true,
+        name: APEX,
+        types: None,
+        udp: true,
+    },
+    Written {
+        from: "192.0.2.1",
+        key: true,
+        name: "*.home.arpa",
+        types: Some(&[RecordType::A]),
+        udp: false,
+    },
+    Written {
+        from: "192.0.2.1",
+        key: false,
+        name: "*.home.arpa",
+        types: Some(&[RecordType::TXT]),
+        udp: false,
+    },
+];
+
+/// The sender of the updates, signed by [`KEY`] where `signed` says so, over UDP where `udp` does.
+fn sender(signed: bool, udp: bool) -> zone::Sender {
+    let sender = zone::Sender::new(SENDER, transport(udp));
+    match signed {
+        true => sender.with_key(Name::from_text(KEY).expect("a key this target writes")),
+        false => sender,
+    }
+}
+
 /// The `UpdatePolicy` of a written policy.
 fn policy(written: &[Written]) -> Option<UpdatePolicy> {
     let rules = written.iter().map(|rule| {
-        let from = dns_proto::IpNet::parse(rule.from).expect("a range this target writes");
+        let from = (!rule.from.is_empty())
+            .then(|| dns_proto::IpNet::parse(rule.from).expect("a range this target writes"));
+        let keys = rule
+            .key
+            .then(|| Name::from_text(KEY).expect("a key this target writes"));
         let name = NamePattern::parse(rule.name).expect("a pattern this target writes");
         let types = match rule.types {
             None => UpdateTypes::Every,
             Some(types) => UpdateTypes::Only(types.to_vec()),
         };
-        UpdateRule::new(vec![from], vec![name], types, rule.udp)
+        UpdateRule::with_keys(
+            from.into_iter().collect(),
+            keys.into_iter().collect(),
+            vec![name],
+            types,
+            rule.udp,
+        )
     });
     UpdatePolicy::new(rules.collect::<Option<Vec<_>>>()?)
 }
 
-/// Whether a written policy lets [`SENDER`] make `update` over UDP where `udp` says so, read from
-/// the text of the policy and the records of the zone, without `Zone::allows`.
+/// Whether a written policy lets [`SENDER`] make `update` over UDP where `udp` says so, signed by
+/// [`KEY`] where `signed` does, read from the text of the policy and the records of the zone,
+/// without `Zone::allows`. Only a rule of the key covers the SOA and the NS set at the apex.
 fn expected(
     zone: &Zone,
     update: &Update<'_>,
     apex: &Name<'_>,
     written: &[Written],
-    udp: bool,
+    (udp, signed): (bool, bool),
 ) -> bool {
     let rules: Vec<&Written> = written
         .iter()
-        .filter(|rule| rule.from == "192.0.2.1" && (rule.udp || !udp))
+        .filter(|rule| {
+            (rule.from.is_empty() || rule.from == "192.0.2.1")
+                && (!rule.key || signed)
+                && (rule.udp || !udp)
+        })
         .collect();
     let names = |rule: &Written, name: &Name<'_>| match rule.name.strip_prefix("*.") {
         Some(base) => {
@@ -223,10 +288,9 @@ fn expected(
         name == apex && [RecordType::SOA, RecordType::NS].contains(&rtype)
     };
     let set = |name: &Name<'_>, rtype: RecordType| {
-        !apex_only(name, rtype)
-            && rules
-                .iter()
-                .any(|rule| names(rule, name) && types(rule, rtype))
+        rules.iter().any(|rule| {
+            (rule.key || !apex_only(name, rtype)) && names(rule, name) && types(rule, rtype)
+        })
     };
     let conditions = update.prerequisites().iter().all(|condition| {
         let name = match condition {
@@ -1170,7 +1234,7 @@ fn covers_set(
     !apex_only
         && written
             .iter()
-            .filter(|rule| rule.from == sending.from && (rule.udp || !sending.udp))
+            .filter(|rule| !rule.key && rule.from == sending.from && (rule.udp || !sending.udp))
             .any(|rule| {
                 let named = match rule.name.strip_prefix("*.") {
                     Some(base) => {
@@ -1330,8 +1394,7 @@ fn aging_explained(
         SerialScheme::Increment,
         NOW,
         choice.reading,
-        sending.sender,
-        transport(sending.udp),
+        &zone::Sender::new(sending.sender, transport(sending.udp)),
     );
     let (applied, aged) = match (rfc, aged) {
         (Err(rfc), Err(aged)) => {
@@ -1514,6 +1577,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let holed = zone.clone().with_policy(policy(&HOLED));
+    let keyed_zone = zone.clone().with_policy(policy(&KEYED));
     let zone = zone.with_policy(policy(&WHOLE));
     let bytes = message(&apex, *prerequisites, *updates, records);
     // A message that does not read is the business of `update_parse`.
@@ -1521,16 +1585,21 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    for udp in [false, true] {
-        for (held, written) in [(&zone, &WHOLE[..]), (&holed, &HOLED[..])] {
+    for (udp, signed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let policies = [
+            (&zone, &WHOLE[..]),
+            (&holed, &HOLED[..]),
+            (&keyed_zone, &KEYED[..]),
+        ];
+        for (held, written) in policies {
             assert_eq!(
-                held.allows(&update, SENDER, transport(udp)),
-                expected(held, &update, &apex, written, udp),
-                "the two readings of the policy disagree, over UDP {udp}"
+                held.allows(&update, &sender(signed, udp)),
+                expected(held, &update, &apex, written, (udp, signed)),
+                "the two readings of the policy disagree, over UDP {udp}, signed {signed}"
             );
         }
     }
-    let allowed = zone.allows(&update, SENDER, zone::Transport::Stream);
+    let allowed = zone.allows(&update, &sender(false, false));
     // Strict mode against an ordered reading of its own. A refusal before the changes is the same
     // in both modes. Past them, the first change that the reading finds ignored, deleting what
     // the zone keeps, or changing nothing is the refusal of strict mode, by its name, its type and

@@ -53,8 +53,10 @@ fn an_answer_that_is_not_one_object_is_refused() {
     let deep = format!("{{\"a\":{}1{}}}", "[".repeat(7), "]".repeat(7));
     let shallow = format!("{{\"a\":{}1{}}}", "[".repeat(6), "]".repeat(6));
     assert!(object(shallow.as_bytes()).is_some());
-    let many = format!("{{\"a\":[{}]}}", vec!["1"; 100_000].join(","));
-    let fewer = format!("{{\"a\":[{}]}}", vec!["1"; 99_998].join(","));
+    // The object and the array are two values, so `fewer` holds `VALUES` values, and `many` two
+    // more.
+    let many = format!("{{\"a\":[{}]}}", vec!["1"; super::VALUES].join(","));
+    let fewer = format!("{{\"a\":[{}]}}", vec!["1"; super::VALUES - 2].join(","));
     assert!(object(fewer.as_bytes()).is_some());
     for body in [
         String::from(r#""c2VjcmV0""#),

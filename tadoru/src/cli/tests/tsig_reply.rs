@@ -255,9 +255,10 @@ fn the_readers_use_no_other_parser() {
     }
 }
 
-/// A setting reads only in a form that names a key, with its index, and a zone only as a zone id.
-/// So a list or a refusal of a remove that holds other text in them, such as a secret, does not
-/// read, and the words of this command never print it. Break: `setting` that takes any word.
+/// A setting reads only in a form that names a key, with its index of up to ten digits, and a zone
+/// only as a zone id. So a list or a refusal of a remove that holds other text in them, such as a
+/// secret, does not read, and the words of this command never print it. Break: `setting` that
+/// takes any word, or an index of five digits at most.
 #[test]
 fn a_setting_reads_only_in_a_form_that_names_a_key() {
     for good in [
@@ -267,6 +268,9 @@ fn a_setting_reads_only_in_a_form_that_names_a_key() {
         "transfer.allow[12].key[7]",
         "update.allow[3].key",
         "update.forward[99999].key[0]",
+        "update.allow[123456].key",
+        "update.allow[4294967295].key",
+        "transfer.allow[123456].key",
     ] {
         assert_eq!(setting(good, true), Some(good), "{good}");
         assert_eq!(setting(good, false), None, "{good}");
@@ -280,7 +284,7 @@ fn a_setting_reads_only_in_a_form_that_names_a_key() {
         "zones.update.allow[0].key",
         "transfer.allow[01].key",
         "transfer.allow[].key",
-        "transfer.allow[123456].key",
+        "transfer.allow[12345678901].key",
         "transfer.allow[0].key[8]",
         "transfer.allow[0].key[0][0]",
         "transfer.allow[0].keys",
@@ -342,8 +346,9 @@ fn no_debug_holds_text_of_the_answer() {
 }
 
 /// Each setting that `used_by` writes, in `server.toml` and in a `zone.toml` with the last index of
-/// a rule, reads as a setting that names a key. Break: a form of `KeyUses` that the reader does not
-/// take, such as `transfer.allow.0.key`.
+/// a rule, reads as a setting that names a key. A rule of updates has no cap of its own, so its
+/// index here has six digits. Break: a form of `KeyUses` that the reader does not take, such as
+/// `transfer.allow.0.key`, or an index of five digits at most.
 #[test]
 fn each_setting_that_used_by_writes_reads() {
     let name = || dns_proto::Name::from_text("xfr.example.com").unwrap();
@@ -369,6 +374,27 @@ fn each_setting_that_used_by_writes_reads() {
     )
     .unwrap()
     .with_overrides(zone::Overrides::new(None, None, None).with_transfer(Some(rules(most))));
+    // 100,000 rules of updates by address, then one of the key, at the index 100000.
+    let pattern = || vec![zone::NamePattern::parse("*.home.example").unwrap()];
+    let by_address = zone::UpdateRule::new(
+        vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
+        pattern(),
+        zone::UpdateTypes::Every,
+        false,
+    )
+    .unwrap();
+    let mut updates = vec![by_address; 100_000];
+    updates.push(
+        zone::UpdateRule::with_keys(
+            Vec::new(),
+            vec![name()],
+            pattern(),
+            zone::UpdateTypes::Every,
+            true,
+        )
+        .unwrap(),
+    );
+    let zone = zone.with_policy(zone::UpdatePolicy::new(updates));
     let raw: config::raw::Server = toml::from_str(&format!(
         "{}[[zones.transfer.allow]]\nkey = [\"xfr.example.com\"]\n",
         "[[zones.transfer.allow]]\nfrom = [\"192.0.2.1\"]\n".repeat(most - 1)
@@ -386,7 +412,7 @@ fn each_setting_that_used_by_writes_reads() {
     snapshot.server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     let uses = config::tsig_uses::KeyUses::of(&snapshot);
     let places = uses.of_key(&name());
-    assert_eq!(places.len(), 2);
+    assert_eq!(places.len(), 3);
     for place in places {
         assert!(
             setting(&place.setting, place.zone.is_some()).is_some(),
@@ -396,11 +422,28 @@ fn each_setting_that_used_by_writes_reads() {
     }
     assert_eq!(places[0].setting, "zones.transfer.allow[15].key");
     assert_eq!(places[1].setting, "transfer.allow[15].key");
+    assert_eq!(places[2].setting, "update.allow[100000].key");
+}
+
+/// The bound of the uses counts each rule of a key that the configuration can hold: of transfers
+/// in `server.toml` and in each zone, and of updates in each zone. The test of the largest list
+/// below reads `MOST_USES`, so it cannot see a term left out of it. Break: the term of the rules
+/// of updates left out of `MOST_USES`.
+#[test]
+fn the_bound_of_the_uses_counts_the_rules_of_updates() {
+    use super::super::online::MOST_USES;
+    let transfers =
+        (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS;
+    let updates =
+        zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS;
+    assert_eq!(MOST_USES, transfers + updates);
+    assert_eq!(MOST_USES, 51_328);
 }
 
 /// The largest list that the constants allow reads within the bound of the answer and of its
 /// values: 256 keys of the longest names, each escaped, and every setting that the rules can hold,
-/// each of the longest zone id. Break: `LIST_LIMIT` of 1 MiB, or `VALUES` below the count.
+/// each of the longest zone id and half of them of the rules of updates. Breaks, each with its
+/// `const` assertion taken out: `LIST_LIMIT` of 4 MiB, or `VALUES` of 100,000.
 #[test]
 fn the_largest_list_reads_within_its_bounds() {
     use super::super::online::{LIST_LIMIT, MOST_USES};
@@ -409,9 +452,13 @@ fn the_largest_list_reads_within_its_bounds() {
     let name = format!("{label}.{}", "\\\\066".repeat(60));
     let per_key = MOST_USES / tadoru_core::TsigKeys::MAX + 1;
     let zone = "z".repeat(zone::ZoneId::MAX);
+    // Half of the settings in the zone are of the rules of updates, at the longest index.
     let used: Vec<String> = (0..per_key)
         .map(|at| match at {
             0 => String::from(r#"{"setting":"zones.transfer.allow[15].key"}"#),
+            at if at % 2 == 0 => {
+                format!(r#"{{"zone":"{zone}","setting":"update.allow[4294967295].key"}}"#)
+            }
             _ => format!(r#"{{"zone":"{zone}","setting":"transfer.allow[15].key"}}"#),
         })
         .collect();

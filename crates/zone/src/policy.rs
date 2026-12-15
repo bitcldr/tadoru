@@ -22,31 +22,78 @@ thread_local! {
 
 /// How an update reached the server, as far as the policy of a zone tells them apart: a rule that
 /// does not take UDP covers an update over a stream alone. This crate does not depend on `core`,
-/// so it names the two ways itself.
+/// so it names the ways itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     /// Over UDP: the sender is whoever the datagram names, so a rule has to take it.
     Udp,
+    /// Over UDP behind a PROXY header, or with a client that a relay claims. The address is a
+    /// claim that anybody who forges the relay chooses, so only a rule with `key` takes it, where
+    /// the rule takes UDP, and `from` judges the claim.
+    Relayed,
     /// Over TCP or TLS: a connection, which every rule takes.
     Stream,
 }
 
+/// Who sent an update, as the policy reads it: the address, the way it came, and the TSIG key
+/// whose signature passed every check of the request. It is one value from the query path to the
+/// second check of the applier, so no part of it is lost on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sender {
+    address: IpAddr,
+    way: Transport,
+    key: Option<Name<'static>>,
+}
+
+impl Sender {
+    /// The unsigned sender at `address`, read canonical, that came `way`.
+    pub fn new(address: IpAddr, way: Transport) -> Self {
+        Self {
+            address: address.to_canonical(),
+            way,
+            key: None,
+        }
+    }
+
+    /// The same sender, signed by the key `name`.
+    #[must_use]
+    pub fn with_key(self, name: Name<'static>) -> Self {
+        Self {
+            key: Some(name),
+            ..self
+        }
+    }
+
+    pub fn address(&self) -> IpAddr {
+        self.address
+    }
+
+    pub fn way(&self) -> Transport {
+        self.way
+    }
+
+    /// The key that signed the update, or `None` for an unsigned one.
+    pub fn key(&self) -> Option<&Name<'static>> {
+        self.key.as_ref()
+    }
+}
+
 impl Zone {
-    /// Whether the policy of the zone lets `sender` make `update`, which came over `transport`.
+    /// Whether the policy of the zone lets `sender` make `update`.
     ///
-    /// The rules whose `from` holds the sender, and which take UDP where the update came over it,
-    /// are the rules of this update. Each record of both sections must be covered by one of them.
+    /// The rules whose every condition matches the sender ([`UpdateRule::takes`]) are the rules of
+    /// this update. Each record of both sections must be covered by one of them.
     /// A condition reads the zone, so it is held to the names of a rule and not to its types: the
     /// "name not in use" of a DHCP server (RFC 4703) is type ANY. A deletion of every set at a name
     /// is held to each type that the name holds in this zone, before the update, except the SOA
-    /// and the NS set at the apex, which that deletion keeps. A rule by address never covers the
-    /// SOA or the NS set at the apex. A zone without a policy allows nothing, and so does a sender
-    /// outside every rule, an update of no record included.
-    pub fn allows(&self, update: &Update<'_>, sender: IpAddr, transport: Transport) -> bool {
+    /// and the NS set at the apex, which that deletion keeps. Only a rule with `key` covers the
+    /// SOA or the NS set at the apex (RFC 3007 section 3.1.1). A zone without a policy allows
+    /// nothing, and so does a sender outside every rule, an update of no record included.
+    pub fn allows(&self, update: &Update<'_>, sender: &Sender) -> bool {
         let Some(policy) = &self.policy else {
             return false;
         };
-        let rules = policy.rules_of(sender, transport);
+        let rules = policy.rules_of(sender);
         if rules.is_empty() {
             return false;
         }
@@ -68,30 +115,32 @@ impl Zone {
         })
     }
 
-    /// The rules of this zone of `sender`, over `transport`, the rules of an update of
-    /// that sender as [`Zone::allows`] reads them: none for a zone without a policy. A refresh of
+    /// The rules of this zone of `sender`, the rules of an update of that sender as
+    /// [`Zone::allows`] reads them: none for a zone without a policy. A refresh of
     /// aging takes them once for its update. Review found a refresh that read every rule for each
     /// record that it moved.
-    pub(crate) fn rules_of(&self, sender: IpAddr, transport: Transport) -> Vec<&UpdateRule> {
+    pub(crate) fn rules_of(&self, sender: &Sender) -> Vec<&UpdateRule> {
         self.policy
             .as_ref()
-            .map_or_else(Vec::new, |policy| policy.rules_of(sender, transport))
+            .map_or_else(Vec::new, |policy| policy.rules_of(sender))
     }
 
-    /// Whether `rules` cover the set of `name` and `rtype`, as [`Zone::allows`] reads an add: a
-    /// rule by address never covers the SOA or the NS set at the apex.
+    /// Whether `rules` cover the set of `name` and `rtype`, as [`Zone::allows`] reads an add. The
+    /// SOA and the NS set at the apex are held to each rule: only a rule with `key` covers them,
+    /// where its types do. So a signed sender that a rule without `key` matches still cannot
+    /// change them by that rule.
     pub(crate) fn rules_cover(
         &self,
         rules: &[&UpdateRule],
         name: &Name<'_>,
         rtype: RecordType,
     ) -> bool {
-        !self.apex_only(name, rtype)
-            && rules.iter().any(|rule| {
-                #[cfg(test)]
-                RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
-                rule.covers_name(name) && rule.types.covers(rtype)
-            })
+        let apex = self.apex_only(name, rtype);
+        rules.iter().any(|rule| {
+            #[cfg(test)]
+            RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
+            (!apex || !rule.keys.is_empty()) && rule.covers_name(name) && rule.types.covers(rtype)
+        })
     }
 
     /// Whether `rules` cover one record of the update section.
@@ -137,9 +186,15 @@ pub struct UpdatePolicy {
 }
 
 impl UpdatePolicy {
-    /// The policy of these rules with no aging, or `None` for no rule at all, which is no policy.
+    /// The most rules with `key` that one policy holds. The rules without `key` have no cap here,
+    /// because they name no key, and so add no place to the uses of a key.
+    pub const MAX_KEYED_RULES: usize = 16;
+
+    /// The policy of these rules with no aging, or `None` for no rule at all, which is no policy,
+    /// and for more than [`UpdatePolicy::MAX_KEYED_RULES`] rules with `key`.
     pub fn new(rules: Vec<UpdateRule>) -> Option<Self> {
-        (!rules.is_empty()).then_some(Self { rules, aging: None })
+        let keyed = rules.iter().filter(|rule| !rule.keys.is_empty()).count();
+        (!rules.is_empty() && keyed <= Self::MAX_KEYED_RULES).then_some(Self { rules, aging: None })
     }
 
     /// The same policy with `aging`, or with none for `None`.
@@ -147,13 +202,18 @@ impl UpdatePolicy {
         Self { aging, ..self }
     }
 
-    /// The rules of `sender`, over `transport`, in the order of `zone.toml`.
-    fn rules_of(&self, sender: IpAddr, transport: Transport) -> Vec<&UpdateRule> {
-        let sender = sender.to_canonical();
+    /// The rules that `sender` matches, in the order of `zone.toml`.
+    fn rules_of(&self, sender: &Sender) -> Vec<&UpdateRule> {
         self.rules
             .iter()
-            .filter(|rule| rule.covers_sender(sender) && (rule.udp || transport != Transport::Udp))
+            .filter(|rule| rule.takes(sender))
             .collect()
+    }
+
+    /// Whether a rule names `sender` ([`UpdateRule::names_sender`]). The update path reads it to
+    /// tell a sender that the zone exists.
+    pub fn names_sender(&self, sender: &Sender) -> bool {
+        self.rules.iter().any(|rule| rule.names_sender(sender))
     }
 
     pub fn rules(&self) -> &[UpdateRule] {
@@ -171,6 +231,8 @@ impl UpdatePolicy {
             };
             sum([
                 items::<IpNet>(rule.networks.capacity()),
+                items::<Name<'static>>(rule.keys.capacity()),
+                sum(rule.keys.iter().map(Name::heap_bound)),
                 items::<NamePattern>(rule.names.capacity()),
                 sum(rule.names.iter().map(|pattern| pattern.name.heap_bound())),
                 types,
@@ -244,35 +306,70 @@ pub enum AgingNow {
     Unavailable,
 }
 
-/// One `[[update.allow]]` of `zone.toml`: the networks a sender can come from, the names and the
-/// types they can change, and whether the update can come over UDP.
+/// One `[[update.allow]]` of `zone.toml`: the networks a sender can come from, the TSIG keys
+/// that sign, the names and the types they can change, and whether the update can come over UDP.
+/// A rule has `from`, `key` or both, and every condition must match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateRule {
+    /// Empty where the rule has no `from`.
     networks: Vec<IpNet>,
+    /// Empty where the rule has no `key`. Each once, in the order of the file.
+    keys: Vec<Name<'static>>,
     names: Vec<NamePattern>,
     types: UpdateTypes,
     udp: bool,
 }
 
 impl UpdateRule {
-    /// A rule, or `None` where it names no network or no name, which would cover nothing.
+    /// The most names of keys that the `key` of one rule holds.
+    pub const MAX_KEYS: usize = 8;
+
+    /// A rule of `from` alone, or `None` where it names no network or no name, which would cover
+    /// nothing.
     pub fn new(
         networks: Vec<IpNet>,
         names: Vec<NamePattern>,
         types: UpdateTypes,
         udp: bool,
     ) -> Option<Self> {
-        (!networks.is_empty() && !names.is_empty()).then_some(Self {
+        (!networks.is_empty())
+            .then(|| Self::with_keys(networks, Vec::new(), names, types, udp))
+            .flatten()
+    }
+
+    /// A rule of `from`, of `key`, or of both. `None` where it names neither, where it names no
+    /// name, or more than [`UpdateRule::MAX_KEYS`] keys. A rule with no condition on the sender
+    /// would let every sender in.
+    pub fn with_keys(
+        networks: Vec<IpNet>,
+        keys: Vec<Name<'static>>,
+        names: Vec<NamePattern>,
+        types: UpdateTypes,
+        udp: bool,
+    ) -> Option<Self> {
+        let holds = !networks.is_empty() || !keys.is_empty();
+        (holds && keys.len() <= Self::MAX_KEYS && !names.is_empty()).then_some(Self {
             networks,
+            keys,
             names,
             types,
             udp,
         })
     }
 
-    /// The networks of `from`, which a sender comes from.
+    /// The networks of `from`, which a sender comes from. Empty where the rule has no `from`.
     pub fn networks(&self) -> &[IpNet] {
         &self.networks
+    }
+
+    /// The names of `key`. Empty where the rule has no `key`.
+    pub fn keys(&self) -> &[Name<'static>] {
+        &self.keys
+    }
+
+    /// Whether the rule names the key `name`, in any case.
+    pub fn names_key(&self, name: &Name<'_>) -> bool {
+        self.keys.iter().any(|key| key == name)
     }
 
     pub fn names(&self) -> &[NamePattern] {
@@ -283,15 +380,37 @@ impl UpdateRule {
         &self.types
     }
 
-    /// Whether the rule takes an update over UDP, where a sender can forge its address. `false`
-    /// unless the rule says so.
+    /// Whether the rule takes an update over UDP, where a sender can forge its address. The
+    /// configuration gives `false` to a rule without `key`, and `true` to one with `key`, unless
+    /// the rule says otherwise.
     pub fn udp(&self) -> bool {
         self.udp
     }
 
-    /// Whether a network of `from` holds `sender`.
+    /// Whether a network of `from` holds `sender`. False for a rule with no `from`.
     pub fn covers_sender(&self, sender: IpAddr) -> bool {
         self.networks.iter().any(|net| net.contains(sender))
+    }
+
+    /// Whether the rule names `sender`, whatever the condition of UDP. A network of `from` holds
+    /// its address where the rule has `from`, and its key is one of `key` where the rule has
+    /// `key`. So an unsigned sender never matches a rule with `key`. A sender of
+    /// [`Transport::Relayed`] is named by a rule with `key` alone, because its address is a claim.
+    pub fn names_sender(&self, sender: &Sender) -> bool {
+        let from = self.networks.is_empty() || self.covers_sender(sender.address);
+        let key = self.keys.is_empty() || sender.key().is_some_and(|key| self.names_key(key));
+        let relay = sender.way != Transport::Relayed || !self.keys.is_empty();
+        from && key && relay
+    }
+
+    /// Whether every condition of the rule matches `sender`, the way included: a stream always,
+    /// UDP where the rule takes it, and a relayed datagram where the rule takes UDP and has `key`.
+    pub fn takes(&self, sender: &Sender) -> bool {
+        let way = match sender.way {
+            Transport::Stream => true,
+            Transport::Udp | Transport::Relayed => self.udp,
+        };
+        way && self.names_sender(sender)
     }
 
     /// Whether a pattern of `names` covers `name`.

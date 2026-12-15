@@ -713,9 +713,9 @@ fn zone_verdict(
         );
     }
     let named = in_query_from(zone, query_from, sender)
-        && zone
-            .policy()
-            .is_some_and(|policy| policy.rules().iter().any(|rule| rule.covers_sender(sender)));
+        && zone.policy().is_some_and(|policy| {
+            policy.names_sender(&zone::Sender::new(sender, zone::Transport::Stream))
+        });
     match (zone.apex() == &section.name, named) {
         (true, named) => Ok(named),
         (false, true) => Err(Verdict::NotAuth),
@@ -806,7 +806,7 @@ pub(crate) fn judge(
             } else {
                 zone::Transport::Stream
             };
-            if transport.is_http() || !zone.allows(update, sender, over_wire) {
+            if transport.is_http() || !zone.allows(update, &zone::Sender::new(sender, over_wire)) {
                 return Verdict::Prohibited;
             }
             match crate::stop::served(zone, clock) {

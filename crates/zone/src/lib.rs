@@ -97,7 +97,9 @@ pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, r
 pub use member::Member;
 pub use notes::{Expiry, Notes, RecordComment};
 pub use notify::{Notifiers, NotifySender, NotifyTargets};
-pub use policy::{Aging, AgingNow, NamePattern, Transport, UpdatePolicy, UpdateRule, UpdateTypes};
+pub use policy::{
+    Aging, AgingNow, NamePattern, Sender, Transport, UpdatePolicy, UpdateRule, UpdateTypes,
+};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use record_expiry::ExpirySweep;
 pub use record_import::{ImportLines, ImportRefusal, Imported, MAX_IMPORT_RECORDS, RecordImport};
