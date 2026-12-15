@@ -393,6 +393,8 @@ struct Hooks {
     panic_index_build: std::sync::atomic::AtomicBool,
     /// The index jobs that the loop took at their join.
     index_joins: std::sync::atomic::AtomicUsize,
+    /// The hooks of the sync of the catalog zones.
+    catalog: catalog::CatalogHooks,
 }
 
 /// A step of a test that the loop of the task runs once after it reads the published zones.
@@ -523,6 +525,7 @@ impl Default for Hooks {
             lose_index: std::sync::atomic::AtomicBool::new(false),
             panic_index_build: std::sync::atomic::AtomicBool::new(false),
             index_joins: std::sync::atomic::AtomicUsize::new(0),
+            catalog: catalog::CatalogHooks::default(),
         }
     }
 }
