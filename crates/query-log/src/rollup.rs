@@ -93,7 +93,9 @@ pub use month::{
     SealKey, SealSummary, corrections_len, mark_lost, month_days, month_of, month_path, months,
     parse_month, read_month, repair, set_aside_unreadable,
 };
-pub use redact::{AloneRoom, Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits, rewrite_alone};
+pub use redact::{
+    AloneRoom, Due, EARLY_SEALS_A_DAY, ListsOwed, NoShare, Rewritten, SealWaits, rewrite_alone,
+};
 pub(crate) use room::protected_taken;
 pub use room::{Hold, MonthRoom};
 pub use runs::Runs;

@@ -35,6 +35,8 @@ mod forget_tests;
 #[cfg(test)]
 mod head_tests;
 #[cfg(test)]
+mod held_tests;
+#[cfg(test)]
 mod lists_tests;
 #[cfg(test)]
 mod lock_tests;

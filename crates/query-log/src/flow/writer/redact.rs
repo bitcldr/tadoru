@@ -136,6 +136,11 @@ struct Work {
     /// turn past step 4 where the rollups purge. Two things clear it: a pass that wrote every owed
     /// day, and a turn with the rollups off, as no daily lists can be written then.
     lists_owed: bool,
+    /// The job stopped or stalled while the rollups held the daily lists, and the log warned of
+    /// it, once for the job.
+    hold_warned: bool,
+    /// A warning of the hold named a past day that owes its lists, once for the job.
+    lists_warned: bool,
     /// Step 6 wrote the record of the job in this run, or gave it up: whether it is lost. A
     /// return to step 5 clears it, as the list of the deleted files can grow there.
     recorded: Option<bool>,
@@ -161,6 +166,8 @@ impl Work {
             tries: Vec::new(),
             hold_failed: false,
             lists_owed: false,
+            hold_warned: false,
+            lists_warned: false,
             recorded: None,
             record_tries: 0,
             #[cfg(test)]
@@ -1306,6 +1313,7 @@ impl Writer {
         if let Some(work) = self.redaction.work.as_mut() {
             work.step = Step::Stopped;
         }
+        self.held_at_end();
     }
 
     /// Step 1 or step 4 deleted the segment at `path`, with its number where it has one:
@@ -1857,6 +1865,37 @@ impl Writer {
         if let Some(work) = self.redaction.work.as_mut() {
             work.step = Step::Stalled;
         }
+        self.held_at_end();
+    }
+
+    /// The job stopped or stalled: the rollups take the hold of the purges of its new step, as a
+    /// hold of memory mode no longer stands for a job that does not go on, and the log warns
+    /// where they still hold the daily lists.
+    fn held_at_end(&mut self) {
+        let (hold, now) = (self.hold_now(), self.shared.clock.wall_ms());
+        if let Some(rollups) = self.rollups.as_mut() {
+            rollups.set_hold(hold, now);
+        }
+        self.warn_held();
+    }
+
+    /// Give the rollups the hold of the purges of now, as a close gives it, for a test. Whether
+    /// they then hold the daily lists.
+    #[cfg(test)]
+    pub(crate) fn take_hold_for_tests(&mut self) -> bool {
+        let (hold, now) = (self.hold_now(), self.shared.clock.wall_ms());
+        self.rollups.as_mut().is_some_and(|rollups| {
+            rollups.set_hold(hold, now);
+            rollups.holds_lists()
+        })
+    }
+
+    /// Whether the rollups hold the daily lists now, for a test.
+    #[cfg(test)]
+    pub(crate) fn holds_lists_for_tests(&self) -> bool {
+        self.rollups
+            .as_ref()
+            .is_some_and(crate::rollup::Rollups::holds_lists)
     }
 }
 

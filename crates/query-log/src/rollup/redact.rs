@@ -34,6 +34,18 @@ const TARGET: &str = "state::telemetry::rollup::redact";
 /// The most early seals of one UTC day.
 pub const EARLY_SEALS_A_DAY: u8 = 8;
 
+/// The past UTC days whose daily lists are not written yet: how many, the first of them, and
+/// whether the rollups hold them back for a purge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListsOwed {
+    /// The count of the days.
+    pub days: u32,
+    /// The first of them, as the time of the start of its UTC day, in milliseconds.
+    pub first_day: i64,
+    /// A purge of a redaction holds them back: [`Rollups::holds_lists`].
+    pub held: bool,
+}
+
 /// An hour that counted questions since its last seal, and the last position that the rollups
 /// counted: a seal of that hour must cover it before a redaction clears a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +197,33 @@ impl Rollups {
     #[must_use]
     pub const fn purging(&self) -> bool {
         self.purging
+    }
+
+    /// Whether the daily lists are held back: a purge runs, or in memory mode the hold of the
+    /// current job of a purge stands, as the writer last gave it. No pass over the owed days writes
+    /// a list meanwhile.
+    #[must_use]
+    pub const fn holds_lists(&self) -> bool {
+        self.purging || self.hold.current
+    }
+
+    /// The past days that owe their daily lists, where any: the days from the first day of the
+    /// stats to the day before the open hour, the range that a pass over the owed days writes. A
+    /// debt of an older day goes at the next pass with no lists, so it does not count.
+    #[must_use]
+    pub fn owed_lists(&self) -> Option<ListsOwed> {
+        let today = day_of(self.counting.open().start());
+        let mut days = self
+            .owed
+            .range(self.first_day()..today)
+            .map(|(day, _)| *day);
+        let first_day = days.next()?;
+        let rest = days.count();
+        Some(ListsOwed {
+            days: u32::try_from(rest.saturating_add(1)).unwrap_or(u32::MAX),
+            first_day,
+            held: self.holds_lists(),
+        })
     }
 
     /// The purge ended: the daily lists that wait are written. What the write came to.

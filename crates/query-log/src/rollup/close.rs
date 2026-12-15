@@ -1057,7 +1057,7 @@ impl Rollups {
     }
 
     /// The first day that the stats keep, from the day of the open hour.
-    fn first_day(&self) -> i64 {
+    pub(super) fn first_day(&self) -> i64 {
         day_of(self.counting.open().start())
             .saturating_sub(i64::from(self.stats_days).saturating_mul(DAY_MS))
     }
@@ -1243,7 +1243,7 @@ impl Rollups {
     pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) -> Owing {
         // While the hold of the current job of a purge stands, no daily lists take room: they go
         // after its step 4. A hold of a queued purge alone holds none, so the current job pays.
-        if self.purging || self.hold.current {
+        if self.holds_lists() {
             return Owing::Purging;
         }
         let first_day = self.first_day();

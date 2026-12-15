@@ -18,7 +18,7 @@ use super::rewrite_tests::{stalled, tries_of};
 use crate::durable::Step;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, taken};
 use crate::frame::Body;
-use crate::rollup::{month_of, month_path};
+use crate::rollup::{ListsOwed, month_of, month_path};
 use crate::testing::facts;
 use crate::{Column, Privacy, QueryRow, Source};
 
@@ -43,7 +43,7 @@ fn client_row(at: i64, n: u64) -> QueryRow {
 }
 
 /// Send 10 rows with a name and a client at [`NOW`], each with its own client, and sync them.
-fn send_clients(run: &Run) {
+pub(super) fn send_clients(run: &Run) {
     let feed = run.flow().feed();
     for n in 0..10 {
         feed.record(client_row(NOW, n));
@@ -65,7 +65,7 @@ pub(super) fn paid(run: &Run) -> Vec<bool> {
 
 /// A run with rows of names and clients at [`NOW`], and its clock 30 seconds before the end of
 /// that day.
-fn before_midnight() -> Run {
+pub(super) fn before_midnight() -> Run {
     before_midnight_in(None)
 }
 
@@ -84,12 +84,12 @@ fn before_midnight_in(half: Option<u64>) -> Run {
 
 /// What the month phase found: the time of the clock, and whether the month files held the daily
 /// lists of [`DAY1`].
-type Seen = Arc<Mutex<Option<(i64, bool)>>>;
+pub(super) type Seen = Arc<Mutex<Option<(i64, bool)>>>;
 
 /// Ask the purge of the names, with the writes of the job file failing 50 times from the first
 /// segment of step 4 on, so the day of [`DAY1`] ends in step 4. `on_check` runs at that first
 /// segment, and `on_month` at the month file, after what the month phase found.
-fn purge_across_midnight(
+pub(super) fn purge_across_midnight(
     run: &Run,
     on_check: impl FnOnce() + Send + 'static,
     on_month: impl FnOnce() + Send + 'static,
@@ -170,9 +170,9 @@ fn keep_failing(run: &Run, path: String, before: usize, most: usize) -> impl FnM
 }
 
 /// The day of [`DAY1`] ends in step 4, while the purge holds its daily lists: the month phase
-/// finds none of them on the disk, and once step 4 ends, they are there with no key, from one
-/// pass. Breaks: (a) the debt is paid at the end of the segments, before the month files; (b) the
-/// purge of the rollups ends before step 4.
+/// finds none of them on the disk. Once step 4 ends, they are there with no key, from one pass,
+/// and the health says that no day owes its lists. Breaks: (a) the debt is paid at the end of the
+/// segments, before the month files; (b) the purge of the rollups ends before step 4.
 #[test]
 fn a_day_that_ends_in_step_4_gets_its_lists_after_it() {
     let run = before_midnight();
@@ -199,6 +199,9 @@ fn a_day_that_ends_in_step_4_gets_its_lists_after_it() {
     assert!(keys.is_empty(), "{keys:?}");
     assert_eq!(paid(&run), [true]);
     assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
+    run.step_until("no day owes its lists", Duration::from_secs(10), |flow| {
+        flow.health().lists_owed.is_none()
+    });
 }
 
 /// A start on a job file past its last month file leaves step 4 at once, and pays the debt in
@@ -360,6 +363,64 @@ fn a_write_of_the_lists_that_fails_at_each_try_stalls_the_job_at_60() {
     assert!(why.contains(LISTS) && why.contains("60 tries"), "{why}");
     assert_eq!(tries_of(&run, LISTS), 60);
     assert!(!daily_days(&run.telemetry()).contains(&DAY1));
+    // The purge ended at the first pass, so the day waits for a write and not for the purge.
+    let owed = ListsOwed {
+        days: 1,
+        first_day: DAY1,
+        held: false,
+    };
+    run.until("the debt of a write", |flow| {
+        flow.health().lists_owed == Some(owed)
+    });
+}
+
+/// The write of the daily lists fails at each of the 60 tries after step 4, and the job stalls.
+/// The health says from the first failure on that the day owes its lists, and that no purge holds
+/// them. A later close then writes them in the same run, and the health says that no day owes its
+/// lists. Breaks: (a) the writer publishes a debt only where a purge holds it; (b) the writer
+/// publishes no None.
+#[test]
+fn a_write_of_the_lists_that_fails_60_times_clears_at_a_later_close() {
+    let run = before_midnight();
+    let month = month_of_now();
+    let hooks = &run.flow().shared().redaction_hooks;
+    hooks.before_lists.set({
+        let (recorder, month) = (Arc::clone(&run.recorder), month.clone());
+        move || {
+            for _ in 0..60 {
+                recorder.fail(Step::Write, &month, Errno::NOSPC);
+            }
+        }
+    });
+    purge_across_midnight(&run, || {}, || {});
+    let owed = ListsOwed {
+        days: 1,
+        first_day: DAY1,
+        held: false,
+    };
+    // One try of the lists a second, well before the end of the first hour of the next day: no
+    // seal takes a fault.
+    tick_until_tried(&run);
+    run.until("the debt of a write", |flow| {
+        flow.health().lists_owed == Some(owed)
+    });
+    run.step_until("the stall", Duration::from_secs(300), |_| {
+        stalled(&run).is_some()
+    });
+    assert_eq!(failures(&run, Step::Write, &month), 60);
+    assert_eq!(tries_of(&run, LISTS), 60);
+    assert!(run.flow().shared().clock.wall_ms() < DAY1 + DAY_MS + HOUR - 120_000);
+    assert_eq!(run.flow().health().lists_owed, Some(owed));
+    assert!(!daily_days(&run.telemetry()).contains(&DAY1));
+    // The close of the first hour of the next day writes the day.
+    let to_hour = DAY1 + DAY_MS + HOUR - run.flow().shared().clock.wall_ms();
+    run.step(Duration::from_millis(u64::try_from(to_hour).unwrap()));
+    run.step_until("no day owes its lists", Duration::from_secs(120), |flow| {
+        flow.health().lists_owed.is_none()
+    });
+    assert!(daily_days(&run.telemetry()).contains(&DAY1));
+    let keys = daily_name_keys(&run.telemetry());
+    assert!(keys.is_empty(), "{keys:?}");
 }
 
 /// The write of the daily lists fails once after step 4, then works: the lists are on the disk

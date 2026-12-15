@@ -1615,3 +1615,47 @@ fn a_rewrite_names_a_later_and_a_damaged_month_file() {
         "{daily:?}"
     );
 }
+
+/// Put an empty debt of daily lists for `day` into the rollups of `bench`.
+fn owe(bench: &mut Bench, day: i64) {
+    bench
+        .rollups
+        .owed
+        .insert(day, super::close::Owed::default());
+}
+
+/// What the daily lists owe, from the days in the range that a pass writes, and whether a purge or
+/// the hold of the current job holds them. Breaks: (a) the count takes the day of the open hour;
+/// (b) `held` reads the purge alone; (c) the count starts at the least owed day, not at the first
+/// day of the stats.
+#[test]
+fn the_owed_lists_count_the_past_days_of_the_stats_and_say_what_holds_them() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bench = Bench::fresh(root.path(), H + MINUTE);
+    assert_eq!(bench.rollups.owed_lists(), None);
+    // The day of the open hour does not count: it is not past.
+    owe(&mut bench, DAY);
+    assert_eq!(bench.rollups.owed_lists(), None);
+    let first = bench.rollups.first_day();
+    // A debt of a day before the days of the stats goes at the next pass with no lists.
+    owe(&mut bench, first - DAY_MS);
+    assert_eq!(bench.rollups.owed_lists(), None);
+    owe(&mut bench, DAY - 2 * DAY_MS);
+    owe(&mut bench, DAY - DAY_MS);
+    let owed = super::redact::ListsOwed {
+        days: 2,
+        first_day: DAY - 2 * DAY_MS,
+        held: false,
+    };
+    assert_eq!(bench.rollups.owed_lists(), Some(owed));
+    assert!(!bench.rollups.holds_lists());
+    bench.rollups.purging = true;
+    let held = super::redact::ListsOwed { held: true, ..owed };
+    assert_eq!(bench.rollups.owed_lists(), Some(held));
+    bench.rollups.purging = false;
+    bench.rollups.hold.current = true;
+    assert!(bench.rollups.holds_lists());
+    assert_eq!(bench.rollups.owed_lists(), Some(held));
+    bench.rollups.hold.current = false;
+    assert_eq!(bench.rollups.owed_lists(), Some(owed));
+}

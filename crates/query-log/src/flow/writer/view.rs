@@ -58,7 +58,8 @@ impl Publish {
 }
 
 impl Writer {
-    /// Set the rollups. Where they go, the slot of the view empties in the same call.
+    /// Set the rollups. Where they go, the slot of the view empties in the same call, and so
+    /// does what the daily lists owe. A start shows what its days owe before its first turn.
     pub(super) fn set_rollups(&mut self, rollups: Option<Rollups>) {
         if rollups.is_none() {
             self.shared.views.clear();
@@ -66,6 +67,7 @@ impl Writer {
         }
         self.view.fresh = rollups.is_some();
         self.rollups = rollups;
+        self.publish_lists();
     }
 
     /// The view after a close that began where the view showed `before`. It builds at once where

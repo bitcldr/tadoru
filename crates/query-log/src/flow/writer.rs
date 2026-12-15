@@ -806,6 +806,8 @@ impl Writer {
             // in a job, which keeps no copy in `set-aside/`. The count reads no file: each part of
             // it is kept as its files come and go, and a stop of the writes feeds it itself.
             self.retain.feed_uncounted(self.open_not_in_full);
+            // What the daily lists owe, as the closes and the job of the turn left it.
+            self.publish_lists();
         }
     }
 

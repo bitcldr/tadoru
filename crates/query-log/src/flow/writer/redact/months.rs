@@ -14,6 +14,10 @@
 //! The purge held the daily lists. Once step 4 ends, the job owes them: each turn past step 4
 //! ends the purge of the rollups and writes the days that wait, by the rule of tries, until a pass
 //! writes every owed day.
+//!
+//! The health says which past days owe their lists, and whether a purge holds them. A job that
+//! stops or stalls while its purge holds them keeps them held until the next start, and the log
+//! warns of it.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -23,7 +27,7 @@ use super::{Batch, Held, Operation, Step, TICK, Write, lasting, list_batch, purg
 use crate::flow::writer::Writer;
 use crate::frame::{Cursor, Job, Phase};
 use crate::rollup::{
-    AloneRoom, Left, MonthError, Owing, Rewritten, month_path, months, rewrite_alone,
+    AloneRoom, Left, MonthError, Owing, Rewritten, Rollups, month_path, months, rewrite_alone,
 };
 use crate::segment::{Reading, SegmentError};
 
@@ -365,5 +369,43 @@ impl Writer {
         }
         let now = self.shared.clock.mono();
         self.redaction.next_look = self.seal_waits.filter(|at| *at > now).unwrap_or(now + TICK);
+    }
+
+    /// Publish what the daily lists owe now into the health, None where the rollups are off, and
+    /// warn of a hold of a job that stopped or stalled.
+    pub(in crate::flow::writer) fn publish_lists(&mut self) {
+        let owed = self.rollups.as_ref().and_then(Rollups::owed_lists);
+        self.shared.set_lists_owed(owed);
+        self.warn_held();
+    }
+
+    /// Where the job stopped or stalled while the rollups hold the daily lists, the log warns of
+    /// it once for the job, as no day that ends gets its lists before the next start. A later
+    /// warning names the first held day where the first named none. So each job warns at most
+    /// twice. The rollups can hold the lists from a later start in the run, as the owed start of
+    /// a stopped job, so the look comes at each publish and not only at the stop.
+    pub(super) fn warn_held(&mut self) {
+        let (Some(rollups), Some(work)) = (self.rollups.as_ref(), self.redaction.work.as_mut())
+        else {
+            return;
+        };
+        if !matches!(work.step, Step::Stopped | Step::Stalled) || !rollups.holds_lists() {
+            return;
+        }
+        let owed = rollups.owed_lists().filter(|owed| owed.held);
+        let tree = self.tree.path().display();
+        if !work.hold_warned {
+            work.hold_warned = true;
+            work.lists_warned = owed.is_some();
+            let (days, first_day) = owed.map(|owed| (owed.days, owed.first_day)).unzip();
+            tracing::warn!(target: TARGET, %tree, job = work.file.id, days, first_day, "the job of a redaction stopped while its purge holds the daily lists. Each day that ends waits for the next start, and retention can delete the hours of its segments meanwhile");
+            return;
+        }
+        if let Some(owed) = owed
+            && !work.lists_warned
+        {
+            work.lists_warned = true;
+            tracing::warn!(target: TARGET, %tree, job = work.file.id, days = owed.days, first_day = owed.first_day, "a day ended while a stopped job of a redaction holds the daily lists: its lists wait for the next start");
+        }
     }
 }

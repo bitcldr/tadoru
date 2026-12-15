@@ -306,6 +306,8 @@ pub(crate) struct Shared {
     rollups_stopped: Mutex<Option<String>>,
     /// The oldest month file of the rollups that a prune by room kept in this run, in memory mode.
     rollups_from: Mutex<Option<(i32, u8)>>,
+    /// The past days that owe their daily lists, as the writer last published them.
+    lists_owed: Mutex<Option<crate::rollup::ListsOwed>>,
     /// The epoch of the redaction. A job adds 1 to it at its step 2, so that each send of the
     /// epoch before it is kept or counted before the line of the job.
     epoch: AtomicU64,
@@ -626,6 +628,7 @@ impl Shared {
             rollups_waits: Mutex::new(None),
             rollups_stopped: Mutex::new(None),
             rollups_from: Mutex::new(None),
+            lists_owed: Mutex::new(None),
             epoch: AtomicU64::new(0),
             inflight: [AtomicU64::new(0), AtomicU64::new(0)],
             barrier: Arc::new(crate::reads::Barrier::new()),
@@ -764,6 +767,22 @@ impl Shared {
             .rollups_from
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The past days that owe their daily lists, as the writer last published them.
+    pub(crate) fn lists_owed(&self) -> Option<crate::rollup::ListsOwed> {
+        *self
+            .lists_owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The writer publishes what the daily lists owe now.
+    pub(crate) fn set_lists_owed(&self, owed: Option<crate::rollup::ListsOwed>) {
+        *self
+            .lists_owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = owed;
     }
 
     /// A prune by room kept the month files from `month` on.

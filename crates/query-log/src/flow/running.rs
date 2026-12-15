@@ -148,6 +148,17 @@ pub struct Health {
     /// The oldest month file of the rollups that is kept after a prune by room in this run, in
     /// memory mode: how far back the counts reach. None where no prune by room ran.
     pub rollups_from: Option<(i32, u8)>,
+    /// The past UTC days whose daily lists are not written yet, where there are any: how many, the
+    /// first of them, and whether a purge of a redaction holds them back. A day older than the days
+    /// of the stats does not count, as no lists are written for it. Where `held` is true, a purge
+    /// holds the lists until step 4 of its job ends. Their hourly lists can still hold a value
+    /// that the job clears. If `redaction_stopped` also says that the job stopped or stalled, they
+    /// wait for the next start. Where `held` is false, a write that failed or a backup holds them,
+    /// and each later close tries them again. While they wait, retention can delete the segments
+    /// of their hours, and those hours are then missing from the lists of their day. None also
+    /// while the rollups are off: `rollups_stopped` says why, and the owed days come back with the
+    /// next start of the rollups.
+    pub lists_owed: Option<crate::rollup::ListsOwed>,
     /// Each piece of evidence of damage that the starts and the reads of the run found, once
     /// each, in the order of its record.
     pub damaged: Vec<Damage>,
@@ -794,6 +805,7 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
             .filter(|starts| *starts > RESTARTS_IN_A_LOOP),
         redaction_stopped: shared.redaction_stopped(),
         rollups_from: shared.rollups_from(),
+        lists_owed: shared.lists_owed(),
         damaged: shared.damaged.listed(),
         damaged_more: shared.damaged.more(),
         set_aside: shared.damaged.asides(),
