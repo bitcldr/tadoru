@@ -6166,6 +6166,10 @@ fn crash_next_stage_for_tests() {}
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tsig_uses_tests;
+
 /// What projecting a generation into the config root did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Projected {

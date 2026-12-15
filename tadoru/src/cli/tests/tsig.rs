@@ -804,3 +804,189 @@ fn the_clause_is_built_at_its_length() {
     );
     assert_eq!(clause.capacity(), clause.len());
 }
+
+/// The configuration of `roots` adopted with a zone `home` whose second rule names
+/// `held.example` and `xfr.example.com`, and a rule of `[zones]` that names `xfr.example.com`.
+/// The revision that it became.
+fn adopted_naming(roots: &Roots) -> u64 {
+    config::prepare(roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let manager = config::ConfigManager::open(roots).unwrap();
+    let file = |path: &str, content: &str| match path {
+        "server.toml" => config::Payload::ReplaceFile {
+            path: PathBuf::from(path),
+            content: content.to_owned(),
+        },
+        _ => config::Payload::CreateFile {
+            path: PathBuf::from(path),
+            content: content.to_owned(),
+        },
+    };
+    let applied = manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new("rules").unwrap(),
+                origin: tadoru_core::ChangeOrigin::Api {
+                    user: "tester".into(),
+                },
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    file(
+                        "zones/home/zone.toml",
+                        "name = \"home.arpa\"\n\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n\n\
+                         [[transfer.allow]]\nkey = [\"held.example\", \"XFR.example.com.\"]\n",
+                    ),
+                    file(
+                        "zones/home/records.zone",
+                        "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                         ns IN A 192.0.2.1\n",
+                    ),
+                    file(
+                        "server.toml",
+                        "[[zones.transfer.allow]]\nkey = [\"xfr.example.com\"]\n",
+                    ),
+                ]),
+            },
+            400,
+        )
+        .unwrap();
+    applied.revision
+}
+
+/// With the server stopped, the list names each setting of the active configuration that names a
+/// key, and `remove` of such a key refuses and leaves the file. A key that no rule names is
+/// removed. Breaks: the list with no use, and a remove that skips the check.
+#[test]
+fn with_the_server_stopped_the_uses_of_the_active_configuration_count() {
+    let (_dir, roots) = stopped();
+    adopted_naming(&roots);
+    // A name that a rule names is in use before the server holds a key of it, as the route answers
+    // it. Break: the check of the key before the check of the uses.
+    let told = remove(&roots, &name("held.example"));
+    let words = refused(&told);
+    assert!(
+        words.starts_with("nothing changed: the active configuration names the key held.example"),
+        "{words}"
+    );
+    for key in ["free.example", "held.example", "xfr.example.com"] {
+        assert!(
+            made(&roots, key, TsigAlgorithm::HmacSha256).told.is_ok(),
+            "{key}"
+        );
+    }
+    let shown = list(&roots).unwrap().unwrap();
+    let line = |key: &str| {
+        shown
+            .lines()
+            .find(|line| line.starts_with(&format!("{key}: ")))
+            .unwrap_or_else(|| panic!("no line of {key}: {shown}"))
+    };
+    assert!(!line("free.example").contains("used by"), "{shown}");
+    assert!(
+        line("held.example").ends_with(", used by zone home at transfer.allow[1].key"),
+        "{shown}"
+    );
+    assert!(
+        line("xfr.example.com").ends_with(
+            ", used by server.toml at zones.transfer.allow[0].key, used by zone home at \
+             transfer.allow[1].key"
+        ),
+        "{shown}"
+    );
+    let before = std::fs::read(key_file(&roots)).unwrap();
+    let told = remove(&roots, &name("XFR.example.com"));
+    let words = refused(&told);
+    assert!(
+        words.starts_with(
+            "nothing changed: the active configuration names the key xfr.example.com, at \
+             server.toml at zones.transfer.allow[0].key, zone home at transfer.allow[1].key"
+        ),
+        "{words}"
+    );
+    assert_eq!(std::fs::read(key_file(&roots)).unwrap(), before);
+    assert!(remove(&roots, &name("free.example")).is_ok(), "the control");
+    assert_eq!(entries(&roots).len(), 2);
+}
+
+/// A generation whose file does not read leaves the uses not known: the list ends with 1 with its
+/// keys, a remove refuses, and the words name the state root and never the descriptor that the
+/// reader reads through. Breaks: an unread generation read as one with no use, and the path of
+/// the descriptor left in the words.
+#[test]
+fn a_generation_that_does_not_read_refuses_the_remove() {
+    let (_dir, roots) = stopped();
+    let revision = adopted_naming(&roots);
+    assert!(
+        made(&roots, "free.example", TsigAlgorithm::HmacSha256)
+            .told
+            .is_ok()
+    );
+    let meta = config::Generations::new(&roots.state.path)
+        .directory(revision)
+        .join("zones/home/zone.toml");
+    let mut permissions = std::fs::metadata(&meta).unwrap().permissions();
+    permissions.set_mode(0o600);
+    std::fs::set_permissions(&meta, permissions).unwrap();
+    std::fs::write(
+        &meta,
+        "name = \"home.arpa\"\n# other bytes than the record\n",
+    )
+    .unwrap();
+    let shown = roots.state.path.display().to_string();
+    // A key file that holds no key keeps the fault and its exit code. Break: `no TSIG key` and
+    // exit 0 where the file is empty.
+    let saved = std::fs::read(key_file(&roots)).unwrap();
+    std::fs::write(key_file(&roots), "version = 1\n").unwrap();
+    let told = list(&roots);
+    let words = refused(&told);
+    assert!(
+        words.starts_with("the settings that name the keys are not known")
+            && words.ends_with("The key file holds no key"),
+        "{words}"
+    );
+    std::fs::write(key_file(&roots), &saved).unwrap();
+    let told = list(&roots);
+    let words = refused(&told);
+    assert!(
+        words.starts_with("the settings that name the keys are not known"),
+        "{words}"
+    );
+    assert!(words.contains("free.example: hmac-sha256"), "{words}");
+    assert!(words.contains(&shown), "{words}");
+    assert!(!words.contains("/proc/self/fd/"), "{words}");
+    let before = std::fs::read(key_file(&roots)).unwrap();
+    let told = remove(&roots, &name("free.example"));
+    let words = refused(&told);
+    assert!(
+        words.starts_with(
+            "nothing changed: whether a setting names the key free.example is not known"
+        ),
+        "{words}"
+    );
+    assert!(words.contains(&shown), "{words}");
+    assert!(!words.contains("/proc/self/fd/"), "{words}");
+    assert_eq!(std::fs::read(key_file(&roots)).unwrap(), before);
+}
+
+/// A configuration that does not read is a fault of the list also with no key file at all.
+/// Break: `no TSIG key` and exit 0 where there is no file.
+#[test]
+fn a_generation_that_does_not_read_fails_the_list_with_no_key_file() {
+    let (_dir, roots) = stopped();
+    let revision = adopted_naming(&roots);
+    let meta = config::Generations::new(&roots.state.path)
+        .directory(revision)
+        .join("zones/home/zone.toml");
+    let mut permissions = std::fs::metadata(&meta).unwrap().permissions();
+    permissions.set_mode(0o600);
+    std::fs::set_permissions(&meta, permissions).unwrap();
+    std::fs::write(&meta, "# other bytes than the record\n").unwrap();
+    assert!(!key_file(&roots).exists());
+    let told = list(&roots);
+    let words = refused(&told);
+    assert!(
+        words.starts_with("the settings that name the keys are not known")
+            && words.ends_with("The key file holds no key"),
+        "{words}"
+    );
+}

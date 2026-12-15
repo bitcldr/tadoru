@@ -7,12 +7,18 @@
 //! charge of the body, and answers. So the line is written also where the client went away, and no
 //! second change starts before the first is logged.
 //!
+//! A remove that can have taken a key out of the served set reads the revision in force after it,
+//! in the task of the change, which runs to its end whatever the caller does. Where that revision
+//! names the key, it logs the warning of a revision that names a key that the server does not hold.
+//!
 //! The stop closes the intake, answers each ask that waits, a list from what the file holds and a
 //! change with `Stopping`, and joins each change that it took, so none ends unlogged at the stop of
 //! the runtime.
 //!
 //! A made secret goes from the secret task to the answer by moves alone: no line, no `Debug` and no
 //! error of this module holds it.
+
+use std::sync::Arc;
 
 use api::tsig_keys::{
     AddSecret, AddedKey, KeyAnswer, KeyAsk, KeyChange, KeyDone, KeyFailed, KeyList, KeyListing,
@@ -45,22 +51,24 @@ impl Forwarder {
     }
 }
 
-/// Start the task over the handle of the secret task, what it serves of the keys, and the binary's
-/// end of the channel.
+/// Start the task over the handle of the secret task, what it serves of the keys, the revision in
+/// force, and the binary's end of the channel.
 pub fn spawn(
     runtime: &tokio::runtime::Handle,
     secrets: Secrets,
     served: TsigServed,
+    live: Arc<config::Live>,
     asks: mpsc::Receiver<TsigAsk>,
 ) -> Forwarder {
     let (stop, stopped) = oneshot::channel();
-    let task = runtime.spawn(run(secrets, served, asks, stopped));
+    let task = runtime.spawn(run(secrets, served, live, asks, stopped));
     Forwarder { stop, task }
 }
 
 async fn run(
     secrets: Secrets,
     served: TsigServed,
+    live: Arc<config::Live>,
     mut asks: mpsc::Receiver<TsigAsk>,
     mut stopped: oneshot::Receiver<()>,
 ) {
@@ -75,7 +83,7 @@ async fn run(
                     let _ = reply.send(listing(&served.held()));
                 }
                 Some(TsigAsk::Change(ask)) => {
-                    changes.spawn(change(secrets.clone(), ask));
+                    changes.spawn(change(secrets.clone(), Arc::clone(&live), ask));
                 }
                 None => break,
             },
@@ -152,7 +160,7 @@ fn shown(name: &Name<'_>) -> String {
 }
 
 /// One change, to its end: the secret task, the log line, the permit and the charge, the answer.
-async fn change(secrets: Secrets, ask: KeyAsk) {
+async fn change(secrets: Secrets, live: Arc<config::Live>, ask: KeyAsk) {
     let KeyAsk {
         change,
         actor,
@@ -162,6 +170,10 @@ async fn change(secrets: Secrets, ask: KeyAsk) {
     } = ask;
     let mut reply = reply;
     let (kind, name) = Kind::of(&change);
+    let removing = match &change {
+        KeyChange::Remove { name } => Some(name.clone()),
+        KeyChange::Add { .. } => None,
+    };
     let mut work = std::pin::pin!(async {
         match change {
             KeyChange::Add {
@@ -192,6 +204,11 @@ async fn change(secrets: Secrets, ask: KeyAsk) {
         }
     };
     logged(kind, &name, &actor, &answer);
+    if let Some(removed) = &removing
+        && may_be_gone(&answer)
+    {
+        named_after_remove(&live, removed);
+    }
     // The permit goes before the answer, so a caller who asks again the moment it is answered is
     // not refused as though this change still ran. The charge of the body goes with it, once the
     // secret of the body is gone.
@@ -199,6 +216,36 @@ async fn change(secrets: Secrets, ask: KeyAsk) {
     // An error is a caller that stopped waiting, and a made secret in the answer is wiped as it
     // drops. The line above already says what happened.
     let _ = reply.send(answer);
+}
+
+/// Whether a remove that answered `answer` can have taken its key out of the served set: it is
+/// gone, durable or not, or the result is not known. `Lost` proves only that the reply of the
+/// secret task closed with no answer, not that the key stayed or that the server stops.
+fn may_be_gone(answer: &KeyAnswer) -> bool {
+    matches!(
+        answer,
+        Ok(KeyDone::Removed { .. }) | Err(KeyFailed::Unknown | KeyFailed::Lost)
+    )
+}
+
+/// Warn of each file of the revision in force that still names `name`, after a remove of it.
+///
+/// The secret task publishes the set without the key before it answers, and this reads the revision
+/// after that answer. The warnings of a revision read the set after its store. Each `ArcSwap`
+/// keeps one order of its loads and stores under its default strategy, so of a revision that lands
+/// while the key goes, either this read sees the revision or the revision sees the set without the
+/// key, and a revision that names a removed key always warns.
+fn named_after_remove(live: &config::Live, name: &Name<'static>) {
+    let uses = config::tsig_uses::KeyUses::of(&live.snapshot());
+    let mut files: Vec<Option<&zone::ZoneId>> = Vec::new();
+    for place in uses.of_key(name) {
+        if !files.contains(&place.zone.as_ref()) {
+            files.push(place.zone.as_ref());
+        }
+    }
+    for zone in files {
+        tracing::warn!(target: TARGET, key = %shown(name), "{}", config::transfer::unheld(zone, name));
+    }
 }
 
 /// What the secret task answered an add, in the words of the API.

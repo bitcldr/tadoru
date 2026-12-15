@@ -1759,7 +1759,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`TsigKeyList`](#schema-tsigkeylist) as `application/json` | Every key, with no secret |
+| 200 | [`TsigKeyList`](#schema-tsigkeylist) as `application/json` | Every key, with no secret, and the settings of one revision in force that name each |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
@@ -1849,7 +1849,7 @@ Remove a TSIG key, by its name in any case. A key that the revision in force nam
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-key-unknown`: no key has this name, or the path cannot be the name of a key |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`TsigKeyInUse`](#schema-tsigkeyinuse) as `application/problem+json` | `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by` |
+| 409 | [`TsigKeyInUse`](#schema-tsigkeyinuse) as `application/problem+json` | `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`, whether the server holds a key of the name or not |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -8332,7 +8332,7 @@ One key. No member holds its secret, and no route but the `POST` that made it re
 | `made` | boolean | yes | Whether the server made the secret. |
 | `name` | string | yes | The name in lower case, in presentation form with its escapes and without its last dot. |
 | `secret_octets` | integer | yes | The length of the secret, in octets. |
-| `used_by` | array of [`TsigKeyUse`](#schema-tsigkeyuse) | yes | Each setting of the revision in force that names the key. Empty while no rule can name a key. |
+| `used_by` | array of [`TsigKeyUse`](#schema-tsigkeyuse) | yes | Each setting of the revision in force that names the key. One revision answers the whole list. |
 
 <a id="schema-tsigkeyinuse"></a>
 

@@ -1750,8 +1750,20 @@ old.example.com: hmac-sha1, 20 octets, given, added 2026-12-04 10:05:00 UTC
 xfr.example.com: hmac-sha256, 32 octets, made by the server, added 2026-12-04 10:00:00 UTC
 ```
 
-While the server runs, a line also names each setting of the running configuration that names the
-key, such as `, used by zone example-com at transfer.allow[0].key`.
+A line also names each setting of the running configuration that names the key, such as `, used
+by zone example-com at transfer.allow[0].key` or `, used by server.toml at
+zones.transfer.allow[0].key`. With the server stopped, the command reads the active configuration
+of the state root, which the next start runs. Where that configuration does not read, the list
+prints the words of the fault and the keys with no setting, and ends with exit code 1.
+
+`remove` of a key that the running configuration names is refused, with the server running or
+stopped, and the words name each setting. With the server stopped they read `nothing changed: the
+active configuration names the key xfr.example.com, at zone example-com at transfer.allow[0].key`.
+With the server running they read `nothing changed: the revision in force names the key
+xfr.example.com, at zone example-com at transfer.allow[0].key`. Take the key out of each setting,
+then remove it. A name that a setting names is refused this way also where the server holds no key
+of it, as the API answers it. With the server stopped, a configuration that does not read refuses
+the remove, because a key in use must not go unseen.
 
 It prints `no TSIG key` where there is none. Where the key file does not read, it says `the key
 file does not read`, with the word of the health report, and ends with exit code 1. Then `add` and

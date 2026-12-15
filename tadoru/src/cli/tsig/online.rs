@@ -30,8 +30,23 @@ const ROUTE: &str = "/api/tsig-keys";
 /// The most answer that a list, or a refusal of a remove with the settings that name a key, reads.
 /// The keys of the largest list take under 256 KiB: 256 keys, each with a name of 128 octets that
 /// are each written `\DDD`, and so `\\DDD` in JSON, in 640 bytes, and its other members in under
-/// 256. The rest is room for the settings of `used_by`, at about 100 bytes each.
-const LIST_LIMIT: usize = 1024 * 1024;
+/// 256. The settings of `used_by` take at most [`MOST_USES`] of [`USE_BYTES`] each.
+pub(super) const LIST_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The bytes of the keys of the largest list, without their settings.
+pub(super) const KEYS_BYTES: usize = 256 * 1024;
+
+/// The most settings that the uses of every key of one list hold together: one for each name of a
+/// key in each rule of transfers, in `server.toml` and in the `zone.toml` of each zone.
+pub(super) const MOST_USES: usize =
+    (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS;
+
+/// The most bytes of one setting of `used_by` in JSON: the longest zone id and the longest
+/// setting, with the comma after it.
+pub(super) const USE_BYTES: usize =
+    r#"{"zone":"","setting":"zones.transfer.allow[15].key"},"#.len() + zone::ZoneId::MAX;
+
+const _: () = assert!(KEYS_BYTES + MOST_USES * USE_BYTES <= LIST_LIMIT);
 
 /// What a refusal is about, for its words.
 #[derive(Clone, Copy)]
@@ -127,10 +142,7 @@ pub(super) fn list(mut online: Online) -> Told {
 
 /// Where a setting that names a key is.
 fn place(used: &Use) -> String {
-    match &used.zone {
-        Some(zone) => format!("zone {} at {}", zone.as_str(), used.setting),
-        None => format!("server.toml at {}", used.setting),
-    }
+    super::placed(used.zone.as_ref().map(|zone| zone.as_str()), &used.setting)
 }
 
 /// `tadoru tsig add` over the socket. `given` is the secret that a file gave, and `None` asks the

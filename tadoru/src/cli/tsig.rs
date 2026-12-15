@@ -28,7 +28,7 @@ use rustix::io::Errno;
 use tadoru_core::{TsigAlgorithm, TsigFileFault, TsigKey, TsigNotAdded};
 use zeroize::Zeroizing;
 
-use super::secret::{Bound, Stop, Taken};
+use super::secret::{Bound, Stop, Taken, Unread};
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use input::{Form, GivenSecret, Source, read_secret};
 
@@ -188,35 +188,92 @@ fn files_of(bound: &Bound) -> Result<Files, Stop> {
     files
 }
 
-/// List the keys: one line for each, or `no TSIG key`.
+/// List the keys: one line for each, with each setting of the active configuration that names
+/// it, or `no TSIG key`. A configuration that does not read lists the keys after the words of the
+/// fault, and ends with 1.
 pub(crate) fn list(roots: &Roots) -> Told {
     let bound = match Bound::open(roots, "tadoru tsig list")? {
         Taken::Stopped(bound) => bound,
         Taken::Running(online) => return online::list(online),
     };
     let held = files_of(&bound)?.tsig().read();
+    let uses = uses_of(&bound, roots);
     drop(bound);
-    match held {
-        Held::Unset => Ok(Some(String::from("no TSIG key"))),
-        Held::Set(file) if file.is_empty() => Ok(Some(String::from("no TSIG key"))),
-        Held::Set(file) => Ok(Some(file.iter().map(line).collect::<Vec<_>>().join("\n"))),
-        Held::Unreadable(fault) => Err(Stop::failed(format!(
-            "{}. Each change of the keys refuses until the file reads again",
-            unreadable(fault)
+    let file = match held {
+        Held::Unset => KeyFile::new(),
+        Held::Set(file) => file,
+        Held::Unreadable(fault) => {
+            return Err(Stop::failed(format!(
+                "{}. Each change of the keys refuses until the file reads again",
+                unreadable(fault)
+            )));
+        }
+    };
+    match uses {
+        Ok(_) if file.is_empty() => Ok(Some(String::from("no TSIG key"))),
+        Ok(uses) => Ok(Some(
+            file.iter()
+                .map(|key| line(key, &uses))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )),
+        // A configuration that does not read is a fault whatever the key file holds, also where it
+        // holds no key: the next start meets it too.
+        Err(why) if file.is_empty() => Err(Stop::failed(format!(
+            "the settings that name the keys are not known: {why}. The key file holds no key"
         ))),
+        Err(why) => {
+            let none = config::tsig_uses::KeyUses::default();
+            let lines: Vec<String> = file.iter().map(|key| line(key, &none)).collect();
+            Err(Stop::failed(format!(
+                "the settings that name the keys are not known: {why}. The keys, with no \
+                 setting:\n{}",
+                lines.join("\n")
+            )))
+        }
     }
 }
 
-/// The line of one key of the list. No rule of the configuration names a key yet, so no line
-/// names a use.
-fn line(key: &FileKey) -> String {
-    listed(
+/// The settings of the active configuration of the root that `bound` holds that name each key,
+/// or the words of why they do not read. No active configuration names no key.
+fn uses_of(bound: &Bound, roots: &Roots) -> Result<config::tsig_uses::KeyUses, String> {
+    let active = bound.active_reader(roots).map_err(|unread| match unread {
+        Unread::Held(stop) => stop.text,
+        Unread::Read(problem) => format!("the active configuration does not read: {problem}"),
+    })?;
+    let Some((manager, revision)) = &active.active else {
+        return Ok(config::tsig_uses::KeyUses::default());
+    };
+    config::tsig_uses::KeyUses::of_generation(manager, *revision).map_err(|error| {
+        format!(
+            "the active configuration does not read: {}",
+            active.shown(&error.to_string())
+        )
+    })
+}
+
+/// The line of one key of the list, with each setting of `uses` that names it.
+fn line(key: &FileKey, uses: &config::tsig_uses::KeyUses) -> String {
+    let mut line = listed(
         &presented(key.name()),
         key.algorithm(),
         key.secret_octets(),
         key.made(),
         key.created_at(),
-    )
+    );
+    for used in uses.of_key(key.name()) {
+        let zone = used.zone.as_ref().map(zone::ZoneId::as_str);
+        line.push_str(&format!(", used by {}", placed(zone, &used.setting)));
+    }
+    line
+}
+
+/// Where a setting that names a key is: in the `zone.toml` of `zone`, or in `server.toml`.
+pub(crate) fn placed(zone: Option<&str>, setting: &str) -> String {
+    match zone {
+        Some(zone) => format!("zone {zone} at {setting}"),
+        None => format!("server.toml at {setting}"),
+    }
 }
 
 /// The line of one key: its name, its algorithm, the length of its secret, whether the server
@@ -387,6 +444,26 @@ pub(crate) fn remove(roots: &Roots, name: &KeyName) -> Told {
     };
     let file = files_of(&bound)?.tsig();
     let mut keys = base(file.read())?;
+    // The uses before the key, as the route reads them: a name that a rule names is in use, held
+    // or not. The lock of the root is held, so no revision lands between this read and the write.
+    // A configuration that does not read refuses the remove: a key in use is never removed unseen.
+    let uses = uses_of(&bound, roots).map_err(|why| {
+        Stop::failed(format!(
+            "nothing changed: whether a setting names the key {shown} is not known: {why}"
+        ))
+    })?;
+    let named = uses.of_key(&name.0);
+    if !named.is_empty() {
+        let places: Vec<String> = named
+            .iter()
+            .map(|used| placed(used.zone.as_ref().map(zone::ZoneId::as_str), &used.setting))
+            .collect();
+        return Err(Stop::failed(format!(
+            "nothing changed: the active configuration names the key {shown}, at {}. Take the key \
+             out of each setting first",
+            places.join(", ")
+        )));
+    }
     if keys.remove(&name.0).is_none() {
         return Err(Stop::failed(format!(
             "nothing changed: no key has the name {shown}, in any case. `tadoru tsig list` names \

@@ -21,9 +21,12 @@ const DEPTH: usize = 8;
 /// the check of a member twice short.
 const MEMBERS: usize = 64;
 
-/// The most values in one answer. The largest list holds about 30 000: 256 keys of seven members,
-/// and about 7 800 settings of three values each.
+/// The most values in one answer. The largest list holds three at the top, eight for each of 256
+/// keys (its object and its seven members), and three for each of its settings of `used_by` (its
+/// object, `zone` and `setting`).
 const VALUES: usize = 100_000;
+
+const _: () = assert!(3 + tadoru_core::TsigKeys::MAX * 8 + 3 * super::online::MOST_USES <= VALUES);
 
 /// One value of an answer. Its `Debug` shows the shape alone, and no text of the answer.
 #[derive(PartialEq, Eq)]

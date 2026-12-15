@@ -131,6 +131,8 @@ struct Rig {
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
     /// The budgets of the bodies of the served state, which a held change keeps charged.
     bodies: Arc<api::guard::Budgets>,
+    /// The revision in force of the API, which the task of this module reads after a remove.
+    live: Arc<config::Live>,
 }
 
 /// The API on a socket of its own, with `control` behind the routes of the TSIG keys.
@@ -138,6 +140,7 @@ struct Api {
     dir: tempfile::TempDir,
     socket: PathBuf,
     actor: String,
+    live: Arc<config::Live>,
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
     bodies: Arc<api::guard::Budgets>,
 }
@@ -146,6 +149,7 @@ async fn api_over(control: TsigControl) -> Api {
     let dir = tempfile::tempdir().unwrap();
     let (state, actor) = admin_state(dir.path(), control);
     let bodies = Arc::clone(&state.bodies);
+    let live = Arc::clone(&state.live);
     let runtime_dir = dir.path().join("run");
     let socket = runtime_dir.join(api::SOCKET);
     let serving = tokio::spawn(async move { api::serve(&runtime_dir, state).await });
@@ -160,6 +164,7 @@ async fn api_over(control: TsigControl) -> Api {
         dir,
         socket,
         actor,
+        live,
         serving,
         bodies,
     }
@@ -181,19 +186,21 @@ async fn rig_over(root: tempfile::TempDir) -> Rig {
         served.clone(),
     );
     let (control, asks) = TsigControl::channel();
-    let forwarder = spawn(
-        &tokio::runtime::Handle::current(),
-        secrets,
-        served.clone(),
-        asks,
-    );
     let Api {
         dir: api,
         socket,
         actor,
+        live,
         serving,
         bodies,
     } = api_over(control.with_wait(DEADLINE)).await;
+    let forwarder = spawn(
+        &tokio::runtime::Handle::current(),
+        secrets,
+        served.clone(),
+        Arc::clone(&live),
+        asks,
+    );
     Rig {
         root,
         _api: api,
@@ -205,6 +212,7 @@ async fn rig_over(root: tempfile::TempDir) -> Rig {
         actor,
         serving,
         bodies,
+        live,
     }
 }
 
@@ -589,10 +597,32 @@ fn a_change_whose_reply_is_lost_is_uncertain() {
     let text = traced(false, |_| async move {
         let root = tempfile::tempdir().unwrap();
         let served = TsigServed::open(&Files::new(root.path().to_owned()));
-        let (secrets, reader) = crate::secrets::tests::dropping();
         let (control, asks) = TsigControl::channel();
-        let forwarder = spawn(&tokio::runtime::Handle::current(), secrets, served, asks);
         let api = api_over(control.with_wait(DEADLINE)).await;
+        // A secret task that drops each ask with no answer. Before it drops the remove, a revision
+        // that names its key lands: the route read the uses before it, and `Lost` does not prove
+        // that the key stayed, so the task of the change reads the revision after it.
+        let (secret_asks, mut taken) = mpsc::channel(1);
+        let secrets = crate::secrets::Secrets {
+            asks: secret_asks,
+            book: crate::secrets::SecretBook::unset(),
+        };
+        let landing = Arc::clone(&api.live);
+        let reader = tokio::spawn(async move {
+            while let Some(ask) = taken.recv().await {
+                if matches!(ask, crate::secrets::Ask::RemoveKey { .. }) {
+                    landing.publish(naming(2, "lost.example"));
+                }
+                drop(ask);
+            }
+        });
+        let forwarder = spawn(
+            &tokio::runtime::Handle::current(),
+            secrets,
+            served,
+            Arc::clone(&api.live),
+            asks,
+        );
         *kept = api.actor.clone();
         let made = serde_json::json!({"name": "made.example"}).to_string();
         let given = serde_json::json!({"name": "given.example", "secret_text": GIVEN}).to_string();
@@ -627,6 +657,8 @@ fn a_change_whose_reply_is_lost_is_uncertain() {
         assert!(line.contains("is not certain"), "{text}");
         assert!(line.contains("result=\"lost\""), "{text}");
     }
+    // Break: no read of the revision on `Lost`.
+    assert!(text.contains(&unheld("lost.example")), "{text}");
 }
 
 /// An add held past the wait of its route: the route answers 503 `tsig-keys-uncertain`, a second
@@ -782,10 +814,12 @@ fn the_stop_answers_what_waits_and_joins_a_held_change() {
             served.clone(),
         );
         let (asks, waiting) = mpsc::channel(4);
+        let live = Arc::new(config::Live::new(naming(1, "unnamed.example")));
         let forwarder = spawn(
             &tokio::runtime::Handle::current(),
             secrets,
             served.clone(),
+            Arc::clone(&live),
             waiting,
         );
         let permits = Arc::new(tokio::sync::Semaphore::new(4));
@@ -1027,4 +1061,219 @@ fn a_made_secret_moves_into_the_answer_with_no_copy() {
     let shown = ShownSecret::new(made.into_text());
     assert_eq!(shown.expose().as_ptr(), at);
     assert!(!format!("{shown:?}").contains("TUFSS0VS"));
+}
+
+/// A snapshot of revision `revision` whose zone `home` names the key `key` in its one rule of
+/// transfers.
+fn naming(revision: u64, key: &str) -> config::Snapshot {
+    let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.example.\n";
+    let rule = zone::TransferRule::with_keys(Vec::new(), vec![Name::from_text(key).unwrap()]);
+    let rules = zone::TransferRules::new(vec![rule.unwrap()]);
+    let zone = zone::Zone::read(
+        zone::ZoneId::new("home").unwrap(),
+        Name::from_text("home.example").unwrap(),
+        records,
+    )
+    .unwrap()
+    .with_overrides(zone::Overrides::new(None, None, None).with_transfer(rules));
+    config::Snapshot::new(
+        revision,
+        config::Node::default(),
+        config::Server::default(),
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
+    )
+}
+
+/// The words of the warning of the zone `home` that names `key`, which the server does not hold.
+fn unheld(key: &str) -> String {
+    format!("zone home names the key {key}, which this server does not hold")
+}
+
+/// Wait until the capture `kept` holds `words`, within [`DEADLINE`].
+async fn logged_within(kept: &Kept, words: &str) {
+    let found = tokio::time::timeout(DEADLINE, async {
+        while !kept.text().contains(words) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "no line {words:?} in {}", kept.text());
+}
+
+/// How a held remove ends in [`a_remove_reads_the_revision_however_its_route_ends`].
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    /// The route waits and answers 200.
+    Answered,
+    /// The wait of the route passes before the remove answers: 503 uncertain.
+    PastTheWait,
+    /// The caller goes away while the remove is held.
+    CallerGone,
+    /// The sync after the rename fails: the key is gone and not durable.
+    NotDurable,
+    /// The look after a failed rename fails: the result is not known.
+    Unknown,
+}
+
+/// A remove held at its rename, a revision that names the key landed while it is held, then the
+/// remove let go: the task of the change reads the revision in force after the remove and warns,
+/// however the route ends. The route read the uses before the revision, so it answered no 409.
+/// Breaks: the second read in the handler alone, which a route past its wait or a caller gone
+/// never makes; the read on `durable: true` alone; the read on `Removed` alone.
+#[test]
+fn a_remove_reads_the_revision_however_its_route_ends() {
+    traced(false, |kept| async move {
+        for (at, ends) in [
+            Ends::Answered,
+            Ends::PastTheWait,
+            Ends::CallerGone,
+            Ends::NotDurable,
+            Ends::Unknown,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rig = Arc::new(rig().await);
+            let key = format!("case{at}.example");
+            let (status, body) = rig.add(serde_json::json!({"name": key.clone()})).await;
+            assert_eq!(status, 201, "{body}");
+            let faults = &rig.files.faults;
+            match ends {
+                Ends::NotDurable => faults.fail(Step::SyncTsig, When::Before),
+                Ends::Unknown => {
+                    faults.fail(Step::Rename, When::After);
+                    faults.fail(Step::Look, When::Before);
+                }
+                _ => {}
+            }
+            let (reached, release) = faults.hold(Step::Rename);
+            let removing = tokio::spawn({
+                let rig = Arc::clone(&rig);
+                let key = key.clone();
+                async move { rig.remove(&key).await }
+            });
+            tokio::time::timeout(DEADLINE, reached)
+                .await
+                .unwrap()
+                .unwrap();
+            rig.live.publish(naming(2, &key));
+            match ends {
+                Ends::PastTheWait => past_the_wait().await,
+                Ends::CallerGone => removing.abort(),
+                _ => {}
+            }
+            release.send(()).unwrap();
+            logged_within(&kept, &unheld(&key)).await;
+            if !matches!(ends, Ends::CallerGone) {
+                let (status, body) = tokio::time::timeout(DEADLINE, removing)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let wanted = match ends {
+                    Ends::Answered => 200,
+                    _ => 503,
+                };
+                assert_eq!(status, wanted, "{ends:?}: {body}");
+            }
+            rig.files.faults.clear();
+            Arc::into_inner(rig).unwrap().stop().await;
+        }
+    });
+}
+
+/// A remove of a key that the revision in force does not name logs no warning of a missing key.
+/// Break: the line written for each remove.
+#[test]
+fn a_remove_of_a_key_that_no_rule_names_warns_nothing() {
+    let text = traced(false, |_| async move {
+        let rig = rig().await;
+        rig.live.publish(naming(2, "other.example"));
+        let (status, body) = rig.add(serde_json::json!({"name": "free.example"})).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(rig.remove("free.example").await.0, 200);
+        rig.stop().await;
+    });
+    assert!(!text.contains("names the key free.example"), "{text}");
+}
+
+/// The stop with a remove held at its rename and a revision that names the key landed meanwhile:
+/// the stop joins the change, so its read of the revision and its warning come before the stop
+/// returns. Break: the read in a task spawned outside the set that the stop joins.
+#[test]
+fn the_stop_joins_the_read_of_a_held_remove() {
+    traced(false, |kept| async move {
+        let root = tempfile::tempdir().unwrap();
+        let files = Files::new(root.path().to_owned());
+        let served = TsigServed::open(&files);
+        let (secrets, stopper, _) = crate::secrets::spawn(
+            &tokio::runtime::Handle::current(),
+            files.clone(),
+            crate::secrets::SecretBook::unset(),
+            (None, None),
+            served.clone(),
+        );
+        let (asks, waiting) = mpsc::channel(4);
+        let live = Arc::new(config::Live::new(naming(1, "unnamed.example")));
+        let forwarder = spawn(
+            &tokio::runtime::Handle::current(),
+            secrets,
+            served.clone(),
+            Arc::clone(&live),
+            waiting,
+        );
+        let permits = Arc::new(tokio::sync::Semaphore::new(4));
+        let ask = |change: KeyChange| {
+            let (reply, answer) = oneshot::channel();
+            let ask = TsigAsk::Change(KeyAsk {
+                change,
+                actor: String::from("account-0042"),
+                reply,
+                permit: Arc::clone(&permits).try_acquire_owned().unwrap(),
+                keep: None,
+            });
+            (ask, answer)
+        };
+        let name = || Name::from_text("held.example").unwrap();
+        let (added, answer) = ask(KeyChange::Add {
+            name: name(),
+            algorithm: TsigAlgorithm::HmacSha256,
+            secret: AddSecret::Given(zeroize::Zeroizing::new(GIVEN.as_bytes().to_vec())),
+        });
+        asks.send(added).await.unwrap();
+        assert!(
+            tokio::time::timeout(DEADLINE, answer)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ok()
+        );
+        let (reached, release) = files.faults.hold(Step::Rename);
+        let (removed, _answer) = ask(KeyChange::Remove { name: name() });
+        asks.send(removed).await.unwrap();
+        tokio::time::timeout(DEADLINE, reached)
+            .await
+            .unwrap()
+            .unwrap();
+        live.publish(naming(2, "held.example"));
+        let mut stopping = std::pin::pin!(forwarder.stop());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), stopping.as_mut())
+                .await
+                .is_err(),
+            "the stop ended with a change held"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(DEADLINE, stopping)
+            .await
+            .expect("the stop ended");
+        let text = kept.text();
+        assert!(text.contains(&unheld("held.example")), "{text}");
+        tokio::time::timeout(DEADLINE, stopper.stop())
+            .await
+            .unwrap();
+    });
 }

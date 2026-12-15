@@ -340,3 +340,93 @@ fn no_debug_holds_text_of_the_answer() {
     }
     assert!(shown.contains("String(<"), "{shown}");
 }
+
+/// Each setting that `used_by` writes, in `server.toml` and in a `zone.toml` with the last index of
+/// a rule, reads as a setting that names a key. Break: a form of `KeyUses` that the reader does not
+/// take, such as `transfer.allow.0.key`.
+#[test]
+fn each_setting_that_used_by_writes_reads() {
+    let name = || dns_proto::Name::from_text("xfr.example.com").unwrap();
+    let rules = |count: usize| {
+        let mut rules: Vec<zone::TransferRule> = (0..count - 1)
+            .map(|at| {
+                zone::TransferRule::new(vec![
+                    dns_proto::IpNet::parse(&format!("10.0.{at}.0/24")).unwrap(),
+                ])
+                .unwrap()
+            })
+            .collect();
+        rules.push(zone::TransferRule::with_keys(Vec::new(), vec![name()]).unwrap());
+        zone::TransferRules::new(rules).unwrap()
+    };
+    let most = zone::TransferRules::MAX_RULES;
+    let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.example.\n";
+    let zone = zone::Zone::read(
+        zone::ZoneId::new(&"z".repeat(zone::ZoneId::MAX)).unwrap(),
+        dns_proto::Name::from_text("home.example").unwrap(),
+        records,
+    )
+    .unwrap()
+    .with_overrides(zone::Overrides::new(None, None, None).with_transfer(Some(rules(most))));
+    let raw: config::raw::Server = toml::from_str(&format!(
+        "{}[[zones.transfer.allow]]\nkey = [\"xfr.example.com\"]\n",
+        "[[zones.transfer.allow]]\nfrom = [\"192.0.2.1\"]\n".repeat(most - 1)
+    ))
+    .unwrap();
+    let mut snapshot = config::Snapshot::new(
+        2,
+        config::Node::default(),
+        config::Server::default(),
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        std::sync::Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
+    );
+    snapshot.server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let uses = config::tsig_uses::KeyUses::of(&snapshot);
+    let places = uses.of_key(&name());
+    assert_eq!(places.len(), 2);
+    for place in places {
+        assert!(
+            setting(&place.setting, place.zone.is_some()).is_some(),
+            "{}",
+            place.setting
+        );
+    }
+    assert_eq!(places[0].setting, "zones.transfer.allow[15].key");
+    assert_eq!(places[1].setting, "transfer.allow[15].key");
+}
+
+/// The largest list that the constants allow reads within the bound of the answer and of its
+/// values: 256 keys of the longest names, each escaped, and every setting that the rules can hold,
+/// each of the longest zone id. Break: `LIST_LIMIT` of 1 MiB, or `VALUES` below the count.
+#[test]
+fn the_largest_list_reads_within_its_bounds() {
+    use super::super::online::{LIST_LIMIT, MOST_USES};
+    // Each `\\DDD` is one octet: with the label of the index, about 128 octets in wire format.
+    let label = "\\\\065".repeat(60);
+    let name = format!("{label}.{}", "\\\\066".repeat(60));
+    let per_key = MOST_USES / tadoru_core::TsigKeys::MAX + 1;
+    let zone = "z".repeat(zone::ZoneId::MAX);
+    let used: Vec<String> = (0..per_key)
+        .map(|at| match at {
+            0 => String::from(r#"{"setting":"zones.transfer.allow[15].key"}"#),
+            _ => format!(r#"{{"zone":"{zone}","setting":"transfer.allow[15].key"}}"#),
+        })
+        .collect();
+    let used = used.join(",");
+    let keys: Vec<String> = (0..tadoru_core::TsigKeys::MAX)
+        .map(|at| {
+            format!(
+                r#"{{"name":"{at}.{name}","algorithm":"hmac-sha512","secret_octets":64,"made":true,"created_at":1796032800,"used_by":[{used}]}}"#
+            )
+        })
+        .collect();
+    let body = format!(r#"{{"keys":[{}],"fault":null}}"#, keys.join(","));
+    assert!(body.len() <= LIST_LIMIT, "{} past {LIST_LIMIT}", body.len());
+    assert!(per_key * tadoru_core::TsigKeys::MAX >= MOST_USES);
+    let read = list(body.as_bytes()).expect("the largest list reads");
+    assert_eq!(read.keys.len(), tadoru_core::TsigKeys::MAX);
+    assert_eq!(read.keys[0].used_by.len(), per_key);
+}

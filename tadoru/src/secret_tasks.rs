@@ -62,6 +62,7 @@ pub(super) fn spawn_secrets(
             runtime.handle(),
             secrets.clone(),
             tsig_listed,
+            Arc::clone(&reloading.live),
             tsig_asks,
         ),
         node: secrets::routes::spawn(runtime.handle(), secrets, secret_asks),

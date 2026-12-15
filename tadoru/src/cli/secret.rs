@@ -388,6 +388,32 @@ pub(super) struct Bound {
     _claim: state::Owner,
 }
 
+/// A reader of the generations of a held state root ([`Bound::active_reader`]), and its active
+/// revision. `None` before the first, which needs no reader.
+pub(super) struct Active {
+    pub(super) active: Option<(config::ConfigManager, u64)>,
+    /// The path of the descriptor that the reader reads through, and the path of the state root
+    /// that the words name in its place.
+    through: String,
+    shown: String,
+    /// The descriptor of the root, held as long as the reader reads through it.
+    _held: OwnedFd,
+}
+
+impl Active {
+    /// `problem` with the path of the state root where it names the descriptor.
+    pub(super) fn shown(&self, problem: &str) -> String {
+        problem.replace(&self.through, &self.shown)
+    }
+}
+
+/// Why the active generation of a held root does not read: the root could not be held, with the
+/// words of the command, or the reader refused, with its problem.
+pub(super) enum Unread {
+    Held(Stop),
+    Read(String),
+}
+
 impl Bound {
     /// Open the state root of `roots`, judge its owner, take its lock and prove that the lock is
     /// the lock of that directory, and refuse a restore that did not finish.
@@ -494,46 +520,25 @@ impl Bound {
     /// check. No active generation, or one with no proxy, takes any value that the
     /// rule of the store takes. The words name the state root of `roots`.
     fn fits_the_proxy(&self, roots: &Roots, value: &tadoru_core::Secret) -> Result<(), Stop> {
-        use std::os::fd::AsRawFd as _;
         let shown = &roots.state.path;
-        let held = rustix::io::fcntl_dupfd_cloexec(&self.root, 0).map_err(|errno| {
-            Stop::failed(format!(
-                "nothing changed: the state root could not be held: {}",
-                std::io::Error::from(errno)
-            ))
-        })?;
-        // In a test build the descriptor is a number of 7 or more, as in `Held::open`: a test
-        // sandbox refuses a file made under `/proc/self/fd/5` and `/proc/self/fd/6`.
-        #[cfg(test)]
-        let held = rustix::io::fcntl_dupfd_cloexec(&held, 7).map_err(|errno| {
-            Stop::failed(format!(
-                "nothing changed: the state root could not be held: {}",
-                std::io::Error::from(errno)
-            ))
-        })?;
-        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
         let unread = |problem: String| {
             Stop::failed(format!(
                 "nothing changed: the proxy of the active configuration of {} does not read, so \
-                 the password cannot be checked against it: {}",
+                 the password cannot be checked against it: {problem}",
                 shown.display(),
-                problem.replace(&through.display().to_string(), &shown.display().to_string())
             ))
         };
-        let mut held_roots = roots.clone();
-        held_roots.state.path = through.clone();
-        // A reader of the generations and the ledger of the held root, which recovers nothing: the
-        // file is read as its manifest records it, so a generation whose `node.toml` is gone, or
-        // holds other bytes, is refused and never read as the defaults.
-        let manager = config::ConfigManager::open_beside(&held_roots)
-            .map_err(|error| unread(error.to_string()))?;
-        let Some(revision) = manager
-            .generations()
-            .current()
-            .map_err(|error| unread(error.to_string()))?
-        else {
+        let active = self
+            .active_reader(roots)
+            .map_err(|unread_by| match unread_by {
+                Unread::Held(stop) => stop,
+                Unread::Read(problem) => unread(problem),
+            })?;
+        let Some((manager, revision)) = &active.active else {
             return Ok(());
         };
+        let revision = *revision;
+        let unread = |problem: String| unread(active.shown(&problem));
         let bytes = manager
             .file_of(revision, Path::new(config::node::FILE))
             .map_err(|error| unread(error.to_string()))?
@@ -563,6 +568,59 @@ impl Bound {
                  first",
                 proxy.kind.scheme()
             ))
+        })
+    }
+
+    /// A reader of the generations of this root and its active revision, through a descriptor of
+    /// the root of its own, which the reader holds. The generation is read through the descriptor
+    /// of the root that was judged and locked, never by the path, so a path that names another
+    /// installation by now cannot lend its configuration. The reader recovers nothing: a file is
+    /// read as its manifest records it, and a generation whose file is gone, or holds other bytes,
+    /// is refused and never read as the defaults. Each problem names the state root of `roots`, and
+    /// never the descriptor.
+    pub(super) fn active_reader(&self, roots: &Roots) -> Result<Active, Unread> {
+        use std::os::fd::AsRawFd as _;
+        let held = rustix::io::fcntl_dupfd_cloexec(&self.root, 0).map_err(|errno| {
+            Unread::Held(Stop::failed(format!(
+                "nothing changed: the state root could not be held: {}",
+                std::io::Error::from(errno)
+            )))
+        })?;
+        // In a test build the descriptor is a number of 7 or more, as in `Held::open`: a test
+        // sandbox refuses a file made under `/proc/self/fd/5` and `/proc/self/fd/6`.
+        #[cfg(test)]
+        let held = rustix::io::fcntl_dupfd_cloexec(&held, 7).map_err(|errno| {
+            Unread::Held(Stop::failed(format!(
+                "nothing changed: the state root could not be held: {}",
+                std::io::Error::from(errno)
+            )))
+        })?;
+        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let mut held_roots = roots.clone();
+        held_roots.state.path = through.clone();
+        let replaced = |problem: String| {
+            problem.replace(
+                &through.display().to_string(),
+                &roots.state.path.display().to_string(),
+            )
+        };
+        // The pointer first, so a root with no active generation opens no store to say so.
+        let revision = config::Generations::new(&held_roots.state.path)
+            .current()
+            .map_err(|error| Unread::Read(replaced(error.to_string())))?;
+        let active = match revision {
+            None => None,
+            Some(revision) => Some((
+                config::ConfigManager::open_beside(&held_roots)
+                    .map_err(|error| Unread::Read(replaced(error.to_string())))?,
+                revision,
+            )),
+        };
+        Ok(Active {
+            through: through.display().to_string(),
+            shown: roots.state.path.display().to_string(),
+            active,
+            _held: held,
         })
     }
 

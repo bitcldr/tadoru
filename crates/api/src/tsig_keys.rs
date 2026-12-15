@@ -320,8 +320,8 @@ pub struct TsigKeyEntry {
     pub made: bool,
     /// When the key was added, in Unix seconds.
     pub created_at: u64,
-    /// Each setting of the revision in force that names the key. Empty while no rule can name a
-    /// key.
+    /// Each setting of the revision in force that names the key. One revision answers the whole
+    /// list.
     pub used_by: Vec<TsigKeyUse>,
 }
 
@@ -432,10 +432,23 @@ fn presented(name: &Name<'_>) -> String {
     text
 }
 
-/// Each setting of the revision in force that names the key `name`. No rule can name a key yet,
-/// so there is none.
-fn uses(_state: &ApiState, _name: &Name<'_>) -> Vec<TsigKeyUse> {
-    Vec::new()
+/// Each setting of `uses`, one revision, that names the key `name`.
+fn uses_of(uses: &config::tsig_uses::KeyUses, name: &Name<'_>) -> Vec<TsigKeyUse> {
+    uses.of_key(name)
+        .iter()
+        .map(|place| TsigKeyUse {
+            zone: place.zone.as_ref().map(|zone| zone.as_str().to_owned()),
+            setting: place.setting.clone(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step after each row of the list, which can land a revision between two rows. On
+    /// the thread of the test alone, so no other test meets it.
+    pub(crate) static AFTER_ROW: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The TSIG keys of the server, with no secret.
@@ -444,7 +457,7 @@ fn uses(_state: &ApiState, _name: &Name<'_>) -> Vec<TsigKeyUse> {
     path = "/api/tsig-keys",
     tag = "configuration",
     responses(
-        (status = 200, body = TsigKeyList, description = "Every key, with no secret", example = json!({"keys": [{"name": "xfr.example.com", "algorithm": "hmac-sha256", "secret_octets": 32, "made": true, "created_at": 1796032800, "used_by": []}], "fault": null})),
+        (status = 200, body = TsigKeyList, description = "Every key, with no secret, and the settings of one revision in force that name each", example = json!({"keys": [{"name": "xfr.example.com", "algorithm": "hmac-sha256", "secret_octets": 32, "made": true, "created_at": 1796032800, "used_by": []}], "fault": null})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`unavailable`: nothing answers the routes of the keys, the server is stopping, or the list did not come within its wait"),
@@ -488,20 +501,34 @@ pub(crate) async fn read_tsig_keys(
         }
     };
     let list = match listed {
-        KeyList::Keys(keys) => TsigKeyList {
-            keys: keys
-                .into_iter()
-                .map(|key| TsigKeyEntry {
-                    used_by: uses(&state, &key.name),
-                    name: presented(&key.name),
-                    algorithm: key.algorithm.into(),
-                    secret_octets: key.secret_octets,
-                    made: key.made,
-                    created_at: key.created_at,
-                })
-                .collect(),
-            fault: None,
-        },
+        KeyList::Keys(keys) => {
+            // One snapshot and one walk of its rules for the whole list, so no list mixes two
+            // revisions.
+            let uses = config::tsig_uses::KeyUses::of(&state.live.snapshot());
+            TsigKeyList {
+                keys: keys
+                    .into_iter()
+                    .map(|key| {
+                        let row = TsigKeyEntry {
+                            used_by: uses_of(&uses, &key.name),
+                            name: presented(&key.name),
+                            algorithm: key.algorithm.into(),
+                            secret_octets: key.secret_octets,
+                            made: key.made,
+                            created_at: key.created_at,
+                        };
+                        #[cfg(test)]
+                        AFTER_ROW.with_borrow_mut(|step| {
+                            if let Some(step) = step.as_mut() {
+                                step();
+                            }
+                        });
+                        row
+                    })
+                    .collect(),
+                fault: None,
+            }
+        }
         KeyList::Unreadable(fault) => TsigKeyList {
             keys: Vec::new(),
             fault: Some(fault.into()),
@@ -587,7 +614,7 @@ pub(crate) async fn add_tsig_key(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "`forbidden`: a caller who is not an admin"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "`tsig-key-unknown`: no key has this name, or the path cannot be the name of a key"),
-        (status = 409, body = TsigKeyInUse, content_type = "application/problem+json", description = "`tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`"),
+        (status = 409, body = TsigKeyInUse, content_type = "application/problem+json", description = "`tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`, whether the server holds a key of the name or not"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another change of a TSIG key is running. The answer carries `Retry-After: 1`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys"),
     ),
@@ -613,7 +640,14 @@ pub(crate) async fn remove_tsig_key(
     else {
         return unknown().into_response();
     };
-    let used_by = uses(&state, &name);
+    // The first of the two reads of a remove against a revision. The second is in the task of the
+    // change, after the set is published without the key, and the warnings of each revision read
+    // the set after its store. Each `ArcSwap` keeps one order of its loads and stores under its
+    // default strategy, so of a revision and a remove that cross, one read sees the other.
+    let used_by = uses_of(
+        &config::tsig_uses::KeyUses::of(&state.live.snapshot()),
+        &name,
+    );
     if !used_by.is_empty() {
         return in_use(used_by);
     }

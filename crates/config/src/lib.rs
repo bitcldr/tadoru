@@ -51,6 +51,7 @@ pub(crate) mod skipped;
 pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
+pub mod tsig_uses;
 mod walk;
 pub mod watcher;
 pub mod zone_defaults;

@@ -1296,8 +1296,8 @@ async fn a_remove_reads_its_name() {
     assert_eq!(script.seen().len(), 3);
 }
 
-/// The answer of a key that the revision in force names: 409 with `used_by` beside the problem.
-/// No rule names a key yet, so this reaches the builder of the answer alone.
+/// The answer of a key that the revision in force names: 409 with `used_by` beside the problem,
+/// as its builder writes it.
 #[tokio::test]
 async fn a_key_in_use_answers_where_it_is_named() {
     let answer = in_use(vec![
@@ -1738,4 +1738,211 @@ fn assert_no_secret_in(value: &serde_json::Value, secrets: &[Vec<u8>], whole: &s
         }
         _ => {}
     }
+}
+
+/// A change of the configuration of `manager` that writes `payloads`, applied.
+fn applied(manager: &config::ConfigManager, id: &str, payloads: Vec<config::Payload>) {
+    manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new(id).unwrap(),
+                origin: tadoru_core::ChangeOrigin::Api {
+                    user: "tester".into(),
+                },
+                revision: None,
+                payload: config::Payload::Batch(payloads),
+            },
+            400,
+        )
+        .unwrap();
+}
+
+fn replaced(path: &str, content: &str) -> config::Payload {
+    config::Payload::ReplaceFile {
+        path: std::path::PathBuf::from(path),
+        content: content.to_owned(),
+    }
+}
+
+fn created(path: &str, content: &str) -> config::Payload {
+    config::Payload::CreateFile {
+        path: std::path::PathBuf::from(path),
+        content: content.to_owned(),
+    }
+}
+
+/// A zone `id` at `apex` whose `zone.toml` ends with `rules`.
+fn zone_with(id: &str, apex: &str, rules: &str) -> Vec<config::Payload> {
+    vec![
+        created(
+            &format!("zones/{id}/zone.toml"),
+            &format!("name = \"{apex}\"\n{rules}"),
+        ),
+        created(
+            &format!("zones/{id}/records.zone"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
+        ),
+    ]
+}
+
+/// The rules of a zone and of `[zones]` that name `xfr.example.com`, and `held.example` in the
+/// second rule of the zone.
+fn naming_rules() -> Vec<config::Payload> {
+    let mut payloads = zone_with(
+        "home",
+        "home.arpa",
+        "\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n\n[[transfer.allow]]\n\
+         key = [\"held.example\", \"XFR.example.com.\"]\n",
+    );
+    payloads.push(replaced(
+        "server.toml",
+        "[[zones.transfer.allow]]\nkey = [\"xfr.example.com\"]\n",
+    ));
+    payloads
+}
+
+/// A server of an admin whose task lists `names`, with its manager.
+fn served_listing(
+    names: &[&str],
+) -> (
+    tempfile::TempDir,
+    ApiState,
+    Arc<config::ConfigManager>,
+    String,
+    Arc<Script>,
+) {
+    let (dir, state, manager, token) = crate::testing::served_as(Role::Admin);
+    let (state, script) = scripted(state, DEADLINE);
+    *script.listing.lock().unwrap() = KeyList::Keys(
+        names
+            .iter()
+            .map(|name| KeyListing {
+                name: Name::from_text(name).unwrap(),
+                algorithm: TsigAlgorithm::HmacSha256,
+                secret_octets: 32,
+                made: true,
+                created_at: 7,
+            })
+            .collect(),
+    );
+    (dir, state, manager, token, script)
+}
+
+/// Through the real router, a `DELETE` of a key that the revision in force names answers 409
+/// `tsig-key-in-use` with each place: `server.toml` and the zone, in the order of the files. It
+/// reaches no task. The control: a key that no rule names is removed. Break: `uses` that answers
+/// nothing.
+#[tokio::test]
+async fn a_remove_of_a_key_in_use_answers_each_place() {
+    let (_dir, state, manager, token, script) = served_listing(&[]);
+    applied(&manager, "rules", naming_rules());
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (status, _, body) = call(
+        &router,
+        request("DELETE", "/api/tsig-keys/Xfr.Example.Com", proof, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body = json(&body);
+    assert_eq!(body["type"], "/problems/tsig-key-in-use");
+    assert_eq!(
+        body["used_by"],
+        serde_json::json!([
+            {"setting": "zones.transfer.allow[0].key"},
+            {"zone": "home", "setting": "transfer.allow[1].key"},
+        ])
+    );
+    assert!(script.seen().is_empty(), "no task met the refused remove");
+    let (status, _, body) = call(
+        &router,
+        request("DELETE", "/api/tsig-keys/free.example", proof, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the control: {body}");
+}
+
+/// The list names the places of each key from the revision in force: `used_by` of a key that no
+/// rule names is empty. Break: the uses of `server.toml` left out.
+#[tokio::test]
+async fn the_list_names_the_places_of_each_key() {
+    let (_dir, state, manager, token, _script) =
+        served_listing(&["free.example", "held.example", "xfr.example.com"]);
+    applied(&manager, "rules", naming_rules());
+    let router = crate::testing::router(state, crate::Door::Api);
+    let (status, _, body) = call(&router, get(Proof::Token(&token))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let uses: Vec<serde_json::Value> = json(&body)["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["used_by"].clone())
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            serde_json::json!([]),
+            serde_json::json!([{"zone": "home", "setting": "transfer.allow[1].key"}]),
+            serde_json::json!([
+                {"setting": "zones.transfer.allow[0].key"},
+                {"zone": "home", "setting": "transfer.allow[1].key"},
+            ]),
+        ]
+    );
+}
+
+/// One list reads one revision: a revision that lands after the first row, and names the keys of
+/// the later rows, changes none of them. Break: a load of the snapshot for each key.
+#[tokio::test]
+async fn one_list_reads_one_revision() {
+    let (_dir, state, manager, token, _script) =
+        served_listing(&["a.example", "held.example", "xfr.example.com"]);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let landing = Arc::clone(&manager);
+    let mut landed = false;
+    AFTER_ROW.with_borrow_mut(|step| {
+        *step = Some(Box::new(move || {
+            if !landed {
+                landed = true;
+                applied(&landing, "between", naming_rules());
+            }
+        }));
+    });
+    let (status, _, body) = call(&router, get(Proof::Token(&token))).await;
+    AFTER_ROW.with_borrow_mut(|step| *step = None);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for key in json(&body)["keys"].as_array().unwrap() {
+        assert_eq!(key["used_by"], serde_json::json!([]), "{body}");
+    }
+    // The control: the next list reads the revision that landed.
+    let (_, _, body) = call(&router, get(Proof::Token(&token))).await;
+    assert_ne!(
+        json(&body)["keys"][2]["used_by"],
+        serde_json::json!([]),
+        "{body}"
+    );
+}
+
+/// A name that a rule names is in use whether the set holds a key of it or not: the remove is 409
+/// before it meets the task, which would answer that no key has the name. The command line with
+/// the server stopped answers the same. Break: the uses read after the task answers.
+#[tokio::test]
+async fn a_rule_that_names_a_key_that_is_not_held_still_holds_its_remove() {
+    let (_dir, state, manager, token, script) = served_listing(&[]);
+    applied(&manager, "rules", naming_rules());
+    script.then(Step::Answer(Err(KeyFailed::NotHeld)));
+    let router = crate::testing::router(state, crate::Door::Api);
+    let (status, _, body) = call(
+        &router,
+        request(
+            "DELETE",
+            "/api/tsig-keys/held.example",
+            Proof::Token(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(kind(&body), "/problems/tsig-key-in-use");
+    assert!(script.seen().is_empty(), "no task met the remove");
 }

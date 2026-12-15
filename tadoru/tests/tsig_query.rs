@@ -55,15 +55,16 @@ struct Roots {
 
 impl Roots {
     fn new() -> Self {
+        Self::with_zone("name = \"lab.test\"\nkind = \"primary\"\n")
+    }
+
+    /// The roots with `meta` as the `zone.toml` of `lab.test`.
+    fn with_zone(meta: &str) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let zone = dir.path().join("config/zones/lab-test");
         std::fs::create_dir_all(&zone).expect("the zone directory");
         std::fs::create_dir_all(dir.path().join("run")).expect("the runtime root");
-        std::fs::write(
-            zone.join("zone.toml"),
-            "name = \"lab.test\"\nkind = \"primary\"\n",
-        )
-        .expect("zone.toml");
+        std::fs::write(zone.join("zone.toml"), meta).expect("zone.toml");
         std::fs::write(
             zone.join("records.zone"),
             "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
@@ -282,6 +283,87 @@ fn a_signed_query_is_answered_signed_by_the_key_of_the_file() {
     assert!(
         page.contains("dns_tsig_requests_total{outcome=\"badkey\"} 1"),
         "{page}"
+    );
+    drop(server);
+}
+
+/// The built binary over a zone whose rule of transfers names the key of the file and a key that
+/// the file does not hold: the start warns of the missing key alone, the key holder transfers, an
+/// unsigned client does not, and a remove of the key in use over the socket is refused with its
+/// place. Break: the binary hands the key set to no revision, so no warning comes.
+#[test]
+fn a_rule_of_a_key_reads_the_keys_of_the_server() {
+    let roots = Roots::with_zone(
+        "name = \"lab.test\"\nkind = \"primary\"\n\n[[transfer.allow]]\n\
+         key = [\"xfr.lab.test\", \"gone.lab.test\"]\n",
+    );
+    let server = roots.start();
+    let warned = "zone lab-test names the key gone.lab.test, which this server does not hold";
+    let began = Instant::now();
+    while !roots.log().contains(warned) {
+        assert!(began.elapsed() < LIMIT, "no warning:\n{}", roots.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !roots.log().contains("names the key xfr.lab.test"),
+        "{}",
+        roots.log()
+    );
+    // An IXFR at the serial of the zone: the one SOA to the key holder, REFUSED unsigned.
+    let ixfr = || {
+        let question = Question {
+            name: Name::from_text("lab.test.").expect("a name"),
+            qtype: RecordType::IXFR,
+            qclass: Class::IN,
+        };
+        let mut message = Message::query(0x5a5a, Opcode::QUERY, question);
+        message.authorities.push(dns_proto::Record::new(
+            Name::from_text("lab.test.").expect("a name"),
+            Class::IN,
+            dns_proto::Ttl::new(300).expect("a ttl"),
+            dns_proto::RData::Soa(dns_proto::Soa {
+                mname: Name::from_text("ns.lab.test.").expect("a name"),
+                rname: Name::from_text("admin.lab.test.").expect("a name"),
+                serial: dns_proto::Serial::new(1),
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        ));
+        let mut bytes = Vec::new();
+        message.write(&mut bytes).expect("a query");
+        bytes
+    };
+    let unsigned = roots.over_tcp(&ixfr());
+    assert_eq!(
+        Message::parse(&unsigned).expect("an answer").rcode(),
+        Rcode::REFUSED
+    );
+    let mut query = ixfr();
+    let asked = Asked::sign(&mut query, key(KEY), now()).expect("a signature");
+    let answer = roots.over_tcp(&query);
+    let without = asked
+        .check_reply(&answer, now())
+        .unwrap_or_else(|fault| panic!("{fault:?}\n{}", roots.log()));
+    assert_eq!(
+        Message::parse(&without).expect("an answer").rcode(),
+        Rcode::NOERROR
+    );
+    let removed = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(roots.dir.path())
+        .arg("--runtime-dir")
+        .arg(roots.runtime())
+        .args(["tsig", "remove", "xfr.lab.test"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("the command runs");
+    let said = String::from_utf8_lossy(&removed.stderr);
+    assert_eq!(removed.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("names the key xfr.lab.test, at zone lab-test at transfer.allow[0].key"),
+        "{said}"
     );
     drop(server);
 }

@@ -2983,9 +2983,9 @@ The answers of the writer of the secrets:
 
 | Answer                     | Means                                                                 | What to do                                                                                     |
 | -------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| 404 `tsig-key-unknown`     | No key has this name, in any case                                     | Read `GET /api/tsig-keys`                                                                      |
+| 404 `tsig-key-unknown`     | No key has this name, in any case, and no setting names it            | Read `GET /api/tsig-keys`                                                                      |
 | 409 `tsig-key-exists`      | A key of this name is in place, in any case                           | Remove it first to replace it                                                                  |
-| 409 `tsig-key-in-use`      | The revision in force names the key, at each setting of `used_by`     | Take the key out of each setting first                                                         |
+| 409 `tsig-key-in-use`      | The revision in force names the key, at each setting of `used_by`, held or not | Take the key out of each setting first                                                         |
 | 422 `tsig-keys-full`       | The server holds 256 keys, the most it takes                          | Remove a key first                                                                             |
 | 503 `tsig-keys-unreadable` | The key file does not read, so a change would replace keys that the server cannot see | Fix the file. The detail and `tsig_keys` in the health report name the cause. The next change reads it again |
 | 503 `tsig-keys-unwritten`  | A step before the change took failed, or the change did not reach the writer: the server is stopping, or the writer was busy for the whole wait | The keys of before stand. A `warn` line of `tadoru::secrets` names a failed step. Send it again |
@@ -2999,6 +2999,12 @@ answer can give it. After a crash, read the list, and add the key again where it
 
 A list whose `fault` is not `null` holds no key, because the key file does not read. The word is
 the word of `tsig_keys` in the health report.
+
+A `warn` line `zone home names the key xfr.example.com, which this server does not hold`, or
+`[[zones.transfer.allow]] names the key ...`, means that a rule names a key that the server does not
+hold, so the name allows nobody. The line comes when a revision starts to run, and after a remove
+of a key that a revision named while the remove ran. Add the key again with the secret of the peer,
+or take the name out of the rule.
 
 ## An ACME setting the server will not take
 

@@ -1,0 +1,172 @@
+//! The places of a revision that name a TSIG key: what `used_by` of the list of the keys answers,
+//! and what refuses the remove of a key in use.
+//!
+//! One walk of the rules gives the places of every key at once, so a list of 256 keys reads one
+//! revision, once. The walk reads the rules of a snapshot in force, or, for a stopped server, the
+//! files of its active generation through the same reader of rules, so the two give the same
+//! places.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use dns_proto::{LowercaseName, Name};
+use zone::{Origin, TransferRules, ZoneId};
+
+use crate::command::{CommandError, ConfigManager};
+use crate::error::ConfigError;
+use crate::raw;
+
+/// One setting that names a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyUse {
+    /// The zone whose `zone.toml` names the key, or `None` for `server.toml`.
+    pub zone: Option<ZoneId>,
+    /// The setting, as it is spelled in its file: the rule that names the key, such as
+    /// `transfer.allow[0].key`, or `zones.transfer.allow[0].key` in `server.toml`.
+    pub setting: String,
+}
+
+/// Every place of one revision that names a key, by the lower case wire octets of the key name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyUses {
+    by_key: BTreeMap<Box<[u8]>, Vec<KeyUse>>,
+}
+
+/// The setting of the rules of `server.toml`, and of a `zone.toml`.
+const SERVER_RULES: &str = "zones.transfer.allow";
+const ZONE_RULES: &str = "transfer.allow";
+
+impl KeyUses {
+    /// The places of `snapshot`: `server.toml` first, then the zones of an operator in the order of
+    /// their ids, a zone turned off too, and inside a file the rules in their order.
+    pub fn of(snapshot: &crate::Snapshot) -> Self {
+        let mut uses = Self::default();
+        uses.add(
+            None,
+            SERVER_RULES,
+            snapshot.server.zone_defaults().transfer(),
+        );
+        let mut zones: Vec<&zone::Zone> = snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator)
+            .collect();
+        zones.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
+        for zone in zones {
+            if let Some(rules) = zone.overrides().transfer() {
+                uses.add(Some(zone.id()), ZONE_RULES, rules);
+            }
+        }
+        uses
+    }
+
+    /// The places of the active generation `revision` of a stopped server, read from its
+    /// `server.toml` and each `zones/<id>/zone.toml` that its record names, in the order of
+    /// [`KeyUses::of`]. Each file is held to its record, and its rules go through the reader of the
+    /// file. A file that does not read is an error, so a caller never takes it for no use.
+    pub fn of_generation(manager: &ConfigManager, revision: u64) -> Result<Self, CommandError> {
+        let mut uses = Self::default();
+        let server = Path::new(crate::server::FILE);
+        if let Some(bytes) = manager.file_of(revision, server)? {
+            let table = table_of(server, &bytes)?;
+            let zones = table.get("zones").and_then(toml::Value::as_table);
+            let transfer = zones.and_then(|zones| zones.get("transfer"));
+            if let Some(rules) = rules_in(server, SERVER_RULES, transfer)? {
+                uses.add(None, SERVER_RULES, &rules);
+            }
+        }
+        let mut metas: Vec<(ZoneId, PathBuf)> = manager
+            .recorded_digests(revision)?
+            .into_keys()
+            .filter_map(|path| zone_of(&path).map(|id| (id, path)))
+            .collect();
+        metas.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+        for (id, path) in metas {
+            let Some(bytes) = manager.file_of(revision, &path)? else {
+                continue;
+            };
+            let table = table_of(&path, &bytes)?;
+            if let Some(rules) = rules_in(&path, ZONE_RULES, table.get("transfer"))? {
+                uses.add(Some(&id), ZONE_RULES, &rules);
+            }
+        }
+        Ok(uses)
+    }
+
+    /// The places that name `name`, in any case. Empty where no rule names it.
+    pub fn of_key(&self, name: &Name<'_>) -> &[KeyUse] {
+        self.by_key
+            .get(folded(name).as_ref())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Each place of `rules`, the rules of `setting` in the file of `zone`.
+    fn add(&mut self, zone: Option<&ZoneId>, setting: &str, rules: &TransferRules) {
+        for (at, rule) in rules.rules().iter().enumerate() {
+            for key in rule.keys() {
+                self.by_key.entry(folded(key)).or_default().push(KeyUse {
+                    zone: zone.cloned(),
+                    setting: format!("{setting}[{at}].key"),
+                });
+            }
+        }
+    }
+}
+
+/// The wire octets of `name` in lower case, the key of the map.
+fn folded(name: &Name<'_>) -> Box<[u8]> {
+    let lower = LowercaseName::of(name);
+    lower
+        .suffixes()
+        .next()
+        .map(|whole| Box::from(whole.bytes()))
+        .unwrap_or_default()
+}
+
+/// The id of the zone of `path` where it is `zones/<id>/zone.toml`.
+fn zone_of(path: &Path) -> Option<ZoneId> {
+    let mut parts = path.components();
+    let (Some(dir), Some(id), Some(meta), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let named = |part: std::path::Component<'_>, text: &str| part.as_os_str() == text;
+    if !named(dir, crate::zones::DIR) || !named(meta, crate::zones::META) {
+        return None;
+    }
+    ZoneId::new(id.as_os_str().to_str()?).ok()
+}
+
+/// The TOML table of the file at `path`.
+fn table_of(path: &Path, bytes: &[u8]) -> Result<toml::Table, ConfigError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| ConfigError::invalid(path, "content", "is not UTF-8"))?;
+    toml::from_str(text).map_err(|error| ConfigError::invalid(path, "content", error.to_string()))
+}
+
+/// The checked rules of the `[transfer]` table `transfer` of the file at `path`, whose rules are
+/// named `setting`, or `None` where the file writes no table. Only the table is read, so a key of
+/// the file that another part checks never stops the read of the rules.
+fn rules_in(
+    path: &Path,
+    setting: &str,
+    transfer: Option<&toml::Value>,
+) -> Result<Option<TransferRules>, ConfigError> {
+    let Some(transfer) = transfer else {
+        return Ok(None);
+    };
+    let table: raw::ZoneTransfer = transfer
+        .clone()
+        .try_into()
+        .map_err(|error: toml::de::Error| ConfigError::invalid(path, setting, error.to_string()))?;
+    crate::transfer::rules_of(path, setting, Some(&table))
+}
+
+/// [`rules_in`] of a `zone.toml`, for a test of a file whose rules do not read.
+#[cfg(test)]
+pub(crate) fn rules_for_tests(
+    transfer: Option<&toml::Value>,
+) -> Result<Option<TransferRules>, ConfigError> {
+    rules_in(Path::new("zones/home/zone.toml"), ZONE_RULES, transfer)
+}
