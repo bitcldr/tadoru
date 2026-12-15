@@ -1,0 +1,442 @@
+address.rs impl ToSql for Packed
+admit.rs impl std fmt Display for Full
+admit.rs impl std fmt Display for Stall
+admit.rs impl std fmt Display for Unmeasured
+backup.rs - const BUSY_AGAIN
+backup.rs - const BUSY_MOST
+backup.rs - const ROLLUPS_LOCK
+backup.rs - const TREE
+backup.rs - copy_tree
+backup.rs - hold_cut
+backup.rs - kind_of
+backup.rs - lock_failed
+backup.rs - make_lock
+backup.rs - target_redactions
+backup.rs - tree_bytes
+backup.rs CutHold still_named
+backup.rs MonthsHold take
+backup.rs impl CutHold for CutLock
+backup.rs impl std fmt Debug for PendingRequest
+backup.rs impl std fmt Debug for TargetRedactions
+backup.rs trait CutHold
+backup/staged.rs - staged_segments
+bands.rs - band_of
+bands.rs - const BANDS
+bands.rs - const EDGES_US
+bands.rs - const LIMIT
+bands.rs - nearest_rank
+bands.rs Band at
+bands.rs Bands const EMPTY
+bands.rs Bands counts
+bands.rs Bands decode
+bands.rs Bands encode
+bands.rs Bands new
+bands.rs Bands of_hour
+bands.rs Bands total
+bands.rs Sums add
+bands.rs Sums counts
+bands.rs Sums percentile
+bands.rs Sums total
+bands.rs impl Default for Sums
+counted.rs OneIn const EVERY
+counted.rs OneIn get
+counted.rs OneIn of
+counted.rs QueryCount new
+counted.rs QueryLog count
+counted.rs QueryLog keeps
+counted.rs impl Default for Counts
+counted.rs impl Default for OneIn
+damage.rs - const DAMAGED_BEFORE_COPY
+damage.rs - found_damaged
+durable.rs DurableError is_no_room
+durable.rs impl fmt Display for Step
+durable.rs impl fmt Display for Untrusted
+durable/counts.rs Counts of
+durable/counts.rs Counts since
+durable/counts.rs impl Drop for Counted
+filter.rs - const MAX_VALUES
+filter.rs NameFilter exact
+filter.rs NameFilter subtree
+filter.rs NamePart const MAX_LEN
+filter.rs NamePart new
+filter.rs Values new
+flow.rs - const FLUSH_BYTES
+flow.rs - const FLUSH_EVERY
+flow.rs - const FLUSH_ROWS
+flow.rs - const PENDING_BYTES
+flow.rs - const PUBLISH_EVERY
+flow.rs - const PUBLISH_ROWS
+flow.rs - const QUEUE_BYTES
+flow.rs - const QUEUE_DEPTH
+flow.rs - const RETRY_ROOM
+flow.rs Feed count
+flow.rs Feed record
+flow.rs impl std fmt Debug for Feed
+flow.rs impl std fmt Debug for What
+flow/begin.rs - const START_AGAIN
+flow/clock.rs Manual at
+flow/clock.rs Manual mono
+flow/clock.rs Manual step
+flow/clock.rs Manual step_wall
+flow/clock.rs Manual wall_ms
+flow/clock.rs Manual writer_waits
+flow/held.rs Held at
+flow/held.rs Held id
+flow/held.rs Held one_in
+flow/held.rs Held view
+flow/held.rs impl std fmt Debug for Held
+flow/intake.rs impl Drop for End
+flow/redact.rs Ticket job
+flow/redact.rs Ticket request
+flow/redact.rs impl std fmt Debug for Ask
+flow/running.rs - const LAG_FROM
+flow/running.rs Flow carrying
+flow/running.rs Flow feed
+flow/running.rs Flow health
+flow/running.rs Flow hourly
+flow/running.rs Flow latency
+flow/running.rs Flow page
+flow/running.rs Flow redact
+flow/running.rs Flow set_privacy
+flow/running.rs Flow snapshot
+flow/running.rs Flow start
+flow/running.rs Flow start_manual_for_tests
+flow/running.rs Flow stop
+flow/running.rs Flow top
+flow/running.rs Flow top_blocked
+flow/running.rs Flow wait_redaction
+flow/running.rs PartAt new
+flow/running.rs PartAt remade
+flow/running.rs PartAt state_root
+flow/running.rs impl Drop for Ends
+flow/running.rs impl std fmt Debug for Flow
+flow/shared.rs Chunk rows
+flow/shared.rs Snapshot frames
+flow/shared.rs Snapshot segment
+flow/shared.rs Snapshot synced
+flow/shared.rs Snapshot waiting
+flow/shared.rs impl Drop for OnDisk
+flow/shared.rs impl std fmt Debug for Chunk
+flow/shared.rs impl std fmt Debug for Snapshot
+flow/shared.rs impl std fmt Debug for State
+flow/writer.rs - const CLOSE_AGAIN
+flow/writer.rs - const SYNC_GAP
+flow/writer.rs impl Drop for End
+flow/writer.rs impl crate rollup Log for Writer
+flow/writer/redact.rs impl std fmt Debug for Redaction
+flow/writer/redact.rs impl std fmt Display for Operation
+flow/writer/redact.rs impl std ops Deref for Out
+fold.rs - const AGGREGATE_EVERY
+fold.rs - const OTHER
+fold.rs - const REMAINDER
+fold.rs - const TOP_CODES_PER_HOUR
+fold.rs - const TOP_PER_HOUR
+fold.rs - const TOP_TYPES_PER_HOUR
+folding.rs impl Drop for Folding
+folding.rs impl std fmt Debug for Running
+frame.rs Budget of_bytes
+frame.rs Budget of_file
+frame.rs Budget of_len
+frame.rs Budget spent
+frame.rs Kind code
+frame.rs Kind const ALL
+frame.rs Kind magic
+frame.rs Kind of_code
+frame/codes.rs impl Word for BlockOrigin
+frame/codes.rs impl Word for Kind
+frame/codes.rs impl Word for PolicyState
+frame/codes.rs impl Word for Source
+guard.rs impl Drop for Place
+index/cache.rs impl Drop for Pending
+index/catalog.rs Copied place_of
+keep_out.rs KeepBackupsOut try_hold
+keep_out.rs impl KeepBackupsOut for F where F Fn Result Option Hold StoreError Send Sync
+keep_out.rs trait KeepBackupsOut
+latency.rs Reader latency
+lib.rs - alter_log
+lib.rs - const BATCH
+lib.rs - const BATCH_MOST
+lib.rs - const BATCH_WAIT
+lib.rs - const FILE
+lib.rs - const MAX_CHAIN_TEXT
+lib.rs - const MAX_NAME_TEXT
+lib.rs - const MAX_PATH_TEXT
+lib.rs - const MAX_ROW_CODES
+lib.rs - const MAX_ROW_TEXT
+lib.rs - const MAX_RULE_TEXT
+lib.rs - const OLD_COPY_EVERY
+lib.rs - const PRUNE_EVERY
+lib.rs - const QUEUE_DEPTH
+lib.rs - hold_read
+lib.rs - settle
+lib.rs - write_old_log
+lib.rs BlockOrigin from_label
+lib.rs BlockOrigin label
+lib.rs Kind from_label
+lib.rs Kind label
+lib.rs Limits set
+lib.rs PolicyState const ALL
+lib.rs PolicyState from_label
+lib.rs PolicyState label
+lib.rs Privacy const STORE_ALL
+lib.rs Source const ALL
+lib.rs Source from_label
+lib.rs Source label
+lib.rs TelemetryStore carrying
+lib.rs TelemetryStore counted_lists
+lib.rs TelemetryStore effective
+lib.rs TelemetryStore emptied
+lib.rs TelemetryStore fold_now
+lib.rs TelemetryStore full
+lib.rs TelemetryStore lifecycle
+lib.rs TelemetryStore lifecycle_without_waiting
+lib.rs TelemetryStore off
+lib.rs TelemetryStore old_copy
+lib.rs TelemetryStore open
+lib.rs TelemetryStore path
+lib.rs TelemetryStore reader
+lib.rs TelemetryStore reload
+lib.rs TelemetryStore reports
+lib.rs TelemetryStore retention
+lib.rs TelemetryStore start
+lib.rs TelemetryStore start_unplaced
+lib.rs TelemetryStore unmeasured
+lib.rs impl Default for Switches
+lib.rs impl Drop for OpeningGuard
+lib.rs impl std error Error for Gone
+lib.rs impl std fmt Display for Gone
+live.rs - const LIVE_EVERY
+live.rs - const LIVE_ROWS
+live.rs - const LIVE_WAIT
+live.rs impl Default for Live
+live.rs impl Default for Written
+live.rs impl Drop for Counting
+mount.rs Asked disk
+mount.rs impl From Off for TreeOff
+mount.rs impl fmt Display for Off
+mount.rs impl fmt Display for TreeOff
+mount.rs impl std ops Deref for ReadOnly
+mount.rs impl std ops DerefMut for ReadOnly
+mount/fake.rs impl Drop for Given
+old_copy.rs - clear
+old_copy.rs - fail_read
+old_copy.rs - fail_read_at
+old_copy.rs impl std fmt Display for Gone
+page.rs - const MAX_EXAMINED
+page.rs - const MAX_PAGE
+page.rs Filter scans
+page.rs Order const NEWEST_FIRST
+page.rs Position newest_first
+page.rs Reader filtered
+page.rs Reader page
+page.rs Reader sorted
+page.rs impl std fmt Debug for Page
+part.rs - check_reads
+part.rs - const MAX_REDACTIONS
+part.rs - const MAX_WHO
+part.rs - const MIGRATIONS
+part.rs - judge_record
+part.rs - judge_store
+part.rs Part record_job
+part.rs Part reserve
+part.rs Part start
+part/ids.rs - const IDS_PER_MS
+part/ids.rs - const MOST_UNSYNCED
+part/ids.rs - const RESERVE
+part/ids.rs Ids due
+part/ids.rs Ids end
+part/ids.rs Ids extend
+part/ids.rs Ids give
+part/ids.rs Ids next
+part/ids.rs Ids start_synced
+part/ids.rs Ids synced
+part/ids.rs Reserved end
+part/ids.rs StoreId bytes
+part/ids.rs StoreId of_bytes
+place.rs Effective directory
+place.rs Effective room
+place.rs Effective storage
+place.rs Place directory
+place.rs Place id
+place.rs Place new
+place.rs Place root
+place.rs Root from_word
+place.rs Root of
+place.rs Root word
+place.rs StoreId directory_name
+place.rs StoreId from_bytes
+place.rs StoreId random
+place.rs StoreId to_bytes
+place.rs impl FromStr for StoreId
+place.rs impl fmt Display for BadStoreId
+place.rs impl fmt Display for StoreId
+place.rs impl std error Error for BadStoreId
+place_file.rs - const PLACE_FILE
+place_file.rs - const PLACE_FILE_NEW
+place_file.rs - parse
+place_file.rs - query_log_root
+place_file.rs - read
+place_file.rs - remove_leftover
+place_file.rs - write
+place_file.rs - write_through
+place_file.rs BootId current
+place_file.rs BootId from_bytes
+place_file.rs Recorded is_bound_to
+place_file.rs Recorded state_root_identity
+place_file.rs Recorded to_text
+place_file.rs impl std fmt Display for BootId
+place_file.rs impl std str FromStr for BootId
+placing.rs - boot_at
+placing.rs - old_copy_of
+placing.rs - pending_record
+placing.rs - set
+reader.rs - const LIVE_HOURS
+reader.rs Reader between
+reader.rs Reader count
+reader.rs Reader hourly
+reader.rs Reader top
+reader.rs Reader top_blocked
+reader.rs Top from_label
+reader.rs Top label
+reads.rs impl From CacheFull for ReadError
+reads.rs impl From SegmentError for ReadError
+reads.rs impl std fmt Debug for Published C
+reads/body.rs BodyChunk bytes
+reads/body.rs PageBody next_chunk
+reads/body.rs impl AsRef u8 for BodyChunk
+reads/body.rs impl std fmt Debug for BodyChunk
+reads/body.rs impl std fmt Debug for PageBody
+reads/fault.rs Fault kind
+reads/fault.rs impl From DurableError for Fault
+reads/fault.rs impl From MonthError for Fault
+reads/fault.rs impl From SegmentError for Fault
+reads/merge.rs impl Eq for Item
+reads/merge.rs impl Ord for Item
+reads/merge.rs impl PartialEq for Item
+reads/merge.rs impl PartialOrd for Item
+reads/page_json.rs impl Write for PageWriter
+reads/walk.rs impl From CacheFull for Fault
+reads/walk.rs impl From DurableError for Fault
+reads/walk.rs impl From ReadError for Fault
+reads/walk.rs impl From SegmentError for Fault
+recount.rs impl Drop for Recount
+recount.rs impl std fmt Debug for Running
+reset.rs - const MARKER
+reset.rs impl std fmt Display for Emptied
+retention.rs AsideRoom trim_waits
+retention/account.rs Held file
+retention/account.rs Held generation
+retention/account.rs Held into_parts
+rollup/bench.rs impl Drop for Taken
+rollup/bench.rs impl Log for Segments
+rollup/close.rs impl std fmt Display for Left
+rollup/count.rs Counting begin_try
+rollup/count.rs Counting bounds
+rollup/count.rs Counting corrections
+rollup/count.rs Counting count_groups
+rollup/count.rs Counting count_rows
+rollup/count.rs Counting covers
+rollup/count.rs Counting covers_at_least
+rollup/count.rs Counting dark
+rollup/count.rs Counting dropped
+rollup/count.rs Counting end_try
+rollup/count.rs Counting forget_late_days
+rollup/count.rs Counting late_days
+rollup/count.rs Counting late_dropped
+rollup/count.rs Counting mark_range
+rollup/count.rs Counting new
+rollup/count.rs Counting next
+rollup/count.rs Counting next_mut
+rollup/count.rs Counting open
+rollup/count.rs Counting open_mut
+rollup/count.rs Counting plan
+rollup/count.rs Counting policy_mark
+rollup/count.rs Counting recount_groups
+rollup/count.rs Counting recount_rows
+rollup/count.rs Counting sampling_of
+rollup/count.rs Counting sealed
+rollup/count.rs Counting sealed_early
+rollup/count.rs Counting try_target
+rollup/hour.rs Hour count_group
+rollup/hour.rs Hour count_row
+rollup/hour.rs Hour counters
+rollup/hour.rs Hour figures
+rollup/hour.rs Hour is_empty
+rollup/hour.rs Hour lists
+rollup/hour.rs Hour new
+rollup/hour.rs Hour purge
+rollup/hour.rs Hour sampling
+rollup/hour.rs Hour start
+rollup/month.rs MonthError no_space
+rollup/runs.rs Runs apply
+rollup/runs.rs Runs change
+rollup/runs.rs Runs new
+rollup/runs.rs Runs of
+rollup/runs.rs Runs one_in
+rollup/runs.rs Runs weight
+rollup/runs.rs impl Default for Runs
+rollup/start.rs Found floor_rule
+rollup/start.rs Found kept
+rollup/start.rs Found read
+rollup/start.rs Found seal_ends
+row.rs QueryFacts new
+row.rs QueryRow kept_one_in
+row.rs QueryRow new
+row.rs QueryRow with_answer
+row.rs impl fmt Debug for ClientFacts
+row.rs impl fmt Debug for Held
+row.rs impl fmt Debug for NameFacts
+row.rs impl fmt Debug for QueryFacts
+row.rs impl fmt Debug for QueryRow
+row.rs impl fmt Write for Count
+scrub.rs impl Drop for Redacting
+segment.rs Place day_start
+segment.rs Place folder
+segment.rs Place name
+segment.rs Place of_day
+segment.rs Place on_path
+segment.rs Place parse
+segment.rs Place path
+segment/damaged.rs Aside moved
+segment/damaged.rs DarkBound known
+segment/folders.rs Source of
+segment/open.rs SegmentError is_no_room
+segment/start.rs Known covered
+stats.rs impl Drop for Taken
+stats.rs impl From crate durable DurableError for StatsError
+stats.rs impl From crate rollup MonthError for StatsError
+stats.rs impl From crate segment SegmentError for StatsError
+stats/catalog.rs impl From StatsError for Fault
+stats/json.rs impl Write for BlockedWriter
+stats/json.rs impl Write for HoursWriter
+stats/json.rs impl Write for LatencyWriter
+stats/json.rs impl Write for TopWriter
+stats/partition.rs impl Default for Tally
+stats/top.rs impl From Busy for StatsError
+stats/top.rs impl From ReadError for StatsError
+telemetry.rs - const BYTES
+telemetry.rs - const DAMAGED_FRAMES
+telemetry.rs - const DROPPED
+telemetry.rs - const LOG_OFF
+telemetry.rs - const OUTCOME
+telemetry.rs - const QUEUE_FULL
+telemetry.rs - const REASON
+telemetry.rs - const ROWS
+telemetry.rs - const SCRUBS
+telemetry.rs - const SCRUB_PENDING
+telemetry.rs - const STORE_FULL
+telemetry.rs - const STORE_UNMEASURED
+telemetry.rs - const WAL_BYTES
+telemetry.rs - const WRITE_FAILED
+upkeep.rs impl Drop for NoWait
+writer.rs QueryLog dropped
+writer.rs QueryLog fold
+writer.rs QueryLog record
+writer.rs QueryLog redact
+writer.rs Writer place
+writer.rs Writer place_keeping
+writer.rs impl Default for Slot
+writer.rs impl Drop for InSlot
+writer.rs impl Drop for Writer
+writer/redaction.rs Column from_label
+writer/redaction.rs Column label

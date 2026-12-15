@@ -21,6 +21,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+#[path = "support/tokens.rs"]
+mod reader;
+
+use reader::{At, paths, tokens, use_bindings, visible_use};
+
 /// The commands that alone name the door: the steps of the checks that build the benches that
 /// read the raw modules.
 const DOOR_COMMANDS: [&str; 3] = [
@@ -1069,4 +1074,1443 @@ fn a_command_that_sets_the_cfg_of_a_fuzz_build_is_found() {
                  features = [\"fuzzing\"]\n\
                  println!(\"cargo:rustc-check-cfg=cfg(fuzzing)\");\n";
     assert_eq!(fuzzing_cfgs(right), Vec::<usize>::new());
+}
+
+/// The modules of `lib.rs`, by their `pub mod` lines: each public one with no `cfg` above it, and
+/// each one that is public only behind the door of the benches, alone or with a fuzz build.
+struct Modules {
+    public: Vec<String>,
+    closed: Vec<String>,
+}
+
+/// The modules of `src/lib.rs`, read from its `pub mod <name>;` lines and the attributes right
+/// above each one.
+fn modules() -> Modules {
+    let lib = std::fs::read_to_string(src().join("lib.rs")).unwrap();
+    let lines: Vec<&str> = lib.lines().collect();
+    let mut public = Vec::new();
+    let mut closed = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Some(name) = line
+            .strip_prefix("pub mod ")
+            .and_then(|rest| rest.strip_suffix(';'))
+        else {
+            continue;
+        };
+        let attributes: Vec<&str> = lines[..at]
+            .iter()
+            .rev()
+            .map(|line| line.trim())
+            .take_while(|line| line.starts_with("#[") || line.starts_with("//"))
+            .filter(|line| line.starts_with("#["))
+            .collect();
+        let door = attributes.iter().any(|attribute| {
+            *attribute == "#[cfg(feature = \"bench-internals\")]"
+                || *attribute == "#[cfg(any(fuzzing, feature = \"bench-internals\"))]"
+        });
+        if door {
+            closed.push(name.to_owned());
+        } else if !attributes
+            .iter()
+            .any(|attribute| attribute.starts_with("#[cfg("))
+        {
+            public.push(name.to_owned());
+        }
+    }
+    Modules { public, closed }
+}
+
+/// A path of a `use` from the crate: with `crate`, `self` and `super` at its head left out.
+fn from_crate(path: &[String]) -> Vec<String> {
+    let mut path = path.to_vec();
+    while path
+        .first()
+        .is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super"))
+    {
+        path.remove(0);
+    }
+    path
+}
+
+/// The faults of `source`, the file `file`, by visibility and not by name: each `use` of any
+/// visibility that gives a module of `roots` another name, each `use` that is not private and
+/// passes one on under its own name or makes a glob of one, and each `use crate as ..` and
+/// `extern crate self as ..`. No chain of names needs a reader then, as its first link fails.
+fn renames_of(file: &str, source: &str, roots: &[String]) -> Vec<String> {
+    let tokens = tokens_but_tests(source);
+    let mut bad = Vec::new();
+    for at in 0..tokens.len() {
+        let line = tokens[at].line;
+        if tokens[at].is("extern")
+            && tokens.get(at + 1).is_some_and(|token| token.is("crate"))
+            && tokens.get(at + 2).is_some_and(|token| token.is("self"))
+        {
+            bad.push(format!("{file}:{line}: gives the crate another name"));
+        }
+        if !tokens[at].is("use") {
+            continue;
+        }
+        let visible = visible_use(&tokens, at);
+        for binding in use_bindings(&tokens, at).0 {
+            // `use crate as ..`, and `use self as ..` at the root, give the crate another name.
+            if let [only] = binding.path.as_slice()
+                && (only == "crate" || (only == "self" && file == "lib.rs"))
+            {
+                bad.push(format!("{file}:{line}: gives the crate another name"));
+                continue;
+            }
+            let path = from_crate(&binding.path);
+            match path.as_slice() {
+                [module] if roots.contains(module) && binding.local.as_ref() != Some(module) => {
+                    bad.push(format!(
+                        "{file}:{line}: gives the module {module} another name"
+                    ));
+                }
+                [module] if roots.contains(module) && visible => {
+                    bad.push(format!("{file}:{line}: passes the module {module} on"));
+                }
+                [module, star] if roots.contains(module) && star == "*" && visible => {
+                    bad.push(format!("{file}:{line}: a glob of the module {module}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    bad
+}
+
+/// No `use` outside the tree of a closed module, or of `backup`, gives that module another name,
+/// and no `pub use` makes a glob of one, whatever the chain of names after it. Breaks: `use
+/// crate::frame as f;` with `use f as g;` and `pub use g::*;` in a module of `flow.rs`, `pub(crate)
+/// use segment as seg;` in `lib.rs` with `pub use crate::seg::Known;` in `backup.rs`, `pub use
+/// backup as restore;` in `lib.rs`, and `pub use crate::backup::*;` in `flow.rs`.
+#[test]
+fn no_closed_module_takes_another_name() {
+    let mut roots = modules().closed;
+    roots.push("backup".to_owned());
+    let mut bad = Vec::new();
+    for (file, source) in sources() {
+        let others: Vec<String> = roots
+            .iter()
+            .filter(|root| !in_closed_tree(&file, std::slice::from_ref(*root)))
+            .cloned()
+            .collect();
+        bad.extend(renames_of(&file, &source, &others));
+    }
+    assert!(
+        bad.is_empty(),
+        "closed modules under another name:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// The reader of the names of a module: an alias, one in braces, one of `self`, `_`, and a public
+/// glob fail. The module by its own name, an item under another name, and a private glob pass.
+#[test]
+fn the_reader_of_the_names_of_a_module_finds_each_form() {
+    let roots = [
+        "frame".to_owned(),
+        "segment".to_owned(),
+        "backup".to_owned(),
+    ];
+    let text = "use crate::frame as f;\n\
+                pub(crate) use segment as seg;\n\
+                use crate::{segment as s, frame};\n\
+                use crate::segment::{self as here, Known};\n\
+                use super::frame as _;\n\
+                pub use crate::backup::*;\n\
+                pub use backup as restore;\n\
+                pub(crate) use crate::frame;\n\
+                pub use crate::backup;\n\
+                pub(super) use crate::segment;\n\
+                use crate as c;\n\
+                extern crate self as c2;\n\
+                pub(in crate::flow) use crate::frame::*;\n\
+                use crate::segment;\n\
+                use crate::segment::{self, Known};\n\
+                use crate::segment::survey as list;\n\
+                use crate::frame::*;\n\
+                pub(crate) use crate::segment::Known as Kept;\n\
+                #[cfg(test)]\n\
+                use crate::frame as in_tests;\n";
+    let lines: Vec<usize> = renames_of("x.rs", text, &roots)
+        .iter()
+        .map(|fault| fault.split(':').nth(1).unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(lines, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+}
+
+/// The modules that stage 12e2 and the stages before it closed: the inside of the segment log, and
+/// its raw reads and stats.
+const MUST_BE_CLOSED: [&str; 8] = [
+    "durable",
+    "frame",
+    "index",
+    "reads",
+    "retention",
+    "rollup",
+    "segment",
+    "stats",
+];
+
+/// The source folder of the crate.
+fn src() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+/// Whether the file `relative` of `src/` is a test, a fixture of the tests or a seed of the fuzz
+/// targets, which a release build does not hold.
+fn a_test_file(relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    name.ends_with("_tests.rs")
+        || name == "tests.rs"
+        || name == "testing.rs"
+        || name == "test_pages.rs"
+        || name == "gate.rs"
+        || name == "gate_off.rs"
+        || name == "hooks.rs"
+        || name == "seeds.rs"
+        || name == "page_seeds.rs"
+        || relative
+            .split('/')
+            .any(|part| part.ends_with("_tests") || part == "fixtures")
+}
+
+/// Whether the file `relative` of `src/` is in the tree of one of `closed`.
+fn in_closed_tree(relative: &str, closed: &[String]) -> bool {
+    let top = relative.split('/').next().unwrap_or(relative);
+    let top = top.strip_suffix(".rs").unwrap_or(top);
+    closed.iter().any(|module| module == top)
+}
+
+/// Each `.rs` file of `src/` but the tests, by its path from `src/`, with its text.
+fn sources() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut folders = vec![src()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(src())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if relative.ends_with(".rs") && !a_test_file(&relative) {
+                found.push((relative, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The tokens of `source` with each item under `#[cfg(test)]` left out: the attribute, and the item
+/// after it to its `;` or the end of its braces.
+fn tokens_but_tests(source: &str) -> Vec<At> {
+    let all = tokens(source);
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        let test_cfg = all[at].is_mark('#')
+            && all.get(at + 1).is_some_and(|token| token.is_mark('['))
+            && all.get(at + 2).is_some_and(|token| token.is("cfg"))
+            && all.get(at + 3).is_some_and(|token| token.is_mark('('))
+            && all.get(at + 4).is_some_and(|token| token.is("test"))
+            && all.get(at + 5).is_some_and(|token| token.is_mark(')'));
+        if !test_cfg {
+            kept.push(all[at].clone());
+            at += 1;
+            continue;
+        }
+        at += 7;
+        let mut depth = 0usize;
+        while at < all.len() {
+            if all[at].is_mark('{') {
+                depth += 1;
+            } else if all[at].is_mark('}') {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    at += 1;
+                    break;
+                }
+            } else if all[at].is_mark(';') && depth == 0 {
+                at += 1;
+                break;
+            }
+            at += 1;
+        }
+    }
+    kept
+}
+
+/// Whether the item that starts at `at` stands under the door of the benches alone: an attribute
+/// `#[cfg(feature = ...)]` right before it, whose string the reader blanked. The door is the one
+/// feature of a `cfg` alone in this crate.
+fn under_the_door(tokens: &[At], at: usize, raw: &[&str]) -> bool {
+    let line = tokens[at].line;
+    let mut above = line.saturating_sub(1);
+    while above > 0 {
+        let text = raw[above - 1].trim();
+        if text == "#[cfg(feature = \"bench-internals\")]" {
+            return true;
+        }
+        if !text.starts_with("#[") && !text.starts_with("//") {
+            return false;
+        }
+        above -= 1;
+    }
+    false
+}
+
+/// An item of the code that reaches a closed module: its file, its path from the crate, and the
+/// name that it takes, or `*` for a glob.
+type Reach = (String, String, String);
+
+/// Each `pub use` and `pub type` of `source`, the file `file`, that reaches a module of `closed`,
+/// whatever name it takes. A plain `use` that gives a closed module a local name makes a path
+/// through that name reach it too. The door of the benches does not count.
+fn exports_of(file: &str, source: &str, closed: &[String]) -> Vec<Reach> {
+    let raw: Vec<&str> = source.lines().collect();
+    let tokens = tokens_but_tests(source);
+    let lead = |path: &[String]| -> Vec<String> {
+        let mut path = path.to_vec();
+        while path
+            .first()
+            .is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super"))
+        {
+            path.remove(0);
+        }
+        path
+    };
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for at in 0..tokens.len() {
+        if tokens[at].is("use") {
+            for binding in use_bindings(&tokens, at).0 {
+                let path = lead(&binding.path);
+                if let ([module], Some(local)) = (path.as_slice(), &binding.local)
+                    && closed.contains(module)
+                {
+                    aliases.push((local.clone(), module.clone()));
+                }
+            }
+        }
+    }
+    let closed_of = |path: &[String]| -> Option<Vec<String>> {
+        let path = lead(path);
+        let first = path.first()?;
+        if closed.contains(first) {
+            return Some(path);
+        }
+        let (_, module) = aliases.iter().find(|(local, _)| local == first)?;
+        let mut real = vec![module.clone()];
+        real.extend(path[1..].iter().cloned());
+        Some(real)
+    };
+    let mut found = Vec::new();
+    for at in 0..tokens.len() {
+        if !tokens[at].is("pub") || under_the_door(&tokens, at, &raw) {
+            continue;
+        }
+        let Some(next) = tokens.get(at + 1) else {
+            continue;
+        };
+        if next.is("use") {
+            for binding in use_bindings(&tokens, at + 1).0 {
+                if let Some(path) = closed_of(&binding.path) {
+                    let local = binding.local.unwrap_or_else(|| "*".to_owned());
+                    found.push((file.to_owned(), path.join("::"), local));
+                }
+            }
+        } else if next.is("type") {
+            let name = tokens.get(at + 2).and_then(At::word).unwrap_or("?");
+            let end = (at..tokens.len())
+                .find(|end| tokens[*end].is_mark(';'))
+                .unwrap_or(tokens.len());
+            for (_, path) in paths(&tokens[at + 3..end]) {
+                if path.len() > 1
+                    && let Some(path) = closed_of(&path)
+                {
+                    found.push((file.to_owned(), path.join("::"), format!("type {name}")));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The approved exports of the closed modules: by their file, their path from the crate and the
+/// name that each takes. Each one is a type with no reader, a constant, an error, or a fixture of
+/// the tests of other crates. A row more needs a review: it is no way to a row, a list or a file
+/// with no lease.
+const EXPORTS: &[(&str, &str, &str)] = &[
+    ("backup.rs", "segment::SET_ASIDE", "SET_ASIDE"),
+    ("faults.rs", "durable::DurableError", "DurableError"),
+    ("faults.rs", "durable::Step", "Step"),
+    ("faults.rs", "durable::Untrusted", "Untrusted"),
+    ("faults.rs", "frame::Fault", "Fault"),
+    ("faults.rs", "frame::Refusal", "Refusal"),
+    ("faults.rs", "frame::Unwritable", "Unwritable"),
+    ("faults.rs", "index::CacheFull", "CacheFull"),
+    ("faults.rs", "retention::NoRoom", "NoRoom"),
+    ("faults.rs", "rollup::MonthError", "MonthError"),
+    ("faults.rs", "segment::SegmentError", "SegmentError"),
+    ("flow.rs", "retention::AsideRoom", "AsideRoom"),
+    ("flow.rs", "retention::Bound", "Bound"),
+    ("flow.rs", "retention::Retained", "Retained"),
+    ("flow.rs", "rollup::ListsOwed", "ListsOwed"),
+    ("flow.rs", "segment::Aside", "Aside"),
+    ("flow.rs", "segment::Damage", "Damage"),
+    ("flow.rs", "segment::DarkBound", "DarkBound"),
+    ("flow.rs", "segment::Evidence", "Evidence"),
+    ("flow.rs", "segment::More", "More"),
+    ("flow.rs", "segment::Stayed", "Stayed"),
+    ("flow.rs", "segment::Uncounted", "Uncounted"),
+    ("lib.rs", "index::Carried", "Carried"),
+    ("lib.rs", "reads::Ask", "Ask"),
+    ("lib.rs", "reads::BodyChunk", "BodyChunk"),
+    ("lib.rs", "reads::Busy", "Busy"),
+    ("lib.rs", "reads::CHUNK_BYTES", "CHUNK_BYTES"),
+    ("lib.rs", "reads::Fault", "Fault"),
+    ("lib.rs", "reads::FaultKind", "FaultKind"),
+    ("lib.rs", "reads::PageBody", "PageBody"),
+    ("lib.rs", "reads::READ_THREADS", "READ_THREADS"),
+    ("lib.rs", "reads::READ_TIME", "READ_TIME"),
+    ("lib.rs", "reads::ReadError", "ReadError"),
+    ("lib.rs", "reads::page_json", "page_json"),
+    ("lib.rs", "reads::seeded_page", "seeded_page"),
+    ("lib.rs", "stats::BlockedBody", "BlockedBody"),
+    ("lib.rs", "stats::HourStats", "HourStats"),
+    ("lib.rs", "stats::HourlyBody", "HourlyBody"),
+    ("lib.rs", "stats::LatencyBody", "LatencyBody"),
+    ("lib.rs", "stats::Rounded", "Rounded"),
+    ("lib.rs", "stats::STATS_AT_ONCE", "STATS_AT_ONCE"),
+    ("lib.rs", "stats::StatsError", "StatsError"),
+    ("lib.rs", "stats::TopBody", "TopBody"),
+    ("lib.rs", "stats::VIEW_EVERY", "VIEW_EVERY"),
+    ("lib.rs", "stats::blocked_json", "blocked_json"),
+    ("lib.rs", "stats::hours_json", "hours_json"),
+    ("lib.rs", "stats::latency_json", "latency_json"),
+    ("lib.rs", "stats::seeded_blocked", "seeded_blocked"),
+    ("lib.rs", "stats::seeded_hours", "seeded_hours"),
+    ("lib.rs", "stats::seeded_latency", "seeded_latency"),
+    ("lib.rs", "stats::seeded_top", "seeded_top"),
+    ("lib.rs", "stats::top_json", "top_json"),
+];
+
+/// The modules of `lib.rs` hold the eight that must stay closed, each behind the door alone.
+/// Break: `pub mod segment;` with no gate.
+#[test]
+fn the_inside_of_the_log_stays_behind_the_door() {
+    let modules = modules();
+    for module in MUST_BE_CLOSED {
+        assert!(
+            modules.closed.iter().any(|closed| closed == module),
+            "{module} is not behind the door alone: {:?}",
+            modules.closed
+        );
+        assert!(!modules.public.iter().any(|public| public == module));
+    }
+}
+
+/// Each export of a closed module is in [`EXPORTS`], by its path and the name that it takes,
+/// whatever that name is. Breaks: `pub use crate::segment::survey as list_segments;` in
+/// `backup.rs`, and `use crate::segment as seg;` with `pub use seg::survey;` in `flow.rs`.
+#[test]
+fn each_export_of_a_closed_module_is_approved() {
+    let closed = modules().closed;
+    let mut found = BTreeSet::new();
+    for (file, source) in sources() {
+        if in_closed_tree(&file, &closed) {
+            continue;
+        }
+        found.extend(exports_of(&file, &source, &closed));
+    }
+    let approved: BTreeSet<Reach> = EXPORTS
+        .iter()
+        .map(|(file, path, local)| ((*file).to_owned(), (*path).to_owned(), (*local).to_owned()))
+        .collect();
+    let new: Vec<String> = found
+        .difference(&approved)
+        .map(|(file, path, local)| format!("{file}: {path} as {local}"))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "exports of a closed module that no review approved:\n{}",
+        new.join("\n")
+    );
+    let stale: Vec<String> = approved
+        .difference(&found)
+        .map(|(file, path, local)| format!("{file}: {path} as {local}"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "approved exports that are gone:\n{}",
+        stale.join("\n")
+    );
+}
+
+/// The reader of the exports finds each form: a plain path, an alias, a glob, the module itself, a
+/// local name of a module, a `pub type`, and a path through `crate::`. It passes a private `use`,
+/// the door, a test and a comment. The forms that cannot build, as a re-export of a crate-private
+/// module, are here as text.
+#[test]
+fn the_reader_of_the_exports_finds_each_form() {
+    let closed = vec!["segment".to_owned(), "rollup".to_owned()];
+    let text = "pub use crate::segment::survey;\n\
+                pub use crate::segment::survey as list_segments;\n\
+                pub use segment::*;\n\
+                pub use crate::rollup as months;\n\
+                use crate::segment as seg;\n\
+                pub use seg::{open_next, start as begin};\n\
+                pub type Log = crate::segment::Log;\n\
+                use crate::segment::survey;\n\
+                pub(crate) use crate::segment::start;\n\
+                #[cfg(feature = \"bench-internals\")]\n\
+                pub use crate::segment::Known;\n\
+                #[cfg(test)]\n\
+                pub use crate::segment::Report;\n\
+                // pub use crate::segment::Shape;\n\
+                pub use crate::flow::Flow;\n";
+    let found: Vec<(String, String)> = exports_of("x.rs", text, &closed)
+        .into_iter()
+        .map(|(_, path, local)| (path, local))
+        .collect();
+    let want = [
+        ("segment::survey", "survey"),
+        ("segment::survey", "list_segments"),
+        ("segment::*", "*"),
+        ("rollup", "months"),
+        ("segment::open_next", "open_next"),
+        ("segment::start", "begin"),
+        ("segment::Log", "type Log"),
+    ];
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(path, local)| ((*path).to_owned(), (*local).to_owned()))
+        .collect();
+    assert_eq!(found, want);
+}
+
+/// One row of the manifest of the public surface: a file, the type of an `impl` around the item or
+/// `-`, and the item: a `pub fn`, or a `pub const` or `pub static` with `const ` or `static `.
+type ApiRow = String;
+
+/// The public functions, consts and statics of `source`, the file `file`, as rows of the manifest,
+/// with each public trait and its methods, and each `impl` of a trait that names a type of
+/// `types`. With `types` given, as in a closed tree, only the items of an `impl` of one of them,
+/// and the `impl`s of a trait that name one. The type of an `impl` that comes through a `use .. as`
+/// of the file is the type that the `use` names. A `pub const` or `pub static` whose type is a
+/// function or a closure is refused, as a way to call a closed reader from outside.
+fn api_of(
+    file: &str,
+    source: &str,
+    types: Option<&BTreeSet<String>>,
+    all_types: &BTreeSet<String>,
+    closed_types: &BTreeSet<String>,
+) -> (Vec<ApiRow>, Vec<String>) {
+    let tokens = tokens_but_tests(source);
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+    for at in 0..tokens.len() {
+        if tokens[at].is("use") {
+            for binding in use_bindings(&tokens, at).0 {
+                if let (Some(last), Some(local)) = (binding.path.last(), &binding.local)
+                    && last != local
+                {
+                    aliases.insert(local.clone(), last.clone());
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    let mut refused = Vec::new();
+    // The open `impl` blocks and `trait` bodies: the depth inside them, and the type or the trait.
+    let mut impls: Vec<(usize, String)> = Vec::new();
+    let mut traits: Vec<(usize, String)> = Vec::new();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < tokens.len() {
+        let token = &tokens[at];
+        let item_start = at == 0
+            || tokens[at - 1].is_mark('}')
+            || tokens[at - 1].is_mark(';')
+            || tokens[at - 1].is_mark('{')
+            || tokens[at - 1].is_mark(']')
+            || tokens[at - 1].is("unsafe");
+        if token.is_mark('{') {
+            depth += 1;
+        } else if token.is_mark('}') {
+            depth = depth.saturating_sub(1);
+            impls.retain(|(open, _)| *open <= depth);
+            traits.retain(|(open, _)| *open <= depth);
+        } else if token.is("impl") && item_start {
+            if let Some(head) = impl_head(&tokens, at) {
+                let self_type = aliases
+                    .get(&head.name)
+                    .cloned()
+                    .unwrap_or_else(|| head.name.clone());
+                let named = |word: &String| {
+                    let word = aliases.get(word).unwrap_or(word);
+                    all_types.contains(word)
+                };
+                if head.of_trait && head.words.iter().any(named) {
+                    let words: Vec<&str> = head
+                        .words
+                        .iter()
+                        .map(|word| aliases.get(word).unwrap_or(word).as_str())
+                        .collect();
+                    rows.push(format!("{file} impl {}", words.join(" ")));
+                }
+                // In a closed tree, an inherent `impl` goes on a struct, an enum or a union of the
+                // closed trees, or on a listed type. Any other head, as a type alias or a chain of
+                // names, can hide a method of a type of outside them.
+                if types.is_some_and(|types| {
+                    !head.of_trait
+                        && !types.contains(&self_type)
+                        && !closed_types.contains(&self_type)
+                }) {
+                    refused.push(format!(
+                        "{file}:{}: an impl of {}, which is no type of the closed trees and no listed type",
+                        token.line, head.name
+                    ));
+                }
+                impls.push((depth + 1, self_type));
+                at = head.open;
+                depth += 1;
+            }
+        } else if token.is("pub")
+            && tokens.get(at + 1).is_some_and(|next| next.is("trait"))
+            && types.is_none()
+        {
+            let name = tokens.get(at + 2).and_then(At::word).unwrap_or_default();
+            rows.push(format!("{file} trait {name}"));
+            if let Some(open) = (at..tokens.len()).find(|open| tokens[*open].is_mark('{')) {
+                traits.push((depth + 1, name.to_owned()));
+                at = open;
+                depth += 1;
+            }
+        } else if token.is("fn")
+            && let Some((open, name)) = traits.last()
+            && *open == depth
+        {
+            let method = tokens.get(at + 1).and_then(At::word).unwrap_or_default();
+            rows.push(format!("{file} {name} {method}"));
+        } else if token.is("pub") && tokens.get(at + 1).is_some_and(|next| !next.is_mark('(')) {
+            let mut look = at + 1;
+            while tokens.get(look).is_some_and(|word| {
+                word.is("const") || word.is("unsafe") || word.is("async") || word.is("extern")
+            }) && !tokens.get(look + 1).is_some_and(|next| next.is_mark(':'))
+                && !(tokens[look].is("const")
+                    && tokens.get(look + 2).is_some_and(|next| next.is_mark(':')))
+            {
+                look += 1;
+            }
+            let in_impl = impls.last().map(|(_, name)| name.clone());
+            let wanted = match (types, &in_impl) {
+                (None, _) => true,
+                (Some(types), Some(name)) => types.contains(name),
+                (Some(_), None) => false,
+            };
+            let kind = tokens.get(look).and_then(At::word).unwrap_or_default();
+            let name = tokens.get(look + 1).and_then(At::word).unwrap_or_default();
+            let place = in_impl.unwrap_or_else(|| "-".to_owned());
+            if wanted && kind == "fn" {
+                rows.push(format!("{file} {place} {name}"));
+            } else if wanted && (kind == "const" || kind == "static") {
+                let end = (look..tokens.len())
+                    .find(|end| tokens[*end].is_mark('=') || tokens[*end].is_mark(';'))
+                    .unwrap_or(tokens.len());
+                let typed = &tokens[look..end];
+                if typed.iter().any(|token| {
+                    token.is("fn")
+                        || token.is("Fn")
+                        || token.is("FnMut")
+                        || token.is("FnOnce")
+                        || token.is("impl")
+                }) {
+                    refused.push(format!(
+                        "{file}:{}: {kind} {name} has the type of a function",
+                        token.line
+                    ));
+                }
+                rows.push(format!("{file} {place} {kind} {name}"));
+            }
+        }
+        at += 1;
+    }
+    (rows, refused)
+}
+
+/// The head of an `impl`: its type, the words of its head past the generics of the `impl`, whether
+/// it is of a trait, and the index of its `{`.
+struct ImplHead {
+    name: String,
+    words: Vec<String>,
+    of_trait: bool,
+    open: usize,
+}
+
+/// The head of the `impl` at `at`. Its type is the last word of the path after `for`, or of the
+/// first path after the generics of the `impl`. None for an `impl` with no braces.
+fn impl_head(tokens: &[At], at: usize) -> Option<ImplHead> {
+    let mut look = at + 1;
+    let mut angle = 0usize;
+    let mut head: Vec<(usize, &At)> = Vec::new();
+    let mut words = Vec::new();
+    let mut opened = false;
+    while look < tokens.len() && !tokens[look].is_mark('{') && !tokens[look].is_mark(';') {
+        if tokens[look].is_mark('<') {
+            angle += 1;
+        } else if tokens[look].is_mark('>') {
+            angle = angle.saturating_sub(1);
+        } else if angle == 0 {
+            head.push((look, &tokens[look]));
+        }
+        // The generics of the `impl` itself, right after it, are no word of the head.
+        if look == at + 1 && tokens[look].is_mark('<') {
+            opened = true;
+        }
+        if !(opened && angle > 0)
+            && let Some(word) = tokens[look].word()
+        {
+            words.push(word.to_owned());
+        }
+        if opened && angle == 0 {
+            opened = false;
+        }
+        look += 1;
+    }
+    if !tokens.get(look).is_some_and(|token| token.is_mark('{')) {
+        return None;
+    }
+    let of_trait = head.iter().any(|(_, token)| token.is("for"));
+    let start = head
+        .iter()
+        .position(|(_, token)| token.is("for"))
+        .map_or(0, |for_at| for_at + 1);
+    let mut name = None;
+    let mut index = start;
+    while let Some((_, token)) = head.get(index) {
+        match token.word() {
+            Some(word) if word != "dyn" && word != "unsafe" => {
+                name = Some(word.to_owned());
+                let joined = head
+                    .get(index + 1)
+                    .is_some_and(|(_, next)| next.is_mark(':'))
+                    && head
+                        .get(index + 2)
+                        .is_some_and(|(_, next)| next.is_mark(':'));
+                if !joined {
+                    break;
+                }
+                index += 3;
+            }
+            Some(_) => index += 1,
+            None => break,
+        }
+    }
+    name.map(|name| ImplHead {
+        name,
+        words,
+        of_trait,
+        open: look,
+    })
+}
+
+/// The names of the structs, the enums and the unions that the files of the closed trees declare.
+fn types_inside(sources: &[(String, String)], closed: &[String]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (file, source) in sources {
+        if !in_closed_tree(file, closed) {
+            continue;
+        }
+        let tokens = tokens(source);
+        for (at, token) in tokens.iter().enumerate() {
+            if (token.is("struct") || token.is("enum") || token.is("union"))
+                && let Some(name) = tokens.get(at + 1).and_then(At::word)
+            {
+                found.insert(name.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// The names of the types that the files outside the closed trees declare.
+fn types_outside(sources: &[(String, String)], closed: &[String]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (file, source) in sources {
+        if in_closed_tree(file, closed) {
+            continue;
+        }
+        let tokens = tokens_but_tests(source);
+        for (at, token) in tokens.iter().enumerate() {
+            if (token.is("struct") || token.is("enum") || token.is("trait") || token.is("union"))
+                && let Some(name) = tokens.get(at + 1).and_then(At::word)
+            {
+                found.insert(name.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// The rows of the public surface of the crate today: each public item outside the closed trees,
+/// and each `pub fn` of an `impl` inside them of an approved export or of a type declared outside
+/// them. And the consts and statics refused.
+fn api_now() -> (BTreeSet<ApiRow>, Vec<String>) {
+    let closed = modules().closed;
+    let sources = sources();
+    let mut types = types_outside(&sources, &closed);
+    let closed_types = types_inside(&sources, &closed);
+    types.extend(EXPORTS.iter().map(|(_, _, local)| (*local).to_owned()));
+    let mut rows = BTreeSet::new();
+    let mut refused = Vec::new();
+    for (file, source) in &sources {
+        let (found, bad) = match in_closed_tree(file, &closed) {
+            true => api_of(file, source, Some(&types), &types, &closed_types),
+            false => api_of(file, source, None, &types, &closed_types),
+        };
+        rows.extend(found);
+        refused.extend(bad);
+    }
+    (rows, refused)
+}
+
+/// The manifest of the public surface, `tests/surface_api.txt`.
+const MANIFEST: &str = "tests/surface_api.txt";
+
+/// Each public function outside the closed trees, each public method of an approved export or
+/// of a type of outside them in an `impl` inside, and each public const and static are in the
+/// manifest, and no const or static holds a function. So a wrapper that reads a closed module and
+/// gives plain data out fails here, whatever its name, until a review adds its row. Set
+/// `TADORU_WRITE_SURFACE_API=1` to write the manifest again. Breaks: `Flow::names_now` in an `impl
+/// Flow` in `src/stats/`, and `pub const READ: fn(..) = crate::part::read_redactions` in
+/// `part.rs`.
+#[test]
+fn each_public_function_is_in_the_manifest() {
+    let (rows, refused) = api_now();
+    assert!(
+        refused.is_empty(),
+        "a public const or static that holds a function:\n{}",
+        refused.join("\n")
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(MANIFEST);
+    if std::env::var_os("TADORU_WRITE_SURFACE_API").is_some() {
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+    }
+    let listed: BTreeSet<ApiRow> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let new: Vec<&ApiRow> = rows.difference(&listed).collect();
+    assert!(
+        new.is_empty(),
+        "public items not in {MANIFEST}: add each one once a review shows that it gives no row, \
+         list or name with no lease:\n{}",
+        new.iter()
+            .map(|row| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let gone: Vec<&ApiRow> = listed.difference(&rows).collect();
+    assert!(
+        gone.is_empty(),
+        "rows of {MANIFEST} whose item is gone:\n{}",
+        gone.iter()
+            .map(|row| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// The reader of the public surface: a function, a method of an `impl` with generics, an `impl`
+/// of a trait that names a listed type, an `impl` through a `use .. as`, a const and a static, a
+/// const of a function type refused also in an `impl`, a public trait with its methods, and a
+/// crate-private function and a test left out. In a closed tree, only the items of a listed type.
+#[test]
+fn the_reader_of_the_public_surface_finds_each_form() {
+    let text = "use crate::flow::Flow as F;\n\
+                pub fn a() -> impl Iterator<Item = u8> { std::iter::empty() }\n\
+                impl<T: Copy> Held<T> { pub fn b(&self) {} pub(crate) fn c() {} }\n\
+                impl std::fmt::Debug for Flow { fn fmt() {} }\n\
+                impl From<&F> for Vec<String> { fn from(_: &F) -> Self { Vec::new() } }\n\
+                impl crate::flow::Flow { pub fn names_now(&self) {} }\n\
+                impl F { pub const fn d() {} pub const RAW: fn() = raw; }\n\
+                pub const E: u32 = 1;\n\
+                pub static F2: u32 = 2;\n\
+                pub const READ: fn(&Path) -> u32 = read;\n\
+                pub trait Names { fn names(&self) -> Vec<String>; }\n\
+                #[cfg(test)]\n\
+                mod tests { pub fn g() {} }\n";
+    let all: BTreeSet<String> = ["Flow".to_owned(), "Held".to_owned()].into();
+    let (rows, refused) = api_of("x.rs", text, None, &all, &BTreeSet::new());
+    assert_eq!(
+        rows,
+        [
+            "x.rs - a",
+            "x.rs Held b",
+            "x.rs impl std fmt Debug for Flow",
+            "x.rs impl From Flow for Vec String",
+            "x.rs Flow names_now",
+            "x.rs Flow d",
+            "x.rs Flow const RAW",
+            "x.rs - const E",
+            "x.rs - static F2",
+            "x.rs - const READ",
+            "x.rs trait Names",
+            "x.rs Names names",
+        ]
+    );
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    let only: BTreeSet<String> = ["Flow".to_owned()].into();
+    let held: BTreeSet<String> = ["Held".to_owned()].into();
+    let (rows, refused) = api_of("x.rs", text, Some(&only), &only, &held);
+    assert_eq!(
+        rows,
+        [
+            "x.rs impl std fmt Debug for Flow",
+            "x.rs impl From Flow for Vec String",
+            "x.rs Flow names_now",
+            "x.rs Flow d",
+            "x.rs Flow const RAW",
+        ]
+    );
+    assert_eq!(refused.len(), 1, "{refused:?}");
+}
+
+/// In a closed tree, an inherent `impl` through a type alias, through a chain of `use .. as`, or
+/// of a type that is not of the closed trees is refused, with a method or an associated const. An
+/// `impl` of a struct of the closed trees, or of a listed type through one `use .. as`, passes.
+#[test]
+fn an_impl_in_a_closed_tree_names_a_type_that_the_reader_knows() {
+    let text = "type QlogEscape = crate::flow::Flow;\n\
+                impl QlogEscape { pub fn raw_marks() {} }\n\
+                type Q = crate::flow::Flow;\n\
+                impl Q { pub const RAW: fn() = raw; }\n\
+                use crate::flow::Flow as A;\n\
+                use A as B;\n\
+                impl B { pub fn names_hop(&self) {} }\n\
+                impl Other { pub fn x() {} }\n\
+                struct Local;\n\
+                impl Local { pub fn here() {} }\n\
+                impl A { pub fn listed(&self) {} }\n";
+    let listed: BTreeSet<String> = ["Flow".to_owned()].into();
+    let inside: BTreeSet<String> = ["Local".to_owned()].into();
+    let (rows, refused) = api_of("x.rs", text, Some(&listed), &listed, &inside);
+    let lines: Vec<&str> = refused
+        .iter()
+        .map(|fault| fault.split(':').nth(1).unwrap())
+        .collect();
+    assert_eq!(lines, ["2", "4", "7", "8"], "{refused:?}");
+    assert!(rows.contains(&"x.rs Flow listed".to_owned()), "{rows:?}");
+}
+
+/// No public module of `lib.rs`, nor the root, gives a closed name, by a qualified `use` of
+/// it. Each row fails at its line with `E0432`, as the module holds no such name, or with `E0603`
+/// alone where [`PRIVATE_HERE`] lists the pair. Two pairs
+/// are the items of their module: the read and the write of `telemetry.place`, which their own case
+/// calls with the types of `place_file`. Breaks, each one with what it needs to build: `pub use
+/// crate::segment::survey;` in `backup.rs`, `pub use rollup::months;` in `lib.rs`, and `pub
+/// use crate::durable::Tree;` in `flow.rs` with `allow(unnameable_types)` on `Tree`.
+#[test]
+fn no_public_module_gives_a_closed_name() {
+    door_shut();
+    let legitimate = [("place_file", "read"), ("place_file", "write")];
+    let mut names: Vec<&str> = CLOSED_PATHS
+        .iter()
+        .filter_map(|(path, _)| path.rsplit("::").next())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut modules = modules().public;
+    modules.push(String::new());
+    let mut wrong = Vec::new();
+    for module in &modules {
+        let rows: Vec<(String, &[&str])> = names
+            .iter()
+            .filter(|name| !legitimate.contains(&(module.as_str(), **name)))
+            .map(|name| {
+                let path = match module.is_empty() {
+                    true => format!("query_log::{name}"),
+                    false => format!("query_log::{module}::{name}"),
+                };
+                let code = match PRIVATE_HERE.contains(&(module.as_str(), *name)) {
+                    true => &["E0603"][..],
+                    false => &["E0432"][..],
+                };
+                (format!("pub use {path} as _;"), code)
+            })
+            .collect();
+        let case = format!(
+            "qualified_{}",
+            if module.is_empty() { "root" } else { module }
+        );
+        wrong.extend(rows_that_pass(&case, &rows));
+    }
+    assert!(
+        wrong.is_empty(),
+        "public modules that give a closed name:\n{}",
+        wrong.join("\n")
+    );
+    let (compiled, said) = compile_text(
+        "place_file_own",
+        "pub fn own(root: &std::path::Path, recorded: &query_log::place_file::Recorded) {\n\
+         let _: query_log::place_file::PlaceFile = query_log::place_file::read(root);\n\
+         let _ = query_log::place_file::write(root, recorded);\n\
+         }\n",
+    );
+    assert!(
+        compiled,
+        "the read and the write of place_file are its own:\n{said}"
+    );
+}
+
+/// The pairs of a public module, or the root, and a closed name, where the module holds a private
+/// item of that name: a `use` of it gives `E0603`. Each other pair gives `E0432`, as the module
+/// holds no such name.
+const PRIVATE_HERE: &[(&str, &str)] = &[
+    ("", "prune"),
+    ("backup", "Part"),
+    ("part", "Part"),
+    ("part", "Started"),
+    ("part", "read_redactions"),
+];
+
+/// The files outside the crate that may take a glob of the crate `query_log`: none. A glob brings
+/// `backup` in by its bare name, past the reader of the callers.
+const CRATE_GLOBS: &[&str] = &[];
+
+/// The words that one caller alone may name outside the crate, by the crate path of each, with
+/// the file of that caller.
+const RESTRICTED: [(&str, &str); 4] = [
+    ("copy_tree", "crates/state/src/backup/tree.rs"),
+    ("hold_cut", "crates/state/src/backup/tree.rs"),
+    ("target_redactions", "tadoru/src/cli/restore_query_log.rs"),
+    ("staged_segments", "tadoru/src/cli/restore_query_log.rs"),
+];
+
+/// The faults of the file `file` with `source` outside the crate, by visibility and not by name.
+/// Each `use` that is not private and binds `query_log`, `query_log::backup` or a word of
+/// [`RESTRICTED`]. Each glob of `query_log` or of `query_log::backup`, each rename of either, each
+/// `use` of a name that a `use` gave `backup`, and `extern crate query_log as ..`. Each word of
+/// [`RESTRICTED`] that a path or a `use` binds to `query_log::backup` in a file that is not its
+/// caller. In the file of its caller, the word stands only in the full path
+/// `query_log::backup::<word>`, and no `use` binds it.
+fn restricted_faults(file: &str, source: &str) -> Vec<String> {
+    let tokens = tokens(source);
+    let restricted = |word: &str| RESTRICTED.iter().any(|(name, _)| *name == word);
+    let caller_of = |word: &str| {
+        RESTRICTED
+            .iter()
+            .find(|(name, _)| *name == word)
+            .map(|(_, caller)| *caller)
+    };
+    // The local names of `query_log::backup` that a private `use` keeps under its own name.
+    let mut modules: Vec<String> = Vec::new();
+    for at in 0..tokens.len() {
+        if tokens[at].is("use") {
+            for binding in use_bindings(&tokens, at).0 {
+                if binding.path == ["query_log", "backup"]
+                    && binding.local.as_deref() == Some("backup")
+                {
+                    modules.push("backup".to_owned());
+                }
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    // A path to a word of the module: through the crate in full, or through a local name of it.
+    let word_of = |path: &[String]| -> Option<(String, bool)> {
+        match path {
+            [krate, module, word, ..] if krate == "query_log" && module == "backup" => {
+                Some((word.clone(), true))
+            }
+            [module, word, ..] if modules.contains(module) => Some((word.clone(), false)),
+            _ => None,
+        }
+    };
+    for at in 0..tokens.len() {
+        let line = tokens[at].line;
+        if tokens[at].is("extern")
+            && tokens.get(at + 1).is_some_and(|token| token.is("crate"))
+            && tokens
+                .get(at + 2)
+                .is_some_and(|token| token.is("query_log"))
+            && tokens.get(at + 3).is_some_and(|token| token.is("as"))
+        {
+            bad.push(format!("{file}:{line}: renames the crate query_log"));
+        }
+        if !tokens[at].is("use") {
+            continue;
+        }
+        let visible = visible_use(&tokens, at);
+        for binding in use_bindings(&tokens, at).0 {
+            let path = binding.path.as_slice();
+            let local = binding.local.as_deref();
+            let last = path.last().map(String::as_str).unwrap_or_default();
+            let of_crate = path.first().is_some_and(|first| first == "query_log");
+            let of_module = path.first().is_some_and(|first| modules.contains(first));
+            if visible
+                && (path == ["query_log"] || path == ["query_log", "backup"] || restricted(last))
+            {
+                bad.push(format!(
+                    "{file}:{line}: passes {} on with a use that is not private",
+                    path.join("::")
+                ));
+            }
+            match path {
+                [krate, star]
+                    if krate == "query_log" && star == "*" && !CRATE_GLOBS.contains(&file) =>
+                {
+                    bad.push(format!("{file}:{line}: a glob of the crate query_log"));
+                }
+                [krate] if krate == "query_log" && local != Some("query_log") => {
+                    bad.push(format!("{file}:{line}: renames the crate query_log"));
+                }
+                [krate, module]
+                    if krate == "query_log" && module == "backup" && local != Some("backup") =>
+                {
+                    bad.push(format!("{file}:{line}: renames query_log::backup"));
+                }
+                [module] if modules.contains(module) => {
+                    bad.push(format!(
+                        "{file}:{line}: takes {module}, which is query_log::backup, again"
+                    ));
+                }
+                _ => {}
+            }
+            if (of_crate || of_module)
+                && path
+                    .get(if of_crate { 2 } else { 1 })
+                    .is_some_and(|word| word == "*")
+                && (of_module || path.get(1).is_some_and(|module| module == "backup"))
+            {
+                bad.push(format!("{file}:{line}: a glob of query_log::backup"));
+            }
+            if let Some((word, _)) = word_of(path)
+                && restricted(&word)
+            {
+                bad.push(format!(
+                    "{file}:{line}: a use binds {word} of query_log::backup"
+                ));
+            }
+        }
+    }
+    // The paths of a `use` are its bindings, which the loop above reads.
+    let uses: Vec<(usize, usize)> = (0..tokens.len())
+        .filter(|at| tokens[*at].is("use"))
+        .map(|at| (at, use_bindings(&tokens, at).1))
+        .collect();
+    for (at, path) in paths(&tokens) {
+        if uses.iter().any(|(start, end)| (*start..*end).contains(&at)) {
+            continue;
+        }
+        let line = tokens[at].line;
+        if let Some((word, full)) = word_of(&path)
+            && restricted(&word)
+        {
+            let caller = caller_of(&word).unwrap_or_default();
+            if file != caller {
+                bad.push(format!(
+                    "{file}:{line}: {word} of query_log::backup, which only {caller} may name"
+                ));
+            } else if !full {
+                bad.push(format!(
+                    "{file}:{line}: {word} of query_log::backup not by its full path"
+                ));
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    bad
+}
+
+/// Each `.rs` file of the workspace outside `crates/query-log/`, by its path from the root, with
+/// its text: no build output and no fuzz corpus.
+fn workspace_sources() -> Vec<(String, String)> {
+    let root = root();
+    let mut found = Vec::new();
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !matches!(
+                    name.as_str(),
+                    "target" | ".git" | "node_modules" | "corpus" | "artifacts"
+                ) {
+                    folders.push(path);
+                }
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if name.ends_with(".rs")
+                && !relative.starts_with("crates/query-log/")
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                found.push((relative, text));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The copy of the tree and the hold of its cut are for the backup of `state` alone, and the
+/// redactions of a target and the segments of a staged archive for the restore alone. Outside the
+/// crate, no other file names them through `query_log::backup`, and none takes a glob of it. In the
+/// crate, they stand in `backup.rs` and `backup/` alone, and no other file names them. Breaks:
+/// `copy_tree(root, into, || Ok(()), |_| Ok(None))` in `crates/api/src/lib.rs`, a call of
+/// `target_redactions` in `crates/state/src/backup.rs`, and `pub use backup::copy_tree as
+/// clone_tree;` in `lib.rs`.
+#[test]
+fn the_copy_and_the_lists_of_a_restore_have_one_caller_each() {
+    let mut bad = Vec::new();
+    for (file, source) in workspace_sources() {
+        bad.extend(restricted_faults(&file, &source));
+    }
+    for (file, source) in sources() {
+        if file == "backup.rs" || file.starts_with("backup/") {
+            continue;
+        }
+        let tokens = tokens_but_tests(&source);
+        for token in &tokens {
+            if let Some(word) = token.word()
+                && RESTRICTED.iter().any(|(restricted, _)| *restricted == word)
+            {
+                bad.push(format!(
+                    "crates/query-log/src/{file}:{}: {word} outside backup",
+                    token.line
+                ));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "callers past their one caller:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// Whether the line `line` of a manifest gives a `package` key the value `query-log`: in double or
+/// single quotes, with any spaces, or with an escape in the value, which the reader does not undo
+/// and so refuses.
+fn renames_the_package(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.match_indices("package=").any(|(at, key)| {
+        let before = compact[..at].chars().last();
+        if before.is_some_and(|before| before.is_alphanumeric() || before == '_' || before == '-') {
+            return false;
+        }
+        let rest = &compact[at + key.len()..];
+        let Some(quote) = rest
+            .chars()
+            .next()
+            .filter(|quote| *quote == '"' || *quote == '\'')
+        else {
+            return false;
+        };
+        let value: String = rest[1..]
+            .chars()
+            .take_while(|next| *next != quote)
+            .collect();
+        value == "query-log" || value.contains('\\')
+    })
+}
+
+#[test]
+fn the_reader_of_a_rename_of_the_package_reads_each_quote() {
+    assert!(renames_the_package(
+        "qlog = { package = \"query-log\", path = \"../query-log\" }"
+    ));
+    assert!(renames_the_package(
+        "qlog = { package = 'query-log', path = '../query-log' }"
+    ));
+    assert!(renames_the_package("package='query-log'"));
+    assert!(renames_the_package(
+        "qlog = { package = \"query\\u002dlog\" }"
+    ));
+    assert!(!renames_the_package(
+        "query-log = { path = \"../query-log\" }"
+    ));
+    assert!(!renames_the_package("subpackage = \"query-log\""));
+    assert!(!renames_the_package("other = { package = \"query-logs\" }"));
+}
+
+/// No manifest of the workspace takes the crate `query-log` under another name, which the reader of
+/// the callers would not follow. Break: `qlog = { package = "query-log", path = "../query-log" }`
+/// in the manifest of `api`.
+#[test]
+fn no_manifest_renames_the_crate() {
+    let mut bad = Vec::new();
+    for manifest in manifests() {
+        let Ok(text) = std::fs::read_to_string(&manifest) else {
+            continue;
+        };
+        for (at, line) in text.lines().enumerate() {
+            if renames_the_package(line) {
+                bad.push(format!("{}:{}", manifest.display(), at + 1));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "manifests that rename query-log:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// The reader of the callers: a path, a `use`, a renamed crate, a renamed module, a glob, and a
+/// call in the file of the caller fail or pass as they must. The homonyms of the workspace pass: a
+/// function `copy_tree` of its own in `config` and in `front`, and a comment or a string.
+#[test]
+fn the_reader_of_the_callers_follows_each_binding() {
+    let faults = |file: &str, text: &str| restricted_faults(file, text).len();
+    let other = "crates/api/src/x.rs";
+    assert_eq!(
+        faults(
+            other,
+            "fn f() { query_log::backup::copy_tree(a, b, || Ok(()), |_| Ok(None)); }"
+        ),
+        1
+    );
+    assert_eq!(
+        faults(other, "fn f() { ::query_log::backup::hold_cut(a); }"),
+        1
+    );
+    assert_eq!(
+        faults(
+            other,
+            "use query_log::backup::copy_tree as clone;\nfn f() { clone(); }"
+        ),
+        1
+    );
+    // A rename of the crate or of the module fails by itself, so no path through it needs a reader.
+    assert_eq!(
+        faults(
+            other,
+            "use query_log::backup as b;\nfn f() { b::target_redactions(); }"
+        ),
+        1
+    );
+    assert_eq!(
+        faults(
+            other,
+            "use query_log as q;\nfn f() { q::backup::staged_segments(); }"
+        ),
+        1
+    );
+    assert_eq!(faults(other, "pub(crate) use query_log::backup as qb;"), 2);
+    assert_eq!(faults(other, "use query_log::backup as b;\nuse b as c;"), 1);
+    assert_eq!(faults(other, "extern crate query_log as q;"), 1);
+    // A glob of the crate fails, as it brings `backup` in by its bare name.
+    assert_eq!(
+        faults(
+            other,
+            "use query_log::*;\nfn f() { backup::copy_tree(a, b, || Ok(()), |_| Ok(None)); }"
+        ),
+        1
+    );
+    assert_eq!(faults(other, "use ::query_log::*;"), 1);
+    // A binding that keeps its name, then a rename or a pass on of it, fails at that link.
+    assert_eq!(
+        faults(
+            other,
+            "use query_log::backup;\nuse backup as b;\nfn f() { b::copy_tree(a, b, || Ok(()), |_| Ok(None)); }"
+        ),
+        1
+    );
+    assert_eq!(faults(other, "pub(crate) use query_log::backup;"), 1);
+    assert_eq!(faults(other, "pub(super) use query_log::backup;"), 1);
+    assert_eq!(faults(other, "pub(in crate::x) use query_log::backup;"), 1);
+    assert_eq!(faults(other, "pub use query_log;"), 1);
+    assert_eq!(
+        faults(other, "pub(crate) use ::query_log::backup::copy_tree;"),
+        2
+    );
+    // In the file of the caller, a word stands only in its full path, never bound by a use.
+    let tree = "crates/state/src/backup/tree.rs";
+    assert_eq!(
+        faults(tree, "pub(crate) use ::query_log::backup::copy_tree;"),
+        2
+    );
+    assert_eq!(
+        faults(
+            tree,
+            "use ::query_log::backup::copy_tree;\nfn f() { copy_tree(); }"
+        ),
+        1
+    );
+    assert_eq!(
+        faults(
+            tree,
+            "use query_log::backup;\nfn f() { backup::copy_tree(); }"
+        ),
+        1
+    );
+    assert_eq!(
+        faults(tree, "use query_log::backup;\nfn f() { backup::TREE; }"),
+        0
+    );
+    assert_eq!(faults(other, "use query_log::backup::*;"), 1);
+    assert_eq!(
+        faults(other, "use query_log::backup::{TREE, copy_tree};"),
+        1
+    );
+    assert_eq!(
+        faults(
+            "crates/state/src/backup/tree.rs",
+            "fn f() { ::query_log::backup::copy_tree(); ::query_log::backup::hold_cut(); }"
+        ),
+        0
+    );
+    assert_eq!(
+        faults(
+            "tadoru/src/cli/restore_query_log.rs",
+            "fn f() { query_log::backup::target_redactions(); query_log::backup::staged_segments(); }"
+        ),
+        0
+    );
+    // The helpers of the same name in config and in front, and a word in a comment or a string.
+    assert_eq!(
+        faults(
+            "crates/config/src/command/witness/tests/restored.rs",
+            "fn copy_tree(from: &Path, to: &Path) {}\nfn g() { copy_tree(a, b); }"
+        ),
+        0
+    );
+    assert_eq!(
+        faults(
+            "crates/front/src/self_signed/tests.rs",
+            "fn copy_tree(a: &Path) {}\nfn g() { super::copy_tree(a); }"
+        ),
+        0
+    );
+    assert_eq!(
+        faults(
+            other,
+            "// query_log::backup::copy_tree\nfn f() { let _ = \"query_log::backup::copy_tree\"; }"
+        ),
+        0
+    );
+    assert_eq!(
+        faults(other, "use query_log::backup::{TREE, make_lock};"),
+        0
+    );
 }
