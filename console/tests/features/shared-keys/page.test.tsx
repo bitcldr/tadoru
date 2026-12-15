@@ -124,6 +124,8 @@ test("the count of the uses opens a plain line for each setting", async () => {
     .getAllByRole("listitem")
     .map((line) => line.textContent)
   assert.deepEqual(lines, ["Zone home-arpa: transfer.allow[0].key", "DNS settings: zones.transfer.allow[0].key"])
+  // Only the box "Not removed" links a line to its setting.
+  assert.equal(within(tip).queryAllByRole("link").length, 0)
 })
 
 test("an algorithm that the console does not know shows as it is, with no tip", async () => {

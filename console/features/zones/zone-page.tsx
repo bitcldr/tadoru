@@ -37,6 +37,7 @@ import { importOpen } from "@/features/zones/import/records-import"
 import { useRecordsImport } from "@/features/zones/import/use-records-import"
 import { useRecordsSave } from "@/features/zones/records/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
+import { useFindPanel } from "@/features/zones/use-find-panel"
 import {
   exportChange,
   loadNextRecords,
@@ -101,6 +102,9 @@ function ZoneBody({ id }: { id: string }) {
   const client = useQueryClient()
   const zone = query.data ?? null
   const role = useSession()?.identity.role ?? null
+  // ?panel= of a link, such as one of Shared keys. It runs before the early returns below, so the
+  // key also goes where the zone is gone or its first read failed.
+  useFindPanel({ zone: zone?.data ?? null, problem: error, reading })
   // The pending change of each action: after an unknown outcome, the same
   // action sends the same key.
   const pending = useRef<ZonePending>(new Map())

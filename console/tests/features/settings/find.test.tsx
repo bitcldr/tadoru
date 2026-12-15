@@ -9,7 +9,7 @@ import { act, screen, waitFor } from "@testing-library/react"
 import { test, vi } from "vitest"
 
 import { makeRouter } from "@/app/router"
-import { MARK_MILLISECONDS } from "@/features/settings/find"
+import { MARK_MILLISECONDS } from "@/lib/found-mark"
 import { SettingsForm } from "@/features/settings/form"
 import { makeQueryClient } from "@/lib/api/query-client"
 

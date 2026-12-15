@@ -231,10 +231,11 @@
   backdrop-filter: none;
 }
 
-/* The mark of a setting that the search box opens. Its background starts in accent and fades out
-   in 1.6 s, the time of MARK_MILLISECONDS in features/settings/find.ts. Under reduced motion, the
-   background stays with no fade for the same time. The rules are outside the layers, so the
-   motion rule of the base layer, which cuts each animation short, does not cut the still mark. */
+/* The mark of a setting that the search box opens, or of a panel of a zone that a link opens
+   (hooks/use-found-mark.ts). Its background starts in accent and fades out in 1.6 s, the time of
+   MARK_MILLISECONDS in lib/found-mark.ts. Under reduced motion, the background stays with no fade
+   for the same time. The rules are outside the layers, so the motion rule of the base layer, which
+   cuts each animation short, does not cut the still mark. */
 [data-found] {
   animation: found-fade 1.6s ease-out;
 }

@@ -292,3 +292,34 @@ export function zoneHref(id: string) {
 export function zoneGone(problem: Problem): boolean {
   return problem.status === 404 || problem.status === 400
 }
+
+// The id of the panel "Transfers and NOTIFY" on the page of a zone, which a
+// link with ?panel=transfers opens.
+export const TRANSFERS_PANEL_ID = "zone-transfers"
+
+// What the page of a zone does with ?panel= of the address, which a link of
+// another page writes, such as a line of the box "Not removed" of Shared keys.
+// "none": the address names no panel. "wait": the zone or the OpenAPI document
+// still reads, so the page does not know yet whether the panel shows. "show":
+// take the key out of the address, then scroll to the panel, focus it and
+// mark it. "drop": take the key out, and move no focus, because the page shows
+// no such panel: a word that the console does not know, a zone that is gone,
+// a first read that failed, a stub or a secondary zone, which have no
+// transfers panel, or an OpenAPI document that does not read, which the panel
+// needs. A later read that fails keeps the zone that the page had, so the
+// panel still shows.
+export type PanelStep = "none" | "wait" | "show" | "drop"
+
+export function panelStep(
+  panel: string | undefined,
+  read: { zone: Pick<ZoneRow, "kind"> | null; problem: Problem | null; reading: boolean },
+  api: "loading" | "error" | "ready",
+): PanelStep {
+  if (panel === undefined) return "none"
+  if (panel !== "transfers") return "drop"
+  if (read.problem !== null && zoneGone(read.problem)) return "drop"
+  if (read.zone === null) return read.problem !== null && !read.reading ? "drop" : "wait"
+  if (read.zone.kind !== "primary" && read.zone.kind !== "catalog") return "drop"
+  if (api === "loading") return "wait"
+  return api === "ready" ? "show" : "drop"
+}

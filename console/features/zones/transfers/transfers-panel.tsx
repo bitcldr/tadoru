@@ -39,6 +39,7 @@ import {
   transfersStep,
 } from "@/features/zones/transfers/transfers"
 import { withoutFinalDot } from "@/lib/record-line"
+import { TRANSFERS_PANEL_ID } from "@/features/zones/view"
 
 // The panel "Transfers and NOTIFY" of a primary or a catalog zone: who can transfer the
 // zone, the servers that it notifies, and the two serials that the serial
@@ -91,6 +92,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   const dns = useQuery({ ...settingsQuery("server"), enabled: readsDnsSettings(lines) })
   return (
     <PanelSection
+      id={TRANSFERS_PANEL_ID}
       title={<CodeTip info={t("zones.transfers.titleInfo")}>{t("zones.transfers.title")}</CodeTip>}
       aside={
         edit === "edit" ? (

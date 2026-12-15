@@ -40,7 +40,3 @@ export function settingStep(file: SettingsFile, key: string, active: string): Se
   const section = sectionId(field.section)
   return { kind: "show", focus: [settingId(field), row, section], mark: [row, section] }
 }
-
-// How long the row of a setting keeps its mark, in milliseconds. The fade of
-// app/globals.css takes the same time.
-export const MARK_MILLISECONDS = 1600

@@ -90,14 +90,27 @@ type PanelSectionProps = {
   aside?: React.ReactNode
   // The gap between the title and the content.
   className?: string
+  // The id of a panel that a link can open. The panel is then a region named by its title, which
+  // takes the focus from code alone, so Tab never stops on it.
+  id?: string
   children: React.ReactNode
 }
 
 // The frame of one panel of a page: a box with its title.
-export function PanelSection({ title, aside, className, children }: PanelSectionProps) {
-  const heading = <h2 className="font-semibold">{title}</h2>
+export function PanelSection({ title, aside, className, id, children }: PanelSectionProps) {
+  const titleId = id === undefined ? undefined : `${id}-title`
+  const heading = (
+    <h2 id={titleId} className="font-semibold">
+      {title}
+    </h2>
+  )
   return (
-    <section className={cn("flex min-w-0 flex-col rounded-lg border p-4", className)}>
+    <section
+      id={id}
+      aria-labelledby={titleId}
+      tabIndex={id === undefined ? undefined : -1}
+      className={cn("flex min-w-0 flex-col rounded-lg border p-4", className)}
+    >
       {aside ? (
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
           {heading}

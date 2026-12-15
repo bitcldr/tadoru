@@ -25,6 +25,7 @@ import {
   secretOctets,
   type SentKey,
   sentOf,
+  lineHref,
   useLines,
 } from "../../../features/shared-keys/view.ts"
 import { withZone } from "../../helpers.ts"
@@ -328,6 +329,27 @@ test("each use is a line of a zone or of the DNS settings", () => {
     { key: "sharedKeys.useZone", values: { id: "home-arpa", setting: "transfer.allow[0].key" } },
     { key: "sharedKeys.useServer", values: { setting: "zones.x" } },
   ])
+})
+
+test("a line of a use opens the panel of a zone rule, the page of another zone setting, or the field of the DNS page", () => {
+  // A rule of a zone opens the panel "Transfers and NOTIFY" of the page of the zone.
+  assert.equal(lineHref({ zone: "home-arpa", setting: "transfer.allow[0].key" }), "/zones/home-arpa/?panel=transfers")
+  // The id is percent-encoded, as one part of the path.
+  assert.equal(lineHref({ zone: "a b", setting: "transfer.allow[2].key" }), "/zones/a%20b/?panel=transfers")
+  // Another setting of a zone, such as one of a later task, opens the page of the zone alone.
+  assert.equal(lineHref({ zone: "home-arpa", setting: "notify_key" }), "/zones/home-arpa/")
+  // A rule of server.toml opens its field: the setting up to its first "[".
+  assert.equal(
+    lineHref({ setting: "zones.transfer.allow[0].key" }),
+    "/settings/dns/?tab=zones&setting=zones.transfer.allow",
+  )
+  assert.equal(
+    lineHref({ setting: "zones.transfer.allow[0].key[1]" }),
+    "/settings/dns/?tab=zones&setting=zones.transfer.allow",
+  )
+  // A setting of server.toml with no field is no link.
+  assert.equal(lineHref({ setting: "zones.nosuch[0].key" }), null)
+  assert.equal(lineHref({ setting: "nosuch" }), null)
 })
 
 test("each of the 17 words has its group, and a word that the console does not know is other", () => {

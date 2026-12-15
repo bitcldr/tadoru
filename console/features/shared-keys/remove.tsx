@@ -123,7 +123,7 @@ export function NotRemovedBox({ kept, onClose }: { kept: Kept; onClose: () => vo
         </Button>
       </div>
       <p>{t("sharedKeys.inUse", { name: kept.name })}</p>
-      <UseLines uses={kept.uses} className="flex list-disc flex-col gap-1 pl-5 text-sm" />
+      <UseLines uses={kept.uses} links className="flex list-disc flex-col gap-1 pl-5 text-sm" />
     </section>
   )
 }

@@ -186,7 +186,7 @@ test("an answer that is not sure warns with Remove again, which sends one DELETE
   }
 })
 
-test("a key that settings use gets the box Not removed with plain lines, which takes the focus and goes on Read again or its close", async () => {
+test("a key that settings use gets the box Not removed with its lines, which takes the focus and goes on Read again or its close", async () => {
   const inUse = () => problem(409, { type: "/problems/tsig-key-in-use", title: "In use", used_by: USES })
   const asked = await ask([inUse])
   await confirm(asked)
@@ -197,6 +197,16 @@ test("a key that settings use gets the box Not removed with plain lines, which t
       .getAllByRole("listitem")
       .map((line) => line.textContent),
     ["Zone home-arpa: transfer.allow[0].key", "DNS settings: zones.transfer.allow[0].key"],
+  )
+  // Each line is a link to its setting, named by the whole line.
+  assert.deepEqual(
+    within(box)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")]),
+    [
+      ["Zone home-arpa: transfer.allow[0].key", "/zones/home-arpa/?panel=transfers"],
+      ["DNS settings: zones.transfer.allow[0].key", "/settings/dns/?tab=zones&setting=zones.transfer.allow"],
+    ],
   )
   await waitFor(() => assert.equal(document.activeElement === box, true))
   assert.equal(toasts.length, 0)
@@ -211,6 +221,25 @@ test("a key that settings use gets the box Not removed with plain lines, which t
   const shown = await screen.findByRole("region", { name: words("sharedKeys.notRemoved") })
   await asked.user.click(within(shown).getByRole("button", { name: words("feedback.close") }))
   assert.equal(screen.queryAllByRole("region", { name: words("sharedKeys.notRemoved") }).length, 0)
+})
+
+test("a setting of server.toml with no field stays plain text in the box, and the question holds no link", async () => {
+  const uses = [{ setting: "zones.nosuch[0].key" }, { zone: "a b", setting: "transfer.allow[1].key" }]
+  const inUse = () => problem(409, { type: "/problems/tsig-key-in-use", title: "In use", used_by: uses })
+  const asked = await ask([inUse], { ...KEY, used_by: uses })
+  // The question lists the uses as plain text.
+  assert.equal(within(asked.question).getAllByRole("listitem").length, 2)
+  assert.equal(within(asked.question).queryAllByRole("link").length, 0)
+  await confirm(asked)
+  const box = await screen.findByRole("region", { name: words("sharedKeys.notRemoved") })
+  assert.equal(within(box).getAllByRole("listitem").length, 2)
+  // The id of the zone is percent-encoded, as one part of the path.
+  assert.deepEqual(
+    within(box)
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href")),
+    ["/zones/a%20b/?panel=transfers"],
+  )
 })
 
 test("the question stays open with its buttons off while the DELETE runs", async () => {

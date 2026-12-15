@@ -96,6 +96,14 @@ answers.
   setting, such as "Zone home-arpa: transfer.allow[0].key". Change each setting so that it names
   another key or none, then remove the key again. Click "Read again", or the close button of the
   box, to take the box away.
+- Each line of the box is a link to its setting. A line of a primary or a catalog zone opens the
+  page of the zone at the panel "Transfers and NOTIFY". A line of the DNS settings opens the field
+  "Who can transfer the zones" on the Zones tab of the DNS page. The page marks the panel or the
+  field for a moment. A secondary zone has no transfers panel in the console, so its line opens the
+  page of the zone alone. Change that rule in `zones/<zone-id>/zone.toml` or through the API. A line
+  of a setting that this console does not know stays plain text.
+- The box goes when you leave the page. To list the settings that still use the key, choose
+  "Remove key" again.
 - If the server cannot say for sure that the key is gone, a warning has the button "Remove again".
   Click it to send the remove once more, with no question. The server reads its file first, so the
   answer is sure.

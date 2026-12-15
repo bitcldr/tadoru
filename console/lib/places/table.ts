@@ -74,7 +74,7 @@ const ACCOUNT_TRAIL = ["searchBox.userMenu"] as const
 const ACCOUNT_LABEL = "page.account"
 
 // The address of a page with its query string. A key with no value stays out.
-function address(page: string, search: { tab?: string; setting?: string }): string {
+function address(page: string, search: { tab?: string; setting?: string; panel?: string }): string {
   return `${page}${stringifySearch(search)}`
 }
 
@@ -100,11 +100,11 @@ function tabPlaces(page: string, tabs: readonly { id: string; label: string }[])
   }))
 }
 
-// Each setting of FIELDS, on the page and the tab that show it, and each
-// secret of SECRETS right after the field that it follows, as the form shows
-// it. A secret is a place of the kind setting, with the words of a field.
-function settingPlaces(): PlaceEntry[] {
-  const shown = FIELDS.flatMap((field) => [
+// The fields of FIELDS, each with each secret of SECRETS right after the
+// field that it follows, as the form shows it. A secret has the words of a
+// field.
+function shownFields(): { key: string; file: SettingsFile; section: string }[] {
+  return FIELDS.flatMap((field) => [
     field,
     ...SECRETS.filter((secret) => secret.file === field.file && secret.after === field.key).map((secret) => ({
       key: secret.name,
@@ -112,12 +112,39 @@ function settingPlaces(): PlaceEntry[] {
       section: secret.section,
     })),
   ])
-  return shown.flatMap((field): PlaceEntry[] => {
+}
+
+// The tab of a field on its page, and its place among the tabs. null where
+// no tab shows its section.
+function tabOf(field: { file: SettingsFile; section: string }): { id: string; label: string; first: boolean } | null {
+  const tabs = TABS[field.file]
+  const index = tabs.findIndex((tab) => tab.sections.includes(field.section))
+  const tab = tabs[index]
+  return tab === undefined ? null : { id: tab.id, label: tab.label, first: index === 0 }
+}
+
+// The address of a field or a secret on its tab: its page, its tab, and
+// ?setting=, which the form acts on. The first tab is the one that the page
+// opens with no ?tab=, so the address leaves it out.
+function fieldAddress(field: { key: string; file: SettingsFile }, tab: { id: string; first: boolean }): string {
+  return address(SETTINGS_PAGES[field.file], { tab: tab.first ? undefined : tab.id, setting: field.key })
+}
+
+// The address of a field or a secret of a file, as the search box opens it.
+// null where no field and no secret of the file has the key.
+export function settingAddress(file: SettingsFile, key: string): string | null {
+  const field = shownFields().find((entry) => entry.file === file && entry.key === key)
+  const tab = field === undefined ? null : tabOf(field)
+  return field === undefined || tab === null ? null : fieldAddress(field, tab)
+}
+
+// Each setting of FIELDS and each secret of SECRETS as a place of the kind
+// setting, on the page and the tab that show it.
+function settingPlaces(): PlaceEntry[] {
+  return shownFields().flatMap((field): PlaceEntry[] => {
     const page = SETTINGS_PAGES[field.file]
-    const tabs = TABS[field.file]
-    const index = tabs.findIndex((tab) => tab.sections.includes(field.section))
-    const tab = tabs[index]
-    if (tab === undefined) return []
+    const tab = tabOf(field)
+    if (tab === null) return []
     const names = `settingsFields.${field.file}.${field.key}`
     return [
       {
@@ -128,7 +155,7 @@ function settingPlaces(): PlaceEntry[] {
         help: [`${names}.short`, `${names}.help`],
         key: field.key,
         page,
-        href: address(page, { tab: index === 0 ? undefined : tab.id, setting: field.key }),
+        href: fieldAddress(field, tab),
       },
     ]
   })
@@ -166,6 +193,17 @@ export function placesFor(role: Role, t: Translate): Place[] {
 // zone.
 const ZONES_PAGE = "/zones/"
 
+// A panel of the page of a zone that a link can open: "transfers" is the
+// panel "Transfers and NOTIFY".
+export type ZonePanel = "transfers"
+
+// The address of the page of a zone, with the id percent-encoded. With a
+// panel, ?panel= asks the page to scroll to that panel, focus it and mark
+// it.
+export function zoneAddress(id: string, panel?: ZonePanel): string {
+  return address(`${ZONES_PAGE}${encodeURIComponent(id)}/`, { panel })
+}
+
 // Tells whether the role can open the Zones page, so the box reads the list
 // of zones and shows them.
 export function seesZones(role: Role): boolean {
@@ -189,7 +227,7 @@ export function zonePlaces(zones: readonly { id: string; name: string }[], role:
       help: "",
       key: "",
       page: ZONES_PAGE,
-      href: `${ZONES_PAGE}${encodeURIComponent(zone.id)}/`,
+      href: zoneAddress(zone.id),
     }))
     .sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }))
 }

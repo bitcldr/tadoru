@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import type { Problem } from "../../../lib/api/problem.ts"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
 import {
@@ -14,6 +15,7 @@ import {
   insideZone,
   needsAddresses,
   oneLabel,
+  panelStep,
   zoneRows,
   zoneState,
 } from "../../../features/zones/view.ts"
@@ -411,4 +413,48 @@ test("a catalog zone that is off never says to turn it on to change its records,
   assert.equal(turnOnToEdit(zone({ ...CATALOG, enabled: false }), "admin"), false)
   assert.equal(turnOnToEdit(zone({ enabled: false }), "admin"), true)
   assert.equal(draftWaits(zone(CATALOG), "admin", 1), "kind")
+})
+
+test("panelStep: no ?panel= does nothing, and a word that the console does not know goes at once", () => {
+  const read = { zone: zone(), problem: null, reading: false }
+  assert.equal(panelStep(undefined, read, "ready"), "none")
+  assert.equal(panelStep("records", read, "ready"), "drop")
+  assert.equal(panelStep("records", { zone: null, problem: null, reading: true }, "loading"), "drop")
+})
+
+test("panelStep waits while the zone or the OpenAPI document reads", () => {
+  assert.equal(panelStep("transfers", { zone: null, problem: null, reading: true }, "ready"), "wait")
+  assert.equal(panelStep("transfers", { zone: null, problem: null, reading: false }, "ready"), "wait")
+  assert.equal(panelStep("transfers", { zone: zone(), problem: null, reading: false }, "loading"), "wait")
+})
+
+test("panelStep shows the panel of a primary and of a catalog zone", () => {
+  assert.equal(panelStep("transfers", { zone: zone(), problem: null, reading: false }, "ready"), "show")
+  assert.equal(
+    panelStep("transfers", { zone: zone({ kind: "catalog" }), problem: null, reading: true }, "ready"),
+    "show",
+  )
+})
+
+const problem = (status: number): Problem => ({ type: "/problems/x", title: "x", status })
+
+test("panelStep drops the key for a zone that is gone and for a first read that failed", () => {
+  for (const status of [404, 400]) {
+    assert.equal(panelStep("transfers", { zone: null, problem: problem(status), reading: false }, "ready"), "drop")
+    // A zone that is gone has no panel, also while it reads again.
+    assert.equal(panelStep("transfers", { zone: zone(), problem: problem(status), reading: true }, "ready"), "drop")
+  }
+  assert.equal(panelStep("transfers", { zone: null, problem: problem(503), reading: false }, "ready"), "drop")
+  // A first read that failed and reads again waits for its answer.
+  assert.equal(panelStep("transfers", { zone: null, problem: problem(503), reading: true }, "ready"), "wait")
+  // A later read that failed keeps the zone, so the panel still shows.
+  assert.equal(panelStep("transfers", { zone: zone(), problem: problem(503), reading: false }, "ready"), "show")
+})
+
+test("panelStep drops the key where the page shows no transfers panel", () => {
+  for (const kind of ["stub", "secondary"] as const) {
+    assert.equal(panelStep("transfers", { zone: zone({ kind }), problem: null, reading: false }, "ready"), "drop")
+    assert.equal(panelStep("transfers", { zone: zone({ kind }), problem: null, reading: false }, "loading"), "drop")
+  }
+  assert.equal(panelStep("transfers", { zone: zone(), problem: null, reading: false }, "error"), "drop")
 })

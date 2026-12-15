@@ -40,6 +40,12 @@ test("a move that adds or takes out ?setting= does not ask", () => {
   assert.ok(asksBeforeMove(2, at(dns), at("/settings/node/", { setting: "listen" })))
 })
 
+test("a move that takes out ?panel= of the page of a zone does not ask, and a move to another zone with it asks", () => {
+  assert.ok(!asksBeforeMove(2, at("/zones/a/", { panel: "transfers" }), at("/zones/a/")))
+  assert.ok(!asksBeforeMove(2, at("/zones/a/"), at("/zones/a/", { panel: "transfers" })))
+  assert.ok(asksBeforeMove(2, at("/zones/a/"), at("/zones/b/", { panel: "transfers" })))
+})
+
 test("a move to another zone asks, because the zone is in the path", () => {
   assert.ok(asksBeforeMove(1, at("/zones/a/"), at("/zones/b/")))
   assert.ok(asksBeforeMove(1, at("/zones/a/", { tab: "records" }), at("/zones/b/", { tab: "records" })))

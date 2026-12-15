@@ -475,6 +475,10 @@ operator and an admin change both settings with "Edit"
 file `zones/<zone-id>/zone.toml` of the [config root](../server/glossary.md#config-root), the directory that holds the settings files of
 the server.
 
+A line of the box "Not removed" on the [Shared keys](shared-keys.md#remove-a-key) page opens the
+page of a zone at this panel. The page scrolls to the panel, gives it the focus and marks it for a
+moment.
+
 The panel has four rows. Each of the first two rows starts with where its value comes from:
 
 - "Who can transfer":

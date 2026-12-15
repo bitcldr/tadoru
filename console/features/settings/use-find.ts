@@ -1,9 +1,10 @@
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { type RefObject, useEffect, useRef } from "react"
+import { useEffect } from "react"
 
+import { useFoundMark } from "@/hooks/use-found-mark"
 import type { SettingsFile } from "@/lib/drafts/fields"
 
-import { MARK_MILLISECONDS, type SettingStep, settingStep } from "./find"
+import { type SettingStep, settingStep } from "./find"
 
 // Acts on ?setting= in the address, which the search box writes: it opens
 // the tab of the setting, takes the key out of the address, then scrolls the
@@ -17,8 +18,8 @@ export function useFind(file: SettingsFile, active: string) {
   // The tab as the address holds it, so the address keeps no tab that it did
   // not hold, as each link of the console leaves a default out.
   const tab = useSearch({ strict: false, select: (search) => search.tab })
-  // The mark that shows now, so a second pick starts it again.
-  const mark = useRef<Mark | null>(null)
+  // The mark of the setting, which a second pick starts again.
+  const mark = useFoundMark()
 
   useEffect(() => {
     if (key === null) return
@@ -36,18 +37,15 @@ export function useFind(file: SettingsFile, active: string) {
     void replace({ tab }).then(() => {
       if (step.kind === "show") requestAnimationFrame(() => show(step, mark))
     })
-  }, [key, tab, file, active, navigate])
+  }, [key, tab, file, active, navigate, mark])
 }
-
-// The element that shows the mark, and the timer that takes it away.
-type Mark = { element: HTMLElement; timer: number }
 
 // Gives the focus to the first part that takes it: the input, else the row
 // of a setting with no input, else the section of a setting that the draft
 // hides. A row and a section take the focus only from here, so Tab never
 // stops on them. Then it scrolls the row or the section into the middle of
 // the screen, and marks it.
-function show(step: Extract<SettingStep, { kind: "show" }>, mark: RefObject<Mark | null>) {
+function show(step: Extract<SettingStep, { kind: "show" }>, mark: (element: HTMLElement) => void) {
   const marked = step.mark.map((id) => document.getElementById(id)).find((element) => element !== null)
   for (const id of step.focus) {
     const element = document.getElementById(id)
@@ -60,19 +58,5 @@ function show(step: Extract<SettingStep, { kind: "show" }>, mark: RefObject<Mark
   }
   if (marked === undefined) return
   marked.scrollIntoView({ block: "center" })
-  // The mark is an attribute that app/globals.css draws, so a render of the
-  // form does not take it away. A second pick takes the old mark away and
-  // reads the layout once, so the fade starts again.
-  const old = mark.current
-  if (old !== null) {
-    window.clearTimeout(old.timer)
-    delete old.element.dataset.found
-    void marked.offsetWidth
-  }
-  marked.dataset.found = ""
-  const timer = window.setTimeout(() => {
-    delete marked.dataset.found
-    mark.current = null
-  }, MARK_MILLISECONDS)
-  mark.current = { element: marked, timer }
+  mark(marked)
 }

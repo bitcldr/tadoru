@@ -8,6 +8,7 @@ import type { AddedTsigKey, NewTsigKey, TsigAlgorithm, TsigFault, TsigKey, TsigK
 import type { Notice } from "../../lib/feedback/toast.ts"
 import { formatDateTime } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import { settingAddress, zoneAddress } from "../../lib/places/table.ts"
 
 const KEY_EXISTS = "/problems/tsig-key-exists"
 const KEY_UNKNOWN = "/problems/tsig-key-unknown"
@@ -229,6 +230,23 @@ export function useLines(uses: readonly KeyUse[]): Phrase[] {
       ? phrase("sharedKeys.useServer", { setting: use.setting })
       : phrase("sharedKeys.useZone", { id: use.zone, setting: use.setting }),
   )
+}
+
+// The rules of transfers of a zone.toml, the one setting of a zone that the panel "Transfers and
+// NOTIFY" of its page shows.
+const ZONE_RULES = "transfer.allow["
+
+// The address that a line of a use opens. A rule of a zone opens the page of the zone at its panel
+// "Transfers and NOTIFY", and another setting of a zone opens the page alone. A setting of
+// server.toml opens its field on the DNS page: the setting up to its first "[", such as
+// zones.transfer.allow for zones.transfer.allow[0].key. null where no field has that key, so the
+// line is no link.
+export function lineHref(use: KeyUse): string | null {
+  if (use.zone !== undefined) {
+    return use.setting.startsWith(ZONE_RULES) ? zoneAddress(use.zone, "transfers") : zoneAddress(use.zone)
+  }
+  const at = use.setting.indexOf("[")
+  return settingAddress("server", at === -1 ? use.setting : use.setting.slice(0, at))
 }
 
 // The group of a word of a key file that does not read, which gives the fix.

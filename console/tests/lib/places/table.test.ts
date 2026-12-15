@@ -9,7 +9,15 @@ import { FIELDS, SECRETS, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
 import { ACCOUNTS_PATH, SERVER_LOG_PATH, SHARED_KEYS_PATH, visibleNavigation } from "../../../lib/navigation.ts"
 import { searchPlaces } from "../../../lib/places/match.ts"
-import { COPIED_TABS, placeEntries, placesFor, seesZones, zonePlaces } from "../../../lib/places/table.ts"
+import {
+  COPIED_TABS,
+  placeEntries,
+  placesFor,
+  seesZones,
+  settingAddress,
+  zoneAddress,
+  zonePlaces,
+} from "../../../lib/places/table.ts"
 import type { Role } from "../../../lib/session/store.ts"
 import { ROOT } from "../../helpers.ts"
 
@@ -119,6 +127,33 @@ test("the address of a setting opens its page and its tab, and names the setting
   // The first tab is the one that the page opens, so the address leaves it out.
   assert.equal(href("setting:server:resolution"), "/settings/dns/?setting=resolution")
   assert.equal(href("setting:server:zones.transfer.allow"), "/settings/dns/?tab=zones&setting=zones.transfer.allow")
+})
+
+test("settingAddress gives the address of the search box for a field and for a secret, and null for no field", () => {
+  assert.equal(
+    settingAddress("server", "zones.transfer.allow"),
+    "/settings/dns/?tab=zones&setting=zones.transfer.allow",
+  )
+  assert.equal(settingAddress("server", "resolution"), "/settings/dns/?setting=resolution")
+  assert.equal(
+    settingAddress("node", "tls_pkcs12_password"),
+    "/settings/node/?tab=encryption&setting=tls_pkcs12_password",
+  )
+  assert.equal(settingAddress("server", "zones.transfer.allow[0].key"), null)
+  assert.equal(settingAddress("server", "tls_pkcs12_password"), null)
+  assert.equal(settingAddress("blocking", "nosuch"), null)
+  // Each setting place opens the same address, so a link and the search box go to one place.
+  for (const entry of placeEntries().filter((each) => each.kind === "setting")) {
+    const [, file = "", key = ""] = /^setting:([^:]+):(.+)$/.exec(entry.id) ?? []
+    assert.equal(settingAddress(file as "server" | "node" | "blocking", key), entry.href, entry.id)
+  }
+})
+
+test("zoneAddress percent-encodes the id as one part of the path, and names a panel with ?panel=", () => {
+  assert.equal(zoneAddress("home-arpa"), "/zones/home-arpa/")
+  assert.equal(zoneAddress("a b/%"), "/zones/a%20b%2F%25/")
+  assert.equal(zoneAddress("home-arpa", "transfers"), "/zones/home-arpa/?panel=transfers")
+  assert.equal(zoneAddress("a b/%", "transfers"), "/zones/a%20b%2F%25/?panel=transfers")
 })
 
 test("the address of a tab opens its page with ?tab=, and the first tab with none", () => {
