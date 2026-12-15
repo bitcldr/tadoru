@@ -1,6 +1,7 @@
 //! Damage to the marks of a month file and its repairs: a damaged sole mark of a day through a
 //! start and a purge, the sole mark torn into a cut through two starts and the crash images of
-//! the repair, and many torn appends of one month file with a repair each.
+//! the repair, and many torn appends of one month file with a repair each, on the disk and in a
+//! memory store near its bound.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,8 +13,9 @@ use super::damage_tests::{LATE_DAY, MINUTE, bytes_of, overwrite, put, read, star
 use super::hour_tests::DAY;
 use super::month::{MonthFile, MonthRead, Months, read_month};
 use super::redact::Rewritten;
+use super::room::MonthRoom;
 use super::seal_damage_tests::{asked, still_writes};
-use super::{DAY_MS, HOUR_MS};
+use super::{DAY_MS, DAY_ROLLUP_BYTES, HOUR_MS};
 use crate::durable::hooks::Recorder;
 use crate::frame::{self, Before, Body, Kind, Mark};
 use crate::segment::Damaged;
@@ -318,4 +320,144 @@ fn many_torn_appends_of_one_month_file_keep_one_mark_of_the_month() {
     let read = read(root.path(), (2026, 12));
     assert!(!read.torn);
     assert_eq!(marks_of(&read), (1, 0));
+}
+
+/// The half H of memory mode that is near the bound of the month files under `root`: the room
+/// that they take now, the reserve R' over the file of December grown by one page, and 2 pages.
+/// A close that repairs the torn file and seals one hour fits in it, while the repair keeps the
+/// file within its torn size.
+fn near_bound(root: &Path) -> u64 {
+    let tree = tree(root);
+    let page = tree.block_size().unwrap();
+    let room = MonthRoom::new(u64::MAX, page);
+    let measure = room.measure(&tree).unwrap();
+    let len = measure.files.get(&(2026, 12)).map_or(0, |sizes| sizes.len);
+    measure.used + room.reserve(&[len + page], true) + 2 * page
+}
+
+/// The checks of the month file of December after a close in memory mode with the half `half`:
+/// the account holds U and the reserve within the half, and the file holds no mark of a day. It
+/// holds one mark of the month, within the share of a mark, or none where it was never
+/// `repaired`. Its size is its valid frames, within the bound of the days from [`DAY`] to `end`.
+fn within_bound(
+    bench: &Bench,
+    root: &Path,
+    (half, end): (u64, i64),
+    repaired: bool,
+    what: &str,
+) -> MonthRead {
+    let read = read(root, (2026, 12));
+    assert!(!read.torn && !read.damaged, "{what}");
+    let total: usize = read.valid_frames().map(|(bytes, _)| bytes.len()).sum();
+    let size = size_of(root, DECEMBER);
+    assert_eq!(size, total, "{what}");
+    let days = usize::try_from((end - DAY) / DAY_MS + 1).unwrap();
+    assert!(
+        size <= days * DAY_ROLLUP_BYTES,
+        "{what}: {size} in {days} days"
+    );
+    let room = bench.rollups.room.clone().unwrap();
+    let used = room.measure(&bench.log.tree).unwrap().used;
+    let reserve = room.reserve(&[u64::try_from(size).unwrap()], true);
+    assert!(
+        used + reserve <= half,
+        "{what}: {used} + {reserve} past {half}"
+    );
+    let month = Body::Mark(Mark::Month {
+        year: 2026,
+        month: 12,
+    });
+    let mark = frame::write(0, &month).unwrap().len();
+    assert!(
+        u64::try_from(mark).unwrap() <= super::room::MARK_BYTES,
+        "{mark}"
+    );
+    let marks: Vec<usize> = places_of(&read, Kind::Mark)
+        .into_iter()
+        .map(|(_, len)| len)
+        .collect();
+    let want = if repaired { vec![mark] } else { Vec::new() };
+    assert_eq!(marks, want, "{what}");
+    assert_eq!(marks_of(&read), (marks.len(), 0), "{what}");
+    read
+}
+
+/// D18 in memory mode: two hundred rounds on the month file of the clock, as in the test of the
+/// disk, in a store whose half is near its bound before each close that repairs the file. Each
+/// close ends, as no repair grows the file past what the room holds. After each round the file
+/// holds one mark of the month and no mark of a day, its size is its valid frames within the bound
+/// of its days, and the account stays within the half. A file with two marks of the month keeps
+/// one through its repair, near the bound too. Break: in memory mode, an open of a month file
+/// takes the mark of its month first also where the file holds frames.
+#[test]
+fn many_torn_appends_of_one_month_file_in_memory_near_its_bound_keep_one_mark() {
+    let root = crate::flow::testing::scratch();
+    let hour = |n: i64| DAY + n * HOUR_MS;
+    drop(Bench::in_memory(
+        root.path(),
+        hour(1) + MINUTE,
+        400,
+        u64::MAX,
+    ));
+    for round in 1..=200 {
+        let now = hour(round) + 10 * MINUTE;
+        let half = near_bound(root.path());
+        let (mut bench, _) = Bench::in_memory(root.path(), now, 400, half);
+        bench.rows(asked(now + MINUTE, 1), OneIn::EVERY);
+        assert_eq!(
+            bench.flush(hour(round + 1) + MINUTE),
+            Closed::Done,
+            "round {round}"
+        );
+        assert_eq!(bench.rollups.lists_dropped(), 0, "round {round}");
+        let what = format!("round {round}");
+        let read = within_bound(
+            &bench,
+            root.path(),
+            (half, hour(round + 1)),
+            round > 1,
+            &what,
+        );
+        drop(bench);
+        let hours: Vec<i64> = read
+            .seals
+            .iter()
+            .filter(|(_, seal)| !seal.early && seal.counters.queries > 0)
+            .map(|(_, seal)| seal.hour)
+            .collect();
+        let want: Vec<i64> = (1..=round).map(hour).collect();
+        assert_eq!(hours, want, "{what}");
+        // The tear of the last frame in half.
+        let total = size_of(root.path(), DECEMBER);
+        let len = read.valid_frames().last().unwrap().0.len();
+        let bytes = bytes_of(root.path(), DECEMBER).unwrap();
+        put(root.path(), DECEMBER, &bytes[..total - len / 2]);
+    }
+    // Two marks of the month, and a torn tail after them.
+    let root = crate::flow::testing::scratch();
+    let (mut bench, _) = Bench::in_memory(root.path(), hour(2) + MINUTE, 400, u64::MAX);
+    bench.rows(asked(hour(2) + 5 * MINUTE, 2), OneIn::EVERY);
+    assert_eq!(bench.flush(hour(3) + MINUTE), Closed::Done);
+    drop(bench);
+    let month = Mark::Month {
+        year: 2026,
+        month: 12,
+    };
+    append(
+        root.path(),
+        (2026, 12),
+        &[
+            Body::Mark(month),
+            Body::Mark(month),
+            Body::Mark(Mark::Day(DAY)),
+        ],
+    );
+    assert_eq!(marks_of(&read(root.path(), (2026, 12))), (2, 1));
+    zero_tail(root.path(), DECEMBER, 8);
+    let now = hour(3) + 10 * MINUTE;
+    let half = near_bound(root.path());
+    let (mut bench, _) = Bench::in_memory(root.path(), now, 400, half);
+    bench.rows(asked(now + MINUTE, 1), OneIn::EVERY);
+    assert_eq!(bench.flush(hour(4) + MINUTE), Closed::Done);
+    within_bound(&bench, root.path(), (half, hour(4)), true, "two marks");
 }
