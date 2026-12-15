@@ -281,3 +281,58 @@ pub fn state_file(state_root: &std::path::Path) -> std::path::PathBuf {
     }
     path
 }
+
+/// Write the job file `redaction.pending` of the tree `tree` with `job`, started at `started_at`,
+/// as a job that has done nothing yet. For the tests of what a restore says of a pending job.
+pub fn write_job(tree: &std::path::Path, job: &crate::backup::PendingJob, started_at: i64) {
+    let requests = |requests: &[crate::backup::PendingRequest]| {
+        requests
+            .iter()
+            .map(|request| crate::frame::Request {
+                who: request.who.clone(),
+                at: request.at,
+                number: request.number,
+                column: request.column,
+                purge: request.purge,
+            })
+            .collect()
+    };
+    let raw = crate::frame::Job {
+        id: job.id,
+        started_at,
+        requests: requests(&job.requests),
+        deleted: Vec::new(),
+        boundary: None,
+        cursor: None,
+        in_work: None,
+        starts: 0,
+        next: job.next.as_ref().map(|next| crate::frame::Next {
+            id: next.id,
+            requests: requests(&next.requests),
+        }),
+        room: None,
+    };
+    let bytes = crate::frame::write(0, &crate::frame::Body::Job(Box::new(raw)))
+        .expect("a job of the tests writes");
+    std::fs::write(tree.join(crate::backup::JOB_FILE), bytes).expect("the job file writes");
+}
+
+/// Write the first segment of the tree of the query log in `state_root`, made where it is
+/// missing, with its head and two start frames at `now`, each synced, and no seal. Gives the path
+/// of the segment, for a test that cuts its tail.
+pub fn write_starts(state_root: &std::path::Path, now: i64) -> std::path::PathBuf {
+    use std::sync::Arc;
+
+    let out: Arc<dyn crate::KeepBackupsOut> = Arc::new(|| Ok(Some(Box::new(()) as crate::Hold)));
+    let tree = crate::durable::Tree::make(state_root, crate::backup::TREE, out)
+        .expect("the tree of the tests");
+    let mut segment = crate::segment::open_next(&tree, [7; 16], 1, now, 1 << 20)
+        .expect("the first segment of the tests");
+    segment.append_start(1, now).expect("a start frame");
+    segment
+        .append_start(1, now + 1)
+        .expect("a second start frame");
+    let path = tree.path().join(segment.place().path());
+    drop(segment);
+    path
+}

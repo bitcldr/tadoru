@@ -14,7 +14,9 @@ use rustix::fs::{FlockOperation, Mode, OFlags};
 
 use crate::Column;
 use crate::backup::testing::{PRUNE_LOCK, prune_lock, restored};
-use crate::backup::{CutHold, HOOK, Point, TREE, copy_tree, hold_cut, target_redactions};
+use crate::backup::{
+    CutHold, HOOK, PendingJob, Point, TREE, copy_tree, hold_cut, target_redactions,
+};
 use crate::durable::hooks::Recorder;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, taken, until};
 use crate::flow::{Manual, Outcome, Ticket};
@@ -59,7 +61,7 @@ pub(super) fn records_of(root: &Path) -> Vec<Redaction> {
 pub(super) fn marks_of(
     target: &Path,
     staging: &Path,
-) -> (Vec<(Redaction, bool)>, Option<Box<Job>>) {
+) -> (Vec<(Redaction, bool)>, Option<PendingJob>) {
     let job = target.join(TREE).join(crate::backup::JOB_FILE);
     let found = target_redactions(target, Some(&job), Some(staging));
     assert_eq!(found.no_mark, None);

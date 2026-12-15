@@ -190,7 +190,7 @@ fn pending(roots: &Roots, count: u32) {
 
 /// The job file of [`pending`] in the tree `tree`.
 fn pending_in(tree: &Path, count: u32) {
-    let request = |number: u32| query_log::frame::Request {
+    let request = |number: u32| query_log::backup::PendingRequest {
         who: format!("asker-{number}"),
         at: 1_765_000_000_000 + i64::from(number),
         number,
@@ -200,20 +200,12 @@ fn pending_in(tree: &Path, count: u32) {
         },
         purge: number == 25,
     };
-    let job = query_log::frame::Job {
+    let job = query_log::backup::PendingJob {
         id: 7,
-        started_at: 1_765_000_000_000,
         requests: (1..=count).map(request).collect(),
-        deleted: Vec::new(),
-        boundary: None,
-        cursor: None,
-        in_work: None,
-        starts: 0,
         next: None,
-        room: None,
     };
-    let bytes = query_log::frame::write(0, &query_log::frame::Body::Job(Box::new(job))).unwrap();
-    std::fs::write(tree.join(crate::cli::restore_query_log::JOB_FILE), bytes).unwrap();
+    query_log::testing::write_job(tree, &job, 1_765_000_000_000);
 }
 
 /// A node with a tree, its archive with the part of the query log holding one record of `a`, and
@@ -614,21 +606,7 @@ fn the_preview_names_a_torn_tail_of_the_newest_segment() {
     a_tree(&roots);
     let tree = roots.state.path.join(query_log::backup::TREE);
     std::fs::remove_dir_all(tree.join("log")).unwrap();
-    let out: std::sync::Arc<dyn query_log::KeepBackupsOut> =
-        std::sync::Arc::new(|| Ok(Some(Box::new(()) as query_log::Hold)));
-    let made =
-        query_log::durable::Tree::make(&roots.state.path, query_log::backup::TREE, out).unwrap();
-    let now = 1_765_400_000_000;
-    let mut segment = query_log::segment::open_next(&made, [7; 16], 1, now, 1 << 20).unwrap();
-    segment.append_start(1, now).unwrap();
-    segment.append_start(1, now + 1).unwrap();
-    drop(segment);
-    let file = std::fs::read_dir(tree.join("log/2025/12/10"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let file = query_log::testing::write_starts(&roots.state.path, 1_765_400_000_000);
     let length = std::fs::metadata(&file).unwrap().len();
     std::fs::OpenOptions::new()
         .write(true)

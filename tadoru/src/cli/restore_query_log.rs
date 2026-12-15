@@ -136,32 +136,20 @@ pub(super) fn tree_lines(staged: &state::backup::Staged) -> Vec<String> {
         ));
     }
     let staged_state = staged.directory.path().join("state");
-    let out: std::sync::Arc<dyn query_log::KeepBackupsOut> =
-        std::sync::Arc::new(|| Ok(Some(Box::new(()) as query_log::Hold)));
-    let surveyed = query_log::durable::Tree::make(&staged_state, query_log::backup::TREE, out)
-        .map_err(|error| error.to_string())
-        .and_then(|tree| query_log::segment::survey(&tree).map_err(|error| error.to_string()));
-    match surveyed {
+    match query_log::backup::staged_segments(&staged_state) {
         Ok(segments) => {
-            let newest = segments.iter().rev().find(|known| known.number.is_some());
-            if newest.is_some_and(|known| {
-                known.shape == query_log::segment::Shape::Unsealed && !known.input_known
-            }) {
+            if segments.torn_newest {
                 lines.push(String::from(
                     "the newest segment of the archive ends in a torn tail, half of a frame that \
                      the backup caught while it was written. The restored server cuts it at its \
                      start and records a gap of an unknown count of rows",
                 ));
             }
-            let later = segments.iter().filter(|known| {
-                known.shape == query_log::segment::Shape::Kept(query_log::segment::Kept::Later)
-            });
-            for known in later {
+            for path in segments.later {
                 lines.push(format!(
-                    "the segment telemetry/{} of the archive holds a frame of a later version, which this \
-                     build does not read. The restored server keeps it, and counts its rows as \
-                     unreadable",
-                    known.place.path()
+                    "the segment telemetry/{path} of the archive holds a frame of a later version, \
+                     which this build does not read. The restored server keeps it, and counts its \
+                     rows as unreadable",
                 ));
             }
         }

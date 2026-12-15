@@ -1422,7 +1422,7 @@ pub(super) fn deletion_lines(
             tree.display()
         ));
     }
-    let aside = tree.join(query_log::segment::SET_ASIDE);
+    let aside = tree.join(query_log::backup::SET_ASIDE);
     for path in tree_files.iter().filter(|path| path.starts_with(&aside)) {
         lines.push(format!(
             "  {}, which the query log set aside",

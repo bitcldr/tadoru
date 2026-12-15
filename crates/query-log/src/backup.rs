@@ -26,6 +26,8 @@ use crate::part::Redaction;
 use crate::rollup::parse_month;
 use crate::segment::Place;
 
+mod staged;
+
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
@@ -35,7 +37,12 @@ mod names_tests;
 #[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
+mod staged_tests;
+#[cfg(test)]
 pub(crate) mod testing;
+
+pub use crate::segment::SET_ASIDE;
+pub use staged::{StagedSegments, staged_segments};
 
 /// The name of the tree of the query log in the state root.
 pub const TREE: &str = "telemetry";
@@ -50,7 +57,7 @@ pub const BUSY_AGAIN: Duration = Duration::from_millis(10);
 pub const BUSY_MOST: Duration = Duration::from_secs(1);
 
 /// The job file of a redaction, at the top of the tree.
-const JOB_FILE: &str = "redaction.pending";
+pub(crate) const JOB_FILE: &str = "redaction.pending";
 
 /// Whether `name` at the top of the tree is a name of the file of the part of the query log of an
 /// earlier build, which kept the part in the tree: the file, its side files and its make. This
@@ -1028,7 +1035,62 @@ pub struct TargetRedactions {
     pub no_mark: Option<String>,
     /// The job of the job file of the target, with its next job. None where no file stands. Or
     /// why it does not read.
-    pub job: Result<Option<Box<frame::Job>>, String>,
+    pub job: Result<Option<PendingJob>, String>,
+}
+
+/// The job of the job file of a target, as a restore lists it: its id, its requests and its next
+/// job. It leaves out what the job did so far, as its boundary, its cursors and the names of the
+/// files that it deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingJob {
+    pub id: u64,
+    pub requests: Vec<PendingRequest>,
+    pub next: Option<PendingNext>,
+}
+
+/// The job that waits after a [`PendingJob`]: its id and its requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingNext {
+    pub id: u64,
+    pub requests: Vec<PendingRequest>,
+}
+
+/// One request of a pending job: who asked, when, its number in its job, its column and whether
+/// it purges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRequest {
+    pub who: String,
+    pub at: i64,
+    pub number: u32,
+    pub column: crate::Column,
+    pub purge: bool,
+}
+
+impl PendingJob {
+    /// The job of a job file, as a restore lists it.
+    pub(crate) fn of(job: &frame::Job) -> Self {
+        Self {
+            id: job.id,
+            requests: job.requests.iter().map(PendingRequest::of).collect(),
+            next: job.next.as_ref().map(|next| PendingNext {
+                id: next.id,
+                requests: next.requests.iter().map(PendingRequest::of).collect(),
+            }),
+        }
+    }
+}
+
+impl PendingRequest {
+    /// The request of a job file, as a restore lists it.
+    fn of(request: &frame::Request) -> Self {
+        Self {
+            who: request.who.clone(),
+            at: request.at,
+            number: request.number,
+            column: request.column,
+            purge: request.purge,
+        }
+    }
 }
 
 /// Whether two records of redactions are of the same request: its job, its number, its column,
@@ -1089,7 +1151,7 @@ pub fn target_redactions(
         None => Err("the place of the query log of this node does not read".to_owned()),
         Some(path) => match std::fs::read(path) {
             Ok(bytes) => job_of(&bytes)
-                .map(Some)
+                .map(|job| Some(PendingJob::of(&job)))
                 .ok_or_else(|| format!("{}: the job file does not read", path.display())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("{}: {error}", path.display())),

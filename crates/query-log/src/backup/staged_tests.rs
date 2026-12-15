@@ -1,0 +1,88 @@
+//! What a restore says of the segments of a staged archive (`staged_segments`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::Write as _;
+use std::path::Path;
+
+use super::{StagedSegments, TREE, staged_segments};
+use crate::frame::{self, Body, CRC_AT, Gap, GapCause, crc_for};
+
+/// 2025-12-10 21:33:20 UTC, in milliseconds.
+const NOW: i64 = 1_765_400_000_000;
+
+/// A frame of version 2 of the number `number`: this build reads its envelope and no more.
+fn later_frame(number: u32) -> Vec<u8> {
+    let gap = Body::Gap(Gap {
+        from_at: NOW,
+        to_at: NOW + 1_000,
+        rows: Some(3),
+        cause: GapCause::Dropped,
+    });
+    let mut bytes = frame::write(number, &gap).unwrap();
+    bytes[6] = 2;
+    let crc = crc_for(&bytes).unwrap();
+    bytes[CRC_AT..CRC_AT + 4].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+/// Append `bytes` at the end of the file at `path`.
+fn append(path: &Path, bytes: &[u8]) {
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(bytes).unwrap();
+}
+
+/// The path of the segment at `path` below the tree of `root`.
+fn below_tree(root: &Path, path: &Path) -> String {
+    let tree = root.join(TREE);
+    path.strip_prefix(&tree)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A newest segment cut in the middle of its last frame ends in a torn tail. Break: `torn_newest`
+/// always false.
+#[test]
+fn a_torn_newest_segment_is_said() {
+    let root = tempfile::tempdir().unwrap();
+    let path = crate::testing::write_starts(root.path(), NOW);
+    let length = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(length - 3)
+        .unwrap();
+    let staged = staged_segments(root.path()).unwrap();
+    assert!(staged.torn_newest, "{staged:?}");
+    assert!(staged.later.is_empty(), "{staged:?}");
+}
+
+/// A segment with a frame of a later version is named by its path below the tree, and is no torn
+/// tail. Break: `later` left empty.
+#[test]
+fn a_segment_of_a_later_version_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let path = crate::testing::write_starts(root.path(), NOW);
+    append(&path, &later_frame(3));
+    let staged = staged_segments(root.path()).unwrap();
+    assert_eq!(staged.later, [below_tree(root.path(), &path)]);
+    assert!(!staged.torn_newest, "{staged:?}");
+}
+
+/// A clean log says neither, and a staged root with no tree gives an empty answer.
+#[test]
+fn a_clean_log_and_no_tree_say_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    crate::testing::write_starts(root.path(), NOW);
+    assert_eq!(
+        staged_segments(root.path()).unwrap(),
+        StagedSegments::default()
+    );
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        staged_segments(empty.path()).unwrap(),
+        StagedSegments::default()
+    );
+}
