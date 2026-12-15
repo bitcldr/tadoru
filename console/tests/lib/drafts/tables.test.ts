@@ -8,9 +8,11 @@ import {
   entryName,
   entryOf,
   entrySummary,
+  entryTitle,
   hidesNote,
   isTableKey,
   type MemberKind,
+  ruleWords,
   TABLE_MEMBERS,
   type TableKey,
 } from "../../../lib/drafts/tables.ts"
@@ -73,9 +75,12 @@ for (const table of Object.keys(TABLE_MEMBERS) as TableKey[]) {
   })
 }
 
-test("a rule of who can transfer a zone has one member, its networks, and the schema requires it", () => {
-  assert.deepEqual(TABLE_MEMBERS["zones.transfer.allow"], [{ key: "from", kind: "list", required: true }])
-  assert.deepEqual(schemaOf("zones.transfer.allow").required, ["from"])
+test("a rule of who can transfer a zone has its networks and its keys, and the schema requires neither", () => {
+  assert.deepEqual(TABLE_MEMBERS["zones.transfer.allow"], [
+    { key: "from", kind: "list" },
+    { key: "key", kind: "list" },
+  ])
+  assert.equal(schemaOf("zones.transfer.allow").required, undefined)
 })
 
 test("isTableKey knows the three tables", () => {
@@ -86,22 +91,92 @@ test("isTableKey knows the three tables", () => {
   assert.equal(isTableKey("zones.transfer"), false)
 })
 
-test("entryName gives the suffix of a forward and of an anchor, and the networks of a rule", () => {
+test("entryName gives the suffix of a forward and of an anchor, and the networks and keys of a rule", () => {
   assert.equal(entryName("forward", { suffix: "home.lan.", to: ["192.168.1.1"] }), "home.lan.")
   assert.equal(entryName("negative_trust_anchor", { suffix: "broken.example.", until: "x" }), "broken.example.")
   assert.equal(entryName("zones.transfer.allow", { from: ["192.0.2.53", "2001:db8::53"] }), "192.0.2.53, 2001:db8::53")
   assert.equal(entryName("zones.transfer.allow", { from: null }), "")
+  // A rule of keys alone goes by its keys.
+  assert.equal(
+    entryName("zones.transfer.allow", { from: null, key: ["xfr.example", "b.example"] }),
+    "xfr.example, b.example",
+  )
+  // A rule with both goes by its networks and then its keys, so two rules of the same networks
+  // and other keys have two names.
+  assert.equal(
+    entryName("zones.transfer.allow", { from: ["192.0.2.53"], key: ["xfr.example"] }),
+    "192.0.2.53, xfr.example",
+  )
+  assert.notEqual(
+    entryName("zones.transfer.allow", { from: ["192.0.2.53"], key: ["a.example"] }),
+    entryName("zones.transfer.allow", { from: ["192.0.2.53"], key: ["b.example"] }),
+  )
   assert.equal(entryName("forward", {}), "")
 })
 
-test("a rule takes its networks one on each line, and a rule with none gives the required error", () => {
-  const read = { from: ["192.0.2.53", "198.51.100.0/28"] }
+test("a rule takes its networks and its keys one on each line, and a rule with neither gives an error", () => {
+  const read = { from: ["192.0.2.53", "198.51.100.0/28"], key: null }
   const inputs = entryInputs("zones.transfer.allow", read)
-  assert.deepEqual(inputs, { from: "192.0.2.53\n198.51.100.0/28" })
+  assert.deepEqual(inputs, { from: "192.0.2.53\n198.51.100.0/28", key: "" })
   assert.deepEqual(entryOf("zones.transfer.allow", inputs, read), { ok: true, entry: read })
-  assert.deepEqual(entryOf("zones.transfer.allow", { from: " \n " }), {
-    ok: false,
-    errors: { from: { key: "settings.table.required", values: {} } },
+  const needsOne = { ok: false, errors: { from: { key: "settings.table.ruleNeedsOne", values: {} } } }
+  assert.deepEqual(entryOf("zones.transfer.allow", { from: " \n ", key: "" }), needsOne)
+  assert.deepEqual(entryOf("zones.transfer.allow", { from: "", key: "" }, read), needsOne)
+})
+
+test("a rule of a key alone, as GET /api/server reads it, stays the same through the dialog", () => {
+  const read = { from: null, key: ["xfr.example"] }
+  const inputs = entryInputs("zones.transfer.allow", read)
+  assert.deepEqual(inputs, { from: "", key: "xfr.example" })
+  // The networks stay null, so the entry equals the read and the server
+  // writes no `from`.
+  assert.deepEqual(entryOf("zones.transfer.allow", inputs, read), { ok: true, entry: read })
+  // A new rule of a key alone sends no `from`.
+  assert.deepEqual(entryOf("zones.transfer.allow", { from: "", key: " xfr.example \n b.example" }), {
+    ok: true,
+    entry: { key: ["xfr.example", "b.example"] },
+  })
+  // A rule with both keeps both.
+  assert.deepEqual(entryOf("zones.transfer.allow", { from: "192.0.2.53", key: "xfr.example" }, read), {
+    ok: true,
+    entry: { from: ["192.0.2.53"], key: ["xfr.example"] },
+  })
+})
+
+test("ruleWords gives the networks, the keys or both of a rule, with the count of its keys", () => {
+  assert.deepEqual(ruleWords({ from: ["192.0.2.53", "2001:db8::53"] }), {
+    key: "settings.table.ruleFrom",
+    values: { networks: "192.0.2.53, 2001:db8::53" },
+  })
+  for (const rule of [{ key: ["xfr.example"] }, { from: null, key: ["xfr.example"] }]) {
+    assert.deepEqual(ruleWords(rule), { key: "settings.table.ruleKey", values: { keys: "xfr.example", count: 1 } })
+  }
+  assert.deepEqual(ruleWords({ from: ["198.51.100.0/28"], key: ["a.example", "b.example"] }, "the"), {
+    key: "settings.table.theRuleFromKey",
+    values: { networks: "198.51.100.0/28", keys: "a.example, b.example", count: 2 },
+  })
+  assert.deepEqual(ruleWords({ from: ["192.0.2.53"], key: null }, "the"), {
+    key: "settings.table.theRule",
+    values: { networks: "192.0.2.53" },
+  })
+})
+
+test("entryTitle names a rule by its networks, its keys or both, and a forward by its suffix", () => {
+  assert.deepEqual(entryTitle("zones.transfer.allow", { from: ["192.0.2.53"], key: null }), {
+    key: "settings.table.editTitle.zones.transfer.allow",
+    values: { networks: "192.0.2.53" },
+  })
+  assert.deepEqual(entryTitle("zones.transfer.allow", { from: null, key: ["xfr.example"] }), {
+    key: "settings.table.editRuleKey",
+    values: { keys: "xfr.example", count: 1 },
+  })
+  assert.deepEqual(entryTitle("zones.transfer.allow", { from: ["192.0.2.53"], key: ["a.example", "b.example"] }), {
+    key: "settings.table.editRuleFromKey",
+    values: { networks: "192.0.2.53", keys: "a.example, b.example", count: 2 },
+  })
+  assert.deepEqual(entryTitle("forward", { suffix: "home.lan." }), {
+    key: "settings.table.editTitle.forward",
+    values: { suffix: "home.lan." },
   })
 })
 

@@ -9,7 +9,7 @@ import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/v
 // viewer, the review list and a field in conflict all use it, so the same
 // value reads the same everywhere. With a field, a whole number shows its
 // unit, a rule of who can transfer a zone says "The rule from" and its
-// networks, and an entry of an access list says "Allow" or "Deny" before
+// networks, its keys or both, and an entry of an access list says "Allow" or "Deny" before
 // it. A set gives the words of each pick, one on each line, and an empty set
 // says "None picked.". Each part is a span, so it fits inside a label too. `sent` marks a
 // value that a save sends: there a null puts the setting back to its
@@ -74,12 +74,15 @@ export function ValueView(props: {
     case "rules":
       return (
         <span className="flex flex-col break-words">
-          {shape.networks.map((networks, index) => (
+          {shape.rules.map((rule, index) => (
             <span key={index} className={entry}>
               <Trans
-                i18nKey="settings.table.theRule"
-                values={{ networks }}
-                components={{ networks: <span className="font-mono break-all" /> }}
+                i18nKey={rule.key}
+                values={rule.values}
+                components={{
+                  networks: <span className="font-mono break-all" />,
+                  keys: <span className="font-mono break-all" />,
+                }}
               />
             </span>
           ))}

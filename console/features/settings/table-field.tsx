@@ -23,9 +23,11 @@ import {
   entryName,
   entryOf,
   entrySummary,
+  entryTitle,
   hidesNote,
   isTableKey,
   type Member,
+  ruleWords,
   TABLE_MEMBERS,
   type TableKey,
 } from "@/lib/drafts/tables"
@@ -51,10 +53,10 @@ type TableFieldProps = {
 
 // A list of tables, such as the forwards of a suffix. Each entry is a
 // row with its name in the mono face and one line that says what it does. A
-// rule of who can transfer a zone is one line, "From" and its networks. A
-// writer edits an entry in the form drawer, removes it, or adds one. The
-// change goes into the draft as the whole list, and "Review and save" sends
-// it.
+// rule of who can transfer a zone is one line: "From" and its networks, its
+// keys, or both. A writer edits an entry in the form drawer, removes it, or
+// adds one. The change goes into the draft as the whole list, and "Review
+// and save" sends it.
 export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState<Opened | null>(null)
@@ -96,7 +98,7 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
               <li key={`${name}-${index}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
                 <span className="flex min-w-0 flex-1 flex-col">
                   {summary === null ? (
-                    <RuleFrom networks={name} />
+                    <RuleLine rule={entry} />
                   ) : (
                     <>
                       <span className="font-mono text-sm break-all">{name}</span>
@@ -149,14 +151,19 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
   )
 }
 
-// "From 192.0.2.53, 2001:db8::53", with the networks in the mono face.
-function RuleFrom({ networks }: { networks: string }) {
+// "From 192.0.2.53, 2001:db8::53", "Signed with the key xfr.example", or
+// both, with the networks and the keys in the mono face.
+function RuleLine({ rule }: { rule: Entry }) {
+  const { key, values } = ruleWords(rule)
   return (
     <span className="text-sm break-words">
       <Trans
-        i18nKey="settings.table.ruleFrom"
-        values={{ networks }}
-        components={{ networks: <span className="font-mono break-all" /> }}
+        i18nKey={key}
+        values={values}
+        components={{
+          networks: <span className="font-mono break-all" />,
+          keys: <span className="font-mono break-all" />,
+        }}
       />
     </span>
   )
@@ -181,13 +188,21 @@ type EntryDialogProps = {
 // in the list of the form, and the save of the form sends it.
 function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) {
   const { t } = useTranslation()
-  const suffix = entry ? entryName(table, entry) : ""
+  const title = entry ? entryTitle(table, entry) : null
   return (
     <FormDrawer
       open={open}
       title={
         <span className="leading-snug break-all">
-          {entry ? t(`settings.table.editTitle.${table}`, { suffix }) : t(`settings.table.add.${table}`)}
+          {title ? (
+            <Trans
+              i18nKey={title.key}
+              values={title.values}
+              components={{ networks: <span className="font-mono" />, keys: <span className="font-mono" /> }}
+            />
+          ) : (
+            t(`settings.table.add.${table}`)
+          )}
         </span>
       }
       description={t(`settings.table.about.${table}`)}

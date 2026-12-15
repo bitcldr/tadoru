@@ -313,11 +313,29 @@ test("valueShape gives an entry of a list of tables as its suffix and where it g
   )
 })
 
-test("valueShape with the field gives the networks of each rule of who can transfer a zone", () => {
+test("valueShape with the field gives the words of each rule of who can transfer a zone", () => {
   const rules = field("zones.transfer.allow")
   assert.deepEqual(valueShape([{ from: ["192.0.2.53", "2001:db8::53"] }, { from: ["198.51.100.0/28"] }], rules), {
     kind: "rules",
-    networks: ["192.0.2.53, 2001:db8::53", "198.51.100.0/28"],
+    rules: [
+      { key: "settings.table.theRule", values: { networks: "192.0.2.53, 2001:db8::53" } },
+      { key: "settings.table.theRule", values: { networks: "198.51.100.0/28" } },
+    ],
+  })
+  // GET /api/server gives a member that the file leaves out as null.
+  const keyed = [
+    { from: null, key: ["xfr.example"] },
+    { from: ["192.0.2.53"], key: ["a.example", "b.example"] },
+  ]
+  assert.deepEqual(valueShape(keyed, rules), {
+    kind: "rules",
+    rules: [
+      { key: "settings.table.theRuleKey", values: { keys: "xfr.example", count: 1 } },
+      {
+        key: "settings.table.theRuleFromKey",
+        values: { networks: "192.0.2.53", keys: "a.example, b.example", count: 2 },
+      },
+    ],
   })
   assert.deepEqual(valueShape([], rules), { kind: "nobody" })
   // Without the field, or for another table, the value shows as before.

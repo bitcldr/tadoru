@@ -6443,10 +6443,11 @@ export type Server = {
      * over plain UDP, times `rate_window_minutes` in its window. A UDP source can be forged, and
      * the answer goes to the address it names, so past this bar such a client gets an empty
      * answer with the TC bit set, and a real client asks again over TCP. An answer with no record
-     * in it, such as a bare REFUSED, is not counted. 0 to 1000000, and 60 by default. Zero turns
-     * this bar off. The subnet of `rate_prefix` is allowed eight times as many. A client over
-     * TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it, and neither is a client in
-     * `rate_bypass`.
+     * in it, such as a bare REFUSED, is not counted. A signed answer is counted, an update and a
+     * NOTIFY included, and past the bar a signed update, a signed NOTIFY and a TSIG error get no
+     * answer. 0 to 1000000, and 60 by default. Zero turns this bar off. The subnet of
+     * `rate_prefix` is allowed eight times as many. A client over TCP, DoT, DoH, DoQ or DoH over
+     * HTTP/3 is not held to it, and neither is a client in `rate_bypass`.
      */
     rate_stranger_answers_per_minute?: number | null;
     /**
@@ -6887,10 +6888,11 @@ export type ServerPatch = {
      * over plain UDP, times `rate_window_minutes` in its window. A UDP source can be forged, and
      * the answer goes to the address it names, so past this bar such a client gets an empty
      * answer with the TC bit set, and a real client asks again over TCP. An answer with no record
-     * in it, such as a bare REFUSED, is not counted. 0 to 1000000, and 60 by default. Zero turns
-     * this bar off. The subnet of `rate_prefix` is allowed eight times as many. A client over
-     * TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it, and neither is a client in
-     * `rate_bypass`.
+     * in it, such as a bare REFUSED, is not counted. A signed answer is counted, an update and a
+     * NOTIFY included, and past the bar a signed update, a signed NOTIFY and a TSIG error get no
+     * answer. 0 to 1000000, and 60 by default. Zero turns this bar off. The subnet of
+     * `rate_prefix` is allowed eight times as many. A client over TCP, DoT, DoH, DoQ or DoH over
+     * HTTP/3 is not held to it, and neither is a client in `rate_bypass`.
      */
     rate_stranger_answers_per_minute?: number | null;
     /**
@@ -7892,9 +7894,19 @@ export type TopList = {
 export type TransferAllow = {
     /**
      * The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
-     * `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required.
+     * `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key` or
+     * both.
      */
-    from: Array<string>;
+    from?: Array<string> | null;
+    /**
+     * The TSIG keys that sign the request: the names of 1 to 8 keys, each a domain name of at most
+     * 128 octets in wire format, with or without its last dot, in any case. A request signed by
+     * one of them matches, from any address unless `from` names the networks too. An unsigned
+     * request never matches a rule with `key`. A name that the server holds no key of allows
+     * nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and
+     * `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+     */
+    key?: Array<string> | null;
 };
 
 /**
@@ -7913,14 +7925,21 @@ export type TransferRow = {
 
 /**
  * One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
- * transfer the zone.
+ * transfer the zone. A rule has `from`, `key` or both.
  */
 export type TransferRuleRow = {
     /**
      * The networks that a client comes from, in the order of the file: 1 to 64, each an address
      * alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
+     * Absent where the rule names no network, so a client of any address matches it.
      */
-    from: Array<string>;
+    from?: Array<string>;
+    /**
+     * The TSIG keys that sign the request, in the order of the file: 1 to 8 names, each in lower
+     * case without its last dot. Absent where the rule names no key, so an unsigned request
+     * matches it.
+     */
+    key?: Array<string>;
 };
 
 /**
@@ -7995,8 +8014,8 @@ export type TsigKeyEntry = {
      */
     secret_octets: number;
     /**
-     * Each setting of the revision in force that names the key. Empty while no rule can name a
-     * key.
+     * Each setting of the revision in force that names the key. One revision answers the whole
+     * list.
      */
     used_by: Array<TsigKeyUse>;
 };
@@ -12733,7 +12752,7 @@ export type ReadTsigKeysError = ReadTsigKeysErrors[keyof ReadTsigKeysErrors];
 
 export type ReadTsigKeysResponses = {
     /**
-     * Every key, with no secret
+     * Every key, with no secret, and the settings of one revision in force that name each
      */
     200: TsigKeyList;
 };
@@ -12838,7 +12857,7 @@ export type RemoveTsigKeyErrors = {
      */
     408: Problem;
     /**
-     * `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`
+     * `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`, whether the server holds a key of the name or not
      */
     409: TsigKeyInUse;
     /**
@@ -13180,7 +13199,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;

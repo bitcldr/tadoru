@@ -10,6 +10,7 @@ import type { Applied, ServerSettings } from "../../../lib/api/settings.ts"
 import type { ReplicationRow, TransferRuleRow, ZoneRow } from "../../../lib/api/zones.ts"
 import type { Pending } from "../../../lib/drafts/draft.ts"
 import { rulesOf as settingRules } from "../../../lib/drafts/rules.ts"
+import { type Entry, ruleWords } from "../../../lib/drafts/tables.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Notice } from "../../../lib/feedback/toast.ts"
@@ -44,8 +45,12 @@ export function notifyChoice(notify: ReplicationRow["notify"]): Choice {
 
 // A row of the panel that the read of the zone fills: its setting, its
 // choice, and the entries of the zone under "Only these rules" or "Only
-// these servers". An entry of a rule is its networks, joined with ", ".
-export type TransfersLine = { row: "transfer" | "notify"; choice: Choice; entries: readonly string[] }
+// these servers". An entry of a rule is its words, such as "From
+// 192.0.2.53, 2001:db8::53" or "Signed with the key xfr.example", and an
+// entry of NOTIFY is the server as text.
+export type TransfersEntry = Phrase | string
+
+export type TransfersLine = { row: "transfer" | "notify"; choice: Choice; entries: readonly TransfersEntry[] }
 
 // The rows of the transfers and of NOTIFY, in the order of the panel. A
 // primary zone read by its id always carries `replication`. A read without
@@ -97,9 +102,9 @@ export function readsDnsSettings(lines: readonly TransfersLine[]): boolean {
 }
 
 // The entries of [zones] in the DNS settings for a row that takes them: the
-// networks of each rule, or the servers to notify. No rule and no server
-// give no entry, and the row then says "Nobody".
-export function dnsEntries(row: TransfersLine["row"], settings: ServerSettings): readonly string[] {
+// words of each rule, or the servers to notify. No rule and no server give
+// no entry, and the row then says "Nobody".
+export function dnsEntries(row: TransfersLine["row"], settings: ServerSettings): readonly TransfersEntry[] {
   const zones = settings.zones
   return row === "transfer" ? rulesOf(zones?.transfer?.allow ?? []) : (zones?.notify ?? [])
 }
@@ -110,8 +115,8 @@ export function dnsEntries(row: TransfersLine["row"], settings: ServerSettings):
 // failure under them, so old rules never show as if they were new. `failed`
 // is a first read that failed, and `loading` a first read that runs.
 export type DnsView =
-  | { kind: "entries"; entries: readonly string[] }
-  | { kind: "stale"; entries: readonly string[] }
+  | { kind: "entries"; entries: readonly TransfersEntry[] }
+  | { kind: "stale"; entries: readonly TransfersEntry[] }
   | { kind: "failed" }
   | { kind: "loading" }
 
@@ -125,8 +130,10 @@ export function dnsView(
   return error ? { kind: "stale", entries } : { kind: "entries", entries }
 }
 
-function rulesOf(rules: readonly { from: readonly string[] }[]): string[] {
-  return rules.map((rule) => rule.from.join(", "))
+// The words of each rule. A rule of the zone leaves out `from` or `key`
+// where it names none, and a rule of GET /api/server gives it as null.
+function rulesOf(rules: readonly Entry[]): Phrase[] {
+  return rules.map((rule) => ruleWords(rule))
 }
 
 // The label of each row, and the word of each choice.
@@ -178,25 +185,28 @@ export function transfersEdit(zone: Pick<ZoneRow, "kind" | "state">, role: Role 
 
 // The inputs of the drawer "Transfers and NOTIFY". Each setting keeps its
 // choice and the text under "Only these rules" or "Only these servers", also
-// while another choice shows, until the drawer closes. A rule keeps the
-// members of the read that the console does not know, such as a later `key`,
-// so the body sends them back as they came.
-export type RuleInput = { networks: string; others: Readonly<Record<string, unknown>> }
+// while another choice shows, until the drawer closes. A rule has its
+// networks and its keys, one on each line, and keeps each other member of
+// the read that the console does not know, so the body sends them back as
+// they came.
+export type RuleInput = { networks: string; keys: string; others: Readonly<Record<string, unknown>> }
 
 export type TransfersInputs = {
   transfer: { choice: Choice; rules: readonly RuleInput[] }
   notify: { choice: Choice; servers: string }
 }
 
-// A rule with no network and no other member.
-export const EMPTY_RULE: RuleInput = { networks: "", others: {} }
+// A rule with no network, no key and no other member.
+export const EMPTY_RULE: RuleInput = { networks: "", keys: "", others: {} }
 
-// The inputs from the read, one network or one server on each line. A read
+// The inputs from the read, one network, key or server on each line. A read
 // with no rule gives one empty rule, so "Only these rules" from another
-// choice starts with it.
+// choice starts with it. A rule of the zone leaves out `from` or `key`
+// where it names none.
 export function transfersInputs(replication: ReplicationRow): TransfersInputs {
-  const rules = (replication.transfer?.allow ?? []).map(({ from, ...others }) => ({
-    networks: from.join("\n"),
+  const rules = (replication.transfer?.allow ?? []).map(({ from, key, ...others }) => ({
+    networks: (from ?? []).join("\n"),
+    keys: (key ?? []).join("\n"),
     others,
   }))
   return {
@@ -205,22 +215,24 @@ export function transfersInputs(replication: ReplicationRow): TransfersInputs {
   }
 }
 
-// The limits of the schema: the rules of a zone, the networks of a
-// rule, and the servers to notify. zone.toml takes the limits of [zones], so
-// the limits of the rules and of the servers are those of ServerPatch, as
-// the DNS page reads them. The limit of the networks of one rule is in
-// TransferAllow. A limit that the schema does not give is not checked, and
-// the server checks it.
-export type TransfersLimits = { rules?: number; networks?: number; servers?: number }
+// The limits of the schema: the rules of a zone, the networks and the keys
+// of a rule, and the servers to notify. zone.toml takes the limits of
+// [zones], so the limits of the rules and of the servers are those of
+// ServerPatch, as the DNS page reads them. The limits of the networks and of
+// the keys of one rule are in TransferAllow. A limit that the schema does not
+// give is not checked, and the server checks it.
+export type TransfersLimits = { rules?: number; networks?: number; keys?: number; servers?: number }
 
 export function transfersLimits(spec: OpenApiDocument): TransfersLimits {
   const book = settingRules(spec, "server")
   const limits: TransfersLimits = {}
   const rules = book.get("zones.transfer.allow")?.most
   const networks = maxItems(spec, "TransferAllow", "from")
+  const keys = maxItems(spec, "TransferAllow", "key")
   const servers = book.get("zones.notify")?.most
   if (rules !== undefined) limits.rules = rules
   if (networks !== undefined) limits.networks = networks
+  if (keys !== undefined) limits.keys = keys
   if (servers !== undefined) limits.servers = servers
   return limits
 }
@@ -234,9 +246,10 @@ function maxItems(spec: OpenApiDocument, schema: string, field: string): number 
 }
 
 // The checks before the review, by field: "rules" and "servers" for the
-// list of a choice, and "rules.<index>" for the Networks of one rule. Only
-// the choice that shows is checked, because the body sends only that one.
-// The server checks the form of each address and network.
+// list of a choice, "rules.<index>" for the Networks of one rule, and
+// "rules.<index>.keys" for its Keys. A rule needs networks, keys or both.
+// Only the choice that shows is checked, because the body sends only that
+// one. The server checks the form of each address, network and name.
 export type TransfersErrors = Record<string, Phrase>
 
 export function transfersErrors(inputs: TransfersInputs, limits: TransfersLimits): TransfersErrors {
@@ -249,9 +262,16 @@ export function transfersErrors(inputs: TransfersInputs, limits: TransfersLimits
     }
     rules.forEach((rule, index) => {
       const networks = linesOf(rule.networks)
-      if (networks.length === 0) errors[`rules.${index}`] = { key: "zones.transfers.noNetwork", values: {} }
-      else if (limits.networks !== undefined && networks.length > limits.networks) {
+      const keys = linesOf(rule.keys)
+      // A rule with a key and no network allows a holder of the key at any
+      // address.
+      if (networks.length === 0 && keys.length === 0) {
+        errors[`rules.${index}`] = { key: "zones.transfers.noNetwork", values: {} }
+      } else if (limits.networks !== undefined && networks.length > limits.networks) {
         errors[`rules.${index}`] = tooMany("zones.transfers.tooManyNetworks", limits.networks)
+      }
+      if (limits.keys !== undefined && keys.length > limits.keys) {
+        errors[`rules.${index}.keys`] = tooMany("zones.transfers.tooManyKeys", limits.keys)
       }
     })
   }
@@ -269,8 +289,8 @@ function tooMany(key: string, most: number): Phrase {
   return { key, values: { count: most } }
 }
 
-// A rule as the body sends it. The read type names `from` alone, and the
-// rule carries each other member of the read too.
+// A rule as the body sends it: `from`, `key` or both, and each other member
+// of the read.
 export type RuleBody = TransferRuleRow & Readonly<Record<string, unknown>>
 
 // The body of PATCH /api/zones/{id}, with only the keys that changed. A list
@@ -370,7 +390,18 @@ function rowsBody(rows: readonly TransfersRow[], body: TransfersBody): Transfers
 function transferValue({ choice, rules }: TransfersInputs["transfer"]): RuleBody[] | null {
   if (choice === "dns") return null
   if (choice === "nobody") return []
-  return rules.map((rule) => ({ ...rule.others, from: linesOf(rule.networks) }))
+  return rules.map((rule) => {
+    const from = linesOf(rule.networks)
+    const key = linesOf(rule.keys)
+    // The server refuses an empty `from` and an empty `key`, so a rule sends
+    // only the lists that hold an entry. A rule with neither sends `from: []`,
+    // which the check before the review stops.
+    return {
+      ...rule.others,
+      ...(from.length > 0 || key.length === 0 ? { from } : {}),
+      ...(key.length > 0 ? { key } : {}),
+    }
+  })
 }
 
 function notifyValue({ choice, servers }: TransfersInputs["notify"]): string[] | null {
@@ -389,8 +420,9 @@ function linesOf(text: string): string[] {
 }
 
 // Where the drawer shows the words of the server: under the Networks of one
-// rule, under the servers, or above the fields.
-export type TransfersPlace = { kind: "rule"; index: number } | { kind: "servers" } | { kind: "above" }
+// rule, under its Keys, under the servers, or above the fields.
+export type TransfersPlace =
+  { kind: "rule"; index: number } | { kind: "keys"; index: number } | { kind: "servers" } | { kind: "above" }
 
 export type TransfersStep =
   // The drawer closes with the toast. `leave` is true where the zone is gone,
@@ -452,12 +484,14 @@ function failedStep(problem: Problem, name: string): TransfersStep {
   return { kind: "form", problem, place: ABOVE }
 }
 
-// The place of a 422 that names its setting: `transfer.allow[1].from` is the
-// rule of index 1, and `notify` or `notify[2]` the servers. Places count
-// from 0. Any other setting, `transfer.allow` alone included, shows above
-// the fields.
+// The place of a 422 that names its setting: `transfer.allow[1].from` and
+// `transfer.allow[1]` are the rule of index 1, `transfer.allow[1].key` its
+// keys, and `notify` or `notify[2]` the servers. Places count from 0. Any
+// other setting, `transfer.allow` alone included, shows above the fields.
 function placeOf(problem: Problem): TransfersPlace {
   const setting = problem.setting ?? ""
+  const keys = /^transfer\.allow\[(\d+)\]\.key/.exec(setting)
+  if (keys !== null) return { kind: "keys", index: Number(keys[1]) }
   const rule = /^transfer\.allow\[(\d+)\]/.exec(setting)
   if (rule !== null) return { kind: "rule", index: Number(rule[1]) }
   if (/^notify(\[\d+\])?$/.test(setting)) return { kind: "servers" }

@@ -39,7 +39,12 @@ export const TABLE_MEMBERS: Record<TableKey, readonly Member[]> = {
     { key: "note", kind: "text" },
     { key: "probe", kind: "switch", fallback: true },
   ],
-  "zones.transfer.allow": [{ key: "from", kind: "list", required: true }],
+  // A rule names its networks, its keys or both, so neither is required
+  // alone, and entryOf asks for one of them.
+  "zones.transfer.allow": [
+    { key: "from", kind: "list" },
+    { key: "key", kind: "list" },
+  ],
 }
 
 export function isTableKey(key: string): key is TableKey {
@@ -126,20 +131,74 @@ export function entryOf(table: TableKey, inputs: EntryInputs, before: Entry = {}
       entry[member.key] = value
     }
   }
+  if (table === "zones.transfer.allow" && isEmptyRule(entry)) {
+    errors.from = { key: "settings.table.ruleNeedsOne", values: {} }
+  }
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
 }
 
-// The name of an entry, for its row, the title of its dialog, and the labels
-// of Edit and Remove: the suffix of a forward or of an anchor, and the
-// networks of a rule, joined with ", ".
+function isEmptyRule(rule: Entry): boolean {
+  const { networks, keys } = ruleParts(rule)
+  return networks.length === 0 && keys.length === 0
+}
+
+// The networks and the keys of a rule of who can transfer a zone. A member
+// that is not a list, such as the null of GET /api/server for a member that
+// the file leaves out, gives no entry.
+export function ruleParts(rule: Entry): { networks: string[]; keys: string[] } {
+  const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : [])
+  return { networks: list(rule.from), keys: list(rule.key) }
+}
+
+// The words of one rule: "From" and its networks, "Signed with the key"
+// and its keys, or both. `the` gives the words of a review, "The rule
+// from ...", and `edit` the title of its dialog, "Edit the rule from ...".
+// The networks and the keys are each joined with ", ", and `count` is the
+// number of keys.
+export function ruleWords(rule: Entry, form: "row" | "the" | "edit" = "row"): Phrase {
+  const { networks, keys } = ruleParts(rule)
+  const words = RULE_WORDS[form]
+  const from = networks.join(", ")
+  if (keys.length === 0) return { key: words.from, values: { networks: from } }
+  const named = { keys: keys.join(", "), count: keys.length }
+  if (networks.length === 0) return { key: words.key, values: named }
+  return { key: words.fromKey, values: { networks: from, ...named } }
+}
+
+const RULE_WORDS = {
+  row: { from: "settings.table.ruleFrom", key: "settings.table.ruleKey", fromKey: "settings.table.ruleFromKey" },
+  the: { from: "settings.table.theRule", key: "settings.table.theRuleKey", fromKey: "settings.table.theRuleFromKey" },
+  edit: {
+    from: "settings.table.editTitle.zones.transfer.allow",
+    key: "settings.table.editRuleKey",
+    fromKey: "settings.table.editRuleFromKey",
+  },
+} as const
+
+// The title of the dialog of an entry: "Edit the forward of home.lan." by
+// the name of the entry, and for a rule the words of its networks and its
+// keys, such as "Edit the rule from 192.0.2.53, signed with the key
+// xfr.example".
+export function entryTitle(table: TableKey, entry: Entry): Phrase {
+  if (table === "zones.transfer.allow") return ruleWords(entry, "edit")
+  return { key: `settings.table.editTitle.${table}`, values: { suffix: entryName(table, entry) } }
+}
+
+// The name of an entry, for the labels of Edit and Remove: the suffix of a
+// forward or of an anchor, and the networks and then the keys of a rule,
+// joined with ", ", so two rules of the same networks and other keys have
+// two names.
 export function entryName(table: TableKey, entry: Entry): string {
-  if (table === "zones.transfer.allow") return Array.isArray(entry.from) ? entry.from.map(String).join(", ") : ""
+  if (table === "zones.transfer.allow") {
+    const { networks, keys } = ruleParts(entry)
+    return [...networks, ...keys].join(", ")
+  }
   return String(entry.suffix ?? "")
 }
 
 // One line that says what an entry does, under its name. A forward names
 // where its names go, and an anchor the time that it ends. A rule gives
-// null: its row is one line, "From" and its networks.
+// null: its row is one line, the words of ruleWords.
 export function entrySummary(table: TableKey, entry: Entry): Phrase | null {
   if (table === "zones.transfer.allow") return null
   if (table === "forward") {

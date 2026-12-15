@@ -156,7 +156,7 @@ function Row({ line, dns }: { line: TransfersLine; dns: DnsRead }) {
       <dt className="text-muted-foreground">{t(ROW_LABELS[line.row])}</dt>
       <dd className="flex min-w-0 flex-col items-start gap-1">
         <span>{t(CHOICE_WORDS[line.row][line.choice])}</span>
-        {line.choice === "these" ? <Entries row={line.row} entries={line.entries} /> : null}
+        {line.choice === "these" ? <Entries entries={line.entries} /> : null}
         {line.choice === "dns" ? <DnsEntries row={line.row} dns={dns} /> : null}
       </dd>
     </>
@@ -197,7 +197,7 @@ function DnsEntries({ row, dns }: { row: TransfersLine["row"]; dns: DnsRead }) {
   if (view.kind !== "loading") {
     return (
       <>
-        <Entries row={row} entries={view.entries} />
+        <Entries entries={view.entries} />
         {view.kind === "stale" ? failure : null}
         <NavLink to="/settings/dns/" search={{ tab: "zones" }} className="underline underline-offset-4">
           {t("zones.transfers.dnsSettings")}

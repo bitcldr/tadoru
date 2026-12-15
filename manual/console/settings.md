@@ -762,9 +762,10 @@ secondary server that a zone changed, so that it asks for the new version at onc
 names its own rules or its own list uses them in place of the settings of this section.
 
 - "Who can transfer the zones": the rules of the zones that name no rules of their own. Each rule
-  is a row, such as "From 192.0.2.53, 2001:db8::53", with the networks of one secondary server.
-  With no rule, the setting says "Nobody can transfer a zone." No rule means nobody, this server
-  included.
+  is a row. A rule names the networks of a secondary server, such as "From 192.0.2.53,
+  2001:db8::53", the shared keys that sign its transfers, such as "Signed with the key
+  xfr.example.com", or both. With no rule, the setting says "Nobody can transfer a zone." No rule
+  means nobody, this server included.
 - "Servers to notify": the secondary servers that a zone tells at each change of its serial, one
   on each line. Without a port, the server uses port 53. Empty means nobody.
 
@@ -773,20 +774,28 @@ To change the rules, you must be an `operator` or an `admin`:
 1. To add a rule, click "Add a rule" under the rules.
 2. A panel opens at the right side of the page. On a phone, it rises from the bottom. Type the
    networks of the secondary server in "Networks", one on each line, such as `192.0.2.53` or
-   `198.51.100.0/28`.
-3. Click "Done". The rule goes into the list of the form.
+   `198.51.100.0/28`. Type the names of the shared keys in "Keys", one on each line, such as
+   `xfr.example.com`. The Shared keys page lists the keys of the server. A rule needs networks,
+   keys or both. With both, a transfer must come from one of the networks and be signed with one
+   of the keys. With keys and no network, a transfer signed with one of the keys can come from any
+   address.
+3. Click "Done". The rule goes into the list of the form. A rule with no network and no key says
+   "Add a network or a key."
 4. Click "Review and save" to send the change, as for any other setting.
 
 To change a rule, click "Edit" on its row. To take it out, click "Remove". The review names each
-rule by its networks, such as "The rule from 192.0.2.53, 2001:db8::53". If you remove the last
-rule, the review says "Nobody can transfer a zone." and the save takes every rule out of
-`server.toml`. The server takes 16 rules at most, and 1 to 64 networks in each rule. If the server
-refuses a rule, such as a network in a wrong form, the reason shows under the rules.
+rule by its networks and its keys, such as "The rule from 192.0.2.53, 2001:db8::53" or "The rule
+of the key xfr.example.com". If you remove the last rule, the review says "Nobody can transfer a
+zone." and the save takes every rule out of `server.toml`. The server takes 16 rules at most, 1 to
+64 networks in each rule, and 1 to 8 keys. If the server refuses a rule, such as a network in a
+wrong form, the reason shows under the rules. A key that the server does not hold allows nobody,
+and the server saves the rule with a warning.
 
-The server also decides who gets a zone. A client can transfer a zone only if a rule names its
-address. The networks that can ask the zone must also hold the address: "Who can ask the zones",
-or the list of the zone itself where it has one. The lists of the zones of this server below it
-must hold the address too.
+The server also decides who gets a zone. A client can transfer a zone only if a rule allows it:
+the rule names its address, the key that signs its request, or both. The networks that can ask
+the zone must also hold the address: "Who can ask the zones", or the list of the zone itself
+where it has one. The lists of the zones of this server below it must hold the address too. This
+holds for a client with a key as well.
 
 ### Lists of entries
 

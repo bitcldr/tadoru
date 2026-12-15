@@ -7,7 +7,7 @@ import type { SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
 import { accessInput, accessLine, accessRows, accessValue } from "./access.ts"
 import type { Field } from "./fields.ts"
-import { entriesOf, entryName } from "./tables.ts"
+import { entriesOf, ruleWords } from "./tables.ts"
 
 // The answer of GET /api/server or /api/node, by setting name. A value can be
 // null, and a table is an array of objects.
@@ -272,7 +272,8 @@ const WORDED: readonly Field["kind"][] = ["table", "access", "set"]
 // list and an empty text say "Not set": an empty address, such as
 // metrics_listen = "", turns the setting off. A list shows its entries, one
 // on each line. With its field, the rules of who can transfer a zone give
-// the networks of each rule, and no rule says "Nobody can transfer a zone."
+// the words of each rule, "The rule from" its networks, its keys or both,
+// and no rule says "Nobody can transfer a zone."
 // An access list gives the line of each entry, "Allow 10.0.0.0/8", and an
 // empty one says what no entry means, such as "Nobody can use the resolver."
 // A set gives its words in the order of the schema, with the key of their
@@ -282,7 +283,7 @@ export type ValueShape =
   | { kind: "notSet" }
   | { kind: "list"; entries: string[] }
   | { kind: "text"; text: string }
-  | { kind: "rules"; networks: string[] }
+  | { kind: "rules"; rules: Phrase[] }
   | { kind: "nobody" }
   | { kind: "access"; lines: Phrase[] }
   | { kind: "noEntry"; phrase: Phrase }
@@ -291,7 +292,7 @@ export type ValueShape =
 export function valueShape(value: unknown, field?: Pick<Field, "key" | "kind" | "file" | "choices">): ValueShape {
   if (field?.key === "zones.transfer.allow" && Array.isArray(value)) {
     if (value.length === 0) return { kind: "nobody" }
-    return { kind: "rules", networks: entriesOf(value).map((rule) => entryName("zones.transfer.allow", rule)) }
+    return { kind: "rules", rules: entriesOf(value).map((rule) => ruleWords(rule, "the")) }
   }
   if (field?.kind === "access" && Array.isArray(value)) {
     if (value.length === 0)

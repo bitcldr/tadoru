@@ -13,13 +13,15 @@ import type { Problem } from "@/lib/api/problem"
 import type { ReplicationRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
 import { problemText } from "@/lib/feedback/problem-message"
-import { textOf } from "@/lib/phrase"
+import { type Phrase, textOf } from "@/lib/phrase"
 import {
   CHOICE_WORDS,
   type Choice,
   EMPTY_RULE,
   ROW_LABELS,
+  type RuleInput,
   type TransfersBody,
+  type TransfersEntry,
   transfersEdited,
   transfersErrors,
   type TransfersInputs,
@@ -42,6 +44,7 @@ const REVIEW_BUTTON_ID = "transfers-review-button"
 const RULES_ERROR_ID = "transfers-rules-error"
 const SERVERS_ID = "transfers-servers"
 const ruleId = (index: number) => `transfers-rule-${index}`
+const keysId = (index: number) => `transfers-rule-${index}-keys`
 
 type TransfersDrawerProps = {
   open: boolean
@@ -133,8 +136,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
     const found = Object.keys(transfersErrors(inputs, limits))
     const first = found[0]
     if (first !== undefined) {
-      const rule = /^rules\.(\d+)$/.exec(first)
-      focusOn(rule ? ruleId(Number(rule[1])) : first === "servers" ? SERVERS_ID : RULES_ERROR_ID)
+      focusOn(errorFocus(first))
       return
     }
     setView("review")
@@ -156,7 +158,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
         const place = shownPlace(step.place, inputs)
         setShown({ kind: "refused", problem: step.problem, place })
         setView("form")
-        return focusOn(place.kind === "rule" ? ruleId(place.index) : place.kind === "servers" ? SERVERS_ID : PROBLEM_ID)
+        return focusOn(placeFocus(place))
       }
       case "unknown":
         setShown({ kind: "unknown", body })
@@ -177,7 +179,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
     ) : null
   const refusal = shown.kind === "refused" ? shown : null
   const refusedAt = (place: TransfersPlace["kind"], index?: number) =>
-    refusal !== null && refusal.place.kind === place && (refusal.place.kind !== "rule" || refusal.place.index === index)
+    refusal !== null && refusal.place.kind === place && (!("index" in refusal.place) || refusal.place.index === index)
       ? problemText(refusal.problem, t)
       : null
 
@@ -275,6 +277,10 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
                   const found = errors[`rules.${index}`]
                   return found ? textOf(found, t) : refusedAt("rule", index)
                 }}
+                keysError={(index) => {
+                  const found = errors[`rules.${index}.keys`]
+                  return found ? textOf(found, t) : refusedAt("keys", index)
+                }}
                 listError={errors.rules ? textOf(errors.rules, t) : null}
               />
             ) : null}
@@ -310,11 +316,35 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
   )
 }
 
+// The field that takes the focus for the first error of the checks.
+function errorFocus(field: string): string {
+  const keys = /^rules\.(\d+)\.keys$/.exec(field)
+  if (keys) return keysId(Number(keys[1]))
+  const rule = /^rules\.(\d+)$/.exec(field)
+  if (rule) return ruleId(Number(rule[1]))
+  return field === "servers" ? SERVERS_ID : RULES_ERROR_ID
+}
+
+// The field that takes the focus for the words of the server at a place.
+function placeFocus(place: TransfersPlace): string {
+  switch (place.kind) {
+    case "rule":
+      return ruleId(place.index)
+    case "keys":
+      return keysId(place.index)
+    case "servers":
+      return SERVERS_ID
+    case "above":
+      return PROBLEM_ID
+  }
+}
+
 // Where the words of a refusal show. A place that the form does not show,
 // such as a rule that is not there, gives the place above the fields.
 function shownPlace(place: TransfersPlace, inputs: TransfersInputs): TransfersPlace {
   const { transfer, notify } = inputs
-  if (place.kind === "rule" && transfer.choice === "these" && place.index < transfer.rules.length) return place
+  const ruleShown = (index: number) => transfer.choice === "these" && index < transfer.rules.length
+  if ((place.kind === "rule" || place.kind === "keys") && ruleShown(place.index)) return place
   if (place.kind === "servers" && notify.choice === "these") return place
   return { kind: "above" }
 }
@@ -360,20 +390,23 @@ function ChoiceSet({
   )
 }
 
-// The rules of "Only these rules", each with its Networks and "Remove rule",
-// and "Add a rule" until the limit of the schema. After an add or a removal,
-// the focus goes to the Networks of a rule, or to "Add a rule".
+// The rules of "Only these rules", each with its Networks, its Keys and
+// "Remove rule", and "Add a rule" until the limit of the schema. After an
+// add or a removal, the focus goes to the Networks of a rule, or to "Add a
+// rule".
 function Rules({
   inputs,
   onChange,
   most,
   error,
+  keysError,
   listError,
 }: {
   inputs: TransfersInputs
   onChange: (inputs: TransfersInputs) => void
   most: number | undefined
   error: (index: number) => string | null
+  keysError: (index: number) => string | null
   listError: string | null
 }) {
   const { t } = useTranslation()
@@ -387,6 +420,8 @@ function Rules({
   }, [rules.length])
   const withRules = (next: TransfersInputs["transfer"]["rules"]) =>
     onChange({ ...inputs, transfer: { ...inputs.transfer, rules: next } })
+  const withRule = (index: number, change: Partial<RuleInput>) =>
+    withRules(rules.map((one, at) => (at === index ? { ...one, ...change } : one)))
   return (
     <div className="border-muted flex flex-col gap-4 border-l-2 pl-4">
       {rules.map((rule, index) => {
@@ -402,8 +437,16 @@ function Rules({
               label="zones.transfers.networks"
               help="zones.transfers.networksHelp"
               value={rule.networks}
-              onChange={(networks) => withRules(rules.map((one, at) => (at === index ? { ...one, networks } : one)))}
+              onChange={(networks) => withRule(index, { networks })}
               error={error(index)}
+            />
+            <ListField
+              id={keysId(index)}
+              label="settingsTableMembers.zones.transfer.allow.key.label"
+              help="settingsTableMembers.zones.transfer.allow.key.help"
+              value={rule.keys}
+              onChange={(keys) => withRule(index, { keys })}
+              error={keysError(index)}
               note={Object.keys(rule.others).length > 0 ? t("zones.transfers.moreConditions") : null}
             />
             <Button
@@ -500,27 +543,23 @@ function Value({ line }: { line: TransfersLine }) {
   return (
     <div className="flex flex-col items-start gap-1">
       <span>{t(CHOICE_WORDS[line.row][line.choice])}</span>
-      {line.choice === "these" ? <Entries row={line.row} entries={line.entries} /> : null}
+      {line.choice === "these" ? <Entries entries={line.entries} /> : null}
     </div>
   )
 }
 
-// The rules or the servers, one on each line, with the networks and the
-// addresses in the mono face. No entry is "Nobody". The panel and the
-// review show them the same way.
-export function Entries({ row, entries }: { row: TransfersLine["row"]; entries: readonly string[] }) {
+// The rules or the servers, one on each line, with the networks, the keys
+// and the addresses in the mono face. No entry is "Nobody". The panel and
+// the review show them the same way.
+export function Entries({ entries }: { entries: readonly TransfersEntry[] }) {
   const { t } = useTranslation()
   if (entries.length === 0) return <span className="text-muted-foreground">{t("zones.transfers.nobody")}</span>
   return (
     <ul className="flex flex-col gap-1">
       {entries.map((entry, index) =>
-        row === "transfer" ? (
+        typeof entry !== "string" ? (
           <li key={index} className="break-words">
-            <Trans
-              i18nKey="settings.table.ruleFrom"
-              values={{ networks: entry }}
-              components={{ networks: <span className="font-mono break-all tabular-nums" /> }}
-            />
+            <MonoPhrase phrase={entry} />
           </li>
         ) : (
           <li key={index} className="font-mono wrap-anywhere tabular-nums">
@@ -529,5 +568,19 @@ export function Entries({ row, entries }: { row: TransfersLine["row"]; entries: 
         ),
       )}
     </ul>
+  )
+}
+
+// The words of a rule, with its networks and its keys in the mono face.
+function MonoPhrase({ phrase }: { phrase: Phrase }) {
+  return (
+    <Trans
+      i18nKey={phrase.key}
+      values={phrase.values}
+      components={{
+        networks: <span className="font-mono break-all tabular-nums" />,
+        keys: <span className="font-mono break-all" />,
+      }}
+    />
   )
 }

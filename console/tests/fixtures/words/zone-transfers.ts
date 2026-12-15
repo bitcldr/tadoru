@@ -6,7 +6,7 @@ export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
   ["settingsFields.server.zones.transfer.allow.label", "Who can transfer the zones"],
   [
     "settingsFields.server.zones.transfer.allow.help",
-    "The zones that name no rules of their own use these rules. A rule lists the networks of a secondary server. No rule means nobody, this server included.",
+    "The zones that name no rules of their own use these rules. A rule names the networks of a secondary server, the shared keys that sign its transfers, or both. No rule means nobody, this server included.",
   ],
   [
     "settingsFields.server.zones.notify.help",
@@ -15,14 +15,53 @@ export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
   ["settingsTableMembers.zones.transfer.allow.from.label", "Networks"],
   [
     "settingsTableMembers.zones.transfer.allow.from.help",
-    "The addresses or networks of a secondary, one on each line, such as 192.0.2.53 or 198.51.100.0/28.",
+    "The addresses or networks of a secondary, one on each line, such as 192.0.2.53 or 198.51.100.0/28. In a rule with keys, leave it empty to take a signed transfer from any address.",
+  ],
+  ["settingsTableMembers.zones.transfer.allow.key.label", "Keys"],
+  [
+    "settingsTableMembers.zones.transfer.allow.key.help",
+    "The names of the shared keys that sign a transfer, one on each line, such as xfr.example.com. The Shared keys page lists them. With networks too, a transfer must match both. A rule needs networks, keys or both.",
   ],
   ["settings.table.add.zones.transfer.allow", "Add a rule"],
-  ["settings.table.editTitle.zones.transfer.allow", "Edit the rule from {{suffix}}"],
-  ["settings.table.about.zones.transfer.allow", "A secondary server at one of these networks can transfer the zones."],
+  ["settings.table.editTitle.zones.transfer.allow", "Edit the rule from <networks>{{networks}}</networks>"],
+  ["settings.table.editRuleKey_one", "Edit the rule of the key <keys>{{keys}}</keys>"],
+  ["settings.table.editRuleKey", "Edit the rule of the keys <keys>{{keys}}</keys>"],
+  [
+    "settings.table.editRuleFromKey_one",
+    "Edit the rule from <networks>{{networks}}</networks>, signed with the key <keys>{{keys}}</keys>",
+  ],
+  [
+    "settings.table.editRuleFromKey",
+    "Edit the rule from <networks>{{networks}}</networks>, signed with one of the keys <keys>{{keys}}</keys>",
+  ],
+  [
+    "settings.table.about.zones.transfer.allow",
+    "A secondary server can transfer the zones where it matches one rule: where the rule names networks, it comes from one of them, and where the rule names keys, it signs with one of them.",
+  ],
   ["settings.table.emptyOf.zones.transfer.allow", "Nobody can transfer a zone."],
   ["settings.table.ruleFrom", "From <networks>{{networks}}</networks>"],
+  ["settings.table.ruleKey_one", "Signed with the key <keys>{{keys}}</keys>"],
+  ["settings.table.ruleKey", "Signed with one of the keys <keys>{{keys}}</keys>"],
+  [
+    "settings.table.ruleFromKey_one",
+    "From <networks>{{networks}}</networks>, signed with the key <keys>{{keys}}</keys>",
+  ],
+  [
+    "settings.table.ruleFromKey",
+    "From <networks>{{networks}}</networks>, signed with one of the keys <keys>{{keys}}</keys>",
+  ],
   ["settings.table.theRule", "The rule from <networks>{{networks}}</networks>"],
+  ["settings.table.theRuleKey_one", "The rule of the key <keys>{{keys}}</keys>"],
+  ["settings.table.theRuleKey", "The rule of the keys <keys>{{keys}}</keys>"],
+  [
+    "settings.table.theRuleFromKey_one",
+    "The rule from <networks>{{networks}}</networks>, signed with the key <keys>{{keys}}</keys>",
+  ],
+  [
+    "settings.table.theRuleFromKey",
+    "The rule from <networks>{{networks}}</networks>, signed with one of the keys <keys>{{keys}}</keys>",
+  ],
+  ["settings.table.ruleNeedsOne", "Add a network or a key."],
   ["zones.transfers.title", "Transfers and NOTIFY"],
   ["zones.transfers.titleOf", "Transfers and NOTIFY of {{name}}"],
   [
@@ -39,7 +78,10 @@ export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
   ["zones.transfers.theseServers", "Only these servers"],
   ["zones.transfers.rule", "Rule {{number}}"],
   ["zones.transfers.networks", "Networks"],
-  ["zones.transfers.networksHelp", "One address or network on each line, such as 192.0.2.53 or 198.51.100.0/28."],
+  [
+    "zones.transfers.networksHelp",
+    "One address or network on each line, such as 192.0.2.53 or 198.51.100.0/28. In a rule with keys, leave it empty to take a signed transfer from any address.",
+  ],
   ["zones.transfers.servers", "Servers"],
   [
     "zones.transfers.serversHelp",
@@ -61,7 +103,7 @@ export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
     "zones.transfers.aname",
     "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer of it and sends no NOTIFY.",
   ],
-  ["zones.transfers.noNetwork", "Add a network, or remove the rule."],
+  ["zones.transfers.noNetwork", "Add a network or a key, or remove the rule."],
   ["zones.transfers.noRule", "Add a rule, or pick Nobody."],
   ["zones.transfers.noServer", "Add a server, or pick Nobody."],
   ["zones.transfers.tooManyRules_one", "A zone holds {{count, number}} rule at most. Remove a rule."],
@@ -74,6 +116,8 @@ export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
     "zones.transfers.tooManyNetworks",
     "A rule holds {{count, number}} networks at most. Remove a network, or add a rule.",
   ],
+  ["zones.transfers.tooManyKeys_one", "A rule holds {{count, number}} key at most. Remove a key, or add a rule."],
+  ["zones.transfers.tooManyKeys", "A rule holds {{count, number}} keys at most. Remove a key, or add a rule."],
   ["zones.transfers.tooManyServers_one", "A zone notifies {{count, number}} server at most. Remove a server."],
   ["zones.transfers.tooManyServers", "A zone notifies {{count, number}} servers at most. Remove a server."],
   ["zones.transfers.review", "Review"],
