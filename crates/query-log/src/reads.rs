@@ -399,10 +399,6 @@ impl Reads {
 
     /// A segment was written again as parts: the entry of each part takes the place of one of its
     /// number, all in one change of the catalog, and the index of each of their numbers goes.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn replace_all(&self, entries: Vec<SegmentEntry>) {
         let numbers: Vec<u64> = entries.iter().map(|entry| entry.number).collect();
         self.catalog.put_all(entries);

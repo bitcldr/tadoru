@@ -66,13 +66,10 @@ pub use header::crc_for;
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header};
 #[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub use job::JOB_FORM;
-#[cfg(test)]
-pub use job::Split;
 pub use job::{
     Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
-    JobRoom, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
+    JobRoom, NAME_BYTES, Next, Phase, Request, Split, WHO_BYTES,
 };
-#[cfg(test)]
 pub(crate) use job::{JOB_SPLITS, SPLIT_PARTS};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};

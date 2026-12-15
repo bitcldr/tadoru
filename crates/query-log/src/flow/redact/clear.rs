@@ -45,7 +45,9 @@ pub(in crate::flow) struct Cleared {
     pub(in crate::flow) moved_lists: usize,
     /// The number after the largest number of a frame of the segment: the first number of the
     /// parts of each trailer.
-    next_frame: u32,
+    pub(in crate::flow) next_frame: u32,
+    /// The least and the largest id of its rows, where it holds a row.
+    pub(in crate::flow) ids: Option<(u64, u64)>,
 }
 
 /// A part past the first of a segment that one trailer cannot hold: its frames, cleared, each with
@@ -53,24 +55,10 @@ pub(in crate::flow) struct Cleared {
 pub(in crate::flow) struct Rest {
     frames: Vec<Kept>,
     /// The run in effect at its first frame, where it is not one in 1.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "step 4 writes the parts past the first in the next commit"
-        )
-    )]
     run: Option<Run>,
 }
 
 /// A part past the first, written with its number: its bytes with their trailer, and its index.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "step 4 writes the parts past the first in the next commit"
-    )
-)]
 pub(in crate::flow) struct Part {
     pub(in crate::flow) bytes: Vec<u8>,
     pub(in crate::flow) entries: Vec<IndexEntry>,
@@ -177,6 +165,7 @@ pub(in crate::flow) fn clear_segment(
         rest: Vec::new(),
         moved_lists: 0,
         next_frame: 0,
+        ids: None,
     };
     let mut frames: Vec<Kept> = Vec::new();
     let mut budget = Budget::of_file(bytes);
@@ -192,6 +181,13 @@ pub(in crate::flow) fn clear_segment(
                 before.number = Some(header.number);
                 if header.kind == Kind::Rows {
                     before.last_id = Some(header.last_id);
+                    cleared.ids = Some(
+                        cleared
+                            .ids
+                            .map_or((header.first_id, header.last_id), |(least, most)| {
+                                (least.min(header.first_id), most.max(header.last_id))
+                            }),
+                    );
                 }
                 if header.kind == Kind::TrailerPart {
                     // A trailer takes numbers past every frame that the segment held, also those
@@ -257,13 +253,6 @@ impl Cleared {
     /// # Errors
     ///
     /// Why a part cannot be written. No try changes it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "step 4 writes the parts past the first in the next commit"
-        )
-    )]
     pub(in crate::flow) fn parts(
         &self,
         path: &str,

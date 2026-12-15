@@ -18,7 +18,8 @@
 //! pauses the intake, reads the line at the ack, writes and counts what waits, reads the hour that
 //! still needs a seal, purges, seals the open segment and writes the boundary. A step before the
 //! seal that cannot end in its turn goes back to the take of the hold. After the seal, the job
-//! never seals again in the run.
+//! seals again in the run only by the roll of the reserve of step 4, which leaves the numbers of
+//! the parts of a segment that one trailer cannot hold.
 //!
 //! After the seal, each operation that stands between the job and a clean store goes by the rule
 //! of tries: the boundary, with the open of the next segment, and the close of step 3.8. A try
@@ -146,6 +147,18 @@ struct Work {
     recorded: Option<bool>,
     /// The writes of the record in a row that failed.
     record_tries: u32,
+    /// The bound of the monotonic clock of this run past which the parts of the split of each
+    /// segment are written, set at its first look in the run from the wall time of its roll.
+    split_deadlines: Vec<(u64, Duration)>,
+    /// The segments whose parts this run wrote before the floor passed them, and warned of once.
+    split_warned: Vec<u64>,
+    /// The segments whose parts wait for room in this run, and warned of once.
+    room_warned: Vec<u64>,
+    /// The segment whose parts wait for room, and the room that they need: bytes, and slots of
+    /// the count. Each look checks it against the account before a hold or a read.
+    room_need: Option<(u64, (u64, u64))>,
+    /// The room that the last check of the room of the parts of a split found.
+    room_last: (u64, u64),
     /// Step 5 waits at the gate of the tests, with no turn but its debts. It holds from the start
     /// of the job until a turn of step 5 finds the gate open, so a job that reaches step 5 with no
     /// debt and the gate shut has no look.
@@ -170,6 +183,11 @@ impl Work {
             lists_warned: false,
             recorded: None,
             record_tries: 0,
+            split_deadlines: Vec::new(),
+            split_warned: Vec::new(),
+            room_warned: Vec::new(),
+            room_need: None,
+            room_last: (0, 0),
             #[cfg(test)]
             gated: true,
         }
@@ -292,6 +310,17 @@ enum Write {
     List,
     /// The count of the names that a batch of step 5 left out, once its deletes ended.
     Count,
+    /// The reserve of a split: the clear of each segment past the bound of an index, the roll of
+    /// the numbers of their parts, and its write into the job.
+    Reserve,
+    /// The room and the slots of the count for the parts of a split.
+    Room,
+    /// The write of the places of the parts of a split into the job.
+    Slots,
+    /// The write of a part of a split, from its `.new` to its rename.
+    Part,
+    /// The delete of a part of a split that goes again, or of a part that no job owns.
+    Unstage,
 }
 
 impl std::fmt::Display for Operation {
@@ -335,6 +364,11 @@ impl Write {
             Self::Grew => "the rewrite of a file that grew",
             Self::List => "the list of the file in the job",
             Self::Count => "the write of the count of the names left out",
+            Self::Reserve => "the reserve of the parts of a split",
+            Self::Room => "the room of the parts of a split",
+            Self::Slots => "the write of the places of the parts of a split",
+            Self::Part => "the write of a part of a split",
+            Self::Unstage => "the delete of a part of a split",
         }
     }
 }
@@ -858,6 +892,9 @@ impl Writer {
             .redaction_starts
             .store(file.starts, std::sync::atomic::Ordering::Release);
         self.redaction.work = Some(Work::new(file, step, step == Step::Files));
+        // Each split of the job takes the bound of its wait in this run now, from the time of its
+        // roll.
+        self.set_split_deadlines();
         // A try of step 3 that the restart cut: what it wrote counts as spent, and the next write
         // of the job file keeps it.
         self.try_spent(false);
@@ -1708,7 +1745,8 @@ impl Writer {
 
     /// The boundary after the seal: open the next segment where none is open, then write the
     /// boundary under the hold, with the same line, hour and number at each try. The intake runs
-    /// meanwhile, and the job never seals again in this run. The open and the write are one
+    /// meanwhile, and the job seals again in this run only by the roll of the reserve of step 4.
+    /// The open and the write are one
     /// operation of the rule of tries. An open whose fault stops the writes stops them here too,
     /// and an open that no try clears stalls the job at once.
     fn step_sealed(&mut self, boundary: Boundary) {
@@ -1877,8 +1915,10 @@ impl Writer {
     /// never runs in it. The next start goes on from the job file.
     fn stall(&mut self, why: String) {
         self.redaction.held = None;
-        // A job with no turn holds no split against the prune.
-        self.retain.release_all();
+        // A job with no turn waits for nothing, and each split that holds is one unit for the
+        // prune: its source can go, and its parts then go with it.
+        self.retain.stalled();
+        self.shared.set_redaction_waits(None);
         tracing::error!(target: TARGET, %why, "the job of a redaction stalls in this run");
         self.shared.stop_redaction(why);
         if let Some(work) = self.redaction.work.as_mut() {

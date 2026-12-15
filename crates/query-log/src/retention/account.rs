@@ -457,6 +457,15 @@ impl Account {
         generation
     }
 
+    /// The bytes that the account charges to the live file at `path`, which its rename over or its
+    /// delete frees, where it holds one.
+    #[must_use]
+    pub fn charge_of(&self, path: &str) -> Option<u64> {
+        let book = self.book();
+        let generation = book.live.get(path)?;
+        book.entries.get(generation).map(Entry::charge)
+    }
+
     /// The generation of the live entry of `path`.
     #[must_use]
     pub fn generation(&self, path: &str) -> Option<u64> {

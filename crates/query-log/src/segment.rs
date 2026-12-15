@@ -60,6 +60,8 @@ pub use folders::{
 };
 #[cfg(any(test, feature = "bench-internals"))]
 pub use folders::{SET_ASIDE_FILES, set_aside, stamp};
+#[cfg(test)]
+pub(crate) use open::holds;
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub(crate) use open::{clear_column, entry};
 pub(crate) use read::after_panic;
@@ -68,7 +70,6 @@ pub(crate) use read::{First, Footing, Frames, Reading, first, footing, min_head_
 pub(crate) use read::{WINDOW_BYTES, hooks as read_hooks};
 pub use seal::Sealed;
 pub(crate) use seal::{tiles, trailer};
-pub(crate) use start::open_next_beside;
 #[cfg_attr(
     not(any(test, feature = "bench-internals")),
     allow(unused_imports, reason = "the tests and the benches read it")
@@ -79,6 +80,7 @@ pub use start::{
 };
 #[cfg(any(test, feature = "bench-internals"))]
 pub use start::{Report, start};
+pub(crate) use start::{free_slots, open_next_beside};
 
 use crate::frame::NAME_BLOOM_BYTES;
 

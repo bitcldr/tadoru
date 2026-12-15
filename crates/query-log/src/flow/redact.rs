@@ -51,7 +51,13 @@ mod room_tests;
 #[cfg(test)]
 pub(in crate::flow) mod split_clear_tests;
 #[cfg(test)]
-mod split_refusal_tests;
+mod split_hold_tests;
+#[cfg(test)]
+mod split_more_tests;
+#[cfg(test)]
+mod split_round_tests;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod step_one_tests;
 #[cfg(test)]
@@ -403,11 +409,37 @@ impl JobUnread {
 /// An open or a read of the file that failed: the start never takes it for a file that does not
 /// read.
 pub(crate) fn read_job(tree: &Tree) -> Result<Found, JobUnread> {
+    #[cfg(test)]
+    if let Some(failed) = job_read_fails(tree) {
+        return Err(failed);
+    }
     let Some(reading) = Reading::open(tree, JOB_FILE).map_err(JobUnread::Open)? else {
         return Ok(Found::None);
     };
     let bytes = reading.all().map_err(JobUnread::Read)?;
     Ok(job_of(&bytes))
+}
+
+/// For the tests: the root of a tree and the reads of its job file that fail next, for I/O.
+#[cfg(test)]
+pub(crate) static JOB_READ_FAILS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A failure for I/O of this read of the job file of `tree`, where a test set one.
+#[cfg(test)]
+fn job_read_fails(tree: &Tree) -> Option<JobUnread> {
+    let mut fails = JOB_READ_FAILS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let left = fails
+        .iter_mut()
+        .find(|(root, left)| tree.path().starts_with(root) && *left > 0)?;
+    left.1 -= 1;
+    Some(JobUnread::Open(DurableError::Failed {
+        path: tree.path().join(JOB_FILE),
+        step: crate::durable::Step::Open,
+        source: std::io::Error::from(rustix::io::Errno::IO),
+    }))
 }
 
 /// The job of the bytes of a job file: one valid frame of the kind `Job`, and nothing after it.

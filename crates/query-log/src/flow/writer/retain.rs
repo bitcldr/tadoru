@@ -50,9 +50,13 @@ pub(crate) struct Retain {
     /// The splits that hold their source and their parts against the prune: each by its source,
     /// with the range of the numbers of its parts. A split holds from the rename of its first part
     /// until the job moves its cursor past the source. At a start, each split of the job whose
-    /// places are named holds, as its first part can stand already. A job that stalls lets each go,
-    /// so no prune waits on a job that has no turn.
+    /// places are named holds, as its first part can stand already.
     held: Vec<(u64, (u64, u64))>,
+    /// The job of the splits of `held` stalled: no turn of it moves a cursor in this run. Each
+    /// split is then one unit for the prune, so no prune waits on a job that has no turn and none
+    /// takes a source without its parts: the source goes as any segment does, and its parts go
+    /// with it. Before a stall, a split stops the walk of the prune.
+    units: bool,
 }
 
 impl Retain {
@@ -69,6 +73,7 @@ impl Retain {
             not_in_full: 0,
             staged: Vec::new(),
             held: Vec::new(),
+            units: false,
         };
         retain.settle_floor();
         retain
@@ -115,26 +120,30 @@ impl Retain {
             .collect();
     }
 
-    /// The job stalls: no split holds.
-    pub(crate) fn release_all(&mut self) {
-        self.held.clear();
+    /// The first part of `split` stands: its source and its parts hold against the prune until the
+    /// job moves its cursor past the source.
+    pub(crate) fn hold(&mut self, split: &crate::frame::Split) {
+        self.held.retain(|(source, _)| *source != split.segment);
+        self.held.push((split.segment, (split.first, split.last())));
+    }
+
+    /// The job moved its cursor past the source `segment`, or gave its split up: it holds no more.
+    pub(crate) fn release(&mut self, segment: u64) {
+        self.held.retain(|(source, _)| *source != segment);
+    }
+
+    /// The job stalls: each split that holds is one unit for the prune from now on in the run.
+    pub(crate) fn stalled(&mut self) {
+        self.units = true;
     }
 
     /// Step 4 wrote the part of `known`: it is staged until its segment is written again.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn stage_part(&mut self, known: Known) {
         self.staged.retain(|other| other.number != known.number);
         self.staged.push(known);
     }
 
     /// The place of the staged part `number`, where one stands.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn staged_place(&self, number: u64) -> Option<Place> {
         self.staged
             .iter()
@@ -143,10 +152,6 @@ impl Retain {
     }
 
     /// The staged part `number` went by a delete of step 4.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn unstage(&mut self, number: u64) {
         self.staged.retain(|known| known.number != Some(number));
     }
@@ -154,10 +159,6 @@ impl Retain {
     /// Step 4 wrote the segment of `first` again as its first part: it takes the place of the old
     /// summary, and each staged part of the numbers `parts` joins the segments, in one change of
     /// the catalog.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn split(&mut self, first: Known, parts: std::ops::RangeInclusive<u64>) {
         let (joined, staged): (Vec<Known>, Vec<Known>) = std::mem::take(&mut self.staged)
             .into_iter()
@@ -191,20 +192,12 @@ impl Retain {
     }
 
     /// The floor of coverage: the last position that the durable seals cover for a start.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) const fn floor(&self) -> Option<Position> {
         self.floor
     }
 
     /// Each segment past the bounds of an index, of a number past `after` and up to `through`,
     /// in the order of the numbers, with its place: those that the reserve of a split clears.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn past_bounds(&self, after: u64, through: u64) -> Vec<(Place, u64)> {
         self.segments
             .iter()
@@ -219,10 +212,6 @@ impl Retain {
     /// and the time of the open of `number`, `opened_at`, it is in the folder of the day of
     /// `number`, `day`, and its rows lie inside the ids `least ..= most` of `number`. Its rows are
     /// in the segment `number` too.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn orphans(
         &self,
         number: u64,
@@ -433,8 +422,11 @@ impl Retain {
             keep,
             slot,
         };
-        mark_held(&self.held, &mut self.segments);
-        let pruned = retention::prune(tree, &out, &self.account, &mut self.segments, &ask);
+        mark_held(&self.held, self.units, &mut self.segments);
+        let mut pruned = retention::prune(tree, &out, &self.account, &mut self.segments, &ask);
+        if self.units {
+            self.drop_units(tree, &out, open, &mut pruned);
+        }
         if let Err(error) = segment::remove_empty_folders(tree, &out, open) {
             tracing::warn!(target: TARGET, %error, "an empty folder of the query log was not removed, and goes at the next prune");
         }
@@ -464,7 +456,7 @@ impl Retain {
             keep: retention::carrier(&surveyed, None),
             slot: self.needs_slot(),
         };
-        mark_held(&self.held, &mut surveyed);
+        mark_held(&self.held, false, &mut surveyed);
         let pruned = retention::prune(tree, &out, &self.account, &mut surveyed, &ask);
         let _ = segment::remove_empty_folders(tree, &out, None);
         self.after(&pruned);
@@ -496,13 +488,72 @@ impl Retain {
             keep: retention::carrier(segments, Some(open.bound())),
             slot: self.needs_slot(),
         };
-        mark_held(&self.held, segments);
+        mark_held(&self.held, false, segments);
         let pruned = retention::prune(tree, &out, &self.account, segments, &ask);
         let _ = segment::remove_empty_folders(tree, &out, Some(place));
         self.after(&pruned);
         (!pruned.deleted.is_empty())
             .then(|| self.retained(segments, open.least_at()))
             .flatten()
+    }
+
+    /// The parts of each split of a stalled job whose source is gone, by this prune or by an
+    /// earlier one: they go too, from `segments` or from the staged parts, each with the bound of
+    /// the last delete, and the split holds no more once each went. A delete that fails holds its
+    /// split, and the next prune tries it again.
+    fn drop_units(
+        &mut self,
+        tree: &Tree,
+        out: &BackupsOut,
+        open: Option<Place>,
+        pruned: &mut Pruned,
+    ) {
+        let bound = pruned
+            .deleted
+            .last()
+            .map_or(Bound::Size, |&(_, _, bound)| bound);
+        let gone: Vec<(u64, (u64, u64))> = self
+            .held
+            .iter()
+            .filter(|(source, _)| {
+                !self
+                    .segments
+                    .iter()
+                    .any(|known| known.number == Some(*source))
+            })
+            .copied()
+            .collect();
+        for (source, (from, to)) in gone {
+            let parts: Vec<(Place, u64, bool)> = self
+                .segments
+                .iter()
+                .map(|known| (known, false))
+                .chain(self.staged.iter().map(|known| (known, true)))
+                .filter_map(|(known, staged)| Some((known.place, known.number?, staged)))
+                .filter(|(_, number, _)| (from..=to).contains(number))
+                .collect();
+            let mut whole = true;
+            for (place, number, staged) in parts {
+                match segment::remove_segment(tree, out, place, open) {
+                    Ok(()) => {
+                        tracing::info!(target: TARGET, segment = %place.path(), source, "a part of a split of a stalled redaction went with its segment");
+                        match staged {
+                            true => self.unstage(number),
+                            false => self.segments.retain(|known| known.number != Some(number)),
+                        }
+                        pruned.deleted.push((place, Some(number), bound));
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: TARGET, segment = %place.path(), %error, "a part of a split of a stalled redaction did not go with its segment, and goes at the next prune");
+                        whole = false;
+                        break;
+                    }
+                }
+            }
+            if whole {
+                self.release(source);
+            }
+        }
     }
 
     fn after(&mut self, pruned: &Pruned) -> Vec<u64> {
@@ -547,13 +598,6 @@ impl Retain {
 /// number is past `number`, it holds rows, all inside the ids `least ..= most` of `number`, its head
 /// holds no bound and the time of the open of `number`, `opened_at`, and it is in the folder of
 /// the day of `number`, `day`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )
-)]
 pub(crate) fn orphan_of(
     known: &Known,
     number: u64,
@@ -569,12 +613,13 @@ pub(crate) fn orphan_of(
 }
 
 /// Mark each of `segments` whose number a split of `held` holds, its source or a part, and no
-/// other.
-fn mark_held(held: &[(u64, (u64, u64))], segments: &mut [Known]) {
+/// other. With `units`, a split is one unit: its source is no mark, and its parts go with it.
+fn mark_held(held: &[(u64, (u64, u64))], units: bool, segments: &mut [Known]) {
     for known in segments {
         known.held = known.number.is_some_and(|number| {
-            held.iter()
-                .any(|(source, (from, to))| number == *source || (*from..=*to).contains(&number))
+            held.iter().any(|(source, (from, to))| {
+                (!units && number == *source) || (*from..=*to).contains(&number)
+            })
         });
     }
 }

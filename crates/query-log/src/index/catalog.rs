@@ -258,10 +258,6 @@ impl Catalog {
 
     /// The writer wrote a segment again as parts: the entry of each part takes the place of one of
     /// its number, in one change, and none of them is the open one.
-    #[expect(
-        dead_code,
-        reason = "step 4 writes the parts of a split in the next commit"
-    )]
     pub(crate) fn put_all(&self, put: Vec<SegmentEntry>) {
         let mut entries = self.lock();
         for entry in put {

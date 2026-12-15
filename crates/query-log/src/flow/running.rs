@@ -145,6 +145,10 @@ pub struct Health {
     /// or the close of its hour, or an error that no try clears. A stalled job keeps "after step
     /// 2", so a request goes to the next job. The next start goes on from the job file.
     pub redaction_stopped: Option<String>,
+    /// Why the job of a redaction waits now, where it does and goes on by itself: the parts of a
+    /// segment that one trailer cannot hold wait for the floor of the seals to pass their numbers,
+    /// for 6 hours at most, or for room in the log, with no bound.
+    pub redaction_waits: Option<String>,
     /// The oldest month file of the rollups that is kept after a prune by room in this run, in
     /// memory mode: how far back the counts reach. None where no prune by room ran.
     pub rollups_from: Option<(i32, u8)>,
@@ -823,6 +827,7 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
         redaction_restarts: Some(shared.redaction_starts.load(Ordering::Acquire))
             .filter(|starts| *starts > RESTARTS_IN_A_LOOP),
         redaction_stopped: shared.redaction_stopped(),
+        redaction_waits: shared.redaction_waits(),
         rollups_from: shared.rollups_from(),
         lists_owed: shared.lists_owed(),
         damaged: shared.damaged.listed(),

@@ -326,6 +326,8 @@ pub(crate) struct Shared {
     pub(crate) redaction_starts: AtomicU32,
     /// Why the job of a redaction stopped in this run at its step 1.
     redaction_stopped: Mutex<Option<String>>,
+    /// Why the job of a redaction waits now, where it does and no stall stands.
+    redaction_waits: Mutex<Option<String>>,
     /// The most that `pending` held.
     #[cfg(test)]
     pub(crate) peak: AtomicUsize,
@@ -462,6 +464,18 @@ pub(crate) struct RedactionHooks {
     /// In step 4, before the check of the path of a file that this build cannot clear and its
     /// delete: a segment of a later version or damaged, or a damaged month file.
     pub(crate) before_remove: Hook,
+    /// In step 4, before the roll of the reserve of a split.
+    pub(crate) before_roll: Hook,
+    /// In step 4, after the write of the reserve of a split into the job.
+    pub(crate) after_reserve: Hook,
+    /// In step 4, once the places of the parts of a split are in the job, before the first part.
+    pub(crate) before_parts: Hook,
+    /// In step 4, after the rename of each part of a split past the first.
+    pub(crate) after_part: Hook,
+    /// In step 4, after the rename of the first part of a split, before the write of the cursor.
+    pub(crate) after_first: Hook,
+    /// The reads of a segment that step 4 began.
+    pub(crate) segment_reads: std::sync::atomic::AtomicUsize,
     /// In step 4, under the hold, before the read of a month file for its rewrite.
     pub(crate) before_month: Hook,
     /// After step 4, before a pass of the daily lists that a job owes reads what the rollups owe:
@@ -636,6 +650,7 @@ impl Shared {
             views: Arc::default(),
             redaction_starts: AtomicU32::new(0),
             redaction_stopped: Mutex::new(None),
+            redaction_waits: Mutex::new(None),
             #[cfg(test)]
             peak: AtomicUsize::new(0),
             #[cfg(test)]
@@ -759,6 +774,22 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert(why);
+    }
+
+    /// Why the job of a redaction waits now, where it does.
+    pub(crate) fn redaction_waits(&self) -> Option<String> {
+        self.redaction_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The job of a redaction waits for `why`, or waits no more.
+    pub(crate) fn set_redaction_waits(&self, why: Option<String>) {
+        *self
+            .redaction_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = why;
     }
 
     /// The oldest month file of the rollups that a prune by room kept in this run, where one ran.
