@@ -74,9 +74,7 @@ impl Asked {
     ) -> Result<Self, ProtoError> {
         let algorithm = key.algorithm();
         let original_id = Header::parse(message)?.id;
-        // Each name on the wire of the table reads as a name of one label.
-        let algorithm_name = Name::from_text(&format!("{}.", algorithm.wire_name()))
-            .ok_or(ProtoError::NameTooLong { offset: 0 })?;
+        let algorithm_name = wire_algorithm(&key).ok_or(ProtoError::NameTooLong { offset: 0 })?;
         let record = Tsig::new(
             key.name().borrowed(),
             algorithm_name,
@@ -103,6 +101,24 @@ impl Asked {
             request_mac,
             original_id,
         })
+    }
+
+    /// The exact octets that [`Self::sign`] adds with `key` to a message whose first question is
+    /// `question`, written in full right after the header, as every request of this server writes
+    /// it. The key name goes as a pointer into that name where the two share a suffix, and in full
+    /// otherwise, so a writer that keeps this much room keeps no octet more than the record takes.
+    /// A NOTIFY keeps it under 512 octets.
+    pub fn room(key: &TsigKey, question: &Name<'_>) -> usize {
+        let mut head = vec![0; Header::LEN];
+        head[5] = 1;
+        head.extend_from_slice(question.wire());
+        head.extend_from_slice(&[0; 4]);
+        let mac = ZEROS.get(..key.algorithm().mac_len()).unwrap_or(&ZEROS);
+        wire_algorithm(key)
+            .and_then(|algorithm| Tsig::new(key.name().borrowed(), algorithm, 0, FUDGE, 0))
+            .map_or(TsigKey::TRAILER_MAX, |record| {
+                tsig::appended_len(&head, &record.with_mac(mac))
+            })
     }
 
     /// The reply without its TSIG record, with ARCOUNT less one, where the record checks against
@@ -183,6 +199,15 @@ impl Asked {
     pub(super) fn hmac(&self) -> TsigHmac {
         self.key.hmac()
     }
+}
+
+/// A MAC of zeros as long as the longest output, for the length of a record before it is signed.
+const ZEROS: [u8; 64] = [0; 64];
+
+/// The algorithm of `key` by its name on the wire. Each name of the table reads as a name of one
+/// label.
+fn wire_algorithm(key: &TsigKey) -> Option<Name<'static>> {
+    Name::from_text(&format!("{}.", key.algorithm().wire_name()))
 }
 
 /// Step 7: the MAC that `hmac` gives against the MAC of `record`, in constant time.

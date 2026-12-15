@@ -254,6 +254,33 @@ pub const LOCAL_ROOT_IN_USE: &str = "dns_local_root_in_use";
 /// moves (RFC 8806 section 3).
 pub const LOCAL_ROOT_SERIAL: &str = "dns_local_root_serial";
 
+/// Replies to a request that this server signed with a TSIG key, each one whose record it checked,
+/// by `outcome`: `valid` where the check passed, `unsigned` for a reply with no record, `badtime`
+/// for a Time Signed outside its Fudge, `error` for a TSIG error that the peer sent, and `badsig`
+/// for any other fault (RFC 8945 section 5.4). A reply that is not one to the request, by its ID,
+/// its question or its form, is not checked and not counted.
+pub const TSIG_REPLIES: &str = "dns_tsig_replies_total";
+
+/// The `outcome` of [`TSIG_REPLIES`] for a reply whose check gave `fault`, or passed.
+pub(crate) fn tsig_reply_word(fault: Option<&tadoru_core::tsig::ReplyFault>) -> &'static str {
+    use tadoru_core::tsig::ReplyFault;
+    match fault {
+        None => "valid",
+        Some(ReplyFault::Unsigned | ReplyFault::After) => "unsigned",
+        Some(ReplyFault::Time { .. }) => "badtime",
+        Some(ReplyFault::Refused { .. }) => "error",
+        Some(
+            ReplyFault::Malformed(_)
+            | ReplyFault::Key
+            | ReplyFault::OriginalId { .. }
+            | ReplyFault::HeaderId { .. }
+            | ReplyFault::OtherData { .. }
+            | ReplyFault::Size { .. }
+            | ReplyFault::Mac,
+        ) => "badsig",
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -284,6 +311,7 @@ mod tests {
         LOCAL_ROOT_ANSWERS,
         LOCAL_ROOT_FALLBACKS,
         LOCAL_ROOT_WITHDRAWALS,
+        TSIG_REPLIES,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -314,6 +342,7 @@ mod tests {
         LOCAL_ROOT_WITHDRAWALS,
         LOCAL_ROOT_IN_USE,
         LOCAL_ROOT_SERIAL,
+        TSIG_REPLIES,
     ];
 
     #[test]
@@ -394,6 +423,7 @@ mod tests {
         assert_eq!(LOCAL_ROOT_WITHDRAWALS, "dns_local_root_withdrawals_total");
         assert_eq!(LOCAL_ROOT_IN_USE, "dns_local_root_in_use");
         assert_eq!(LOCAL_ROOT_SERIAL, "dns_local_root_serial");
+        assert_eq!(TSIG_REPLIES, "dns_tsig_replies_total");
     }
 
     /// The DNSSEC counters share one prefix, so a dashboard selects them together.

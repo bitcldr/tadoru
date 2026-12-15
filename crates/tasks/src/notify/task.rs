@@ -138,7 +138,7 @@ async fn round(
     let sent = || counter!(MESSAGES).increment(1);
     Ran::Sent(
         client
-            .exchange_notify(&apex, soa.as_ref(), target, &NOTIFY_WAITS, sent)
+            .exchange_notify(&apex, soa.as_ref(), None, target, &NOTIFY_WAITS, sent)
             .await,
     )
 }
@@ -286,7 +286,9 @@ impl Task {
             Some(NotifyOutcome::Replied(_)) => (Heard::Refused, "refused"),
             Some(NotifyOutcome::Unanswered) => (Heard::Failed, "unanswered"),
             Some(NotifyOutcome::Unreachable) => (Heard::Failed, "unreachable"),
-            Some(NotifyOutcome::Failed(_)) | None => (Heard::Failed, "failed"),
+            Some(NotifyOutcome::Failed(_) | NotifyOutcome::NotSigned(_)) | None => {
+                (Heard::Failed, "failed")
+            }
         };
         let rcode = match &outcome {
             Some(NotifyOutcome::Replied(code)) => code.to_string(),
@@ -337,6 +339,9 @@ impl Task {
 fn failure(outcome: Option<&NotifyOutcome>) -> Option<String> {
     match outcome {
         Some(NotifyOutcome::Failed(error)) => Some(error.to_string()),
+        Some(NotifyOutcome::NotSigned(error)) => {
+            Some(format!("the TSIG key could not sign the NOTIFY: {error}"))
+        }
         None => Some(String::from("the round stopped with no outcome")),
         Some(_) => None,
     }

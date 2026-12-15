@@ -608,3 +608,41 @@ fn the_time_of_a_server_reads_as_unchecked() {
          1700000000, unchecked"
     );
 }
+
+/// A NOTIFY of `apex` with the header ID [`ID`]: the header, then its one question, SOA IN.
+fn notify_of(apex: &Name<'_>) -> Vec<u8> {
+    let mut wire = ID.to_be_bytes().to_vec();
+    wire.extend_from_slice(&[0x24, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    wire.extend_from_slice(apex.wire());
+    wire.extend_from_slice(&[0, 6, 0, 1]);
+    wire
+}
+
+/// `Asked::room` is the exact octets that `Asked::sign` adds, for each of the nine algorithms: a
+/// key name that points into the question, one that shares nothing with it, and the longest key
+/// name of 128 octets. So a NOTIFY that keeps this room for its hint keeps no octet too few or too
+/// many. Break: the room without the MAC.
+#[test]
+fn the_room_is_the_octets_that_the_signature_adds() {
+    let longest = format!("{}.", ["a".repeat(63), "b".repeat(62)].join("."));
+    let apex = name("example.test.");
+    for algorithm in TsigAlgorithm::ALL {
+        for key_name in ["xfr.example.test.", "key.other.", longest.as_str()] {
+            let key = key_of(key_name, algorithm);
+            let mut wire = notify_of(&apex);
+            let before = wire.len();
+            Asked::sign(&mut wire, Arc::clone(&key), NOW).expect("a NOTIFY that signs");
+            assert_eq!(
+                Asked::room(&key, &apex),
+                wire.len() - before,
+                "{algorithm:?} {key_name}"
+            );
+        }
+    }
+    let shared = key_of("xfr.example.test.", TsigAlgorithm::HmacSha256);
+    let apart = key_of("key.other.", TsigAlgorithm::HmacSha256);
+    assert!(
+        Asked::room(&shared, &apex) < Asked::room(&apart, &apex),
+        "a key name that points into the question takes less room"
+    );
+}

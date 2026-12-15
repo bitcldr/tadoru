@@ -813,7 +813,7 @@ fn beat() {
 async fn probe(client: &UpstreamClient, target: SocketAddr) -> NotifyOutcome {
     let apex = Name::from_text("example.test.").unwrap();
     client
-        .exchange_notify(&apex, None, target, &[Duration::from_secs(1)], || {})
+        .exchange_notify(&apex, None, None, target, &[Duration::from_secs(1)], || {})
         .await
         .outcome
 }
@@ -1077,4 +1077,41 @@ fn a_zone_with_no_copy_sends_no_notify() {
         .map(|sender| sender.zone.to_string())
         .collect();
     assert_eq!(sending, ["home"]);
+}
+
+/// A round whose key could not sign, which sent nothing, counts `failed`, and its line says why.
+/// Break: `NotSigned` counted as `unanswered`.
+#[tokio::test(start_paused = true)]
+async fn a_round_that_could_not_sign_counts_failed() {
+    let kept = Kept::default();
+    let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::DEBUG));
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let metrics = recorder.handle();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let aim = Aim {
+        zone: ZoneId::new("example").unwrap(),
+        apex: Name::from_text("example.test.").unwrap(),
+        target: "192.0.2.53:53".parse().unwrap(),
+    };
+    let ran = Ran::Sent(NotifyExchange {
+        outcome: NotifyOutcome::NotSigned(dns_proto::ProtoError::NameTooLong { offset: 0 }),
+        sends: 0,
+        dropped: None,
+    });
+    Task::default().report(&aim, Serial::new(1), ran);
+    let rendered = metrics.render();
+    assert!(
+        rendered.contains("dns_notify_rounds_total{outcome=\"failed\"} 1"),
+        "{rendered}"
+    );
+    assert!(
+        kept.text()
+            .contains("the TSIG key could not sign the NOTIFY"),
+        "{}",
+        kept.text()
+    );
+    assert_eq!(
+        lines(&kept, "WARN", "a secondary did not answer a NOTIFY"),
+        1
+    );
 }

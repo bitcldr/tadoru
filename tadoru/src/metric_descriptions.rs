@@ -181,6 +181,7 @@ pub(crate) fn register() {
         resolver::LOCAL_ROOT_ANSWERS => "Replies that the walk took from the local copy of the root in place of a root server.",
         resolver::LOCAL_ROOT_FALLBACKS => "Questions of the root zone that went to the root servers while the local root is on and not idle, by reason: unloaded, expired, withdrawn, no-anchor, clock, or useless.",
         resolver::LOCAL_ROOT_WITHDRAWALS => "Copies of the root that the walk withdrew, because a set that the root signs failed from the copy.",
+        resolver::TSIG_REPLIES => "Replies to a request that the server signed with a TSIG key, by outcome: valid, unsigned, badsig, badtime, or error from the peer.",
     );
     descriptions!(describe_gauge,
         pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",

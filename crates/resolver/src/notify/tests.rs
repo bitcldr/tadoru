@@ -105,13 +105,15 @@ fn waits(first: u64, rest: u64) -> Vec<Duration> {
     waits
 }
 
-/// One round, which also checks that `sent` ran once for each datagram that went out.
+/// One round with no key, which also checks that `sent` ran once for each datagram that went out,
+/// and that a round with no key drops no reply for its TSIG record.
 async fn round(client: &UpstreamClient, target: SocketAddr, waits: &[Duration]) -> NotifyExchange {
     let mut counted = 0;
     let exchange = client
-        .exchange_notify(&apex(), Some(&soa(7)), target, waits, || counted += 1)
+        .exchange_notify(&apex(), Some(&soa(7)), None, target, waits, || counted += 1)
         .await;
     assert_eq!(counted, exchange.sends, "sent runs once for each send");
+    assert!(exchange.dropped.is_none(), "{:?}", exchange.dropped);
     exchange
 }
 
@@ -136,6 +138,10 @@ async fn a_reply_to_the_second_send_ends_the_round() {
     assert_eq!(heard[0].request.id(), heard[1].request.id());
     assert_eq!(heard[0].request.apex(), &apex());
     assert_eq!(heard[0].request.serial(), Some(dns_proto::Serial::new(7)));
+    assert!(
+        !heard[0].request.signed(),
+        "a round with no key signs nothing"
+    );
 }
 
 /// No reply gives `Unanswered` after one send for each wait, and never a seventh.
@@ -294,6 +300,9 @@ async fn the_round_takes_a_place_of_the_socket_budget() {
         ));
     }
 }
+
+/// A round signed by a key.
+mod tsig;
 
 /// The source rule of a NOTIFY.
 mod sources {
