@@ -167,6 +167,10 @@ impl Hour {
 
     /// The counters of every question of the hour.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn counters(&self) -> &Counters {
         &self.counters
     }
@@ -323,6 +327,10 @@ impl Hour {
 
     /// How the questions of the hour were kept.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn sampling(&self) -> Sampling {
         self.sampling
     }

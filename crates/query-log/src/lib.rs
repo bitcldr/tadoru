@@ -84,7 +84,14 @@ mod bands_fold_tests;
 #[cfg(test)]
 mod bands_tests;
 pub mod flow;
+// The inside of the segment log: the frames, the segments, the rollups, the index, retention and
+// the durable layer. They give rows, lists and files with no lease of the barrier of a redaction,
+// so they are no way in from outside the crate, but for the benches through their door. The frames
+// also open to a fuzz build, for the fuzz targets of their reads.
+#[cfg(any(fuzzing, feature = "bench-internals"))]
 pub mod frame;
+#[cfg(not(any(fuzzing, feature = "bench-internals")))]
+pub(crate) mod frame;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 mod row;
@@ -108,7 +115,10 @@ mod damage_tests;
 mod defer_tests;
 #[cfg(test)]
 mod dropped_tests;
+#[cfg(feature = "bench-internals")]
 pub mod durable;
+#[cfg(not(feature = "bench-internals"))]
+pub(crate) mod durable;
 mod filter;
 mod fold;
 #[cfg(all(test, target_os = "linux"))]
@@ -147,7 +157,10 @@ mod open;
 #[cfg(all(test, target_os = "linux"))]
 mod place_start_tests;
 
+#[cfg(feature = "bench-internals")]
 pub mod index;
+#[cfg(not(feature = "bench-internals"))]
+pub(crate) mod index;
 #[cfg(test)]
 mod migration_tests;
 #[cfg(test)]
@@ -212,15 +225,24 @@ pub(crate) mod reset;
 mod reset_found_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod reset_tests;
+#[cfg(feature = "bench-internals")]
 pub mod retention;
+#[cfg(not(feature = "bench-internals"))]
+pub(crate) mod retention;
+#[cfg(feature = "bench-internals")]
 pub mod rollup;
+#[cfg(not(feature = "bench-internals"))]
+pub(crate) mod rollup;
 mod room;
 #[cfg(all(test, target_os = "linux"))]
 mod root_identity_tests;
 mod scrub;
 #[cfg(test)]
 pub(crate) mod scrub_tests;
+#[cfg(feature = "bench-internals")]
 pub mod segment;
+#[cfg(not(feature = "bench-internals"))]
+pub(crate) mod segment;
 mod share;
 #[cfg(test)]
 mod stall_tests;
@@ -245,6 +267,7 @@ pub use stats::{
     blocked_json, hours_json, latency_json, seeded_blocked, seeded_hours, seeded_latency,
     seeded_top, top_json,
 };
+pub mod faults;
 #[cfg(test)]
 mod tallies_tests;
 #[cfg(test)]

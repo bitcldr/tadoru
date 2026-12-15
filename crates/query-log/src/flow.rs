@@ -65,13 +65,20 @@ pub use begin::START_AGAIN;
 pub use clock::Manual;
 // The bench door alone names the held rows, the chunks and the snapshot of a flow: outside it, no
 // way leads from the crate to the rows that a read has not yet redacted.
-#[cfg(any(test, feature = "bench-internals"))]
+#[cfg(feature = "bench-internals")]
 pub use held::Held;
+#[cfg(all(test, not(feature = "bench-internals")))]
+pub(crate) use held::Held;
 pub use redact::{Cleared, Outcome, RedactError, Ticket};
 pub use running::{Flow, Health, LAG_FROM, PartAt, Settings};
-#[cfg(any(test, feature = "bench-internals"))]
+#[cfg(feature = "bench-internals")]
 pub use shared::{Chunk, Snapshot};
 pub use writer::{CLOSE_AGAIN, SYNC_GAP};
+// What the health of a flow holds: data with no reader, named here so that a caller of
+// [`Flow::health`] names each field.
+pub use crate::retention::{AsideRoom, Bound, Retained};
+pub use crate::rollup::ListsOwed;
+pub use crate::segment::{Aside, Damage, DarkBound, Evidence, More, Stayed, Uncounted};
 
 use crate::counted::QueryCount;
 use crate::row::QueryRow;

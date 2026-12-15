@@ -221,7 +221,26 @@ impl Flow {
     /// the root of `tree` was not released: its stop did not end, or it dropped with no stop. The
     /// refusal lasts until every thread, feed, lease and body of that flow is gone. For a flow
     /// dropped with no stop, that is a new process.
+    #[cfg(feature = "bench-internals")]
     pub fn start(tree: Tree, part: PartAt, settings: Settings) -> std::io::Result<Self> {
+        Self::start_on(tree, part, settings, Clock::system())
+    }
+
+    /// [`Self::start`] outside the door of the benches: the tree is the inside of the store, so
+    /// only the crate starts a flow.
+    ///
+    /// # Errors
+    ///
+    /// As the start under the door.
+    #[cfg(not(feature = "bench-internals"))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the start of the store calls it once the routes read the log"
+        )
+    )]
+    pub(crate) fn start(tree: Tree, part: PartAt, settings: Settings) -> std::io::Result<Self> {
         Self::start_on(tree, part, settings, Clock::system())
     }
 
@@ -231,7 +250,7 @@ impl Flow {
     /// # Errors
     ///
     /// As [`Self::start`].
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[cfg(all(feature = "bench-internals", any(test, debug_assertions)))]
     pub fn start_manual_for_tests(
         tree: Tree,
         part: PartAt,

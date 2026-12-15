@@ -30,7 +30,12 @@ mod prune_tests;
 
 use std::sync::Arc;
 
-pub use account::{Account, Held, Hold, NoRoom, Policy, Usage};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use account::Held;
+#[cfg(feature = "bench-internals")]
+pub use account::Usage;
+pub use account::{Account, Hold, NoRoom, Policy};
+#[cfg(feature = "bench-internals")]
 pub use charge::{allocation_blocks, depth, entries_of, split_blocks};
 pub use prune::{Ask, Bound, Pruned, carrier, prune};
 

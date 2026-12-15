@@ -16,6 +16,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -189,10 +190,15 @@ fn codes(output: &str) -> Vec<String> {
 
 /// Compile the case `file` against the built crate: whether it compiled, and what rustc said.
 fn compile(file: &str) -> (bool, String) {
-    let build = build();
     let case = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/surface_cases")
         .join(file);
+    compile_path(&case)
+}
+
+/// Compile the case at `case` against the built crate: whether it compiled, and what rustc said.
+fn compile_path(case: &Path) -> (bool, String) {
+    let build = build();
     let out = tempfile::tempdir().unwrap();
     let mut command = Command::new(&build.rustc);
     command
@@ -216,7 +222,7 @@ fn compile(file: &str) -> (bool, String) {
             .arg("-L")
             .arg(format!("dependency={}", folder.display()));
     }
-    let output = command.arg(&case).output().expect("rustc runs");
+    let output = command.arg(case).output().expect("rustc runs");
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
     (output.status.success(), said)
 }
@@ -720,4 +726,347 @@ fn the_scan_of_the_returns_reads_each_shape() {
         ]
     );
     assert!(found[2].1.contains("bench-internals"));
+}
+
+/// Compile the source `text` as a case of its own, named `name`, against the built crate: whether
+/// it compiled, and what rustc said.
+fn compile_text(name: &str, text: &str) -> (bool, String) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join(format!("{name}.rs"));
+    std::fs::write(&file, text).unwrap();
+    compile_path(&file)
+}
+
+/// The error codes that rustc gave at each line of the case `name`, from its short output.
+fn codes_by_line(name: &str, output: &str) -> BTreeMap<usize, BTreeSet<String>> {
+    let mut found: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    let mark = format!("{name}.rs:");
+    for line in output.lines() {
+        let Some(at) = line.find(&mark) else {
+            continue;
+        };
+        let rest = &line[at + mark.len()..];
+        let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let Some(code_at) = rest.find("error[E") else {
+            continue;
+        };
+        let code: String = rest[code_at + 6..].chars().take(5).collect();
+        if let Ok(number) = number.parse() {
+            found.entry(number).or_default().insert(code);
+        }
+    }
+    found
+}
+
+/// Compile one case of `rows`, one row a line, and give each row whose line did not fail with
+/// exactly its codes, with what rustc said there.
+fn rows_that_pass(name: &str, rows: &[(String, &[&str])]) -> Vec<String> {
+    let text: String = rows.iter().map(|(row, _)| format!("{row}\n")).collect();
+    let (_, said) = compile_text(name, &text);
+    let found = codes_by_line(name, &said);
+    let mut wrong = Vec::new();
+    for (at, (row, codes)) in rows.iter().enumerate() {
+        let got = found.get(&(at + 1)).cloned().unwrap_or_default();
+        let want: BTreeSet<String> = codes.iter().map(|code| (*code).to_owned()).collect();
+        if got != want {
+            wrong.push(format!(
+                "{row}: {got:?}, and it must fail with {codes:?} alone"
+            ));
+        }
+    }
+    wrong
+}
+
+/// The code of a `use` of a name that a private module names: the module is private.
+const NAMED: &[&str] = &["E0603"];
+
+/// The codes of a `use` of a name that a private module names for the tests and the benches alone:
+/// the name does not resolve, and the module is private.
+const HIDDEN: &[&str] = &["E0432", "E0603"];
+
+/// The paths of the inside of the segment log, which stage 12e2 closed: each reader that gives rows
+/// or lists with no lease, each raw writer, the types that hold the index and the trailer of a
+/// segment, and the owner of the part. Each one is no way in from outside the crate, by the codes
+/// of its row: [`NAMED`] where its module names it, and [`HIDDEN`] where the module names it only
+/// for the tests and the benches. `segment::start` names the private module of the start.
+const CLOSED_PATHS: [(&str, &[&str]); 43] = [
+    ("frame::read", NAMED),
+    ("frame::read_within", NAMED),
+    ("frame::read_where", NAMED),
+    ("frame::read_seal", NAMED),
+    ("frame::clients_of", NAMED),
+    ("frame::decode_body", NAMED),
+    ("frame::state", NAMED),
+    ("frame::write", NAMED),
+    ("frame::Footer", NAMED),
+    ("frame::Trailer", NAMED),
+    ("rollup::each_frame", HIDDEN),
+    ("rollup::frames_of", HIDDEN),
+    ("rollup::frames_checked", HIDDEN),
+    ("rollup::hourly_lists", HIDDEN),
+    ("rollup::read_month", HIDDEN),
+    ("rollup::months", NAMED),
+    ("rollup::Months", NAMED),
+    ("rollup::MonthFile", HIDDEN),
+    ("rollup::Rollups", NAMED),
+    ("rollup::rewrite_alone", NAMED),
+    ("segment::start", NAMED),
+    ("segment::start_into", NAMED),
+    ("segment::survey", NAMED),
+    ("segment::open_next", NAMED),
+    ("segment::open_next_with", NAMED),
+    ("segment::OpenSegment", NAMED),
+    ("segment::Known", NAMED),
+    ("segment::remove_segment", NAMED),
+    ("segment::set_aside", HIDDEN),
+    ("segment::link_aside", NAMED),
+    ("index::Cache", NAMED),
+    ("index::Catalog", NAMED),
+    ("index::Dictionary", NAMED),
+    ("index::SegmentEntry", NAMED),
+    ("durable::Tree", NAMED),
+    ("retention::prune", NAMED),
+    ("retention::bind", NAMED),
+    ("retention::Account", NAMED),
+    ("part::Part", NAMED),
+    ("part::Started", NAMED),
+    ("part::read_redactions", NAMED),
+    ("reads::Reads", NAMED),
+    ("stats::Stats", NAMED),
+];
+
+/// Each closed reader and writer is no way in, by its path: a `use` of it fails with the codes of
+/// its row, and with no other. So a row with a name that its module does not hold fails too. The
+/// start of a flow is crate private with the door shut. Breaks: `pub mod segment;` with no gate,
+/// `pub struct Part` with `pub struct Started`, `pub fn read_redactions`, and a row `frame::raed`.
+#[test]
+fn each_closed_reader_and_writer_is_no_way_in() {
+    door_shut();
+    let rows: Vec<(String, &[&str])> = CLOSED_PATHS
+        .iter()
+        .map(|(path, codes)| (format!("pub use query_log::{path} as _;"), *codes))
+        .collect();
+    let wrong = rows_that_pass("closed_paths", &rows);
+    assert!(
+        wrong.is_empty(),
+        "closed paths that open:\n{}",
+        wrong.join("\n")
+    );
+    let start = [(
+        "pub fn start() { let _ = query_log::flow::Flow::start; }".to_owned(),
+        &["E0624"][..],
+    )];
+    let wrong = rows_that_pass("flow_start", &start);
+    assert!(
+        wrong.is_empty(),
+        "the start of a flow opens:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Whether the source `text` declares an item named `name`: a function, a type, a trait, a const
+/// or a static.
+fn declares(text: &str, name: &str) -> bool {
+    ["fn", "struct", "enum", "trait", "type", "const", "static"]
+        .iter()
+        .any(|kind| {
+            let mark = format!("{kind} {name}");
+            text.match_indices(&mark).any(|(at, _)| {
+                let after = text[at + mark.len()..].chars().next();
+                !after.is_some_and(|next| next.is_alphanumeric() || next == '_')
+            })
+        })
+}
+
+/// The texts of the files of the module `module` of `src/`: its file and its folder.
+fn module_texts(module: &str) -> Vec<String> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut texts = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(src.join(format!("{module}.rs"))) {
+        texts.push(text);
+    }
+    let mut folders = vec![src.join(module)];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                texts.push(text);
+            }
+        }
+    }
+    texts
+}
+
+/// Each name of [`CLOSED_PATHS`] is an item that its module declares, so a row of `E0432` is a name
+/// that the module hides, not a name that no module holds. Break: a row `rollup::raed_month`.
+#[test]
+fn each_closed_name_is_an_item_of_its_module() {
+    let missing: Vec<&str> = CLOSED_PATHS
+        .iter()
+        .filter(|(path, _)| {
+            let (module, name) = path.split_once("::").unwrap();
+            !module_texts(module).iter().any(|text| declares(text, name))
+        })
+        .map(|(path, _)| *path)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "closed paths that name no item of their module: {missing:?}"
+    );
+    assert!(declares("pub fn read(file: &[u8])", "read"));
+    assert!(!declares("pub fn read_within(file: &[u8])", "read"));
+}
+
+#[test]
+fn the_codes_of_a_case_are_read_by_line() {
+    let said = "/tmp/x/case.rs:2:9: error[E0603]: module `frame` is private\n\
+                /tmp/x/case.rs:2:9: error[E0603]: module `frame` is private\n\
+                /tmp/x/case.rs:4:1: error[E0432]: unresolved import\n\
+                /tmp/x/other.rs:1:1: error[E0412]: no type\n\
+                warning: unused\n";
+    let found = codes_by_line("case", said);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[&2].iter().collect::<Vec<_>>(), ["E0603"]);
+    assert_eq!(found[&4].iter().collect::<Vec<_>>(), ["E0432"]);
+}
+
+/// The words of `text` in their order, each with its line, as a shell, TOML and a build script
+/// split them: by spaces, commas, brackets and `=`, with the text inside quotes split again on
+/// those and on `"`. So `RUSTFLAGS="--cfg fuzzing"`, `--cfg=fuzzing`,
+/// `'build.rustflags=["--cfg","fuzzing"]'` and `"cargo:rustc-cfg=fuzzing"` each give a word of the
+/// cfg, then `fuzzing`. A `#` that starts a word begins a comment to the end of its line.
+fn words(text: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (at, line) in text.lines().enumerate() {
+        let mut word = String::new();
+        let mut chars = line.chars();
+        let push = |word: &mut String, found: &mut Vec<(usize, String)>| {
+            if !word.is_empty() {
+                found.push((at + 1, std::mem::take(word)));
+            }
+        };
+        while let Some(char) = chars.next() {
+            match char {
+                '"' | '\'' => {
+                    push(&mut word, &mut found);
+                    let quoted: String = chars.by_ref().take_while(|next| *next != char).collect();
+                    let split = |next: char| {
+                        next.is_whitespace() || matches!(next, '"' | '\'' | ',' | '[' | ']' | '=')
+                    };
+                    for inside in quoted.split(split).filter(|inside| !inside.is_empty()) {
+                        found.push((at + 1, inside.to_owned()));
+                    }
+                }
+                '#' if word.is_empty() => break,
+                ' ' | '\t' | ',' | '[' | ']' | '=' => push(&mut word, &mut found),
+                _ => word.push(char),
+            }
+        }
+        push(&mut word, &mut found);
+    }
+    found
+}
+
+/// The lines of `text` that set `cfg(fuzzing)` for a build: a word `--cfg`, or a word that ends in
+/// `rustc-cfg` as a build script prints it, and the next word `fuzzing`, over the words of the
+/// whole file. Only cargo-fuzz sets the cfg, and the frames of the log open to a build with it.
+fn fuzzing_cfgs(text: &str) -> Vec<usize> {
+    let words = words(text);
+    let mut found = Vec::new();
+    for (at, (line, word)) in words.iter().enumerate() {
+        let next = words.get(at + 1).map(|(_, next)| next.as_str());
+        if (word == "--cfg" || word.ends_with("rustc-cfg")) && next == Some("fuzzing") {
+            found.push(*line);
+        }
+    }
+    found
+}
+
+/// The files that can set a cfg for a build besides the commands: each `.cargo/config` and
+/// `.cargo/config.toml` of the workspace, and each `build.rs`, but those of the workspaces of the
+/// fuzz targets and of the build output.
+fn cfg_files() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![root()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                let skipped = matches!(name.as_str(), "target" | ".git" | "node_modules" | "fuzz");
+                if !skipped {
+                    folders.push(path);
+                }
+                continue;
+            }
+            let in_cargo = path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|parent| parent == ".cargo");
+            if name == "build.rs" || (in_cargo && (name == "config" || name == "config.toml")) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// No workflow, recipe, alias of cargo, script, config of cargo or build script sets
+/// `cfg(fuzzing)`, which opens the frames of the log. Breaks: a match of the text `fuzzing`, the
+/// check dropped, and a `.cargo/config.toml` in `crates/query-log/` with the cfg in its flags.
+#[test]
+fn no_command_sets_the_cfg_of_a_fuzz_build() {
+    let mut wrong = Vec::new();
+    let mut files = command_files();
+    files.extend(cfg_files());
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for at in fuzzing_cfgs(&text) {
+            wrong.push(format!("{}:{at}", file.display()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "commands that set cfg(fuzzing):\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The reader of the cfg finds each form of a flag, a config and a build script, and passes a
+/// comment, a feature named so, a check of the cfg, and another cfg. Break: no split on `=`.
+#[test]
+fn a_command_that_sets_the_cfg_of_a_fuzz_build_is_found() {
+    let wrong = "RUSTFLAGS=\"--cfg fuzzing\" cargo test\n\
+                 cargo rustc -- --cfg=fuzzing\n\
+                 rustflags = [\"--cfg\", \"fuzzing\"]\n\
+                 rustflags = [\"--cfg fuzzing\"]\n\
+                 env: { RUSTFLAGS: '--cfg fuzzing' }\n\
+                 rustflags = [\n\
+                 \x20   \"--cfg\",\n\
+                 \x20   \"fuzzing\",\n\
+                 ]\n\
+                 RUSTFLAGS=--cfg=fuzzing cargo test\n\
+                 cargo test --config 'build.rustflags=[\"--cfg\",\"fuzzing\"]'\n\
+                 println!(\"cargo:rustc-cfg=fuzzing\");\n\
+                 println!(\"cargo::rustc-cfg=fuzzing\");\n";
+    assert_eq!(fuzzing_cfgs(wrong), [1, 2, 3, 4, 5, 7, 10, 11, 12, 13]);
+    let right = "# --cfg fuzzing\n\
+                 run: cargo +nightly fuzz run frame_body # --cfg fuzzing\n\
+                 cargo test -- --cfg fuzzing_extra\n\
+                 cargo test --cfg\n\
+                 cargo-fuzz sets cfg(fuzzing) itself\n\
+                 features = [\"fuzzing\"]\n\
+                 println!(\"cargo:rustc-check-cfg=cfg(fuzzing)\");\n";
+    assert_eq!(fuzzing_cfgs(right), Vec::<usize>::new());
 }

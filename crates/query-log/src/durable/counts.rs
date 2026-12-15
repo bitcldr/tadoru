@@ -10,7 +10,11 @@
 use super::Op;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(super) use counting::Counted;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+// The benches read the counts through their door. The tests of the crate read the module itself.
+#[cfg(all(
+    feature = "bench-internals",
+    any(test, all(debug_assertions, feature = "test-support"))
+))]
 pub use counting::{AtMost, BUCKETS, Counts, Of, SyncDelay, counts, delay_syncs_for_tests};
 
 /// The guard of an op in a build that does not count: it holds nothing and does nothing.
@@ -34,7 +38,12 @@ fn counts() {}
 #[allow(dead_code)]
 fn delay_syncs_for_tests() {}
 
+// A build of `test-support` without the door counts each op, and only the benches read the counts.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    allow(dead_code, reason = "the tests and the benches read the counts")
+)]
 mod counting {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
@@ -210,6 +219,10 @@ mod counting {
     }
 
     /// The ops of every thread of the process since its start.
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     #[must_use]
     pub fn counts() -> Counts {
         let mut counts = Counts::default();

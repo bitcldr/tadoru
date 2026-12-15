@@ -125,11 +125,13 @@ pub struct Redaction {
 
 /// What a start of the part gives.
 #[derive(Debug)]
-pub struct Started {
+pub(crate) struct Started {
     pub part: Part,
     pub store: StoreId,
     pub ids: Ids,
+    #[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
     pub began: Began,
+    #[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
     pub made: Made,
 }
 
@@ -147,7 +149,7 @@ pub enum PartError {
 /// The connection of the part, which the writer thread alone holds, so it takes no mutex: the mark
 /// of the thread stands for one around each write.
 #[derive(Debug)]
-pub struct Part {
+pub(crate) struct Part {
     connection: Connection,
     /// The state root that holds the state file.
     root: PathBuf,
@@ -456,6 +458,7 @@ impl Part {
     /// # Errors
     ///
     /// As [`Part::record_job`].
+    #[cfg(test)]
     pub fn record(&mut self, redaction: &Redaction) -> Result<(), PartError> {
         self.record_job(std::slice::from_ref(redaction))
     }
@@ -515,6 +518,7 @@ impl Part {
     /// # Errors
     ///
     /// The read that fails, and a record that breaks a rule of the part.
+    #[cfg(test)]
     pub fn redactions(&self) -> Result<Vec<Redaction>, PartError> {
         redactions_of(&self.connection, &self.path, None)
     }
@@ -668,7 +672,7 @@ fn unreadable(path: &Path, table: &'static str, error: &rusqlite::Error) -> Stor
 /// # Errors
 ///
 /// The open or the read that fails, and a record that breaks a rule of the part.
-pub fn read_redactions(
+pub(crate) fn read_redactions(
     state_root: &Path,
     of: Option<(u64, u32)>,
 ) -> Result<Vec<Redaction>, PartError> {

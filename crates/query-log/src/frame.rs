@@ -59,16 +59,22 @@ pub use counts::{
     Correction, CountGroup, Counters, MAX_EARLY_PARTS, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES,
     Position, SEAL_UNPACKED_BYTES, Sampling, Seal, SealPart, UNKNOWN_PARTS,
 };
-pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
+#[cfg(any(test, fuzzing, feature = "bench-internals"))]
+pub use header::crc_for;
+pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header};
+#[cfg(any(test, fuzzing, feature = "bench-internals"))]
+pub use job::JOB_FORM;
 pub use job::{
-    Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_FORM, JOB_ID_BITS, JOB_REQUESTS, Job,
-    JobDue, JobRoom, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
+    Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
+    JobRoom, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
 };
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
 pub use small::{Begin, Gap, GapCause, Head, HeadBound, Mark, Run};
+#[cfg(any(test, fuzzing, feature = "bench-internals"))]
+pub use trailer::MIN_FRAME;
 pub use trailer::{
-    FOOTER_BYTES, Footer, IndexEntry, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS, MIN_FRAME,
+    FOOTER_BYTES, Footer, IndexEntry, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS,
     NAME_BLOOM_BYTES, Trailer, TrailerPart,
 };
 
@@ -235,6 +241,13 @@ pub enum Body<'u> {
 }
 
 impl Body<'_> {
+    #[cfg_attr(
+        not(any(test, fuzzing, feature = "bench-internals")),
+        allow(
+            dead_code,
+            reason = "the tests, the benches and the fuzz targets read it"
+        )
+    )]
     pub const fn kind(&self) -> Kind {
         match self {
             Self::Head(_) => Kind::Head,
@@ -692,6 +705,13 @@ pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
 
 impl Header {
     /// Whether a row of the client `address` can be in the frame. A false answer is certain.
+    #[cfg_attr(
+        not(any(test, fuzzing, feature = "bench-internals")),
+        allow(
+            dead_code,
+            reason = "the tests, the benches and the fuzz targets read it"
+        )
+    )]
     pub fn client_holds(&self, address: std::net::IpAddr) -> bool {
         client_bloom_holds(&self.client_bloom, address)
     }

@@ -32,9 +32,17 @@ const NAME_OVERHEAD: usize = 10;
 #[derive(Debug)]
 pub struct Sealed {
     pub place: Place,
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub number: u64,
     pub entries: Vec<IndexEntry>,
     /// The bytes of the file.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub size: u64,
     /// Its trailer marks a range before it that no entry covers, which can be input.
     pub damaged: bool,

@@ -16,6 +16,10 @@ pub(crate) enum Clock {
     System { began: Instant },
     /// A clock that only a test or the bench moves.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "only the benches start a flow on a manual clock")
+    )]
     Manual(std::sync::Arc<Manual>),
 }
 

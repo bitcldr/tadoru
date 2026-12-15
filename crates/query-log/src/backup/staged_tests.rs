@@ -5,8 +5,13 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use super::{StagedSegments, TREE, staged_segments};
+use super::{
+    PendingJob, PendingNext, PendingRequest, StagedSegments, TREE, TargetRedactions,
+    staged_segments,
+};
+use crate::Column;
 use crate::frame::{self, Body, CRC_AT, Gap, GapCause, crc_for};
+use crate::part::Redaction;
 
 /// 2025-12-10 21:33:20 UTC, in milliseconds.
 const NOW: i64 = 1_765_400_000_000;
@@ -85,4 +90,46 @@ fn a_clean_log_and_no_tree_say_nothing() {
         staged_segments(empty.path()).unwrap(),
         StagedSegments::default()
     );
+}
+
+/// The `Debug` of a pending request, of its job and of the redactions of a target gives the
+/// length of who asked, and never the text. Breaks: `#[derive(Debug)]` on `PendingRequest`, and on
+/// `TargetRedactions` with a `Debug` of `Redaction` that holds `who`.
+#[test]
+fn the_debug_of_the_lists_of_a_restore_names_no_asker() {
+    let request = PendingRequest {
+        who: "asker-secret-7".to_owned(),
+        at: NOW,
+        number: 1,
+        column: Column::Client,
+        purge: false,
+    };
+    let job = PendingJob {
+        id: 7,
+        requests: vec![request.clone()],
+        next: Some(PendingNext {
+            id: 8,
+            requests: vec![request.clone()],
+        }),
+    };
+    let text = format!("{request:?} {job:?}");
+    assert!(!text.contains("asker-secret-7"), "{text}");
+    assert_eq!(text.matches("who_bytes: 14").count(), 3, "{text}");
+    let record = Redaction {
+        job: 7,
+        request: 1,
+        at_ms: NOW,
+        column: Column::Client,
+        rows: 3,
+        who: "asker-secret-7".to_owned(),
+        deleted: None,
+    };
+    let found = TargetRedactions {
+        records: Ok(vec![(record, true)]),
+        no_mark: None,
+        job: Ok(Some(job)),
+    };
+    let text = format!("{found:?}");
+    assert!(!text.contains("asker-secret-7"), "{text}");
+    assert!(text.contains("records: Ok(1), marked: Ok(1)"), "{text}");
 }

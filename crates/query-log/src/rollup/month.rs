@@ -277,6 +277,10 @@ impl MonthRead {
 
     /// Whether the day that starts at `day` is not exact by this file.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub fn day_not_exact(&self, day: i64) -> bool {
         self.month_not_exact() || self.marked_days.contains(&day)
     }
@@ -705,7 +709,15 @@ fn link_unreadable(
 #[derive(Debug)]
 pub struct MonthFile {
     path: String,
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     year: i32,
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     month: u8,
     file: Appending,
     durable_end: u64,
@@ -780,16 +792,28 @@ impl MonthFile {
 
     /// The year and the month of the file.
     #[must_use]
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     pub const fn month(&self) -> (i32, u8) {
         (self.year, self.month)
     }
 
     #[must_use]
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     pub fn path(&self) -> &str {
         &self.path
     }
 
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn durable_end(&self) -> u64 {
         self.durable_end
     }
@@ -927,6 +951,10 @@ impl Months {
     /// # Errors
     ///
     /// A file or a folder that the layer does not trust, or a read that failed.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub fn read(tree: &Tree) -> Result<Self, MonthError> {
         Self::read_as(tree, false)
     }
@@ -963,6 +991,10 @@ impl Months {
     /// hour before its close. A seal that a crash made the writer write twice comes once: the same
     /// hours at the same position. Empty after [`Months::summary`], which keeps no seal.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub fn seals(&self) -> Vec<&Seal> {
         let mut seals: Vec<&Seal> = self
             .files
@@ -1007,6 +1039,10 @@ impl Months {
     /// Whether the day that starts at `day` is not exact by the month file of its own month: a
     /// mark of the day or of the month, or a frame of that file that does not read.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub fn day_not_exact(&self, day: i64) -> bool {
         let (year, month) = month_of(day);
         self.files

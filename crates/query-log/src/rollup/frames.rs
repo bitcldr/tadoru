@@ -70,6 +70,10 @@ trait States {
 }
 
 /// The bytes of a whole file.
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    allow(dead_code, reason = "the tests and the benches read it")
+)]
 struct Whole<'f>(&'f [u8]);
 
 impl States for Whole<'_> {
@@ -110,11 +114,19 @@ impl States for Frames {
 
 /// Give each valid frame of the log in the segment bytes `file` to `each`, with its number, in
 /// the order of the file. How far the read went.
+#[cfg_attr(
+    not(feature = "bench-internals"),
+    allow(dead_code, reason = "the benches read it")
+)]
 pub fn frames_of(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Scan {
     frames_checked(file, each).scan
 }
 
 /// [`frames_of`], with the frames that the read passed over and whether a torn tail ended it.
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    allow(dead_code, reason = "the tests and the benches read it")
+)]
 pub fn frames_checked(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Checked {
     let Ok(checked) = walk(&mut Whole(file), &mut |number, body| {
         each(number, body);

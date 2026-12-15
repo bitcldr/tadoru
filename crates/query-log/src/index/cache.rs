@@ -41,6 +41,10 @@ impl From<Vec<IndexEntry>> for Loaded {
 /// The index of a sealed segment, as a read holds it.
 #[derive(Debug)]
 pub struct SegmentIndex {
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     number: u64,
     entries: Vec<IndexEntry>,
     names: Option<Dictionary>,
@@ -58,6 +62,10 @@ impl SegmentIndex {
 
     /// The number of its segment.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn number(&self) -> u64 {
         self.number
     }
@@ -77,6 +85,10 @@ impl SegmentIndex {
 
     /// The bytes that it counts against the bound.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn bytes(&self) -> usize {
         self.bytes
     }
@@ -181,11 +193,19 @@ impl Cache {
 
     /// The indexes in the cache.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub fn len(&self) -> usize {
         self.lock().indexes.len()
     }
 
     #[must_use]
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

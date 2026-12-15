@@ -49,15 +49,17 @@ mod start_tests;
 #[cfg(test)]
 mod tests;
 
-pub use damaged::{
-    ASIDES_LISTED, Aside, DAMAGE_KEYS, DAMAGE_LISTED, Damage, Damaged, DarkBound, Evidence, More,
-    Stayed, Uncounted,
-};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use damaged::ASIDES_LISTED;
+pub use damaged::{Aside, Damage, Damaged, DarkBound, Evidence, More, Stayed, Uncounted};
+#[cfg(feature = "bench-internals")]
+pub use damaged::{DAMAGE_KEYS, DAMAGE_LISTED};
 pub(crate) use files::{Entry as FileEntry, list as list_files, stat_files};
 pub use folders::{
-    SET_ASIDE, SET_ASIDE_FILES, Source, link_aside, remove_empty_folders, remove_segment,
-    set_aside, set_aside_bytes, stamp,
+    SET_ASIDE, Source, link_aside, remove_empty_folders, remove_segment, set_aside_bytes,
 };
+#[cfg(any(test, feature = "bench-internals"))]
+pub use folders::{SET_ASIDE_FILES, set_aside, stamp};
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub(crate) use open::{clear_column, entry};
 pub(crate) use read::after_panic;
@@ -67,9 +69,11 @@ pub(crate) use read::{WINDOW_BYTES, hooks as read_hooks};
 pub use seal::Sealed;
 pub(crate) use seal::{tiles, trailer};
 pub use start::{
-    DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, open_next_with,
-    start, start_into, survey,
+    DAMAGED_INPUT, Kept, Known, Log, Shape, Start, of_sealed, open_next, open_next_with,
+    start_into, survey,
 };
+#[cfg(any(test, feature = "bench-internals"))]
+pub use start::{Report, start};
 
 use crate::frame::NAME_BLOOM_BYTES;
 
@@ -277,6 +281,10 @@ pub fn name_bloom_add(bloom: &mut [u8; NAME_BLOOM_BYTES], name: &str) {
 
 /// Whether a frame whose name bloom is `bloom` can hold a row of `name`. A false answer is certain.
 #[must_use]
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    allow(dead_code, reason = "the tests and the benches read it")
+)]
 pub fn name_bloom_holds(bloom: &[u8; NAME_BLOOM_BYTES], name: &str) -> bool {
     name_bits(name)
         .iter()

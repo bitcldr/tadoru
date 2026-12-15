@@ -1023,8 +1023,8 @@ pub fn tree_bytes(root: &Path) -> Result<u64, CopyError> {
     Ok(months.chain(rest).fold(0, u64::saturating_add))
 }
 
-/// What a restore lists of the redactions of its target, which the archive can lack.
-#[derive(Debug)]
+/// What a restore lists of the redactions of its target, which the archive can lack. Its `Debug`
+/// gives counts, and never who asked.
 pub struct TargetRedactions {
     /// Each retained record of the part of the target, the newest first, each with whether a
     /// record of the staged part of the archive equals it. Or why the part of the target does not
@@ -1056,14 +1056,42 @@ pub struct PendingNext {
 }
 
 /// One request of a pending job: who asked, when, its number in its job, its column and whether
-/// it purges.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// it purges. Its `Debug` gives the length of `who`, and never its text.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PendingRequest {
     pub who: String,
     pub at: i64,
     pub number: u32,
     pub column: crate::Column,
     pub purge: bool,
+}
+
+impl std::fmt::Debug for TargetRedactions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let records = self.records.as_ref().map(Vec::len);
+        let marked = self
+            .records
+            .as_ref()
+            .map(|records| records.iter().filter(|(_, equal)| *equal).count());
+        f.debug_struct("TargetRedactions")
+            .field("records", &records)
+            .field("marked", &marked)
+            .field("no_mark", &self.no_mark)
+            .field("job", &self.job)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PendingRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingRequest")
+            .field("who_bytes", &self.who.len())
+            .field("at", &self.at)
+            .field("number", &self.number)
+            .field("column", &self.column)
+            .field("purge", &self.purge)
+            .finish()
+    }
 }
 
 impl PendingJob {

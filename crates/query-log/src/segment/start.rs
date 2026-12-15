@@ -66,6 +66,10 @@ pub enum Kept {
 pub enum Shape {
     Sealed,
     /// The segment that the writer goes on with.
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     Open,
     /// Not sealed, because a backup held the lock of its rewrite. The next start seals it.
     Unsealed,
@@ -464,6 +468,10 @@ pub(super) fn reseal_shape(
 /// # Errors
 ///
 /// As [`start_into`].
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    allow(dead_code, reason = "the tests and the benches read it")
+)]
 pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     start_into(tree, start, &Damaged::new())
 }

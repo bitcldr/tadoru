@@ -349,6 +349,10 @@ impl Account {
 
     /// `B`, in bytes.
     #[must_use]
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     pub const fn block(&self) -> u64 {
         self.block
     }
@@ -832,12 +836,20 @@ pub struct Held<T> {
 
 impl<T> Held<T> {
     /// The file.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn file(&self) -> &T {
         &self.file
     }
 
     /// The generation of the entry of the file in the account.
     #[must_use]
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        allow(dead_code, reason = "the tests and the benches read it")
+    )]
     pub const fn generation(&self) -> u64 {
         self.hold.generation
     }

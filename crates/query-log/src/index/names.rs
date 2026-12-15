@@ -36,6 +36,10 @@ impl Dictionary {
     }
 
     #[must_use]
+    #[cfg_attr(
+        not(feature = "bench-internals"),
+        allow(dead_code, reason = "the benches read it")
+    )]
     pub fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }

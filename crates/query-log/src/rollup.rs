@@ -70,32 +70,49 @@ mod seal_damage_tests;
 #[cfg(test)]
 mod start_tests;
 
-pub use close::{
-    Closed, HOURLY_KEPT, Left, Log, LogFault, OWED_TRIES, Origin, Owing, Rollups, target_before,
-};
-pub use count::{Counting, LATER_MARK_DAYS, MAX_CORRECTIONS, Plan, TRY_DAYS, last_mark_day};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use close::HOURLY_KEPT;
+#[cfg(feature = "bench-internals")]
+pub use close::OWED_TRIES;
+pub use close::{Closed, Left, Log, LogFault, Origin, Owing, Rollups, target_before};
+pub use count::last_mark_day;
+#[cfg(any(test, feature = "bench-internals"))]
+pub use count::{Counting, MAX_CORRECTIONS, TRY_DAYS};
+#[cfg(feature = "bench-internals")]
+pub use count::{LATER_MARK_DAYS, Plan};
 #[cfg(test)]
 pub(crate) use fit::admission_need;
 pub use fit::admits_alone;
+pub use frames::Segment;
 #[cfg(test)]
 pub(crate) use frames::frames_read;
-pub use frames::{Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists};
-pub use hour::{
-    Bounds, DEVICE_BYTES, Figures, Hour, MAX_DEVICES, MAX_TIMES, OPEN_HOUR, TOP_BYTES, TOP_KEYS,
-    add_counters,
-};
-pub use lists::{
-    DayHours, LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, daily_body, fit_daily,
-    fit_hourly,
-};
+#[cfg(feature = "bench-internals")]
+pub use frames::{Checked, frames_checked, frames_of, hourly_lists};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use frames::{Scan, each_frame};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use hour::{Bounds, Hour, TOP_KEYS};
+#[cfg(feature = "bench-internals")]
+pub use hour::{DEVICE_BYTES, MAX_DEVICES, MAX_TIMES, TOP_BYTES};
+pub use hour::{Figures, OPEN_HOUR, add_counters};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use lists::{DayHours, LIST_KEYS, daily_body, fit_daily};
+#[cfg(feature = "bench-internals")]
+pub use lists::{LIST_BYTES, daily, fit_hourly};
+pub use lists::{OwnedList, OwnedLists};
 pub use month::{
-    DAMAGED_KEPT, DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months,
-    SealKey, SealSummary, corrections_len, mark_lost, month_days, month_of, month_path, months,
-    parse_month, read_month, repair, set_aside_unreadable,
+    DAMAGED_KEPT, FOLDER as MONTH_FOLDER, MonthError, Months, SealKey, month_of, month_path,
+    months, parse_month,
 };
-pub use redact::{
-    AloneRoom, Due, EARLY_SEALS_A_DAY, ListsOwed, NoShare, Rewritten, SealWaits, rewrite_alone,
-};
+#[cfg(feature = "bench-internals")]
+pub use month::{DailyRead, MonthRead, corrections_len, mark_lost, repair, set_aside_unreadable};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use month::{MonthFile, SealSummary, month_days, read_month};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use redact::EARLY_SEALS_A_DAY;
+pub use redact::{AloneRoom, Due, ListsOwed, Rewritten, rewrite_alone};
+#[cfg(feature = "bench-internals")]
+pub use redact::{NoShare, SealWaits};
 pub(crate) use room::protected_taken;
 pub use room::{Hold, MonthRoom};
 pub use runs::Runs;

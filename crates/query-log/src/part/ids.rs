@@ -16,7 +16,7 @@
 //! lost what it synced, and the clock gives no room, as after a start again within a second or a
 //! step of the clock back.
 
-use crate::frame::{Head, MAX_ID};
+use crate::frame::MAX_ID;
 
 /// The ids of one reservation. At 5 million rows a day, that is one write each five hours.
 pub const RESERVE: u64 = 1 << 20;
@@ -46,12 +46,6 @@ pub struct Exhausted {
 pub struct StoreId([u8; 16]);
 
 impl StoreId {
-    /// The store that the head of a segment names.
-    #[must_use]
-    pub fn of_head(head: &Head) -> Self {
-        Self(head.store)
-    }
-
     /// The bytes that the head of a new segment holds.
     #[must_use]
     pub fn bytes(self) -> [u8; 16] {

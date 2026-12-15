@@ -516,3 +516,47 @@ fn a_scratch_with_room_for_each_copy_and_not_for_both_refuses_before_it_copies()
     drop(scratch);
     assert_eq!(std::fs::read_dir(&place).unwrap().count(), 0);
 }
+
+/// A [`Report`] that says on a channel each time that the backup waits for the month files.
+struct WaitTold(std::sync::mpsc::Sender<()>);
+
+impl Report for WaitTold {
+    fn months_wait(&mut self, _lock: &Path) {
+        let _ = self.0.send(());
+    }
+}
+
+/// The one caller of the copy of the tree takes the cut of the month files: a backup waits while a
+/// writer holds `rollups.lock` shared, past the probe that says the wait, and ends once the writer
+/// lets it go. A backup of this root takes well under a second, so two seconds of no end is a
+/// backup that waits. Breaks: the `months` of `tree::copy` with the probe and with no
+/// `hold_cut`, and `|_| Ok(None)`: the backup ends while the hold lives, or says no wait.
+#[test]
+fn a_backup_waits_at_its_cut_for_a_writer_of_the_months() {
+    let (dir, what) = a_server_with_telemetry();
+    let tree = a_tree(&what.state_root);
+    let ::query_log::backup::Took::Held(hold) = ::query_log::backup::MonthsHold::take(&tree) else {
+        panic!("the shared hold of a writer on rollups.lock");
+    };
+    let archive = dir.path().join("backup.tar.gz");
+    let (waits, waited) = std::sync::mpsc::channel();
+    let (ends, ended) = std::sync::mpsc::channel();
+    let backing = std::thread::spawn(move || {
+        let mut told = WaitTold(waits);
+        let written = write_with(&what, &archive, &mut told).map(|_| ());
+        let _ = ends.send(written.map_err(|error| error.to_string()));
+    });
+    waited
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the backup says that it waits for the month files");
+    assert!(
+        ended.recv_timeout(Duration::from_secs(2)).is_err(),
+        "the backup ended while a writer held the month files"
+    );
+    drop(hold);
+    ended
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the backup ended once the writer let the month files go")
+        .unwrap();
+    backing.join().unwrap();
+}

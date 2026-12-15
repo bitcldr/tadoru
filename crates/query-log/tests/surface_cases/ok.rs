@@ -105,3 +105,87 @@ pub fn stats_bodies(
     }
     out
 }
+
+/// The types that the health of a flow holds, the faults inside a read, and the narrow answers of
+/// the backup for a restore, each named by its public path. Each enum is matched with no wildcard.
+pub fn health_named(health: &query_log::flow::Health) -> usize {
+    use query_log::flow::{
+        Aside, AsideRoom, Bound, Damage, DarkBound, Evidence, ListsOwed, More, Retained, Stayed,
+        Uncounted,
+    };
+    let evidence = |evidence: &Evidence| match evidence {
+        Evidence::Frame { .. }
+        | Evidence::Bytes { .. }
+        | Evidence::Trailer { .. }
+        | Evidence::Footer
+        | Evidence::MonthFrame { .. } => 1,
+    };
+    let stayed = |stayed: &Stayed| match stayed {
+        Stayed::Full | Stayed::Bytes | Stayed::Names | Stayed::Unfinished | Stayed::Failed(_) => 1,
+    };
+    let dark = |bound: DarkBound| match bound {
+        DarkBound::Head | DarkBound::Clock | DarkBound::ClockBefore => 1,
+    };
+    let bound = |bound: Bound| match bound {
+        Bound::Days | Bound::Size | Bound::Count => 1,
+    };
+    let room = |room: &AsideRoom| match room {
+        AsideRoom::Unlisted { .. } | AsideRoom::Trimmed { .. } => 1,
+    };
+    let damaged: usize = health
+        .damaged
+        .iter()
+        .map(|damage: &Damage| evidence(&damage.evidence))
+        .sum();
+    let aside: usize = health
+        .set_aside
+        .iter()
+        .map(|aside: &Aside| aside.stayed.as_ref().map_or(0, stayed))
+        .sum();
+    let more = health
+        .damaged_more
+        .as_ref()
+        .map_or(0, |more: &More| usize::from(more.may_repeat));
+    let retained = health
+        .retention
+        .as_ref()
+        .map_or(0, |retained: &Retained| bound(retained.bound));
+    let owed = health
+        .lists_owed
+        .as_ref()
+        .map_or(0, |owed: &ListsOwed| usize::from(owed.held));
+    let uncounted = health
+        .uncounted
+        .as_ref()
+        .map_or(0, |uncounted: &Uncounted| dark(uncounted.bound));
+    let room = health.set_aside_room.as_ref().map_or(0, room);
+    damaged + aside + more + retained + owed + uncounted + room
+}
+
+/// The faults inside a read, by name.
+pub fn faults_named(
+    _: Option<&query_log::faults::DurableError>,
+    _: Option<&query_log::faults::Step>,
+    _: Option<&query_log::faults::Untrusted>,
+    _: Option<&query_log::faults::Fault>,
+    _: Option<&query_log::faults::Refusal>,
+    _: Option<&query_log::faults::Unwritable>,
+    _: Option<&query_log::faults::CacheFull>,
+    _: Option<&query_log::faults::NoRoom>,
+    _: Option<&query_log::faults::MonthError>,
+    _: Option<&query_log::faults::SegmentError>,
+) {
+}
+
+/// The answers of the backup for a restore, by name.
+pub fn restore_named(root: &std::path::Path) -> Option<usize> {
+    let staged: query_log::backup::StagedSegments =
+        query_log::backup::staged_segments(root).ok()?;
+    let job: Option<query_log::backup::PendingJob> = None;
+    let next: Option<&query_log::backup::PendingNext> =
+        job.as_ref().and_then(|job| job.next.as_ref());
+    let request: Option<&query_log::backup::PendingRequest> =
+        next.and_then(|next| next.requests.first());
+    let aside = root.join(query_log::backup::SET_ASIDE);
+    Some(staged.later.len() + usize::from(request.is_some()) + aside.as_os_str().len())
+}
