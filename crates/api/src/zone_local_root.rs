@@ -557,6 +557,14 @@ pub(crate) fn health_of(
     })
 }
 
+/// Whether `snapshot` holds `id` as its local root.
+pub(crate) fn is_local_root(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+    snapshot
+        .local_root
+        .as_ref()
+        .is_some_and(|zone| zone.id() == id)
+}
+
 /// An end of the look for a test: a closure, which the trait takes through its blanket impl.
 #[cfg(all(test, debug_assertions))]
 pub(crate) fn look_of(

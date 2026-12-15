@@ -87,6 +87,16 @@ impl ConfigManager {
                 rule?;
                 continue;
             }
+            // The local root keeps no journal, so a journal under its id never freezes it, and
+            // nothing waits for a replay onto it: an edit that keeps it a local root, or deletes
+            // it, meets no freeze state. A change to another kind meets each check here, and the
+            // trace check of [`ConfigManager::check_hand_edit`] after it.
+            if let Some(parent) = &parent
+                && self.local_root_in(parent, &id)
+                && keeps_local_root(files, &id)
+            {
+                continue;
+            }
             self.no_hand_edit_of_a_stub(parent.as_ref(), &id)?;
             match self.files_held(&id) {
                 Held::Frozen(_) if stays => {
@@ -390,6 +400,19 @@ impl ConfigManager {
             .is_some_and(|table| {
                 table.get("kind").and_then(toml::Value::as_str) == Some(crate::zones::SECONDARY)
             })
+    }
+
+    /// Whether the running generation `parent` holds zone `id` as the local root, by the `kind` of
+    /// its `zone.toml` alone, read as [`ConfigManager::kind_in`] reads it. A file that does not
+    /// read says no.
+    fn local_root_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
+        let meta = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
+            return false;
+        };
+        says_local_root(&bytes)
     }
 
     /// Whether the running revision holds zone `id` as a stub, by its `zone.toml` alone. `false`
@@ -775,7 +798,8 @@ impl crate::command::Locked<'_> {
     /// lists in `unmarked` serves its files with no replay, so it takes the edit. A change of the
     /// settings alone of a stub zone that runs passes, as [`ConfigManager::check_frozen`] let it
     /// through, and any other edit of a stub's files is refused, because
-    /// a stub does not read as a zone with records. With no parent, nothing runs, and nothing is
+    /// a stub does not read as a zone with records. A local root passes, with a trace of a journal
+    /// under its id too, because no journal is ever replayed onto it. With no parent, nothing runs, and nothing is
     /// refused.
     pub(super) fn check_hand_edit(
         &self,
@@ -826,6 +850,20 @@ impl crate::command::Locked<'_> {
                     }
                     _ => continue,
                 }
+            }
+            // A local root keeps no journal and no file of records: its copy comes from its sources.
+            // No journal is ever replayed onto it, so an edit that keeps it a local root, or that
+            // deletes it, repeats or undoes nothing, also where a journal left a trace under its
+            // id. A change to another kind makes a zone that can replay a journal, so it is refused
+            // where a trace stands under the id. Its new files meet every check of a revision all
+            // the same.
+            if self.local_root_in(parent, &id) {
+                if !keeps_local_root(files, &id)
+                    && let Some(trace) = self.journal_trace(&id)
+                {
+                    return Err(refusal(self, &id, &local_root_with_journal(&id, &trace)));
+                }
+                continue;
             }
             // The zone that a convert leaves, where the running revision runs it as a stub, by its
             // `zone.toml` alone: the reader of a zone with records refuses a stub, so it would
@@ -1194,6 +1232,39 @@ pub(super) enum Running {
     Stub,
     /// The `zone.toml` does not read, for this reason, so the zone can be either.
     Unread(String),
+}
+
+/// Whether the `zone.toml` with the bytes `meta` says `kind = "local_root"`. A file that does not
+/// read says no.
+fn says_local_root(meta: &[u8]) -> bool {
+    std::str::from_utf8(meta)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|table| {
+            table.get("kind").and_then(toml::Value::as_str) == Some(crate::zones::LOCAL_ROOT)
+        })
+}
+
+/// Whether the file set `files` keeps zone `id` a local root or deletes it: its `zone.toml` is not
+/// there, or says `kind = "local_root"`.
+fn keeps_local_root(files: &FileSet, id: &zone::ZoneId) -> bool {
+    let meta = Path::new(crate::zones::DIR)
+        .join(id.as_str())
+        .join(crate::zones::META);
+    files
+        .get(&meta)
+        .is_none_or(|(bytes, _)| says_local_root(bytes))
+}
+
+/// The words of the refusal of an edit that turns the local root `id` into another kind while
+/// `trace`, a trace of a journal, stands under its id.
+fn local_root_with_journal(id: &zone::ZoneId, trace: &super::stub_trace::Trace) -> String {
+    format!(
+        "zone {id} is the local root, and its id holds the journal of a primary zone ({}). Another \
+         kind at this id could replay that journal. Delete the local root, and make the zone \
+         under another id",
+        trace.words()
+    )
 }
 
 /// What the `zone.toml` with the bytes `meta` makes its zone: a stub where it says

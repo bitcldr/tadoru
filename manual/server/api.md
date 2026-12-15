@@ -2073,6 +2073,8 @@ of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns
 from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
 the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
 its `zonemd` where the request names one, and holds no copy until the first transfer from them.
+The local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request
+names them, and the walk reads its copy once a transfer of the root loads.
 
 Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
@@ -2083,7 +2085,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `addresses` | array of string | no | The addresses of the name server of a primary, where it is inside the zone, and only then. Sixteen at most. A stub takes no `addresses`, not even an empty list. |
 | body | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
-| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone. |
+| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog`, `secondary` or `local_root`. A catalog zone takes `id` and `name` alone, a secondary zone `id`, `name`, `primaries` and `zonemd` alone, and a local root `id`, the name `.` and `primaries` alone. |
 | body | `name` | string | yes | The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its A-label, which starts with `xn--`. |
 | body | `name_server` | string | no | The name server of the NS set of a primary, an absolute name in ASCII. Left out, `zones.name_server` of `server.toml`. |
 | body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary zone that copies its records from them, as `primaries` of `zone.toml` takes them: an address, with a port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty list. |
@@ -2098,10 +2100,10 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -2123,7 +2125,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
 ### DELETE /api/zones/{id}
 
 Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
-one revision. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
+one revision. Deleting the local root takes its copy out of the walk, and the refresh task
+deletes the files of its copy. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
 is deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The
 `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.
 
@@ -2142,7 +2145,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2232,7 +2235,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing |
+| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`. A key that the file does not hold, sent as `null`, changes nothing |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -2240,7 +2243,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -2788,12 +2791,12 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ### POST /api/zones/{id}/refresh
 
-Refresh a stub zone that learns its servers, or a secondary zone, now: ask its primaries the
-questions of its timers before the timers say, at most once a minute.
+Refresh a stub zone that learns its servers, a secondary zone or the local root, now: ask its
+primaries the questions of its timers before the timers say, at most once a minute.
 
 The minute counts from the start of the last try, whatever started it: the timers, a revision
 or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a
-secondary zone, `{"full": true}` asks for a whole transfer with no check of the serial first.
+secondary zone and the local root, `{"full": true}` asks for a whole transfer with no check of the serial first.
 The answer says what the ask did. Read the zone again for the result.
 
 Role: `operator` or `admin`, or the server's own uid or root on the socket.
@@ -2810,9 +2813,9 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone (`bad-request`), or the body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{"full": true}`, which only a secondary zone takes (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{"full": true}`, which only a secondary zone and the local root take (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or a local root while the resolver forwards or does not check its answers by DNSSEC, so it takes no copy (`zone-idle`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body without the JSON content type |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body holds a key other than `full`, `full` is not `true` or `false`, or the body is not a JSON object (`unreadable-body`) |
@@ -6765,7 +6768,7 @@ secondary zone, which copies its records from its primaries.
 | --- | --- | --- | --- |
 | `addresses` | array of string | no | The addresses of the name server of a primary, where it is inside the zone, and only then. Sixteen at most. A stub takes no `addresses`, not even an empty list. |
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
-| `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone. |
+| `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog`, `secondary` or `local_root`. A catalog zone takes `id` and `name` alone, a secondary zone `id`, `name`, `primaries` and `zonemd` alone, and a local root `id`, the name `.` and `primaries` alone. |
 | `name` | string | yes | The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its A-label, which starts with `xn--`. |
 | `name_server` | string | no | The name server of the NS set of a primary, an absolute name in ASCII. Left out, `zones.name_server` of `server.toml`. |
 | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary zone that copies its records from them, as `primaries` of `zone.toml` takes them: an address, with a port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty list. |
@@ -6779,7 +6782,7 @@ secondary zone, which copies its records from its primaries.
 
 What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.
 
-One of `primary`, `stub`, `catalog`, `secondary`.
+One of `primary`, `stub`, `catalog`, `secondary`, `local_root`.
 
 <a id="schema-node"></a>
 
@@ -7490,7 +7493,7 @@ object, so another JSON value, such as `[]`, is refused as a key that it does no
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `full` | boolean | no | For a secondary zone: ask for a whole transfer (AXFR), with no check of the serial first. Absent or `false` asks as the timers do. A stub zone refuses `true`. |
+| `full` | boolean | no | For a secondary zone and the local root: ask for a whole transfer (AXFR), with no check of the serial first. Absent or `false` asks as the timers do. A stub zone refuses `true`. |
 
 <a id="schema-replaceitem"></a>
 

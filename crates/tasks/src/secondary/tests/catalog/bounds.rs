@@ -44,6 +44,7 @@ async fn tried(running: &Running) -> String {
         .try_send(zone::RefreshAsk {
             zone: zone_id(CATALOG),
             full: false,
+            root: None,
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();

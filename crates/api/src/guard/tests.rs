@@ -570,6 +570,53 @@ async fn the_role_of_the_row_lets_its_callers_through() {
     );
 }
 
+/// The rows of the writes of a zone that a local root takes refuse a viewer before the handler
+/// runs, and let an operator through: the make of a zone, its change and its delete, its refresh
+/// and its convert. Break: `Needs::Operator` to a row that a viewer passes, on each of them.
+#[tokio::test]
+async fn the_rows_of_the_zone_writes_refuse_a_viewer() {
+    async fn ran() -> &'static str {
+        "ran"
+    }
+    let router = |state: crate::ApiState| {
+        use axum::routing::{patch, post};
+        axum::Router::new()
+            .route("/api/zones", post(ran))
+            .route("/api/zones/{id}", patch(ran).delete(ran))
+            .route("/api/zones/{id}/refresh", post(ran))
+            .route("/api/zones/{id}/convert", post(ran))
+            .route("/api/zones/{id}/convert/check", post(ran))
+            .route_layer(axum::middleware::from_fn_with_state(state, role))
+            .layer(axum::Extension(Door::Api))
+    };
+    let writes = [
+        ("POST", "/api/zones"),
+        ("PATCH", "/api/zones/root"),
+        ("DELETE", "/api/zones/root"),
+        ("POST", "/api/zones/root/refresh"),
+        ("POST", "/api/zones/root/convert"),
+        ("POST", "/api/zones/root/convert/check"),
+    ];
+    let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
+    let guarded = crate::testing::with_peer(router(state));
+    for (method, path) in writes {
+        assert_eq!(
+            ask(&guarded, method, path, Some(&viewer), false).await,
+            (StatusCode::FORBIDDEN, false),
+            "{method} {path}"
+        );
+    }
+    let (_dir, state, _manager, operator) = crate::testing::served_as(Role::Operator);
+    let guarded = crate::testing::with_peer(router(state));
+    for (method, path) in writes {
+        assert_eq!(
+            ask(&guarded, method, path, Some(&operator), false).await,
+            (StatusCode::OK, true),
+            "{method} {path}"
+        );
+    }
+}
+
 /// The answers of the guard in the document: their reason, that they come before the body,
 /// and a problem document. The expected texts are written out, so they do not come from the
 /// code that writes them.

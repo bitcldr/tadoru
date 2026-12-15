@@ -76,6 +76,7 @@ fn ask(rooted: &Rooted, full: bool) -> tokio::sync::oneshot::Receiver<zone::Refr
         .try_send(zone::RefreshAsk {
             zone: id("root"),
             full,
+            root: Some(rooted.live.local_root().since()),
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();

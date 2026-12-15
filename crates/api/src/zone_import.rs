@@ -25,7 +25,7 @@ use config::zone_import::{Import, ImportRefused};
 
 use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
-use crate::zone_changes::{ATTEMPTS, operator_zone, repeated, unpublished, zone_exists};
+use crate::zone_changes::{ATTEMPTS, repeated, unpublished, zone_exists};
 use crate::{ApiState, auth};
 
 /// The query of an import.
@@ -465,9 +465,10 @@ async fn zone_rules(
     }
 }
 
-/// Refuse the make of zone `id` against `snapshot`: an id that a zone or a stub holds.
+/// Refuse the make of zone `id` against `snapshot`: an id that a zone, a stub or the local root
+/// holds.
 fn made(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Result<(), Problem> {
-    if operator_zone(snapshot, id) || snapshot.stubs.iter().any(|stub| stub.id() == id) {
+    if crate::zone_changes::held_id(snapshot, id) {
         return Err(zone_exists(id.as_str()));
     }
     Ok(())

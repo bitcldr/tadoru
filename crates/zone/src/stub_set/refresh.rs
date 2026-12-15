@@ -23,6 +23,12 @@ pub struct RefreshAsk {
     /// Whether the ask wants a whole transfer, with no check of the serial first. The refresh of
     /// a learned stub never reads it.
     pub full: bool,
+    /// The token of the local root that the asker found at `zone`, the revision since which it is
+    /// at its id, and `None` for an ask of a secondary zone or of a stub. The task answers
+    /// [`RefreshAsked::NotFollowed`] where the zone it follows at the id is not that one: a local
+    /// root with another token, a secondary in place of the local root, or the local root in place
+    /// of a secondary.
+    pub root: Option<u64>,
     /// Takes what the task did with the ask, and gives whether the asker took it. Where it gives
     /// `false` the asker gave up, so the task starts and marks nothing for this ask.
     pub reply: Box<dyn FnOnce(RefreshAsked) -> bool + Send>,
@@ -33,6 +39,7 @@ impl fmt::Debug for RefreshAsk {
         out.debug_struct("RefreshAsk")
             .field("zone", &self.zone)
             .field("full", &self.full)
+            .field("root", &self.root)
             .finish_non_exhaustive()
     }
 }

@@ -202,6 +202,7 @@ async fn a_secondary_with_no_answer_is_busy_or_not_running() {
         .try_send(zone::RefreshAsk {
             zone: crate::zone_secondary::tests::copy_id(),
             full: false,
+            root: None,
             reply: Box::new(|_| true),
         })
         .unwrap();
@@ -318,6 +319,7 @@ async fn the_words_of_each_answer_name_the_kind() {
             .try_send(zone::RefreshAsk {
                 zone: zone::ZoneId::new(id).unwrap(),
                 full: false,
+                root: None,
                 reply: Box::new(|_| true),
             })
             .unwrap();

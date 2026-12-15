@@ -674,3 +674,35 @@ async fn a_root_made_again_before_the_first_sample_shows_nothing_of_it() {
     let read = rooted.one().await;
     assert_eq!(read["local_root"]["serial"], 2_026_121_600u32, "{read}");
 }
+
+/// The local root turned off and on again at its id keeps its token of the follow, and moves the
+/// token of the use that the read gives the look: the look before the off and the look after the
+/// on are under two tokens, so the slot counts the time out of use again from the on. Break: the
+/// look given one token whatever the use.
+#[tokio::test]
+async fn a_root_turned_off_and_on_again_looks_under_another_token() {
+    let rooted = rooted(Role::Viewer, ROOT_META, harness::RECURSE);
+    rooted.report(following(&rooted, CopyState::Fresh));
+    rooted.look(withdrawn_an_hour());
+    rooted.one().await;
+    let enabled = |name: &str, value: bool| {
+        rooted.submit(
+            name,
+            config::Payload::Set {
+                path: std::path::PathBuf::from("zones/root/zone.toml"),
+                setting: String::from("enabled"),
+                value: value.to_string(),
+            },
+        );
+    };
+    enabled("off", false);
+    let read = rooted.one().await;
+    assert_eq!(read["local_root"]["reason"], "off", "{read}");
+    enabled("on", true);
+    rooted.report(following(&rooted, CopyState::Fresh));
+    rooted.one().await;
+    let looks = rooted.looks_usable();
+    assert_eq!(looks.len(), 2, "{looks:?}");
+    assert!(looks.iter().all(Option::is_some), "{looks:?}");
+    assert_ne!(looks[0], looks[1], "{looks:?}");
+}

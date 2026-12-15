@@ -23,6 +23,7 @@ impl Running {
             .try_send(zone::RefreshAsk {
                 zone: zone_id(apex),
                 full,
+                root: None,
                 reply,
             })
             .expect("the queue of asks takes the ask");
@@ -367,6 +368,7 @@ fn asked(
     let ask = zone::RefreshAsk {
         zone: id(apex),
         full,
+        root: None,
         reply,
     };
     task.ask(shared, ask, now, revision);
@@ -609,6 +611,7 @@ async fn an_ask_that_the_route_gave_up_starts_nothing() {
         .try_send(zone::RefreshAsk {
             zone: zone_id("copy.test"),
             full: true,
+            root: None,
             reply,
         })
         .unwrap();

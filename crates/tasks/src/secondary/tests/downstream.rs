@@ -142,6 +142,7 @@ impl Running {
             .try_send(zone::RefreshAsk {
                 zone: zone_id(apex),
                 full: true,
+                root: None,
                 reply,
             })
             .expect("the queue of asks takes the ask");

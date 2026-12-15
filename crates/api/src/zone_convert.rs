@@ -41,7 +41,7 @@ use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
 use crate::zone_changes::{
     ATTEMPTS, KindKeys, Made, NewStubServer, NewZoneKind, SerialScheme, bound_of, name_of,
-    new_zone_refused, operator_zone, static_records, stub_zone, unpublished, zone_exists,
+    new_zone_refused, static_records, unpublished, zone_exists,
 };
 use crate::{ApiState, auth};
 
@@ -632,6 +632,17 @@ pub(crate) async fn built_on(
 ) -> Built {
     let to_stub = asked.kind == NewZoneKind::Stub;
     let Some(apex) = apex_of(snapshot, id) else {
+        // The local root of the view takes no convert, whatever the read of its record gives.
+        if crate::zone_local_root::is_local_root(snapshot, id) {
+            let mut meta = toml::Table::new();
+            meta.insert(
+                String::from("kind"),
+                toml::Value::String(String::from(config::zones::LOCAL_ROOT)),
+            );
+            if let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_stub) {
+                return Built::Refused(kind_refused(words));
+            }
+        }
         // A kind outside the zones of the view, such as the local root, is still the kind of a
         // zone: its refusal comes before the answer that no zone is there. Any read that fails
         // leaves that answer.
@@ -687,6 +698,15 @@ pub(crate) async fn built_on(
         })),
         Err(problem) => Built::Refused(problem),
     }
+}
+
+/// The `409 zone-kind` of a convert into the local root, with the setting `kind`.
+fn to_local_root() -> Problem {
+    kind_refused(String::from(
+        "a convert makes a primary, a stub or a secondary, and no zone turns into the local root, \
+         a copy of the root zone for the walk of this server. Make the local root with POST \
+         /api/zones",
+    ))
 }
 
 /// The `409 zone-kind` of a convert, with `words` and the setting `kind`.
@@ -756,6 +776,11 @@ fn planned(
     if asked.kind == NewZoneKind::Catalog {
         return Err(to_catalog());
     }
+    // A local root is a kind with no pair of a convert: it holds a copy of the root zone that no
+    // zone of an operator holds. Checked before the keys too.
+    if asked.kind == NewZoneKind::LocalRoot {
+        return Err(to_local_root());
+    }
     let made = keys
         .made()
         .map_err(|refusal| unusable(refusal.key, refusal.words))?;
@@ -782,6 +807,7 @@ fn planned(
         };
     let (target, kind) = match made {
         Made::Catalog => return Err(to_catalog()),
+        Made::LocalRoot(_) => return Err(to_local_root()),
         Made::Secondary(primaries) => (
             config::Target::Secondary {
                 primaries: primaries.to_vec(),
@@ -865,7 +891,7 @@ fn planned(
     // An id equal to the id of the path names no move. A race with another writer is decided
     // under the lock.
     if let Some(to) = to.as_ref().filter(|to| *to != id)
-        && (operator_zone(snapshot, to) || stub_zone(snapshot, to))
+        && crate::zone_changes::held_id(snapshot, to)
     {
         return Err(Problem {
             setting: Some(String::from("id")),
@@ -890,7 +916,7 @@ fn planned(
         Made::Static(servers) => {
             Some(static_records(snapshot, apex, servers).map_err(|why| unusable("servers", why))?)
         }
-        Made::Learned(_) | Made::Catalog | Made::Secondary(_) => None,
+        Made::Learned(_) | Made::Catalog | Made::Secondary(_) | Made::LocalRoot(_) => None,
     };
     Ok(Planned {
         target,
@@ -1060,6 +1086,7 @@ pub(crate) fn summary(id: &zone::ZoneId, asked: &ConvertZone) -> String {
         (NewZoneKind::Stub, ..) => "a stub",
         (NewZoneKind::Catalog, ..) => "a catalog zone",
         (NewZoneKind::Secondary, ..) => "a secondary zone",
+        (NewZoneKind::LocalRoot, ..) => "the local root",
     };
     match asked.id.as_deref().filter(|to| *to != id.as_str()) {
         Some(to) => format!("convert zone {id} into {kind} at the id {to}"),
@@ -1089,6 +1116,7 @@ pub(crate) fn convert_identity(id: &zone::ZoneId, asked: &ConvertZone) -> config
         NewZoneKind::Stub => "kind stub\n",
         NewZoneKind::Catalog => "kind catalog\n",
         NewZoneKind::Secondary => "kind secondary\n",
+        NewZoneKind::LocalRoot => "kind local_root\n",
     });
     match asked.name_server.as_deref() {
         Some(server) => field(&mut text, "name_server", server),

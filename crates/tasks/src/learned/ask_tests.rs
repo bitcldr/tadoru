@@ -22,6 +22,7 @@ async fn ask(
         .send(zone::RefreshAsk {
             zone,
             full: false,
+            root: None,
             reply,
         })
         .await
@@ -151,6 +152,7 @@ fn asked_in(task: &mut Task, id: &str, now: Now, revision: u64) -> zone::Refresh
         zone::RefreshAsk {
             zone,
             full: false,
+            root: None,
             reply,
         },
         now,
@@ -521,6 +523,7 @@ async fn an_ask_whose_reply_is_closed_starts_nothing() {
             zone::RefreshAsk {
                 zone,
                 full: false,
+                root: None,
                 reply,
             },
             now,
@@ -666,7 +669,16 @@ async fn a_learned_stub_takes_a_full_ask_as_any_ask() {
             true
         });
         let zone = corp();
-        task.ask(zone::RefreshAsk { zone, full, reply }, now, 1);
+        task.ask(
+            zone::RefreshAsk {
+                zone,
+                full,
+                root: None,
+                reply,
+            },
+            now,
+            1,
+        );
         let answer = *answer.lock().unwrap();
         assert!(
             matches!(answer, Some(zone::RefreshAsked::Started { .. })),

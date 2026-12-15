@@ -23,6 +23,7 @@ impl Rig {
                     .send(zone::RefreshAsk {
                         zone: root_id(),
                         full: true,
+                        root: Some(self.live.local_root().since()),
                         reply: Box::new(move |asked| answer.send(asked).is_ok()),
                     })
                     .await

@@ -1841,21 +1841,25 @@ impl Task {
 
     /// What an ask for `id` gets at `now`, where the revision in force is `revision`, and what the
     /// task does once the reply is taken. A zone that the task does not follow, as one that is off
-    /// or one of a revision that it has not read, starts nothing. Nor does an ask while a try of
-    /// the zone runs, or inside the floor of the start of the last try.
+    /// or one of a revision that it has not read, starts nothing. Nor does a zone other than the
+    /// one that the asker found at the id: the local root of the token `root`, or a secondary where
+    /// `root` is `None`. Nor does an ask while a try of the zone runs, or inside the floor of the
+    /// start of the last try.
     fn decide(
         &self,
         id: &ZoneId,
         now: Now,
         revision: u64,
         full: bool,
+        root: Option<u64>,
     ) -> (zone::RefreshAsked, Act) {
         let followed = match self.followed.get(id) {
             Some(followed)
                 if !self.removals.contains(id)
                     && !self.unread
                     && self.client.is_some()
-                    && self.revision == Some(revision) =>
+                    && self.revision == Some(revision)
+                    && self.asked_for(id, followed, root) =>
             {
                 followed
             }
@@ -1892,13 +1896,27 @@ impl Task {
         )
     }
 
+    /// Whether `followed`, the zone that the task follows at `id`, is the one that an ask with the
+    /// token `root` names: the local root at that token, or a secondary where `root` is `None`.
+    fn asked_for(&self, id: &ZoneId, followed: &Followed, root: Option<u64>) -> bool {
+        match (followed.kind, root) {
+            (Kind::Secondary, None) => true,
+            (Kind::Root, Some(since)) => self
+                .root
+                .as_ref()
+                .and_then(root::follow::RootFollow::followed)
+                .is_some_and(|(at, token)| at == id && token == since),
+            (Kind::Secondary, Some(_)) | (Kind::Root, None) => false,
+        }
+    }
+
     /// Answer `ask` at `now`, where the revision in force is `revision`: decide, give the answer
     /// to the reply, and act only where the reply took it. An asker that gave up starts and marks
     /// nothing. A mark keeps the order of its first ask, and takes the `full` of each. It takes the
     /// slots of NOTIFY first, so a try that it starts takes each NOTIFY that came before it.
     fn ask(&mut self, shared: &Arc<Shared>, ask: zone::RefreshAsk, now: Now, revision: u64) {
         self.drain();
-        let (answer, act) = self.decide(&ask.zone, now, revision, ask.full);
+        let (answer, act) = self.decide(&ask.zone, now, revision, ask.full, ask.root);
         if !(ask.reply)(answer) {
             return;
         }

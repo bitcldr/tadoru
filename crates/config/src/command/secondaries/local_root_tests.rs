@@ -85,3 +85,185 @@ fn a_manager_refuses_a_second_local_root() {
     );
     assert_eq!(manager.generations.current().unwrap(), Some(first));
 }
+
+/// A change of the settings of a running local root lands through the check of a hand edit, with
+/// a trace of a journal of a primary under its id and with none: no journal is ever replayed onto
+/// a local root. The control: a catalog zone over a trace is still refused, in
+/// `catalog_tests.rs`. Break: the local root left to the read of a zone with records, which
+/// refuses it as a zone that does not read.
+#[test]
+fn a_change_of_the_settings_of_a_local_root_lands() {
+    let (dir, manager) = manager();
+    let manager = manager.with_local_roots();
+    write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
+    let set = |name: &str, value: bool, at: i64| {
+        let command = Command {
+            id: id(name),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Set {
+                path: std::path::PathBuf::from("zones/root/zone.toml"),
+                setting: String::from("enabled"),
+                value: value.to_string(),
+            },
+        };
+        manager.submit(command, at).map(|done| done.revision)
+    };
+    set("off", false, NOW + 10).expect("a change with no trace");
+    let place = dir
+        .path()
+        .join("state")
+        .join(crate::zones::DIR)
+        .join("root");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(
+        place.join(zone_store::journal::FILE),
+        b"a journal of a primary",
+    )
+    .unwrap();
+    set("on", true, NOW + 20).expect("a change over a trace");
+}
+
+/// The local root over a real journal of a primary zone with a transaction: an edit that turns it
+/// into a primary with a `records.zone` is refused, naming the journal, because the new zone would
+/// replay it. The controls: an edit that keeps it a local root lands, and so does its delete.
+/// Break: the exemption for every edit of a running local root, whatever kind it becomes.
+#[test]
+fn a_local_root_over_a_journal_takes_no_change_of_kind() {
+    use crate::command::journal::updates::tests::{add, command as update, serving_with};
+    let (_dir, manager, _live) = serving_with(ConfigManager::with_local_roots);
+    manager
+        .zones()
+        .submit_update(update("u1", add("a", 1)), 110)
+        .expect("an update journals a transaction");
+    let meta = std::path::PathBuf::from("zones/example-test/zone.toml");
+    let submit = |name: &str, payload: Payload, at: i64| {
+        let command = Command {
+            id: id(name),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload,
+        };
+        manager.submit(command, at).map(|done| done.revision)
+    };
+    submit(
+        "delete-primary",
+        Payload::Batch(vec![
+            Payload::DeleteFile { path: meta.clone() },
+            Payload::DeleteFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            },
+        ]),
+        120,
+    )
+    .expect("the primary goes, and its journal stays");
+    submit(
+        "local-root",
+        Payload::CreateFile {
+            path: meta.clone(),
+            content: LOCAL_ROOT.into(),
+        },
+        130,
+    )
+    .expect("a local root over a trace is made");
+    let to_primary = Payload::Batch(vec![
+        Payload::ReplaceFile {
+            path: meta.clone(),
+            content: String::from("name = \"example.test\"\nkind = \"primary\"\n"),
+        },
+        Payload::CreateFile {
+            path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            content: String::from(
+                "$TTL 300\n@ IN SOA ns admin ( 9 3600 600 604800 300 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n",
+            ),
+        },
+    ]);
+    let refused = refusal(submit("to-primary", to_primary, 140));
+    assert!(
+        refused
+            .to_string()
+            .contains("is the local root, and its id holds the journal of a primary zone"),
+        "{refused}"
+    );
+    submit(
+        "off",
+        Payload::Set {
+            path: meta.clone(),
+            setting: String::from("enabled"),
+            value: String::from("false"),
+        },
+        150,
+    )
+    .expect("a change that keeps the local root");
+    submit(
+        "delete-root",
+        Payload::DeleteFile {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+        },
+        160,
+    )
+    .expect("its delete");
+}
+
+/// Before the first replay of the process, a journal under the id of a local root that does not
+/// read, here a directory at its place, holds no file of the local root: a change of its settings
+/// lands, and so does its delete, with no word of a freeze or a thaw. A change of kind over it is
+/// still refused. Break: the local root left to the freeze check, which refuses the change of its
+/// settings as a zone whose journal does not say whether it is frozen.
+#[test]
+fn a_journal_that_does_not_read_holds_no_file_of_a_local_root() {
+    let (dir, manager) = manager();
+    let manager = manager.with_local_roots();
+    write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
+    let place = dir
+        .path()
+        .join("state")
+        .join(crate::zones::DIR)
+        .join("root");
+    std::fs::create_dir_all(place.join(zone_store::journal::FILE)).unwrap();
+    // The process before its first replay, as the pass of a start finds it.
+    manager
+        .frozen_read
+        .store(false, std::sync::atomic::Ordering::Release);
+    let held = manager.files_held(&zone::ZoneId::new("root").unwrap());
+    assert!(
+        matches!(held, crate::command::zone_files::freeze::Held::Unread(_)),
+        "{held:?}"
+    );
+    let meta = std::path::PathBuf::from("zones/root/zone.toml");
+    let submit = |name: &str, payload: Payload, at: i64| {
+        let command = Command {
+            id: id(name),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload,
+        };
+        manager.submit(command, at).map(|done| done.revision)
+    };
+    submit(
+        "off",
+        Payload::Set {
+            path: meta.clone(),
+            setting: String::from("enabled"),
+            value: String::from("false"),
+        },
+        NOW + 10,
+    )
+    .expect("a change that keeps the local root");
+    let to_primary = Payload::Batch(vec![
+        Payload::ReplaceFile {
+            path: meta.clone(),
+            content: String::from("name = \"example.test\"\nkind = \"primary\"\n"),
+        },
+        Payload::CreateFile {
+            path: std::path::PathBuf::from("zones/root/records.zone"),
+            content: String::from(
+                "$TTL 300\n@ IN SOA ns admin ( 9 3600 600 604800 300 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n",
+            ),
+        },
+    ]);
+    refusal(submit("to-primary", to_primary, NOW + 20));
+    submit("delete-root", Payload::DeleteFile { path: meta }, NOW + 30).expect("its delete");
+}

@@ -178,6 +178,7 @@ async fn asked(running: &Running, full: bool) -> zone::RefreshAsked {
         .try_send(zone::RefreshAsk {
             zone: copy_id(),
             full,
+            root: None,
             reply,
         })
         .expect("the queue of asks takes the ask");

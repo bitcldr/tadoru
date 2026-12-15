@@ -696,8 +696,8 @@ the stub or the forward once the sync has removed the member.
 
 ## A refresh of a stub that is refused
 
-`POST /api/zones/{id}/refresh` asks the primaries of a learned stub or of a secondary zone now. It
-starts nothing where it is refused, and the `type` in the answer says why:
+`POST /api/zones/{id}/refresh` asks the primaries of a learned stub, of a secondary zone or of the
+local root now. It starts nothing where it is refused, and the `type` in the answer says why:
 
 | Status | `type`                | Means                                                                                                       | Do                                                                                                                           |
 | ------ | --------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -706,7 +706,8 @@ starts nothing where it is refused, and the `type` in the answer says why:
 | 404    | `not-found`           | No zone and no stub has this id                                                                             | Use the id of `GET /api/zones`                                                                                               |
 | 409    | `zone-kind`           | A primary zone or a catalog zone, which needs no refresh, or a static stub                                  | A static stub takes a refresh once `zone.toml` gives it `primaries`                                                          |
 | 409    | `zone-kind`           | `{"full": true}` on a learned stub, with `setting` `kind`. Only a secondary zone takes a whole transfer      | Send no body, or `{}`                                                                                                        |
-| 409    | `zone-off`            | `zone.toml` turns the stub or the secondary zone off, so the server does not refresh it                     | Turn it on. A stub then asks its primaries at once                                                                           |
+| 409    | `zone-off`            | `zone.toml` turns the stub, the secondary zone or the local root off, so the server does not refresh it     | Turn it on. A stub then asks its primaries at once                                                                           |
+| 409    | `zone-idle`           | The local root, while `resolution` is `forward` or `dnssec_validation` is `false`. It takes no copy then    | Set `resolution = "recurse"` and `dnssec_validation = true` in `server.toml`. The server then asks for a copy at once        |
 | 409    | `zone-pending`        | The server does not follow the zone yet, as for a moment after a change                                     | Ask again. Where a stub stays, the log line `the stub.zone of a stub zone that changed stays, and the task tries again` says why |
 | 415    | `wrong-content-type`  | A body without `content-type: application/json`                                                             | Send the header with the body, or send no body                                                                               |
 | 422    | `unreadable-body`     | The body holds a key other than `full`, `full` is not `true` or `false`, or the body is not a JSON object   | Send no body, `{}`, or `{"full": true}`                                                                                      |
@@ -804,6 +805,22 @@ the step that refused a copy, and the log says `a copy of the root did not pass 
 | `apex`       | The SOA or the ZONEMD of the copy has no signature that the trust anchors of the root prove. The word after it says why, as for ZONEMD below | Check the trust anchors and the clock. Use another source |
 | `zonemd`     | The digest of the copy does not match its ZONEMD record. The word after it is the `reason` of [A copy fails its ZONEMD verification](#a-copy-fails-its-zonemd-verification) | The copy is not the root zone. Use another source |
 | `witness`    | The copy is behind the copy in force or the serial witness, or has the same serial with other records | A source replays an old root. Use another source. The ways out of the witness are in [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) |
+
+## A local root that a route refuses
+
+The local root holds a copy of the root zone that no file of the configuration holds. So no route
+reads or changes its records, and the routes that make or change it take few keys. The `type` and
+the `setting` in the answer say why:
+
+| Status | `type`                  | Means                                                                                                   | Do                                                                                     |
+| ------ | ----------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 409    | `zone-kind`             | A convert of the local root, or a convert into one, with `setting` `kind`                               | Delete the zone and make it again as the kind you want, or make the local root with `POST /api/zones` |
+| 409    | `zone-exists`           | `POST /api/zones`, an import or a convert at the id of the local root                                   | Use another id                                                                         |
+| 422    | `invalid-zone`          | `POST /api/zones` with `kind` `local_root` and a `name` that is not `.`, or the name `.` with another kind. `setting` is `name` | Send the name `.` with `kind` `local_root` alone. Any other zone is named for what it serves, such as `home.arpa` |
+| 422    | `invalid-zone`          | `POST /api/zones` of the local root with a key of another kind, such as `name_server`, `serial` or `zonemd`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `id`, `name`, `kind` and one to sixteen `primaries` alone, or no `primaries` for the built-in list |
+| 422    | `invalid-configuration` | `POST /api/zones` of a second local root, with `setting` `kind`. The words name both ids                | Keep one local root. Delete the other first                                            |
+| 422    | `invalid-configuration` | `POST /api/zones` of a local root, with `setting` `kind`, and the words `does not serve yet`           | This build serves no local root yet                                                    |
+| 422    | `invalid-configuration` | `PATCH /api/zones/{id}` of the local root with a key other than `enabled` and `primaries`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `enabled` or `primaries`. `primaries` as `null` takes the built-in list |
 
 ## A copy fails its ZONEMD verification
 

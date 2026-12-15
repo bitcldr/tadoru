@@ -683,6 +683,7 @@ async fn a_copy_that_the_walk_withdrew_stays_withdrawn() {
         .try_send(zone::RefreshAsk {
             zone: id("root"),
             full: false,
+            root: Some(rooted.live.local_root().since()),
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -719,6 +720,7 @@ async fn an_operator_ask_with_full_puts_a_withdrawn_copy_back() {
         .try_send(zone::RefreshAsk {
             zone: id("root"),
             full: true,
+            root: Some(rooted.live.local_root().since()),
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -991,6 +993,93 @@ async fn a_root_id_that_a_revision_makes_a_secondary_is_followed_as_one() {
         rooted.tries.load()
     );
     assert_eq!(rooted.removed("root"), removed + 1);
+}
+
+/// An ask of an operator for a whole try of the local root, with the token `root`, and its answer.
+async fn asked_with(rooted: &Rooted, root: Option<u64>) -> zone::RefreshAsked {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    rooted
+        .asks
+        .try_send(zone::RefreshAsk {
+            zone: id("root"),
+            full: true,
+            root,
+            reply: Box::new(move |asked| answer.send(asked).is_ok()),
+        })
+        .unwrap();
+    answered.await.unwrap()
+}
+
+/// An ask that a route sent for the local root, with its token, reaches the task after a revision
+/// made the id a secondary of `example`, which the task follows: it starts nothing, and is
+/// `NotFollowed`. An ask with no token, as for a secondary, reaches the secondary. Break: the task
+/// that takes an ask for the zone at the id, whatever the token.
+#[tokio::test(start_paused = true)]
+async fn a_late_ask_of_the_local_root_starts_nothing_for_a_secondary_at_its_id() {
+    let (source, rooted) = in_force_at_10().await;
+    let since = rooted.live.local_root().since();
+    rooted.revise(
+        "secondary",
+        Payload::ReplaceFile {
+            path: meta("root"),
+            content: format!(
+                "name = \"example\"\nkind = \"secondary\"\nprimaries = [\"{}\"]\n",
+                source.address
+            ),
+        },
+    );
+    rooted
+        .until("the follow of the secondary", |rooted| {
+            let tries = rooted.tries.load();
+            tries.root.is_none() && tries.zones.contains_key(&id("root"))
+        })
+        .await;
+    assert_eq!(
+        asked_with(&rooted, Some(since)).await,
+        zone::RefreshAsked::NotFollowed
+    );
+    assert_ne!(
+        asked_with(&rooted, None).await,
+        zone::RefreshAsked::NotFollowed
+    );
+}
+
+/// An ask that a route sent for the local root reaches the task after the root was deleted and
+/// made again at its id, in two revisions, so its token is of the root before: it starts nothing,
+/// and is `NotFollowed`. The ask with the token of the root now reaches it. Break: the task that
+/// takes an ask for the zone at the id, whatever the token.
+#[tokio::test(start_paused = true)]
+async fn a_late_ask_of_a_local_root_made_again_starts_nothing() {
+    let (source, rooted) = in_force_at_10().await;
+    let before = rooted.live.local_root().since();
+    rooted.revise("delete", Payload::DeleteFile { path: meta("root") });
+    rooted.revise(
+        "again",
+        Payload::CreateFile {
+            path: meta("root"),
+            content: root_toml(&[&source], ""),
+        },
+    );
+    rooted
+        .until("the follow of the root made again", |rooted| {
+            rooted
+                .tries
+                .load()
+                .root
+                .as_ref()
+                .is_some_and(|root| root.since != before)
+        })
+        .await;
+    let now = rooted.tries.load().root.as_ref().unwrap().since;
+    assert_eq!(now, rooted.live.local_root().since());
+    assert_eq!(
+        asked_with(&rooted, Some(before)).await,
+        zone::RefreshAsked::NotFollowed
+    );
+    assert_ne!(
+        asked_with(&rooted, Some(now)).await,
+        zone::RefreshAsked::NotFollowed
+    );
 }
 
 /// A secondary of `example` at the id `root`, with an empty book, that a revision makes the local
