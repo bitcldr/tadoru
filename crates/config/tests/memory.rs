@@ -19,7 +19,7 @@ use dns_proto::Serial;
 
 #[path = "../../zone/tests/support/peak.rs"]
 mod peak;
-use peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
+use peak::{can_measure, child_step, control_reaches, in_a_child, note, peak_of, report};
 
 use config::generation::FileSet;
 use config::{ConfigGeneration, ConfigManager, Decided, Generations, Ownership, Roots};
@@ -109,17 +109,22 @@ fn the_check_of_a_generation_holds_one_file_at_a_time() {
     let Some(control) = in_a_child(TEST, "one set", dir.path()) else {
         return;
     };
+    let Some(reaches) = control_reaches(control, SET_BYTES) else {
+        return;
+    };
     assert!(
-        control + MISSED >= SET_BYTES,
+        reaches,
         "holding one set of {SET_BYTES} bytes raised the peak by {control}, so the measure \
-         does not see a held set"
+         does not see a held set{}",
+        note()
     );
     let Some(peak) = in_a_child(TEST, "verify", dir.path()) else {
         return;
     };
     assert!(
         peak < SET_BYTES * 3 / 4,
-        "the check held {peak} bytes at once, for a generation of {SET_BYTES}"
+        "the check held {peak} bytes at once, for a generation of {SET_BYTES}{}",
+        note()
     );
 }
 
@@ -162,17 +167,22 @@ fn an_adoption_holds_one_set_at_a_time() {
     let Some(control) = in_a_child(TEST, "two sets", dir.path()) else {
         return;
     };
+    let Some(reaches) = control_reaches(control, SET_BYTES * 2) else {
+        return;
+    };
     assert!(
-        control + MISSED >= SET_BYTES * 2,
+        reaches,
         "holding two sets of {SET_BYTES} bytes raised the peak by {control}, so the measure \
-         does not see them"
+         does not see them{}",
+        note()
     );
     let Some(peak) = in_a_child(TEST, "adopt", dir.path()) else {
         return;
     };
     assert!(
         peak < SET_BYTES * 2,
-        "the adoption held {peak} bytes at once, for a configuration of {SET_BYTES}"
+        "the adoption held {peak} bytes at once, for a configuration of {SET_BYTES}{}",
+        note()
     );
 }
 
@@ -231,17 +241,22 @@ fn an_unchanged_command_holds_the_files_it_names() {
     let Some(control) = in_a_child(TEST, "two sets", dir.path()) else {
         return;
     };
+    let Some(reaches) = control_reaches(control, SET_BYTES * 2) else {
+        return;
+    };
     assert!(
-        control + MISSED >= SET_BYTES * 2,
+        reaches,
         "holding two sets of {SET_BYTES} bytes raised the peak by {control}, so the measure \
-         does not see them"
+         does not see them{}",
+        note()
     );
     let Some(peak) = in_a_child(TEST, "unchanged", dir.path()) else {
         return;
     };
     assert!(
         peak < SET_BYTES,
-        "the check held {peak} bytes at once, for a configuration of {SET_BYTES}"
+        "the check held {peak} bytes at once, for a configuration of {SET_BYTES}{}",
+        note()
     );
 }
 
@@ -288,17 +303,22 @@ fn a_read_of_one_file_holds_that_file() {
     let Some(control) = in_a_child(TEST, "one set", dir.path()) else {
         return;
     };
+    let Some(reaches) = control_reaches(control, SET_BYTES) else {
+        return;
+    };
     assert!(
-        control + MISSED >= SET_BYTES,
+        reaches,
         "holding one set of {SET_BYTES} bytes raised the peak by {control}, so the measure \
-         does not see a held set"
+         does not see a held set{}",
+        note()
     );
     let Some(peak) = in_a_child(TEST, "one file", dir.path()) else {
         return;
     };
     assert!(
         peak < SET_BYTES / 2,
-        "the read of one file held {peak} bytes at once, for a generation of {SET_BYTES}"
+        "the read of one file held {peak} bytes at once, for a generation of {SET_BYTES}{}",
+        note()
     );
 }
 

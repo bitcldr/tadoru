@@ -327,11 +327,13 @@ fn a_held_zone_behind_a_link_fails_the_update_before_its_row() {
 /// notes, and the peak is measured over the update of `example.test` alone. The control holds
 /// the running set once, after the same setup. Measured on Linux: nothing past what the
 /// process held now, 32 MiB with the whole running set read, and the control reaches the set,
-/// less what the measure misses (`peak::MISSED`).
+/// less what the measure misses (`peak::missed`).
 #[cfg(target_os = "linux")]
 #[test]
 fn an_update_holds_the_files_of_its_held_zones_alone() {
-    use crate::peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
+    use crate::peak::{
+        can_measure, child_step, control_reaches, in_a_child, note, peak_of, report,
+    };
     const TEST: &str = "command::journal::updates::tests::held_zones::an_update_holds_the_files_of_its_held_zones_alone";
     const FILE_BYTES: usize = 4 * 1024 * 1024;
     const FILES: usize = 8;
@@ -375,17 +377,22 @@ fn an_update_holds_the_files_of_its_held_zones_alone() {
     let Some(control) = in_a_child(TEST, "one set", dir.path()) else {
         return;
     };
+    let Some(reaches) = control_reaches(control, SET_BYTES) else {
+        return;
+    };
     assert!(
-        control + MISSED >= SET_BYTES,
+        reaches,
         "holding one set of {SET_BYTES} bytes raised the peak by {control}, so the measure \
-         does not see a held set"
+         does not see a held set{}",
+        note()
     );
     let Some(peak) = in_a_child(TEST, "update", dir.path()) else {
         return;
     };
     assert!(
         peak < SET_BYTES / 2,
-        "the update held {peak} bytes at once, for a running set of {SET_BYTES}"
+        "the update held {peak} bytes at once, for a running set of {SET_BYTES}{}",
+        note()
     );
 }
 

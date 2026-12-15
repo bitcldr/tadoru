@@ -16,7 +16,7 @@
 
 #[path = "support/peak.rs"]
 mod peak;
-use peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
+use peak::{can_measure, child_step, control_reaches, in_a_child, note, peak_of, report};
 
 use dns_proto::{RData, Record, SvcParam};
 use zone::ZoneId;
@@ -201,17 +201,22 @@ fn a_reading_of_large_records_holds_no_second_copy() {
     let Some(control) = in_a_child(TEST, "large:two copies", &directory) else {
         return;
     };
+    let Some(reaches) = control_reaches(control, 2 * frame) else {
+        return;
+    };
     assert!(
-        control + MISSED >= 2 * frame,
+        reaches,
         "two copies of {frame} octets raised the peak by {control}, so the measure does not see \
-         a second copy"
+         a second copy{}",
+        note()
     );
     let Some(peak) = in_a_child(TEST, "large:read", &directory) else {
         return;
     };
     assert!(
         peak < frame * 3 / 2,
-        "the reading held {peak} octets for a frame of {frame}"
+        "the reading held {peak} octets for a frame of {frame}{}",
+        note()
     );
 }
 

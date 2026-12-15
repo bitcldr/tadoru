@@ -95,6 +95,9 @@ zone-store = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The benchmark of a start with a full window of rows writes them through a connection of its own.
 rusqlite.workspace = true
+# The memory tests hold each child to one CPU, and size their tolerance by the page, in the
+# harness that they take from `zone`.
+rustix = { workspace = true, features = ["param", "thread"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 # The test that holds a zone warning to the log captures the log.
 tracing-subscriber.workspace = true

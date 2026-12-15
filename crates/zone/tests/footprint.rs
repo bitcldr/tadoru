@@ -26,7 +26,7 @@
 #![cfg(all(target_os = "linux", target_env = "gnu"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use dns_proto::Name;
 use zone::{Zone, ZoneId};
@@ -34,7 +34,10 @@ use zone::{Zone, ZoneId};
 #[allow(dead_code)]
 #[path = "support/peak.rs"]
 mod peak;
-use peak::{MISSED, can_measure, status_field};
+use peak::{
+    MISSED, can_measure, control_reaches, held_mark, measure_fits, missed, note, on_one_cpu,
+    read_held, status_field,
+};
 
 /// The case that a child runs.
 const STEP: &str = "TADORU_FOOTPRINT_STEP";
@@ -132,9 +135,10 @@ impl Measured {
     }
 }
 
-/// Print what a child measured, for the parent to read.
+/// Print what a child measured, for the parent to read, after the mark of its hold.
 fn report(steps: &[u64], footprint: u64, records: usize, names: usize) {
     let steps: Vec<String> = steps.iter().map(u64::to_string).collect();
+    println!("{}", held_mark());
     println!(
         "STEPS {} FOOT {footprint} RECORDS {records} NAMES {names} END",
         steps.join(",")
@@ -197,9 +201,11 @@ fn ran_as_child() -> bool {
     }
 }
 
-/// Start `test` again in a fresh child process for `case`, and read what it measured.
+/// Start `test` again in a fresh child process for `case`, held to one CPU as the harness holds
+/// each child, and read what it measured.
 fn in_a_child(test: &str, case: &str) -> Measured {
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "--exact",
             test,
@@ -209,14 +215,18 @@ fn in_a_child(test: &str, case: &str) -> Measured {
         ])
         .env(STEP, case)
         .env("MALLOC_MMAP_THRESHOLD_", "131072")
-        .output()
-        .unwrap();
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (child, refused) = on_one_cpu(|| command.spawn().unwrap());
+    let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
         "the child of {case} failed: {stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    read_held(&stdout, case, refused.as_deref());
     let (_, after) = stdout
         .split_once("STEPS ")
         .unwrap_or_else(|| panic!("no measure from {case}: {stdout}"));
@@ -246,7 +256,7 @@ const GATED: [&str; 8] = [
     "apl:10",
 ];
 
-/// The measure sees a buffer that the child writes, less 1 MiB at most.
+/// The measure sees a buffer that the child writes, less what the measure misses at most.
 #[test]
 fn the_measure_sees_a_buffer_that_is_held() {
     const TEST: &str = "the_measure_sees_a_buffer_that_is_held";
@@ -254,15 +264,20 @@ fn the_measure_sees_a_buffer_that_is_held() {
         return;
     }
     let control = in_a_child(TEST, "control");
+    let Some(reaches) = control_reaches(control.largest(), CONTROL) else {
+        return;
+    };
     assert!(
-        control.largest() + MISSED >= CONTROL,
-        "a buffer of {CONTROL} octets raised the memory by {}",
-        control.largest()
+        reaches,
+        "a buffer of {CONTROL} octets raised the memory by {}{}",
+        control.largest(),
+        note()
     );
 }
 
 /// The measure sees a batch of 200,000 small blocks kept after a warm-up that freed as many: the
-/// largest step of the batches after the first holds what a batch keeps, less 1 MiB.
+/// largest step of the batches after the first holds what a batch keeps, less what the measure
+/// misses.
 #[test]
 fn the_measure_sees_small_blocks_kept_after_a_warm_up() {
     const TEST: &str = "the_measure_sees_small_blocks_kept_after_a_warm_up";
@@ -270,10 +285,14 @@ fn the_measure_sees_small_blocks_kept_after_a_warm_up() {
         return;
     }
     let control = in_a_child(TEST, "small");
+    let Some(reaches) = control_reaches(control.largest(), SMALL_HELD) else {
+        return;
+    };
     assert!(
-        control.largest() + MISSED >= SMALL_HELD,
-        "batches of {SMALL_HELD} octets raised the memory by {:?}",
-        control.steps
+        reaches,
+        "batches of {SMALL_HELD} octets raised the memory by {:?}{}",
+        control.steps,
+        note()
     );
 }
 
@@ -299,10 +318,15 @@ fn the_footprint_holds_what_a_version_of_a_zone_holds() {
             smallest >= 8 * MISSED,
             "{case}: a step of {smallest} is too small for the strict gate"
         );
+        // A measure that can miss more than a quarter of a step cannot judge the case here.
+        if !measure_fits(smallest) {
+            continue;
+        }
         assert!(
-            largest - smallest <= (largest / 10).max(MISSED),
-            "{case}: the steps {:?} are not steady",
-            measured.steps
+            largest - smallest <= (largest / 10).max(missed()),
+            "{case}: the steps {:?} are not steady{}",
+            measured.steps,
+            note()
         );
         // A step of 8 MiB or more is far above the batches of the kernel, so the gate holds with
         // no tolerance: the slack of the charge, and not the tolerance of the measure, covers the

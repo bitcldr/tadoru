@@ -27,6 +27,10 @@ toml.workspace = true
 criterion.workspace = true
 # The root zone file of `tests/zonemd_real.rs`, which the repository keeps as gzip.
 flate2.workspace = true
+# The memory tests hold each child to one CPU (`tests/support/peak.rs`), because the kernel counts
+# the resident pages per CPU and the peak reads only the shared total. The size of a page sizes the
+# tolerance of the measure.
+rustix = { workspace = true, features = ["param", "thread"] }
 
 [features]
 # `journal::with_writer_bound`, which lets a test of another crate hold the writer of a journal to a

@@ -127,17 +127,28 @@ fn serves_all(manager: &ConfigManager, live: &Live) {
 }
 
 /// The child entry of the measure, which the harness starts with no `--ignored`, so it runs
-/// though the measure is ignored. With no step it does nothing.
+/// though the measure is ignored. With no step it does nothing. The harness holds the child to
+/// one CPU, so the parallelism that it sees is 1: a step of the workers of the machine takes the
+/// count of the parent instead, which the parent printed.
 #[test]
 fn a_child_of_the_measure_of_a_start_with_saved_copies() {
-    use crate::peak::{child_step, peak_of, report};
+    use crate::peak::{child_step, parent_cpus, peak_of, report};
     let Some((step, directory)) = child_step() else {
         return;
     };
     let Some((_, root, workers)) = STEPS.iter().find(|(name, ..)| *name == step) else {
         return;
     };
-    set_workers(*workers);
+    let machine = parent_cpus().expect("the parent names its parallelism");
+    let workers = workers.unwrap_or(machine);
+    set_workers(Some(workers));
+    let expected = if step.ends_with("one-worker") {
+        1
+    } else {
+        machine
+    };
+    assert_eq!(workers, expected, "{step}");
+    println!("WORKERS {workers} END");
     report(peak_of(|| {
         let (manager, live) = started_over(&directory.join(root));
         serves_all(&manager, &live);
@@ -162,10 +173,9 @@ fn measure_a_start_with_saved_copies() {
         made(&root.path().join(zonemd), &copies, zonemd);
     }
     drop(copies);
-    println!(
-        "MEASURE copies {ZONES} records {records} workers {}",
-        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
-    );
+    // The count that each child takes for the workers of the machine, from `in_a_child`.
+    let machine = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    println!("MEASURE copies {ZONES} records {records} workers {machine}");
     for (step, at, workers) in STEPS {
         set_workers(workers);
         let state = root.path().join(at);
@@ -185,7 +195,7 @@ fn measure_a_start_with_saved_copies() {
             .flatten();
         println!(
             "MEASURE start {step} workers {} time {:.0} ms peak {peak:?}",
-            workers.map_or_else(|| String::from("all"), |workers| workers.to_string()),
+            workers.unwrap_or(machine),
             times[1]
         );
     }
