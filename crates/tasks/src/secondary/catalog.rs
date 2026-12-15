@@ -34,10 +34,12 @@ use round::{Done, Seen, wall_of};
 
 use super::{REMOVAL_RETRY, Wall};
 
+mod logged;
 mod pace;
 mod release;
 mod round;
 
+pub use logged::REFUSED_SEEN;
 pub use pace::{SYNC_DAY, SYNC_GAP};
 pub(super) use round::{RoundEnd, RoundIn, round};
 
@@ -136,6 +138,8 @@ pub(super) struct Syncs {
     states: BTreeMap<ZoneId, CatalogReport>,
     /// The releases that wait for a round.
     releases: release::Queue,
+    /// What the log remembers of each catalog zone.
+    logs: BTreeMap<ZoneId, logged::Logged>,
 }
 
 impl Syncs {
@@ -158,6 +162,7 @@ impl Syncs {
             due: None,
             states: BTreeMap::new(),
             releases: release::Queue::default(),
+            logs: BTreeMap::new(),
         }
     }
 
@@ -178,6 +183,7 @@ impl Syncs {
         }
         self.looks.retain(|id, _| ids.contains(id));
         self.states.retain(|id, _| ids.contains(id));
+        self.logs.retain(|id, _| ids.contains(id));
         round::locked(&self.pace).keep(&|id| ids.contains(id));
         self.ids = ids;
         self.wanted = true;
@@ -296,22 +302,34 @@ impl Syncs {
         if self.accounting.is_none() && locked_unread(&self.pace) {
             due.push(now.1 + CLOCK_POLL);
         }
+        let mut logs = std::mem::take(&mut self.logs);
         for (id, seen) in end.seen {
             // A catalog zone that a revision removed during the round has no report.
             if !self.ids.contains(&id) {
                 continue;
             }
             let report = self.states.remove(&id);
+            let logged = logs.entry(id.clone()).or_default();
             let mut budget = false;
-            let Some(report) = self.report(&id, seen, report, detail, now, &mut due, &mut budget)
-            else {
+            let Some(report) = self.report(
+                &id,
+                seen,
+                report,
+                (detail, logged),
+                now,
+                &mut due,
+                &mut budget,
+            ) else {
                 continue;
             };
             if budget && let Some(frees) = round::locked(&self.pace).window_frees(now.1) {
                 due.push(frees);
+                let frees = super::seconds(wall_of(frees, now)).to_string();
+                logged.paced(&id, logged::Daily::Names, &frees);
             }
             self.states.insert(id, report);
         }
+        self.logs = logs;
         if end.unread.is_none() && !round::locked(&self.pace).known() && !locked_unread(&self.pace)
         {
             // A fence reads the ledger in the next round, after the floor alone. A read that
@@ -322,6 +340,9 @@ impl Syncs {
         self.publish();
         // The answer comes after the report, so a read of the report after it shows the sync.
         if let Some((pending, answer)) = released {
+            if let zone::catalog::CatalogReleased::Synced(synced) = &answer {
+                tracing::info!(target: TARGET, revision = ?synced.revision, added = synced.added, removed = synced.removed, changed = synced.changed, "a catalog zone changed its members by a release of the operator");
+            }
             pending.answer(answer);
         }
     }
@@ -335,7 +356,7 @@ impl Syncs {
         id: &ZoneId,
         seen: Seen,
         before: Option<CatalogReport>,
-        detail: Detail<'_>,
+        (detail, logged): (Detail<'_>, &mut logged::Logged),
         now: (SystemTime, Instant),
         due: &mut Vec<Instant>,
         budget: &mut bool,
@@ -364,6 +385,10 @@ impl Syncs {
                 return Some(report);
             }
             Seen::Unplanned(unplanned) => {
+                if let Unplanned::Broken(broken) = &unplanned {
+                    let serial = self.looks.get(id).and_then(|look| look.serial);
+                    logged.broken(id, serial, &broken.to_string());
+                }
                 return unplanned_report(id, unplanned, report, detail);
             }
             Seen::Planned { serial, done } => (serial, *done),
@@ -378,6 +403,7 @@ impl Syncs {
                 return Some(report);
             }
             Done::Over(over) => {
+                logged.over(id, serial, &over);
                 let bound = match over.bound() {
                     Bound::MaxMembers => "max_members",
                     Bound::MaxZones => "the zones of the server",
@@ -399,7 +425,7 @@ impl Syncs {
                         done: Box::new(Done::Over(over)),
                     },
                     Some(report),
-                    detail,
+                    (detail, logged),
                     now,
                     due,
                     budget,
@@ -409,6 +435,7 @@ impl Syncs {
                 return unplanned_report(id, unplanned, report, detail);
             }
             Done::Held(planned, held) | Done::Ended(SyncEnded::Held(planned, held)) => {
+                logged.held(id, &held);
                 set(
                     &mut report,
                     CatalogState::Held,
@@ -444,6 +471,8 @@ impl Syncs {
                 report.frees_at = frees.map(|frees| wall_of(frees, now));
                 if let Some(frees) = frees {
                     due.push(frees);
+                    let at = super::seconds(wall_of(frees, now)).to_string();
+                    logged.paced(id, logged::Daily::Syncs, &at);
                 }
                 report.last_sync = Some(sync(SyncOutcome::Paced, &planned, None));
                 planned
@@ -454,6 +483,7 @@ impl Syncs {
             }
             Done::Withheld(planned) => planned,
             Done::Applied { planned, revision } => {
+                logged.applied(id, serial, revision, &planned);
                 set(&mut report, CatalogState::Valid, None);
                 report.last_sync = Some(sync(SyncOutcome::Applied, &planned, Some(revision)));
                 report.held = None;
@@ -486,6 +516,7 @@ impl Syncs {
                 .refused()
                 .iter()
                 .any(|refused| *refused.reason() == Reason::WitnessBudget);
+        logged.refused(id, serial, &planned);
         report.set_refused(planned.refused());
         report.leaving = planned.moving().to_vec();
         Some(report)

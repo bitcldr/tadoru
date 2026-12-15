@@ -96,7 +96,9 @@ mod tests;
 mod zonemd;
 
 use attempt::{Places, Tried, Way, Why};
-pub use catalog::{CATALOG_MESSAGES, CATALOG_OCTETS, CATALOG_RECORDS, SYNC_DAY, SYNC_GAP};
+pub use catalog::{
+    CATALOG_MESSAGES, CATALOG_OCTETS, CATALOG_RECORDS, REFUSED_SEEN, SYNC_DAY, SYNC_GAP,
+};
 
 /// The target of the log events of this module: the path that it would have in the crate
 /// `tadoru`, as the other tasks name theirs.
