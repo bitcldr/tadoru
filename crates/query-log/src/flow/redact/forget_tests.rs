@@ -185,6 +185,13 @@ fn a_delete_of_step_1_while_the_rollups_run_leaves_the_lists_of_a_restart() {
     again.until_started();
     let path = bounds_segment(&mut again);
     start_and_redact(&mut again, &path);
+    // The stop comes after the early seal of the job, whose lists the next start keeps: the
+    // delete of segment 1 can end before the job writes it.
+    again.step_until(
+        "the early seal of the job",
+        Duration::from_secs(600),
+        |_| seal_of(&again.telemetry(), hour_of(NOW) + HOUR),
+    );
     assert!(again.stop());
     again.start(free());
     again.until_started();
