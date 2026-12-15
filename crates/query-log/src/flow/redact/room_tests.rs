@@ -769,3 +769,187 @@ fn a_purge_with_the_rollups_off_keeps_the_file_of_the_newest_seal() {
     again(&mut run, GIB);
     assert_eq!(sealed_to(&run, (2026, 12)), newest);
 }
+
+/// The octets of a month file of daily lists of `month` of about `octets`, by [`lists_month`].
+fn lists_of(month: (i32, u8), octets: u64) -> Vec<u8> {
+    let unit = lists_month(month, 1).len() as u64;
+    let frames = u32::try_from((octets / unit).max(1)).unwrap();
+    lists_month(month, frames)
+}
+
+/// A run in memory with the rollups on, stopped and started again at the exact admission of
+/// one purge, with its December, the file of the newest seal and of the daily lists of names of
+/// [`NOW`], and what that half leaves past the protected files: K, Kr and their reserve.
+fn at_the_admission() -> (Run, u64, u64) {
+    let mut run = sealed(GIB);
+    let telemetry = run.telemetry();
+    let day = NOW - NOW.rem_euclid(crate::rollup::DAY_MS);
+    run.step(Duration::from_secs(86_400));
+    run.step_until(
+        "the daily lists of December",
+        Duration::from_secs(60),
+        |_| super::months_tests::daily_days(&telemetry).contains(&day),
+    );
+    assert!(!super::months_tests::daily_name_keys(&telemetry).is_empty());
+    assert!(run.stop());
+    let exact = need(&run, 1);
+    let left = exact - used(&run);
+    start_at(&mut run, exact);
+    assert_eq!(run.flow().health().rollups_stopped, None);
+    (run, exact, left)
+}
+
+/// The rewrites of step 4 of a purge at its exact admission, with the rollups on, meet month
+/// files of daily lists that come after December, as from a run before a step of the clock
+/// back: they fill the half, and only the prune by room makes the room of each `.new`. A rewrite
+/// needs the room of its file and of its `.new` at once.
+///
+/// First, January of one and a half times what the half leaves past the protected files, and
+/// February of a quarter of it, both before the rewrite of December. The prune takes January,
+/// the oldest by name, whole, and stops: December and February take their `.new`, and February
+/// stays. No daily lists of any file hold a name after the job, so the rewrite of December, a
+/// protected target, ran. Then an old target that goes for its own room: January of 35 hundredths
+/// before the rewrite of December, which fits, and February of 42 hundredths before the rewrite
+/// of January, which then does not fit. The prune takes January, its own target, as the oldest
+/// file, and February takes its `.new`. In both, the job ends within the half with no failed
+/// try, and the health gives December as the oldest month kept. Breaks: the prune takes the
+/// newest file by name first, or every file that it can take in one step; the check of a rewrite
+/// refuses with no prune; an old target is protected for its own prune; a target that its own
+/// prune took counts as a failed rewrite; a prune that freed room says that the target went.
+#[test]
+fn a_full_half_lets_the_rewrites_of_a_purge_take_their_new_with_the_rollups_on() {
+    let (january, february) = ((2027, 1), (2027, 2));
+    for (first, second) in [((15, 10), (25, 100)), ((35, 100), (42, 100))] {
+        let (run, exact, left) = at_the_admission();
+        let telemetry = run.telemetry();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (jan, feb) = (
+            lists_of(january, left * first.0 / first.1),
+            lists_of(february, left * second.0 / second.1),
+        );
+        let old_target = first.0 < first.1;
+        run.flow().shared().redaction_hooks.before_month.every({
+            let (calls, telemetry) = (Arc::clone(&calls), telemetry.clone());
+            move || match calls.fetch_add(1, Ordering::AcqRel) {
+                0 => {
+                    std::fs::write(telemetry.join(month_path(2027, 1)), &jan).unwrap();
+                    if !old_target {
+                        std::fs::write(telemetry.join(month_path(2027, 2)), &feb).unwrap();
+                    }
+                }
+                1 if old_target => {
+                    std::fs::write(telemetry.join(month_path(2027, 2)), &feb).unwrap();
+                }
+                _ => {}
+            }
+        });
+        let ticket = purge(&run, "admin").unwrap();
+        open_gate(&run);
+        until_done(&run, ticket);
+        let keys = super::months_tests::daily_name_keys(&telemetry);
+        assert!(
+            keys.is_empty(),
+            "old target {old_target}: {} names",
+            keys.len()
+        );
+        let tree = tree_of(&run);
+        assert_eq!(
+            months(&tree).unwrap(),
+            [(2026, 12), february],
+            "old target {old_target}"
+        );
+        assert!(
+            blocks_of(&run, february) < 1 << 20,
+            "old target {old_target}"
+        );
+        assert_eq!(run.flow().health().rollups_from, Some((2026, 12)));
+        assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
+        let tries = run
+            .flow()
+            .shared()
+            .redaction_hooks
+            .tries
+            .lock()
+            .unwrap()
+            .clone();
+        assert!(tries.is_empty(), "old target {old_target}: {tries:?}");
+        assert!(used(&run) <= exact, "old target {old_target}");
+        let read = crate::rollup::read_month(&tree, 2027, 2).unwrap().unwrap();
+        assert!(!read.later && !read.unknown);
+    }
+}
+
+/// Seals of names in December, the file of the newest seal, then a stop and a step of the wall
+/// clock back by 30 days, to November, where a small month file of daily lists stands. A purge
+/// at its exact admission seals the open hour in its step 3 into the file of the clock, November,
+/// which then holds the newest seal. A cut comes before the first rewrite of step 4, with
+/// January, of one and a half times what the half leaves past the protected files, planted after
+/// December. After the start, step 4 goes on: the rewrite of November needs the prune by room,
+/// which takes December and January, the old files, and never November. The rewrite of November
+/// runs: no daily lists hold a name after the job. The seal of the purge is still in November
+/// after the job, and after one more start, with the ten questions of its hour counted once, and
+/// the files stay within the half. Breaks: the start takes the file of the newest seal by the last
+/// name of the month files; a prune that freed room says that the target went.
+#[test]
+fn a_step_back_by_a_month_and_a_full_half_keep_the_seal_of_the_purge_after_a_start() {
+    let november = (2026, 11);
+    let mut run = sealed(GIB);
+    // The seal of the hour of NOW is in December, so the seal of step 3 is of the next hour.
+    run.step_until(
+        "the seal of the hour of NOW",
+        Duration::from_secs(60),
+        |_| sealed_to(&run, (2026, 12)) >= NOW + HOUR,
+    );
+    assert!(run.stop());
+    let telemetry = run.telemetry();
+    std::fs::write(
+        telemetry.join(month_path(2026, 11)),
+        lists_month(november, 4),
+    )
+    .unwrap();
+    run.clock.step_wall(-30 * crate::rollup::DAY_MS);
+    let exact = need(&run, 1);
+    let left = exact - used(&run);
+    start_at(&mut run, exact);
+    assert_eq!(sealed_to(&run, november), i64::MIN);
+    // Rows of the open hour, which the seal of step 3 covers.
+    send(&run, 100, 10, NOW + HOUR + 5 * 60_000);
+    taken(&run);
+    super::fault_tests::synced(&run);
+    let jan = lists_of((2027, 1), left * 3 / 2);
+    run.flow().shared().redaction_hooks.before_month.set({
+        let telemetry = telemetry.clone();
+        move || {
+            std::fs::write(telemetry.join(month_path(2027, 1)), &jan).unwrap();
+            panic!("a cut before the first rewrite of step 4");
+        }
+    });
+    let ticket = purge(&run, "admin").unwrap();
+    run.until("the cut", |flow| flow.health().writes_stopped.is_some());
+    assert!(run.stop());
+    let sealed = sealed_to(&run, november);
+    assert!(sealed > NOW, "the seal of the purge: {sealed}");
+    assert_eq!(
+        months(&tree_of(&run)).unwrap(),
+        [november, (2026, 12), (2027, 1)]
+    );
+    let counted = |run: &Run| {
+        crate::rollup::bench::in_the_seals(run.root.path())
+            .get(&(NOW + HOUR))
+            .map_or(0, |counters| counters.queries)
+    };
+    assert_eq!(counted(&run), 10);
+    start_at(&mut run, exact);
+    open_gate(&run);
+    until_done(&run, ticket);
+    assert_eq!(months(&tree_of(&run)).unwrap(), [november]);
+    let keys = super::months_tests::daily_name_keys(&telemetry);
+    assert!(keys.is_empty(), "{} names", keys.len());
+    assert_eq!(sealed_to(&run, november), sealed);
+    assert_eq!(counted(&run), 10);
+    assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
+    assert!(used(&run) <= exact);
+    again(&mut run, exact);
+    assert_eq!(sealed_to(&run, november), sealed);
+    assert_eq!(counted(&run), 10);
+}

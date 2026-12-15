@@ -79,6 +79,14 @@ fn set_half(bench: &mut Bench, half: u64) {
 /// the file of `gone`, of more than a page, is deleted: U less the blocks of that file, with R over
 /// the other files, one page, and J as the holds of the bench keep it at `now`.
 fn tight(bench: &mut Bench, target: (i32, u8), gone: (i32, u8), now: i64) -> u64 {
+    bench.rollups.set_hold(bench.log.hold, now);
+    assert!(!bench.rollups.protected(Some(target)).contains(&gone));
+    half_without(bench, target, gone, now)
+}
+
+/// The half of [`tight`], also where the file of `gone` is protected, so that no prune can
+/// make the room.
+fn half_without(bench: &mut Bench, target: (i32, u8), gone: (i32, u8), now: i64) -> u64 {
     let room = room_of(bench);
     bench.rollups.set_hold(bench.log.hold, now);
     let measure = measure(bench);
@@ -95,7 +103,6 @@ fn tight(bench: &mut Bench, target: (i32, u8), gone: (i32, u8), now: i64) -> u64
         .collect();
     let reserve = room.reserve(&lens, true);
     let protected = bench.rollups.protected(Some(target));
-    assert!(!protected.contains(&gone));
     let held = bench
         .rollups
         .held(&room, &measure, &protected, reserve, false);
@@ -646,4 +653,206 @@ fn a_torn_month_whose_repair_finds_no_room_prunes_and_takes_its_seal() {
     assert!(!read.torn);
     let hour = now - now.rem_euclid(HOUR_MS);
     assert!(read.seals.iter().any(|(_, seal)| seal.hour == hour));
+}
+
+/// Plant the month file of `month` under the tree of `bench` with `marks` marks of its days, as
+/// the closes put them there.
+fn plant_marks(bench: &Bench, month: (i32, u8), marks: i64) {
+    let tree = bench.log.tree.share();
+    let mut file = super::month::MonthFile::open(&tree, month.0, month.1, None).unwrap();
+    let first = month_days(month.0, month.1).0;
+    for mark in 0..marks {
+        let day = first + mark.rem_euclid(28) * DAY_MS;
+        file.append(&Body::Mark(Mark::Day(day))).unwrap();
+    }
+    file.sync().unwrap();
+}
+
+/// Two month files that the prune by room can take, September and October, beside the seals
+/// in December. The room refuses the append of the next seal until one of them goes. The prune
+/// takes September, the oldest by name, whole, and then stops, as the check fits: October stays
+/// byte for byte, and the seal lands. Breaks: the prune takes the newest file by name first, or
+/// every file that it can take in one step.
+#[test]
+fn a_full_half_loses_the_oldest_month_whole_and_one_file_at_a_time() {
+    let root = crate::flow::testing::scratch();
+    let _recorder = Recorder::attach(root.path());
+    let start = at(12, 3);
+    let (mut bench, _) = Bench::in_memory(root.path(), start, 120, GIB);
+    fill(&mut bench, start, 12, 2);
+    let september = (2026, 9);
+    plant_marks(&bench, september, 400);
+    plant_marks(&bench, OCTOBER, 600);
+    let telemetry = root.path().join("telemetry");
+    let october = std::fs::read(telemetry.join(month_path(OCTOBER.0, OCTOBER.1))).unwrap();
+    assert_eq!(
+        months(&bench.log.tree).unwrap(),
+        [september, OCTOBER, DECEMBER]
+    );
+    let now = start + 12 * HOUR_MS + MINUTE;
+    let half = tight(&mut bench, DECEMBER, september, now);
+    set_half(&mut bench, half);
+    let seals = kinds(root.path(), DECEMBER).len();
+    bench.log.now = now;
+    bench.rows(vec![row(0, now, Some("a.example"), 1)], OneIn::EVERY);
+    assert_eq!(bench.flush(now + HOUR_MS), Closed::Done);
+    assert_eq!(months(&bench.log.tree).unwrap(), [OCTOBER, DECEMBER]);
+    assert!(
+        !telemetry
+            .join(month_path(september.0, september.1))
+            .exists()
+    );
+    assert_eq!(
+        std::fs::read(telemetry.join(month_path(OCTOBER.0, OCTOBER.1))).unwrap(),
+        october
+    );
+    assert_eq!(bench.rollups.kept_from(), Some(OCTOBER));
+    assert!(kinds(root.path(), DECEMBER).len() > seals);
+}
+
+/// A step of the clock back: October holds the seals of twelve hours and November the seals of
+/// sixteen hours, and the clock steps back to October, where an early seal of an hour of November
+/// goes into the file of October. So the file of October holds the newest seal in the order of the
+/// log, and November is the later name. After a start, the clock goes on to 3 November, and the
+/// room refuses the append of the seal of the hours before it into November unless October goes. The start takes
+/// the file of the newest seal by the order of the log, so October stays with every seal, and the
+/// seal waits. Break: the start takes the file of the newest seal by the last name of the month
+/// files.
+#[test]
+fn after_a_start_the_file_of_the_newest_seal_is_the_last_of_the_log_not_the_last_name() {
+    let root = crate::flow::testing::scratch();
+    let _recorder = Recorder::attach(root.path());
+    let start = at(10, 20);
+    let (mut bench, _) = Bench::in_memory(root.path(), start, 30, GIB);
+    fill(&mut bench, start, 12, 20);
+    let november = at(11, 2);
+    fill(&mut bench, november, 16, 40);
+    let open = november + 16 * HOUR_MS;
+    let back = at(10, 25);
+    bench.log.now = open + 5 * MINUTE;
+    bench.rows(
+        vec![row(0, open + 5 * MINUTE, Some("b.example"), 1)],
+        OneIn::EVERY,
+    );
+    crate::rollup::Log::sync(&mut bench.log).unwrap();
+    bench.log.now = back;
+    let closed = bench.rollups.close_early(&mut bench.log, back).unwrap();
+    assert_eq!(closed, Closed::Done);
+    bench.log.take_runs(&mut bench.rollups);
+    assert_eq!(months(&bench.log.tree).unwrap(), [OCTOBER, NOVEMBER]);
+    assert_eq!(bench.rollups.last_sealed_file(), Some(OCTOBER));
+    drop(bench);
+
+    let (mut bench, _) = Bench::in_memory(root.path(), back + MINUTE, 30, GIB);
+    assert_eq!(bench.rollups.last_sealed_file(), Some(OCTOBER));
+    let seals = |root: &Path| {
+        kinds(root, OCTOBER)
+            .into_iter()
+            .filter(|kind| *kind == "seal")
+            .count()
+    };
+    let before = seals(root.path());
+    let now = at(11, 3);
+    let half = half_without(&mut bench, NOVEMBER, OCTOBER, now);
+    set_half(&mut bench, half);
+    let closed = bench.flush(now);
+    assert!(matches!(closed, Closed::Waits(_)), "{closed:?}");
+    assert!(
+        matches!(bench.rollups.waits_on, Some(MonthError::NoRoom { .. })),
+        "{:?}",
+        bench.rollups.waits_on
+    );
+    assert_eq!(months(&bench.log.tree).unwrap(), [OCTOBER, NOVEMBER]);
+    assert_eq!(seals(root.path()), before);
+}
+
+/// A bench in memory under `root` whose November holds the seals of twelve hours and whose
+/// December holds the newest seal, of 3 December, with a row of the open hour after it, synced.
+fn november_then_december(root: &Path) -> Bench {
+    let start = at(11, 20);
+    let (mut bench, _) = Bench::in_memory(root, start, 30, GIB);
+    fill(&mut bench, start, 12, 20);
+    let december = at(12, 3);
+    fill(&mut bench, december, 1, 1);
+    assert_eq!(months(&bench.log.tree).unwrap(), [NOVEMBER, DECEMBER]);
+    assert_eq!(bench.rollups.last_sealed_file(), Some(DECEMBER));
+    let open = december + HOUR_MS;
+    bench.log.now = open + 5 * MINUTE;
+    bench.rows(
+        vec![row(0, open + 5 * MINUTE, Some("b.example"), 1)],
+        OneIn::EVERY,
+    );
+    crate::rollup::Log::sync(&mut bench.log).unwrap();
+    bench
+}
+
+/// The seals of the month file of `month` under `root`.
+fn seals_in(root: &Path, month: (i32, u8)) -> usize {
+    kinds(root, month)
+        .into_iter()
+        .filter(|kind| *kind == "seal")
+        .count()
+}
+
+/// November holds the seals of twelve hours and December the newest seal. The clock steps back
+/// by a month, to 25 November, and an early seal of the open hour goes into the file of the
+/// clock, November, which is not the file of the newest seal. The room refuses that append
+/// unless November goes, and no other file can go: the seal waits, and November stays with each
+/// of its seals. Then the half grows, and at the next close the seal lands in November, which
+/// then holds the newest seal. Break: no protection of the target of an append.
+#[test]
+fn after_a_step_back_by_a_month_the_file_that_takes_the_appends_stays() {
+    let root = crate::flow::testing::scratch();
+    let _recorder = Recorder::attach(root.path());
+    let mut bench = november_then_december(root.path());
+    let before = seals_in(root.path(), NOVEMBER);
+    let back = at(11, 25);
+    let half = half_without(&mut bench, NOVEMBER, NOVEMBER, back);
+    set_half(&mut bench, half);
+    bench.log.now = back;
+    let closed = bench.rollups.close_early(&mut bench.log, back);
+    assert!(
+        matches!(closed, Ok(Closed::Waits(_))),
+        "{closed:?}, {:?}",
+        months(&bench.log.tree)
+    );
+    assert!(
+        matches!(bench.rollups.waits_on, Some(MonthError::NoRoom { .. })),
+        "{:?}",
+        bench.rollups.waits_on
+    );
+    assert_eq!(months(&bench.log.tree).unwrap(), [NOVEMBER, DECEMBER]);
+    assert_eq!(seals_in(root.path(), NOVEMBER), before);
+    set_half(&mut bench, GIB);
+    assert_eq!(bench.close(back + MINUTE), Closed::Done);
+    assert_eq!(months(&bench.log.tree).unwrap(), [NOVEMBER, DECEMBER]);
+    assert_eq!(seals_in(root.path(), NOVEMBER), before + 1);
+    assert_eq!(bench.rollups.last_sealed_file(), Some(NOVEMBER));
+}
+
+/// November holds the seals of twelve hours and December the newest seal, and the clock is at
+/// 25 November. No seal waits, so the file of the step-3 seal is the month of the clock,
+/// November. A hold of a queued purge stands. An append into December fits only once November
+/// goes, and only the rule of the hold keeps November: it is neither the target nor the file of
+/// the newest seal. November stays, and the check refuses with no room. Break: no protection of
+/// the file of the step-3 seal while a hold stands.
+#[test]
+fn while_a_hold_stands_the_file_of_the_step_three_seal_stays() {
+    let root = crate::flow::testing::scratch();
+    let _recorder = Recorder::attach(root.path());
+    let mut bench = november_then_december(root.path());
+    let room = room_of(&bench);
+    let (k, kr) = (room.hold(64, 30), room.recovery(30));
+    bench.log.hold = MonthRoom::hold_of(k, kr, None, true);
+    let now = at(11, 25);
+    let half = half_without(&mut bench, DECEMBER, NOVEMBER, now);
+    set_half(&mut bench, half);
+    bench.rollups.set_hold(bench.log.hold, now);
+    assert_eq!(bench.rollups.step3(), NOVEMBER);
+    let before = seals_in(root.path(), NOVEMBER);
+    let tree = bench.log.tree.share();
+    let fits = bench.rollups.fits_append(&tree, None, DECEMBER, 100, false);
+    assert!(matches!(fits, Err(MonthError::NoRoom { .. })), "{fits:?}");
+    assert_eq!(months(&tree).unwrap(), [NOVEMBER, DECEMBER]);
+    assert_eq!(seals_in(root.path(), NOVEMBER), before);
 }
