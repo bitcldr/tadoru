@@ -180,3 +180,38 @@ async fn a_catalog_transfer_or_copy_past_a_bound_keeps_the_old_catalog() {
     assert!(words.contains("records"), "{words}");
     assert_eq!(running.served(CATALOG).0, Some(6));
 }
+
+/// A copy past the bound of records that no transfer brought: a load by hand of a copy of a
+/// catalog zone with 20,000 records more below `ext`, as a copy on the disk at a start or a zone
+/// that turned into a catalog zone holds one. The plan reads it as broken, and nothing syncs.
+/// Break: the bound held by the transfer alone.
+#[tokio::test(start_paused = true)]
+async fn a_copy_past_the_bound_that_no_transfer_brought_is_broken() {
+    let server = super::fixture::syncing(
+        &[(
+            CATALOG,
+            catalog_meta(CATALOG, super::fixture::nowhere(), ""),
+        )],
+        true,
+    );
+    server.settle().await;
+    let more: String = (0..20_000)
+        .map(|at| format!("r{at}.ext IN TXT \"x\"\n"))
+        .collect();
+    server.load_with(CATALOG, 1, &super::fixture::named("b", 1), &more);
+    server
+        .until("a broken plan", Duration::from_secs(60), |server| {
+            server
+                .report(CATALOG)
+                .is_some_and(|report| report.state == zone::catalog::CatalogState::Broken)
+        })
+        .await;
+    let reason = server.report(CATALOG).and_then(|report| report.reason);
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("records")),
+        "{reason:?}"
+    );
+    assert_eq!(server.submits(), 0);
+}

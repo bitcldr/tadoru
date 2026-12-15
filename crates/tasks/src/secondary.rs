@@ -137,6 +137,7 @@ pub struct Asks {
     tries: Arc<arc_swap::ArcSwap<CopyTries>>,
     notifies: Option<pipeline::NotifyWake>,
     root: Option<root::follow::RootFollow>,
+    catalogs: Option<catalog::Syncs>,
 }
 
 impl Asks {
@@ -150,6 +151,7 @@ impl Asks {
             tries,
             notifies: None,
             root: None,
+            catalogs: None,
         }
     }
 
@@ -172,6 +174,19 @@ impl Asks {
         clock: Arc<tadoru_core::ClockGate>,
     ) -> Self {
         self.root = Some(root::follow::RootFollow::new(slot, anchors, clock));
+        self
+    }
+
+    /// The same, with the sync of the secondary catalog zones, which stores its report in
+    /// `reports`, and whose pace waits at a start until `clock` trusts the wall clock. Without it,
+    /// the task syncs no catalog zone.
+    #[must_use]
+    pub fn with_catalog_reports(
+        mut self,
+        reports: Arc<arc_swap::ArcSwap<zone::CatalogReports>>,
+        clock: Arc<tadoru_core::ClockGate>,
+    ) -> Self {
+        self.catalogs = Some(catalog::Syncs::new(reports, clock));
         self
     }
 }
@@ -278,9 +293,44 @@ impl Wall {
     fn now(self) -> SystemTime {
         #[cfg(test)]
         if let Some((wall, at)) = self.paused {
-            return wall + at.elapsed();
+            return shifted(wall + at.elapsed(), at);
         }
         SystemTime::now()
+    }
+}
+
+/// The shifts of the paused wall clocks of the tests, each by the start of its clock, in seconds.
+#[cfg(test)]
+static SHIFTS: Mutex<Vec<(tokio::time::Instant, i64)>> = Mutex::new(Vec::new());
+
+/// `wall` moved by the shift that a test gave the paused wall clock that started at `at`.
+#[cfg(test)]
+fn shifted(wall: SystemTime, at: tokio::time::Instant) -> SystemTime {
+    let shift = SHIFTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(start, _)| *start == at)
+        .map(|(_, seconds)| *seconds)
+        .sum::<i64>();
+    let by = Duration::from_secs(shift.unsigned_abs());
+    match shift >= 0 {
+        true => wall + by,
+        false => wall.checked_sub(by).unwrap_or(wall),
+    }
+}
+
+// The tests of the catalog zones alone move the wall clock, in a build with debug assertions.
+#[cfg(all(test, debug_assertions))]
+impl Wall {
+    /// Move the paused wall clock by `seconds`, as a wall clock that jumps does.
+    fn shift(self, seconds: i64) {
+        if let Some((_, at)) = self.paused {
+            SHIFTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((at, seconds));
+        }
     }
 }
 
@@ -1098,6 +1148,8 @@ enum Job {
     RootTried(Box<root::follow::RootTry>),
     /// The index of the copy of the book of the local root, which [`Task::took`] takes too.
     RootIndexed(Box<root::follow::Indexed>),
+    /// A round of the sync of the catalog zones, or `None` where its work gave no answer.
+    Synced(Option<Box<catalog::RoundEnd>>),
 }
 
 /// What runs for each task of the set of jobs, so a job that panicked is known.
@@ -1110,6 +1162,8 @@ enum Flight {
     Removal(BTreeSet<ZoneId>),
     /// The index of the copy of the book of the local root.
     RootIndex,
+    /// A round of the sync of the catalog zones.
+    Round,
 }
 
 /// The state of the refresh task between two of its turns.
@@ -1161,6 +1215,12 @@ struct Task {
     wake: Option<pipeline::NotifyWake>,
     /// The local root that the task follows, or `None` where [`Asks::with_local_root`] gave none.
     root: Option<root::follow::RootFollow>,
+    /// The sync of the secondary catalog zones, or `None` where
+    /// [`Asks::with_catalog_reports`] gave none.
+    syncs: Option<catalog::Syncs>,
+    /// The secondary catalog zones of the revision that the task just followed, which the sync
+    /// takes with the zones that serve now.
+    catalogs_read: Option<BTreeSet<ZoneId>>,
     /// The zone and the first primary of each try that started, for the tests in memory.
     #[cfg(test)]
     firsts: Vec<(ZoneId, Option<SocketAddr>)>,
@@ -1188,6 +1248,13 @@ impl Task {
                 (id, (Definition::of(secondary), on))
             })
             .collect();
+        self.catalogs_read = Some(
+            read.secondaries
+                .iter()
+                .filter(|secondary| secondary.is_catalog())
+                .map(|secondary| secondary.id().clone())
+                .collect(),
+        );
         let generations = &read.generations;
         // The local root is no secondary: its sync follows it. A revision that makes its id a
         // secondary, as a rollback does, drops it, and the id is followed anew as a secondary,
@@ -1378,6 +1445,61 @@ impl Task {
         self.start_removal(shared);
         self.start_expiries(shared, now);
         self.start_due(shared, now);
+        self.start_round(shared);
+    }
+
+    /// Start a round of the sync of the catalog zones as a job, where one is due and the task
+    /// follows a revision. One round runs at a time, so one sync at a time.
+    fn start_round(&mut self, shared: &Arc<Shared>) {
+        if self.revision.is_none() {
+            return;
+        }
+        let Some(syncs) = self.syncs.as_mut() else {
+            return;
+        };
+        if !syncs.due(tokio::time::Instant::now()) {
+            return;
+        }
+        let input = syncs.input(shared);
+        let shared = Arc::clone(shared);
+        let handle = self.jobs.spawn(async move {
+            let end = on_manager(&shared, move |manager, shared| {
+                catalog::round(manager, shared, input)
+            })
+            .await
+            .ok();
+            Job::Synced(end.map(Box::new))
+        });
+        self.flights.insert(handle.id(), Flight::Round);
+    }
+
+    /// Take the end of a round of the sync of the catalog zones, or `None` where it ended
+    /// abnormally.
+    fn round_ended(&mut self, end: Option<catalog::RoundEnd>, shared: &Shared) {
+        let followed = &self.followed;
+        let detail = |id: &ZoneId| {
+            followed
+                .get(id)
+                .and_then(|followed| followed.last_try.as_ref())
+                .map(|last| last.detail().to_owned())
+        };
+        if let Some(syncs) = self.syncs.as_mut() {
+            syncs.ended(end, &detail, shared.wall);
+        }
+        #[cfg(test)]
+        shared
+            .hooks
+            .catalog
+            .rounds_joined
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Give the sync of the catalog zones the secondary catalog zones that the task just followed,
+    /// with `published`, the zones that serve now.
+    fn catalogs_followed(&mut self, published: &config::Snapshot) {
+        if let (Some(ids), Some(syncs)) = (self.catalogs_read.take(), self.syncs.as_mut()) {
+            syncs.follow(ids, published);
+        }
     }
 
     /// Start the deletion of the files of the zones to be removed, under the lock of the applier,
@@ -1857,6 +1979,13 @@ impl Task {
             )
             .map(|end| end.saturating_duration_since(instant));
         let wait = gates.fold(wait, Duration::min);
+        let wait = self
+            .syncs
+            .as_ref()
+            .and_then(catalog::Syncs::wake)
+            .map_or(wait, |wake| {
+                wait.min(wake.saturating_duration_since(instant))
+            });
         let wait = match self.removals.is_empty() && !self.unread {
             true => wait.min(LONGEST_SLEEP),
             false => wait.min(REMOVAL_RETRY),
@@ -1884,6 +2013,16 @@ impl Task {
         now: SystemTime,
     ) -> bool {
         match joined {
+            Ok((task, Job::Synced(end))) => {
+                self.flights.remove(&task);
+                self.round_ended(end.map(|end| *end), shared);
+                false
+            }
+            Err(error) if matches!(self.flights.get(&error.id()), Some(Flight::Round)) => {
+                self.flights.remove(&error.id());
+                self.round_ended(None, shared);
+                false
+            }
             Ok((task, Job::RootTried(ended))) => {
                 self.flights.remove(&task);
                 self.root_tried(shared, *ended, root, now);
@@ -1963,7 +2102,7 @@ impl Task {
                         self.ended(&ended.id, ended.incarnation, ended.tried.tried, now);
                         true
                     }
-                    Job::RootIndexed(_) => false,
+                    Job::RootIndexed(_) | Job::Synced(_) => false,
                     Job::Expired(id, version, done) => {
                         // A stop is published before the applier answers, so the zone is no
                         // longer due. Any other answer can leave the published cell passed for a
@@ -2014,7 +2153,7 @@ impl Task {
                     }
                     false
                 }
-                None => false,
+                Some(Flight::Round) | None => false,
             },
         }
     }
@@ -2252,6 +2391,7 @@ fn spawned(
         tries,
         notifies: wake,
         root,
+        catalogs,
     } = asks;
     let task = tokio::spawn(async move {
         // The gauge of the states reads 0 once the task ends, however it ends, and so do the gauges
@@ -2262,6 +2402,7 @@ fn spawned(
         let mut task = Task {
             wake,
             root,
+            syncs: catalogs,
             ..Task::default()
         };
         let mut zones_open = true;
@@ -2303,6 +2444,9 @@ fn spawned(
                     #[cfg(test)]
                     shared.hooks.after_snapshot.run();
                     task.track(&snapshot, version);
+                    if let Some(syncs) = task.syncs.as_mut() {
+                        syncs.track(&snapshot, &shared);
+                    }
                     if let Some(root) = task.root.as_mut() {
                         root.revision(&snapshot);
                     }
@@ -2348,6 +2492,15 @@ fn spawned(
                                 .flatten();
                             if task.took(&shared, joined, root_state.as_ref(), shared.wall.now()) {
                                 counted.fetch_add(1, Ordering::SeqCst);
+                            }
+                            // The catalog zones of a revision just followed take their looks from
+                            // the zones that serve now, before any try of them starts.
+                            if task.catalogs_read.is_some()
+                                && let Some(owner) = live.upgrade()
+                            {
+                                let published = owner.snapshot();
+                                drop(owner);
+                                task.catalogs_followed(&published);
                             }
                             if std::mem::take(&mut task.just_followed) {
                                 #[cfg(test)]

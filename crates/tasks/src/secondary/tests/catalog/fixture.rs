@@ -3,7 +3,10 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use tadoru_core::ClockGate;
 
 use dns_proto::{Class, Name, RData, Record, Ttl, TxtData};
 
@@ -43,18 +46,63 @@ pub(super) fn started(zones: &[(&str, String)]) -> Running {
         .submit(command("zones", Payload::Batch(files)), NOW)
         .unwrap();
     drop(writer);
-    boot(dir, NOW + 10)
+    boot(dir, NOW + 10, wall_start(), None)
+}
+
+/// The sync of the catalog zones of a test: the report that the task stores, and the clock gate
+/// that its pace waits for at a start.
+pub(super) type Sync = (Arc<arc_swap::ArcSwap<zone::CatalogReports>>, Arc<ClockGate>);
+
+/// A clock gate that trusts the wall clock where `trusted`, and else waits for its witness.
+pub(super) fn gate(trusted: bool) -> Arc<ClockGate> {
+    let window = match trusted {
+        true => Duration::ZERO,
+        false => Duration::from_secs(365 * 24 * 3600),
+    };
+    Arc::new(ClockGate::new(
+        SystemTime::UNIX_EPOCH,
+        std::time::Instant::now(),
+        window,
+    ))
 }
 
 /// A start over `dir` at `now`, as [`super::super::boot`] starts, with the switch of the
-/// secondary catalog zones on.
-fn boot(dir: tempfile::TempDir, now: i64) -> Running {
+/// secondary catalog zones on, a wall clock that starts at `wall`, and the sync of the catalog
+/// zones where `sync` gives it.
+pub(super) fn boot(
+    dir: tempfile::TempDir,
+    now: i64,
+    wall: SystemTime,
+    sync: Option<Sync>,
+) -> Running {
+    boot_delayed(dir, now, wall, sync, &Arc::default())
+}
+
+/// [`boot`], where the publish of the next revision takes ten seconds of the wall clock of the
+/// task while `delay` is set.
+pub(super) fn boot_delayed(
+    dir: tempfile::TempDir,
+    now: i64,
+    wall: SystemTime,
+    sync: Option<Sync>,
+    delay: &Arc<std::sync::atomic::AtomicBool>,
+) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
+    let clock = Wall {
+        paused: Some((wall, tokio::time::Instant::now())),
+    };
+    let delayed = Arc::clone(delay);
+    let commit = move |_: &config::Snapshot| {
+        if delayed.swap(false, Ordering::SeqCst) {
+            clock.shift(10);
+        }
+    };
     let manager = config::secondary_catalogs_for_tests(
         ConfigManager::open(&roots)
             .unwrap()
-            .with_live(Arc::clone(&live)),
+            .with_live(Arc::clone(&live))
+            .with_commit(Box::new(commit)),
     );
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
@@ -72,9 +120,7 @@ fn boot(dir: tempfile::TempDir, now: i64) -> Running {
         manager: Arc::downgrade(&manager),
         state_root: dir.path().join("state"),
         places: Places::default(),
-        wall: Wall {
-            paused: Some((wall_start(), tokio::time::Instant::now())),
-        },
+        wall: clock,
         incarnations: std::sync::Mutex::default(),
         stop: Stop::default(),
         hooks: Hooks::default(),
@@ -82,12 +128,13 @@ fn boot(dir: tempfile::TempDir, now: i64) -> Running {
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
     let (notifies, wake) = pipeline::Notifies::new();
-    let ended = run(
-        &live,
-        Arc::clone(&shared),
-        Asks::new(asking, Arc::clone(&tries)).with_notifies(wake),
-        |_| resolver::UpstreamClient::new(),
-    );
+    let mut asks_of = Asks::new(asking, Arc::clone(&tries)).with_notifies(wake);
+    if let Some((reports, clock)) = sync {
+        asks_of = asks_of.with_catalog_reports(reports, clock);
+    }
+    let ended = run(&live, Arc::clone(&shared), asks_of, |_| {
+        resolver::UpstreamClient::new()
+    });
     Running {
         _dir: dir,
         manager,
@@ -151,4 +198,340 @@ pub(super) fn content(records: Vec<Record<'static>>, per_message: usize) -> Arc<
         per_message,
         ixfr: None,
     })
+}
+
+/// A server of [`started`] with the sync of its catalog zones, whose clock gate trusts the wall
+/// clock where `trusted`.
+pub(super) fn syncing(zones: &[(&str, String)], trusted: bool) -> Synced {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots(&dir);
+    config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let writer = config::secondary_catalogs_for_tests(ConfigManager::open(&roots).unwrap());
+    let files = zones
+        .iter()
+        .map(|(apex, text)| Payload::CreateFile {
+            path: super::super::meta_path(apex),
+            content: text.clone(),
+        })
+        .collect();
+    writer
+        .submit(command("zones", Payload::Batch(files)), NOW)
+        .unwrap();
+    drop(writer);
+    let sync: Sync = (Arc::default(), gate(trusted));
+    // The start of a server reads the system clock for the deadline of a copy on the disk, so the
+    // wall clock of the task starts at the system clock, in whole seconds.
+    let wall = SystemTime::UNIX_EPOCH
+        + Duration::from_secs(crate::secondary::seconds(SystemTime::now()).unsigned_abs());
+    let delay = Arc::default();
+    let running = boot_delayed(dir, NOW + 10, wall, Some(sync.clone()), &delay);
+    Synced {
+        running,
+        sync,
+        delay,
+    }
+}
+
+/// A server with the sync of its catalog zones.
+pub(super) struct Synced {
+    pub(super) running: Running,
+    pub(super) sync: Sync,
+    /// The publish of the next revision takes ten seconds of the wall clock while this is set.
+    pub(super) delay: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The address that the catalog zones of the tests that load their copies by hand name as their
+/// primary: nothing answers there, so each try fails, and the copy that a test loads stays.
+pub(super) fn nowhere() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 9))
+}
+
+impl Synced {
+    pub(super) fn hooks(&self) -> &crate::secondary::catalog::CatalogHooks {
+        &self.running.shared.hooks.catalog
+    }
+
+    /// The rounds that ended.
+    pub(super) fn rounds(&self) -> usize {
+        self.hooks().rounds_ended.load(Ordering::SeqCst)
+    }
+
+    /// The submits of the rounds.
+    pub(super) fn submits(&self) -> usize {
+        self.hooks().submits.load(Ordering::SeqCst)
+    }
+
+    /// The wall clock of the task now, in seconds since 1970.
+    pub(super) fn wall(&self) -> i64 {
+        crate::secondary::seconds(self.running.shared.wall.now())
+    }
+
+    /// Wait in real time, with the paused clock held still, until each round that started ended
+    /// and the loop took its end.
+    pub(super) async fn settle(&self) {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            let hooks = self.hooks();
+            if hooks.rounds_started.load(Ordering::SeqCst)
+                == hooks.rounds_joined.load(Ordering::SeqCst)
+            {
+                for _ in 0..200 {
+                    tokio::task::yield_now().await;
+                }
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "a round runs past the wait"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Wait for `done`, with the clock running, at most `most` of virtual time.
+    pub(super) async fn until(&self, what: &str, most: Duration, done: impl Fn(&Self) -> bool) {
+        let real = std::time::Instant::now() + Duration::from_secs(20);
+        let virtual_end = tokio::time::Instant::now() + most;
+        while !done(self) {
+            assert!(
+                std::time::Instant::now() < real && tokio::time::Instant::now() < virtual_end,
+                "waited for {what}: {:?}",
+                self.sync.0.load()
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Load the copy of the catalog zone `apex` at `serial` that lists `members`, each a label and
+    /// a name, by hand, as a transfer from [`nowhere`] loads it.
+    pub(super) fn load(&self, apex: &str, serial: u32, members: &[(String, String)]) {
+        self.load_with(apex, serial, members, "");
+    }
+
+    /// [`Synced::load`], with the lines `more` in the zone too.
+    pub(super) fn load_with(
+        &self,
+        apex: &str,
+        serial: u32,
+        members: &[(String, String)],
+        more: &str,
+    ) {
+        (self.loader_with(apex, serial, members.to_vec(), more.to_owned()))();
+    }
+
+    /// The load of [`Synced::load`], to run later on any thread.
+    pub(super) fn loader(
+        &self,
+        apex: &str,
+        serial: u32,
+        members: Vec<(String, String)>,
+    ) -> impl FnOnce() + Send + 'static {
+        self.loader_with(apex, serial, members, String::new())
+    }
+
+    fn loader_with(
+        &self,
+        apex: &str,
+        serial: u32,
+        members: Vec<(String, String)>,
+        more: String,
+    ) -> impl FnOnce() + Send + 'static {
+        let manager = Arc::clone(&self.running.manager);
+        let shared = Arc::clone(&self.running.shared);
+        let apex = apex.to_owned();
+        move || {
+            let mut text = format!(
+                "$TTL 0\n@ IN SOA invalid. invalid. {serial} 3600 600 2419200 0\n@ IN NS invalid.\n\
+                 version IN TXT \"2\"\n{more}"
+            );
+            for (label, name) in &members {
+                text.push_str(&format!("{label}.zones IN PTR {name}.\n"));
+            }
+            let id = super::super::zone_id(&apex);
+            let name = primary::name(&apex);
+            let zone = zone::Zone::read(id.clone(), name.clone(), &text).unwrap();
+            let copy =
+                zone::copy::Copy::whole(id.clone(), name, zone.holds().cloned().collect()).unwrap();
+            let transferred = shared.wall.now();
+            let expires = transferred + Duration::from_secs(2_419_200);
+            let staged = zone_store::secondary_copies::stage(
+                &shared.state_root,
+                &id,
+                &copy,
+                nowhere(),
+                transferred,
+                expires,
+                zone::copy::CopyMark::Off,
+            )
+            .unwrap();
+            let load = config::CopyLoad {
+                id,
+                copy,
+                staged,
+                from: nowhere(),
+                transferred,
+                expires,
+                transfer: config::CopyTransfer::Whole,
+                deadline: std::time::Instant::now() + Duration::from_secs(600),
+                zonemd: config::zones::ZonemdPolicy::Verify,
+            };
+            manager
+                .zones()
+                .load_copy(load, crate::secondary::seconds(transferred))
+                .unwrap();
+        }
+    }
+
+    /// The names of the members of the revision in force, below `partner.example`.
+    pub(super) fn members(&self) -> std::collections::BTreeSet<String> {
+        self.running
+            .live
+            .snapshot()
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| zone.apex().to_string())
+            .filter(|apex| apex.ends_with(".partner.example."))
+            .collect()
+    }
+
+    /// The report of the catalog zone `apex`.
+    pub(super) fn report(&self, apex: &str) -> Option<zone::catalog::CatalogReport> {
+        self.sync
+            .0
+            .load()
+            .catalogs
+            .get(&super::super::zone_id(apex))
+            .cloned()
+    }
+
+    /// The syncs of the ledger whose revision ran or can run.
+    pub(super) fn syncs(&self) -> Vec<config::SyncSeen> {
+        self.running
+            .manager
+            .zones()
+            .catalog_syncs_after(0)
+            .unwrap()
+            .rows
+            .into_iter()
+            .filter(|row| row.ran != config::Ran::Not)
+            .collect()
+    }
+
+    /// A stop of this server and a start over its directory, `after` past the wall clock of the
+    /// stop, with the sync again and the clock gate `gate`.
+    pub(super) async fn restarted(self, after: Duration, gate: Arc<ClockGate>) -> Self {
+        self.restarted_with(after, gate, 0).await
+    }
+
+    /// [`Synced::restarted`], where the clock of the start of the applier, and so of its
+    /// recovery, reads `wrong` seconds off the system clock.
+    pub(super) async fn restarted_with(
+        self,
+        after: Duration,
+        gate: Arc<ClockGate>,
+        wrong: i64,
+    ) -> Self {
+        let Synced { running, delay, .. } = self;
+        let wall = running.shared.wall.now() + after;
+        let Running {
+            _dir: dir,
+            manager,
+            live,
+            shared,
+            ..
+        } = running;
+        let weak = Arc::downgrade(&manager);
+        drop((manager, live, shared));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while weak.strong_count() > 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the manager outlives the stop"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The start of the applier reads the system clock too, so it starts at the system clock,
+        // whatever the wall clock of the task reads.
+        let now = crate::secondary::seconds(SystemTime::now()) + wrong;
+        let sync: Sync = (Arc::default(), gate);
+        let running = boot_delayed(dir, now, wall, Some(sync.clone()), &delay);
+        let server = Synced {
+            running,
+            sync,
+            delay,
+        };
+        server.followed().await;
+        server
+    }
+
+    /// Wait in real time, with the paused clock held still, until the task followed its first
+    /// revision. A read of many members takes real time, and the paused clock would run past it.
+    pub(super) async fn followed(&self) {
+        let end = std::time::Instant::now() + Duration::from_secs(120);
+        while self.running.shared.hooks.follows.load(Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the task follows no revision"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.settle().await;
+    }
+}
+
+/// `count` members, each a label and a name below `partner.example`, of the series `series`.
+pub(super) fn named(series: &str, count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|at| {
+            (
+                format!("{series}{at}"),
+                format!("n{at}.{series}.partner.example"),
+            )
+        })
+        .collect()
+}
+
+impl Synced {
+    /// Move the wall clock of the task by `seconds`, as a wall clock that jumps does.
+    pub(super) fn shift(&self, seconds: i64) {
+        self.running.shared.wall.shift(seconds);
+    }
+
+    /// Run the paused clock until the wall clock of the task reads `at` in seconds since 1970, in
+    /// one step, and let the task settle.
+    pub(super) async fn run_to(&self, at: i64) {
+        let left = at - self.wall();
+        if left > 0 {
+            tokio::time::advance(Duration::from_secs(left.unsigned_abs())).await;
+        }
+        self.settle().await;
+    }
+
+    /// The time of the sync of `revision` in the ledger.
+    pub(super) fn finished(&self, revision: u64) -> i64 {
+        self.syncs()
+            .iter()
+            .find(|row| row.revision == revision)
+            .and_then(|row| row.at)
+            .expect("the sync has a time")
+    }
+
+    /// The refusals of the report of `apex` for the budget of the witness.
+    pub(super) fn budget_refused(&self, apex: &str) -> usize {
+        self.report(apex).map_or(0, |report| {
+            report
+                .refused
+                .iter()
+                .filter(|refused| *refused.reason() == zone::catalog::Reason::WitnessBudget)
+                .count()
+                + report.refused_more
+        })
+    }
 }

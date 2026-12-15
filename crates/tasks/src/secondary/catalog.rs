@@ -9,19 +9,36 @@
 //! sends a huge catalog, or that grows one by small IXFR, costs one failed try, and the copy that
 //! serves stays. A copy that came another way, from the disk or with a zone that turned into a
 //! catalog zone, meets the bound in the plan, which reads it as broken.
+//!
+//! [`Syncs`] keeps the sync of the members of each secondary catalog zone: the triggers, one round
+//! at a time over every catalog zone ([`round`]), the pace of the bounds of a day ([`pace`]), and
+//! the report `zone::CatalogReports`.
 
-#[cfg(test)]
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
+use config::{SyncEnded, Unplanned};
+use dns_proto::Serial;
 use dns_proto::transfer::Limits;
+use tadoru_core::ClockGate;
+use tokio::time::Instant;
+use zone::ZoneId;
+use zone::catalog::{
+    Bound, CatalogReport, CatalogReports, CatalogState, LastSync, Planned, Reason, SyncOutcome,
+};
+use zone::copy::CopyDeadline;
 
-// The task of the next commit runs the round, which reads the pace.
-#[allow(dead_code)]
+use pace::{Accounting, Pace};
+use round::{Done, Seen, wall_of};
+
+use super::{REMOVAL_RETRY, Wall};
+
 mod pace;
-#[allow(dead_code)]
 mod round;
 
 pub use pace::{SYNC_DAY, SYNC_GAP};
+pub(super) use round::{RoundEnd, RoundIn, round};
 
 pub use zone::catalog::CATALOG_RECORDS;
 
@@ -52,6 +69,463 @@ pub(super) fn oversized(records: usize) -> Option<String> {
     })
 }
 
+/// The target of the log events of the sync: the path of this module in the binary, below the
+/// target of the refresh task, so a filter of `tadoru::secondary` takes it too.
+const TARGET: &str = "tadoru::secondary::catalog";
+
+/// The words of the last try of a catalog zone with no copy, by its id.
+type Detail<'a> = &'a dyn Fn(&ZoneId) -> Option<String>;
+
+/// The least time between the starts of two rounds, so the triggers of that time give one round.
+const ROUND_FLOOR: Duration = Duration::from_secs(1);
+
+/// How often the task asks the clock gate again while the gate does not trust the wall clock, and
+/// the pace of a start waits for it.
+const CLOCK_POLL: Duration = Duration::from_secs(10);
+
+/// What the task saw of a secondary catalog zone in the published set: whether it is on, the
+/// serial of its copy, its stop, and the cell of the deadline of its copy, which each load makes
+/// anew. A look that differs from the last one is a trigger: a load, a check that brings an
+/// expired copy back, a stop, and a catalog zone turned on or off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Look {
+    on: bool,
+    serial: Option<Serial>,
+    stop: Option<String>,
+    copy: Option<CopyDeadline>,
+}
+
+impl Look {
+    /// The look of zone `id` in `published`.
+    fn of(published: &config::Snapshot, id: &ZoneId) -> Self {
+        let zone = super::zone_of(published, id);
+        Self {
+            on: zone.is_some_and(zone::Zone::enabled),
+            serial: zone.and_then(zone::Zone::held_soa).map(|soa| soa.serial),
+            stop: zone.and_then(zone::Zone::stopped).map(str::to_owned),
+            copy: zone.and_then(zone::Zone::copy_deadline).cloned(),
+        }
+    }
+}
+
+/// The sync of the secondary catalog zones that the task runs: the triggers, the round that runs,
+/// the pace, and the report.
+///
+/// A trigger asks for a round: the start, each new revision in force, a look of a catalog zone
+/// that changed, a moment of the pace that came (the end of a gap, of a backoff, of the bound of
+/// a day, a move of the window where a name waits for it), a fence, and a read that failed. A
+/// round plans every catalog zone, so a lost trigger costs nothing.
+pub(super) struct Syncs {
+    reports: Arc<arc_swap::ArcSwap<CatalogReports>>,
+    clock: Arc<ClockGate>,
+    /// The clock of the accounts, from the first reading of the wall clock that `clock` trusted.
+    accounting: Option<Accounting>,
+    pace: Arc<Mutex<Pace>>,
+    /// The secondary catalog zones of the revision that the task follows, on or off.
+    ids: BTreeSet<ZoneId>,
+    looks: BTreeMap<ZoneId, Look>,
+    /// A trigger came since the start of the last round.
+    wanted: bool,
+    /// A round runs.
+    running: bool,
+    /// The start of the last round, which the floor counts from.
+    started: Option<Instant>,
+    /// The moment a round is due by the pace, a retry, or the clock gate.
+    due: Option<Instant>,
+    states: BTreeMap<ZoneId, CatalogReport>,
+}
+
+impl Syncs {
+    /// The sync, which stores its report in `reports`, and whose start waits until `clock` trusts
+    /// the wall clock.
+    pub(super) fn new(
+        reports: Arc<arc_swap::ArcSwap<CatalogReports>>,
+        clock: Arc<ClockGate>,
+    ) -> Self {
+        Self {
+            reports,
+            clock,
+            accounting: None,
+            pace: Arc::default(),
+            ids: BTreeSet::new(),
+            looks: BTreeMap::new(),
+            wanted: false,
+            running: false,
+            started: None,
+            due: None,
+            states: BTreeMap::new(),
+        }
+    }
+
+    /// Follow `ids`, the secondary catalog zones of a new revision in force, or of the first
+    /// revision of the task, with the zones of `published` as they serve now. Each id that the
+    /// task did not know takes its look at once, before any try of it can start, so its first
+    /// load is a trigger. The revision is a trigger.
+    pub(super) fn follow(&mut self, ids: BTreeSet<ZoneId>, published: &config::Snapshot) {
+        for id in &ids {
+            if !self.looks.contains_key(id) {
+                self.looks.insert(id.clone(), Look::of(published, id));
+            }
+        }
+        self.looks.retain(|id, _| ids.contains(id));
+        self.states.retain(|id, _| ids.contains(id));
+        round::locked(&self.pace).keep(&|id| ids.contains(id));
+        self.ids = ids;
+        self.wanted = true;
+        self.publish();
+    }
+
+    /// Take the look of each catalog zone in `published`, at the top of a turn. A look that changed
+    /// is a trigger.
+    pub(super) fn track(&mut self, published: &config::Snapshot, shared: &super::Shared) {
+        #[cfg(not(test))]
+        let _ = shared;
+        for (id, look) in &mut self.looks {
+            let now = Look::of(published, id);
+            if *look != now {
+                *look = now;
+                self.wanted = true;
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .catalog
+                    .looks_changed
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Whether a trigger came since the last call, which this call takes. The tests of the catalog
+    /// zones alone call it, in a build with debug assertions.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn take_wanted(&mut self) -> bool {
+        std::mem::take(&mut self.wanted)
+    }
+
+    /// Whether a round is due at `now`: none runs, the floor passed since the last, and a trigger
+    /// came or a moment of the pace passed.
+    pub(super) fn due(&self, now: Instant) -> bool {
+        !self.running
+            && !self.ids.is_empty()
+            && self
+                .started
+                .is_none_or(|started| now >= started + ROUND_FLOOR)
+            && (self.wanted || self.due.is_some_and(|due| due <= now))
+    }
+
+    /// When the task wakes for the next round, where one waits.
+    pub(super) fn wake(&self) -> Option<Instant> {
+        if self.running || self.ids.is_empty() {
+            return None;
+        }
+        let floor = self.started.map(|started| started + ROUND_FLOOR);
+        let wanted = self.wanted.then(|| floor.unwrap_or_else(Instant::now));
+        let due = self
+            .due
+            .map(|due| floor.map_or(due, |floor| due.max(floor)));
+        wanted.into_iter().chain(due).min()
+    }
+
+    /// What the round that starts now takes, with the wall clock of `shared`. Until the clock gate
+    /// trusts the wall clock, each round asks it, and the first reading that it trusts starts the
+    /// clock of the accounts, with the two moments of the monotonic clock around the reading.
+    pub(super) fn input(&mut self, shared: &super::Shared) -> RoundIn {
+        let wall = shared.wall;
+        self.running = true;
+        self.started = Some(Instant::now());
+        self.wanted = false;
+        self.due = None;
+        if self.accounting.is_none() {
+            let before = Instant::now();
+            let now = wall.now();
+            let after = Instant::now();
+            #[cfg(test)]
+            let (before, now, after) = shared.hooks.catalog.sampled((before, now, after));
+            if !self.clock.clock(now, std::time::Instant::now()).grace() {
+                self.accounting = Some(Accounting::new(before, now, after));
+            }
+        }
+        RoundIn {
+            ids: self.ids.iter().cloned().collect(),
+            pace: Arc::clone(&self.pace),
+            wall,
+            accounting: self.accounting,
+        }
+    }
+
+    /// Take the end of the round, or `None` where it ended abnormally: it panicked, the applier
+    /// work stopped with no answer, or the task stops. `detail` gives the words of the last try
+    /// of a catalog zone with no copy. An abnormal end fences the pace, and a round is due after
+    /// [`REMOVAL_RETRY`].
+    pub(super) fn ended(
+        &mut self,
+        end: Option<RoundEnd>,
+        detail: &dyn Fn(&ZoneId) -> Option<String>,
+        wall: Wall,
+    ) {
+        self.running = false;
+        let now = (wall.now(), Instant::now());
+        let Some(end) = end else {
+            round::locked(&self.pace).fence(now.1);
+            self.due = Some(now.1 + REMOVAL_RETRY);
+            return;
+        };
+        let mut due: Vec<Instant> = Vec::new();
+        if let Some(why) = &end.unread {
+            tracing::warn!(target: TARGET, %why, "the syncs of the catalog zones did not read from the ledger, so no catalog zone syncs, and the task tries again");
+            due.push(now.1 + REMOVAL_RETRY);
+        }
+        if let Some(why) = &end.unsettled {
+            tracing::warn!(target: TARGET, %why, "the syncs that the recovery of the start finished took no time in the ledger, so the next start counts them a full day again");
+        }
+        // The gate is asked again while it does not trust the wall clock. Once it does, a read
+        // that failed waits for its retry.
+        if self.accounting.is_none() && locked_unread(&self.pace) {
+            due.push(now.1 + CLOCK_POLL);
+        }
+        for (id, seen) in end.seen {
+            // A catalog zone that a revision removed during the round has no report.
+            if !self.ids.contains(&id) {
+                continue;
+            }
+            let report = self.states.remove(&id);
+            let mut budget = false;
+            let Some(report) = self.report(&id, seen, report, detail, now, &mut due, &mut budget)
+            else {
+                continue;
+            };
+            if budget && let Some(frees) = round::locked(&self.pace).window_frees(now.1) {
+                due.push(frees);
+            }
+            self.states.insert(id, report);
+        }
+        if end.unread.is_none() && !round::locked(&self.pace).known() && !locked_unread(&self.pace)
+        {
+            // A fence reads the ledger in the next round, after the floor alone. A read that
+            // failed waits for its retry.
+            self.wanted = true;
+        }
+        self.due = due.into_iter().min();
+        self.publish();
+    }
+
+    /// The report of `id` after the round saw `seen`, from the report before, or `None` where the
+    /// catalog zone is gone. It adds the moments that a round is due at to `due`, and notes in
+    /// `budget` a name that waits for the window.
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &self,
+        id: &ZoneId,
+        seen: Seen,
+        before: Option<CatalogReport>,
+        detail: Detail<'_>,
+        now: (SystemTime, Instant),
+        due: &mut Vec<Instant>,
+        budget: &mut bool,
+    ) -> Option<CatalogReport> {
+        // A catalog zone inside its gap keeps the report of its last plan, and has none before it.
+        if let Seen::Deferred(gap) = seen {
+            due.push(gap);
+            return before;
+        }
+        let mut report = before.unwrap_or_else(|| CatalogReport::new(CatalogState::Valid));
+        let sync = |outcome: SyncOutcome, planned: &Planned, revision: Option<u64>| LastSync {
+            at: now.0,
+            outcome,
+            revision,
+            added: planned.add().len(),
+            removed: planned.remove().len(),
+            changed: planned.change().len(),
+        };
+        let (serial, done) = match seen {
+            Seen::Deferred(_) => return Some(report),
+            Seen::PlanFailed { words, zone_state } => {
+                if !zone_state {
+                    due.push(now.1 + REMOVAL_RETRY);
+                }
+                set(&mut report, CatalogState::Failed, Some(words));
+                return Some(report);
+            }
+            Seen::Unplanned(unplanned) => {
+                return unplanned_report(id, unplanned, report, detail);
+            }
+            Seen::Planned { serial, done } => (serial, *done),
+        };
+        report.serial = Some(serial);
+        report.frees_at = None;
+        let planned = match done {
+            // Neither the plan nor its refusals say anything while every bound counts as spent.
+            Done::Unread => {
+                let words = "waits until the clock gate trusts the wall clock of the server";
+                set(&mut report, CatalogState::Paced, Some(String::from(words)));
+                return Some(report);
+            }
+            Done::Over(over) => {
+                let bound = match over.bound() {
+                    Bound::MaxMembers => "max_members",
+                    Bound::MaxZones => "the zones of the server",
+                };
+                let words = format!(
+                    "the plan gives {} against {bound} of {}, so the catalog zone is not processed",
+                    over.count(),
+                    over.limit()
+                );
+                set(&mut report, CatalogState::OverLimit, Some(words));
+                report.held = None;
+                return Some(report);
+            }
+            Done::Ended(SyncEnded::Over(over)) => {
+                return self.report(
+                    id,
+                    Seen::Planned {
+                        serial,
+                        done: Box::new(Done::Over(over)),
+                    },
+                    Some(report),
+                    detail,
+                    now,
+                    due,
+                    budget,
+                );
+            }
+            Done::Ended(SyncEnded::Unplanned(unplanned)) => {
+                return unplanned_report(id, unplanned, report, detail);
+            }
+            Done::Held(planned, held) | Done::Ended(SyncEnded::Held(planned, held)) => {
+                set(
+                    &mut report,
+                    CatalogState::Held,
+                    Some(String::from(held.reason().word())),
+                );
+                report.last_sync = Some(sync(SyncOutcome::Held, &planned, None));
+                report.held = Some(held);
+                planned
+            }
+            Done::Unchanged(planned) | Done::Ended(SyncEnded::Empty(planned)) => {
+                if report.state != CatalogState::Failed {
+                    set(&mut report, CatalogState::Valid, None);
+                }
+                // A plan that changes nothing is no sync: it keeps the last sync that applied, and
+                // takes the place of any other outcome.
+                let applied = report
+                    .last_sync
+                    .as_ref()
+                    .is_some_and(|last| last.outcome == SyncOutcome::Applied);
+                if !applied {
+                    report.last_sync = Some(sync(SyncOutcome::Unchanged, &planned, None));
+                }
+                report.held = None;
+                planned
+            }
+            Done::Ended(SyncEnded::CatalogMoved { .. }) => return Some(report),
+            Done::Paced(planned, frees) => {
+                let words = match frees {
+                    Some(_) => "waits for its daily bound of syncs",
+                    None => "waits until the clock gate trusts the wall clock of the server",
+                };
+                set(&mut report, CatalogState::Paced, Some(String::from(words)));
+                report.frees_at = frees.map(|frees| wall_of(frees, now));
+                if let Some(frees) = frees {
+                    due.push(frees);
+                }
+                report.last_sync = Some(sync(SyncOutcome::Paced, &planned, None));
+                planned
+            }
+            Done::Waiting(planned, until) => {
+                due.push(until);
+                planned
+            }
+            Done::Withheld(planned) => planned,
+            Done::Applied { planned, revision } => {
+                set(&mut report, CatalogState::Valid, None);
+                report.last_sync = Some(sync(SyncOutcome::Applied, &planned, Some(revision)));
+                report.held = None;
+                planned
+            }
+            Done::Failed { planned, words } => {
+                tracing::warn!(target: TARGET, catalog = %id, serial = serial.value(), refusal = %words, "the sync of a catalog zone failed");
+                set(&mut report, CatalogState::Failed, Some(words));
+                report.last_sync = Some(sync(SyncOutcome::Failed, &planned, None));
+                if let Some(until) = round::locked(&self.pace).backoff_end(id) {
+                    due.push(until);
+                }
+                planned
+            }
+            Done::Unknown { planned, words } => {
+                tracing::warn!(target: TARGET, catalog = %id, serial = serial.value(), refusal = %words, "the sync of a catalog zone failed, and the task reads the ledger again");
+                let words = format!(
+                    "the outcome of the sync is not known yet, and the task reads the ledger \
+                     again: {words}"
+                );
+                set(&mut report, CatalogState::Failed, Some(words));
+                report.last_sync = Some(sync(SyncOutcome::Unknown, &planned, None));
+                planned
+            }
+        };
+        // A refusal of the budget waits for the window only where the window limits the plan, and
+        // not the free rows of the witness.
+        *budget |= planned.by_window()
+            && planned
+                .refused()
+                .iter()
+                .any(|refused| *refused.reason() == Reason::WitnessBudget);
+        report.set_refused(planned.refused());
+        report.leaving = planned.moving().to_vec();
+        Some(report)
+    }
+
+    /// Store the report of every catalog zone where it changed.
+    fn publish(&self) {
+        let reports = CatalogReports {
+            catalogs: self.states.clone(),
+        };
+        if **self.reports.load() != reports {
+            self.reports.store(Arc::new(reports));
+        }
+    }
+}
+
+/// Whether the pace waits for its first read since the start.
+fn locked_unread(pace: &Mutex<Pace>) -> bool {
+    round::locked(pace).unread()
+}
+
+/// Set the state and the reason of `report`.
+fn set(report: &mut CatalogReport, state: CatalogState, reason: Option<String>) {
+    report.state = state;
+    report.reason = reason;
+}
+
+/// The report of `id`, which gives no plan for `unplanned`, from `report`, or `None` where it is
+/// gone. `detail` gives the words of the last try of a catalog zone with no copy.
+fn unplanned_report(
+    id: &ZoneId,
+    unplanned: Unplanned,
+    mut report: CatalogReport,
+    detail: &dyn Fn(&ZoneId) -> Option<String>,
+) -> Option<CatalogReport> {
+    let (state, reason) = match unplanned {
+        Unplanned::Gone => return None,
+        Unplanned::Off => (CatalogState::Off, None),
+        Unplanned::Stopped(reason) => (CatalogState::Stopped, Some(reason.to_string())),
+        Unplanned::Unloaded => (
+            CatalogState::Unloaded,
+            Some(detail(id).unwrap_or_else(|| String::from("the catalog zone holds no copy yet"))),
+        ),
+        Unplanned::Expired => (
+            CatalogState::Expired,
+            Some(String::from(
+                "the copy passed its deadline, and no check of the primaries worked since",
+            )),
+        ),
+        Unplanned::Broken(broken) => (CatalogState::Broken, Some(broken.to_string())),
+    };
+    set(&mut report, state, reason);
+    report.held = None;
+    report.frees_at = None;
+    Some(report)
+}
+
 /// A step of a test that runs once with the manager.
 #[cfg(test)]
 pub(super) type Step = Box<dyn FnOnce(&config::ConfigManager) + Send>;
@@ -79,17 +553,13 @@ pub(super) type EachStep = Arc<dyn Fn(&config::ConfigManager) + Send + Sync>;
 pub(super) struct CatalogHooks {
     pub(super) rounds_started: std::sync::atomic::AtomicUsize,
     pub(super) rounds_ended: std::sync::atomic::AtomicUsize,
-    /// The ends of the rounds that the loop took, an abnormal end included. The tests of the next
-    /// commit read it.
-    #[allow(dead_code)]
+    /// The ends of the rounds that the loop took, an abnormal end included.
     pub(super) rounds_joined: std::sync::atomic::AtomicUsize,
     pub(super) plans: std::sync::atomic::AtomicUsize,
     pub(super) submits: std::sync::atomic::AtomicUsize,
     /// The answers `AlreadyFailed` that a round took.
     pub(super) repeats: std::sync::atomic::AtomicUsize,
-    /// The looks of a catalog zone that changed, each a trigger. The tests of the next commit read
-    /// it.
-    #[allow(dead_code)]
+    /// The looks of a catalog zone that changed, each a trigger.
     pub(super) looks_changed: std::sync::atomic::AtomicUsize,
     /// A step that the next submit runs right before it, after its plan.
     pub(super) between: Mutex<Option<Step>>,
@@ -101,9 +571,7 @@ pub(super) struct CatalogHooks {
     /// A step that the next read of a start runs right before its query.
     pub(super) query: Mutex<Option<Step>>,
     /// A change of the next three readings of the clocks that ask the clock gate: the monotonic
-    /// clock before, the wall clock, and the monotonic clock after. The task of the next commit
-    /// reads it.
-    #[allow(dead_code)]
+    /// clock before, the wall clock, and the monotonic clock after.
     pub(super) sample: Mutex<Option<Sample>>,
     /// The round panics right after the submit of this count returned, before the pace counts it,
     /// where it is not 0.
@@ -145,7 +613,6 @@ impl CatalogHooks {
 
     /// The readings of the clocks that ask the clock gate, as the change that a test set gives
     /// them.
-    #[allow(dead_code)]
     pub(super) fn sampled(&self, readings: Readings) -> Readings {
         let sample = self
             .sample

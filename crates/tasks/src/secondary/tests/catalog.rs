@@ -2,4 +2,8 @@
 //! the kind through a switch that a build with debug assertions alone holds.
 
 mod bounds;
+mod clock;
+mod crash;
 mod fixture;
+mod pace;
+mod triggers;
