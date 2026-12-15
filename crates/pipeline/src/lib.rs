@@ -99,9 +99,7 @@ use route::{
 };
 use row::row_for;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use steps::{
-    Composed, Taken, UpdateAsk, asker_of, message_refusal, response_of, stranger_decision,
-};
+use steps::{Composed, Taken, asker_of, message_refusal, response_of, stranger_decision};
 
 use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
@@ -2078,23 +2076,8 @@ impl DnsService {
             // Whether the command applier counts the update, which it does where the deadline
             // passed while it held the request (`update::Pending`).
             let mut counted_later = false;
-            if let Some(UpdateAsk {
-                updates,
-                zone,
-                request,
-                pending,
-            }) = asking
-            {
-                let asked = updates
-                    .ask(
-                        zone.id().clone(),
-                        request,
-                        ctx.client_ip(),
-                        ctx.transport(),
-                        deadline,
-                        Some(pending),
-                    )
-                    .await;
+            if let Some(asking) = asking {
+                let asked = asking.ask(ctx.transport(), deadline).await;
                 verdict = update::Verdict::Applied(asked.answer);
                 counted_later = asked.counted_later;
             }

@@ -110,8 +110,9 @@ impl UpdateAnswer {
 pub struct UpdateRequest {
     pub zone: ZoneId,
     pub update: Update<'static>,
-    /// The client of the query, as the policy read it.
-    pub sender: IpAddr,
+    /// The sender of the query as the policy read it: the client, the way it came, and the key
+    /// that signed. The applier reads the same value again, whole.
+    pub sender: zone::Sender,
     pub transport: Transport,
     pub deadline: Instant,
     /// Where the answer goes: its code, and what the applier did, for `dns_updates_total`.
@@ -127,7 +128,7 @@ impl UpdateRequest {
     pub fn new(
         zone: ZoneId,
         update: Update<'static>,
-        sender: IpAddr,
+        sender: zone::Sender,
         transport: Transport,
         deadline: Instant,
     ) -> (Self, oneshot::Receiver<UpdateAnswer>) {
@@ -441,7 +442,7 @@ impl Updates {
         &self,
         zone: ZoneId,
         update: Update<'static>,
-        sender: IpAddr,
+        sender: zone::Sender,
         transport: Transport,
         deadline: Instant,
         pending: Option<Pending>,
@@ -545,7 +546,7 @@ impl UpdateQueue {
         &self,
         zone: ZoneId,
         update: Update<'static>,
-        sender: IpAddr,
+        sender: zone::Sender,
         transport: Transport,
         deadline: Instant,
     ) -> Option<(UpdateRequest, oneshot::Receiver<UpdateAnswer>)> {
@@ -684,7 +685,7 @@ fn zone_verdict(
     zones: &Zones,
     query_from: &[IpNet],
     section: &Question<'_>,
-    sender: IpAddr,
+    from: &zone::Sender,
 ) -> Result<bool, Verdict> {
     if section.qclass != Class::IN {
         return Err(Verdict::Refused);
@@ -699,7 +700,7 @@ fn zone_verdict(
     let Some(zone) = zones.covering_in(&section.name, Origin::Operator) else {
         return Err(Verdict::Refused);
     };
-    let sender = sender.to_canonical();
+    let sender = from.address();
     if zone.overrides().notifiers().is_some() {
         return Err(
             match (
@@ -713,9 +714,9 @@ fn zone_verdict(
         );
     }
     let named = in_query_from(zone, query_from, sender)
-        && zone.policy().is_some_and(|policy| {
-            policy.names_sender(&zone::Sender::new(sender, zone::Transport::Stream))
-        });
+        && zone
+            .policy()
+            .is_some_and(|policy| policy.names_sender(from));
     match (zone.apex() == &section.name, named) {
         (true, named) => Ok(named),
         (false, true) => Err(Verdict::NotAuth),
@@ -748,7 +749,7 @@ pub(crate) fn unread(
     query_from: &[IpNet],
     query: &[u8],
     error: &ProtoError,
-    sender: IpAddr,
+    sender: &zone::Sender,
 ) -> Verdict {
     match error {
         ProtoError::UpdateZoneClass { .. } => return Verdict::Refused,
@@ -770,7 +771,8 @@ pub(crate) fn unread(
     }
 }
 
-/// The verdict on an update from `sender` over `transport`, by the zones of the operator.
+/// The verdict on an update from `sender` over `transport`, by the zones of the operator. The
+/// sender carries its way and its key, which the rules read with its address.
 ///
 /// The zone section decides first ([`zone_verdict`]). At a held zone, a sender that a rule names
 /// is held to the policy. An update over DNS over HTTPS is refused, because the address of its
@@ -790,7 +792,7 @@ pub(crate) fn judge(
     zones: &Zones,
     query_from: &[IpNet],
     update: &Update<'_>,
-    sender: IpAddr,
+    sender: &zone::Sender,
     transport: Transport,
     clock: &crate::stop::Clock,
 ) -> Verdict {
@@ -801,12 +803,7 @@ pub(crate) fn judge(
             let Some(zone) = zones.covering_in(&update.zone().name, Origin::Operator) else {
                 return Verdict::Prohibited;
             };
-            let over_wire = if transport == Transport::Udp {
-                zone::Transport::Udp
-            } else {
-                zone::Transport::Stream
-            };
-            if transport.is_http() || !zone.allows(update, &zone::Sender::new(sender, over_wire)) {
+            if transport.is_http() || !zone.allows(update, sender) {
                 return Verdict::Prohibited;
             }
             match crate::stop::served(zone, clock) {

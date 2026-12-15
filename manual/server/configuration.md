@@ -3741,6 +3741,9 @@ types = ["*"]                            # the SOA and the NS set at the apex to
   `types`. Such a rule can replace the SOA and change the name servers of the zone, so give its key
   to an administrator alone. The server keeps the rules of RFC 2136: the last NS record stays, and
   a new SOA must move the serial ahead.
+- An update over UDP through a load balancer with a PROXY header meets the rules with `key` alone,
+  and only where it is signed. `from` then judges the client that the header names. An unsigned
+  one is refused before every rule.
 - A key name is a domain name of at most 128 octets in wire format, with or without its last dot,
   in any case. A zone holds 16 rules with `key` at most. A rule that names a key that the server
   does not hold allows nobody by it, and the revision warns.

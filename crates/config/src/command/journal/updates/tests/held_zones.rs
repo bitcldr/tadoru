@@ -14,7 +14,7 @@ fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new("nothing-here").unwrap(),
                 update: add_host(),
-                sender: from,
+                sender: zone::Sender::new(from, zone::Transport::Stream),
                 transport: Transport::Tcp,
             },
             ..command(name, add_host())
@@ -192,7 +192,7 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("nowhere-test").unwrap(),
             update: add("a", 1),
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
         ..command("n1", add("a", 1))

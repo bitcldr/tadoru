@@ -1943,7 +1943,7 @@ fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
                 &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0],
                 b"\x03iot",
             ),
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
     };

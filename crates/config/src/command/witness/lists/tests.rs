@@ -126,7 +126,7 @@ pub(in crate::command) fn sent(name: &str, zone: &str, update: Update<'static>) 
         payload: Payload::ZoneUpdate {
             zone: ZoneId::new(zone).unwrap(),
             update,
-            sender: IpAddr::from(SENDER),
+            sender: zone::Sender::new(IpAddr::from(SENDER), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
     }

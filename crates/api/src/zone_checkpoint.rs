@@ -346,7 +346,10 @@ mod tests {
                     payload: config::Payload::ZoneUpdate {
                         zone: zone::ZoneId::new("dynamic-zone").unwrap(),
                         update,
-                        sender: std::net::IpAddr::from([192, 0, 2, 1]),
+                        sender: zone::Sender::new(
+                            std::net::IpAddr::from([192, 0, 2, 1]),
+                            zone::Transport::Stream,
+                        ),
                         transport: tadoru_core::Transport::Tcp,
                     },
                 },

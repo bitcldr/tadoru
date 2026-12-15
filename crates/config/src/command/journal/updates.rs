@@ -358,7 +358,7 @@ pub(in crate::command) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16
 pub fn update_command(
     zone: ZoneId,
     update: dns_proto::Update<'static>,
-    sender: std::net::IpAddr,
+    sender: zone::Sender,
     transport: tadoru_core::Transport,
 ) -> Command {
     let random: [u8; 16] = rand::random();
@@ -394,15 +394,18 @@ fn policy_refusal(
     _applying: &Applying<'_>,
     zone: &zone::Zone,
     update: &dns_proto::Update<'_>,
-    (sender, transport): (std::net::IpAddr, tadoru_core::Transport),
+    (from, transport): (&zone::Sender, tadoru_core::Transport),
     table: &[dns_proto::IpNet],
 ) -> Option<String> {
     let id = zone.id();
+    if let Some(defect) = crate::command::payload::way_disagrees(from, transport) {
+        return Some(defect);
+    }
     // `query_from` of the zone, and else `table`, the one of `[zones]`, first, as the query path
     // reads it. A generation can narrow the list while the update waits in
     // the queue, so the applier reads it again here. Its REFUSED carries no code, as a stranger's
     // does. Review found an update applied after its sender left the list.
-    let sender = sender.to_canonical();
+    let sender = from.address();
     if !zone
         .overrides()
         .query_from()
@@ -419,12 +422,7 @@ fn policy_refusal(
         ));
     }
     let over = transport.label();
-    let over_wire = if transport == tadoru_core::Transport::Udp {
-        zone::Transport::Udp
-    } else {
-        zone::Transport::Stream
-    };
-    (!zone.allows(update, &zone::Sender::new(sender, over_wire))).then(|| {
+    (!zone.allows(update, from)).then(|| {
         format!(
             "the update policy of zone {id} does not let this sender make this update over {over}"
         )
@@ -446,7 +444,7 @@ fn refused_by_policy(
             sender,
             transport,
             ..
-        } => policy_refusal(applying, zone, update, (*sender, *transport), table).is_some(),
+        } => policy_refusal(applying, zone, update, (sender, *transport), table).is_some(),
         // No policy reads the record of a challenge, and its own check runs under the lock. Nor
         // does one read a change of records through the API, whose route is the authorization.
         Payload::AcmeRecord(_) | Payload::RecordChange(_) => false,
@@ -507,7 +505,7 @@ impl Writing<'_> {
 enum Writer<'a> {
     Client(
         &'a dns_proto::Update<'static>,
-        std::net::IpAddr,
+        &'a zone::Sender,
         tadoru_core::Transport,
     ),
     Acme(&'a super::acme::AcmeRecord),
@@ -1048,7 +1046,7 @@ impl ConfigManager {
                 update,
                 sender,
                 transport,
-            } => (zone, Writer::Client(update, *sender, *transport)),
+            } => (zone, Writer::Client(update, sender, *transport)),
             Payload::AcmeRecord(record) => {
                 // Under the lock, before every path that answers from an existing row: an id of
                 // the record of a challenge names one record, so a row of it with another entry,
@@ -3983,14 +3981,14 @@ fn answer_of_recorded(
 fn unserved_rcode(
     zones: &zone::Zones,
     update: &dns_proto::Update<'_>,
-    sender: std::net::IpAddr,
+    from: &zone::Sender,
     table: &[dns_proto::IpNet],
 ) -> Rcode {
     let section = &update.zone().name;
     if zones.turned_off_at(section).is_some() {
         return Rcode::REFUSED;
     }
-    let sender = sender.to_canonical();
+    let sender = from.address();
     let named = zones
         .covering_in(section, Origin::Operator)
         .is_some_and(|zone| {
@@ -3999,9 +3997,9 @@ fn unserved_rcode(
                 .unwrap_or(table)
                 .iter()
                 .any(|range| range.contains(sender))
-                && zone.policy().is_some_and(|policy| {
-                    policy.names_sender(&zone::Sender::new(sender, zone::Transport::Stream))
-                })
+                && zone
+                    .policy()
+                    .is_some_and(|policy| policy.names_sender(from))
         });
     match named {
         true => Rcode::NOTAUTH,

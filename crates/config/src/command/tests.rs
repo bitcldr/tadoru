@@ -3718,7 +3718,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
         Payload::ZoneUpdate {
             zone: zone::ZoneId::new("example-test").unwrap(),
             update,
-            sender: std::net::IpAddr::from([192, 0, 2, 1]),
+            sender: zone::Sender::new(std::net::IpAddr::from([192, 0, 2, 1]), zone::Transport::Udp),
             transport: tadoru_core::Transport::Udp,
         },
         Payload::Batch(vec![Payload::Adopt]),

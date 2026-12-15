@@ -98,9 +98,10 @@ pub enum Payload {
     ZoneUpdate {
         zone: zone::ZoneId,
         update: dns_proto::Update<'static>,
-        /// The client of the query, as the policy of the query path read it. The command applier
-        /// holds the update to the policy again, under its lock, with this sender.
-        sender: std::net::IpAddr,
+        /// The sender of the query, as the policy of the query path read it: the client, the way it
+        /// came and the key that signed. The command applier holds the update to the policy again,
+        /// under its lock, with this sender whole.
+        sender: zone::Sender,
         /// The transport the update came over, which the policy reads too: UDP needs a rule that
         /// takes it, and DNS over HTTPS is refused.
         transport: tadoru_core::Transport,
@@ -138,4 +139,26 @@ pub enum Payload {
         catalog: zone::ZoneId,
         release: Option<zone::catalog::PlanDigest>,
     },
+}
+
+/// Why the way of `sender` does not agree with `transport`, the transport of its payload, or `None`
+/// where it does: UDP and a relayed datagram over UDP alone, and a stream over every other
+/// transport. One value builds both on the query path, so a disagreement is a defect, and the
+/// check of the applier refuses it before the rules, which would read the wrong way.
+pub(crate) fn way_disagrees(
+    sender: &zone::Sender,
+    transport: tadoru_core::Transport,
+) -> Option<String> {
+    let datagram = transport == tadoru_core::Transport::Udp;
+    let agrees = match sender.way() {
+        zone::Transport::Udp | zone::Transport::Relayed => datagram,
+        zone::Transport::Stream => !datagram,
+    };
+    (!agrees).then(|| {
+        format!(
+            "the way of the sender, {:?}, does not agree with the transport {}",
+            sender.way(),
+            transport.label()
+        )
+    })
 }

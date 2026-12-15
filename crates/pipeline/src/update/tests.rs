@@ -805,7 +805,10 @@ async fn an_update_goes_over_the_channel_and_its_code_comes_back() {
     let task = spawn(&service, inside("example.test"));
     let request = requests.recv().await.unwrap();
     assert_eq!(request.zone, ZoneId::new("example-test").unwrap());
-    assert_eq!(request.sender, "192.0.2.1".parse::<IpAddr>().unwrap());
+    assert_eq!(
+        request.sender.address(),
+        "192.0.2.1".parse::<IpAddr>().unwrap()
+    );
     assert_eq!(request.transport, Transport::Tcp);
     assert_eq!(request.update.updates().len(), 1);
     assert!(!request.is_abandoned());
@@ -1305,7 +1308,7 @@ async fn a_closed_queue_refuses_an_update_as_frozen() {
         .ask(
             zone.clone(),
             update.clone(),
-            sender,
+            zone::Sender::new(sender, zone::Transport::Stream),
             Transport::Tcp,
             deadline,
             None,
@@ -1320,7 +1323,14 @@ async fn a_closed_queue_refuses_an_update_as_frozen() {
         let update = update.clone();
         async move {
             updates
-                .ask(other, update, sender, Transport::Tcp, deadline, None)
+                .ask(
+                    other,
+                    update,
+                    stream(sender),
+                    Transport::Tcp,
+                    deadline,
+                    None,
+                )
                 .await
         }
     });
@@ -1330,7 +1340,7 @@ async fn a_closed_queue_refuses_an_update_as_frozen() {
     queue.open(&zone);
     let asking = tokio::spawn(async move {
         updates
-            .ask(zone, update, sender, Transport::Tcp, deadline, None)
+            .ask(zone, update, stream(sender), Transport::Tcp, deadline, None)
             .await
     });
     let request = requests
@@ -1360,7 +1370,7 @@ fn the_queue_keeps_the_latest_deadline_of_a_zone() {
             .request(
                 zone.clone(),
                 update.clone(),
-                sender,
+                zone::Sender::new(sender, zone::Transport::Stream),
                 Transport::Tcp,
                 deadline,
             )
@@ -1495,8 +1505,22 @@ fn a_freeze_changes_only_an_allowed_update() {
             for sender in ["192.0.2.1", "198.51.100.7"] {
                 let sender: IpAddr = sender.parse().unwrap();
                 for transport in [Udp, Tcp, Tls, Https, Quic, Http3] {
-                    let before = judge(&served, list, &read, sender, transport, &clock);
-                    let after = judge(&frozen, list, &read, sender, transport, &clock);
+                    let before = judge(
+                        &served,
+                        list,
+                        &read,
+                        &over(sender, transport),
+                        transport,
+                        &clock,
+                    );
+                    let after = judge(
+                        &frozen,
+                        list,
+                        &read,
+                        &over(sender, transport),
+                        transport,
+                        &clock,
+                    );
                     let expected = match before {
                         Verdict::Allowed if held => Verdict::Frozen,
                         other => other,
@@ -1540,7 +1564,14 @@ fn an_update_over_either_version_of_doh_is_prohibited() {
         (Transport::Http3, Verdict::Prohibited),
     ] {
         assert_eq!(
-            judge(&served, &list, &read, sender, transport, &clock),
+            judge(
+                &served,
+                &list,
+                &read,
+                &over(sender, transport),
+                transport,
+                &clock
+            ),
             verdict,
             "{transport:?}"
         );
@@ -1911,15 +1942,20 @@ async fn a_request_is_abandoned_by_its_query_or_its_deadline() {
     let zone = ZoneId::new("example-test").unwrap();
     let sender: IpAddr = "192.0.2.1".parse().unwrap();
     let later = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let (request, answer) =
-        UpdateRequest::new(zone.clone(), update.clone(), sender, Transport::Tcp, later);
+    let (request, answer) = UpdateRequest::new(
+        zone.clone(),
+        update.clone(),
+        stream(sender),
+        Transport::Tcp,
+        later,
+    );
     assert!(!request.is_abandoned());
     drop(answer);
     assert!(request.is_abandoned(), "the query is gone");
     let (request, _answer) = UpdateRequest::new(
         zone,
         update,
-        sender,
+        zone::Sender::new(sender, zone::Transport::Stream),
         Transport::Tcp,
         tokio::time::Instant::now(),
     );
@@ -1939,7 +1975,7 @@ async fn an_expired_update_is_never_sent() {
         .ask(
             zone,
             update,
-            sender,
+            zone::Sender::new(sender, zone::Transport::Stream),
             Transport::Tcp,
             tokio::time::Instant::now(),
             None,
@@ -1948,4 +1984,18 @@ async fn an_expired_update_is_never_sent() {
     assert_eq!(rcode, Asked::now(UpdateAnswer::failed()));
     assert!(requests.try_recv().is_err());
     assert!(updates.queue().is_empty(), "no place taken");
+}
+
+/// The unsigned sender at `address` over a stream.
+fn stream(address: IpAddr) -> zone::Sender {
+    zone::Sender::new(address, zone::Transport::Stream)
+}
+
+/// The unsigned sender at `address` that came over `transport`, as the query path reads it.
+fn over(address: IpAddr, transport: Transport) -> zone::Sender {
+    let way = match transport {
+        Transport::Udp => zone::Transport::Udp,
+        _ => zone::Transport::Stream,
+    };
+    zone::Sender::new(address, way)
 }

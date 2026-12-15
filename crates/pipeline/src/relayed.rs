@@ -3,9 +3,11 @@
 //!
 //! A PROXY header in front of a datagram names a client with nothing to prove it. Anybody who can
 //! forge the source address of the load balancer chooses that client with one datagram, and needs
-//! no answer. So an update that comes over UDP behind a PROXY header is refused, whatever the
-//! header names, and a header that names no client is refused too. Over a stream, the handshake
-//! with the load balancer proves its address, so a claim there stays the sender of an update.
+//! no answer. So an unsigned update that comes over UDP behind a PROXY header is refused, whatever
+//! the header names, and a header that names no client is refused too. A signed one meets the rules
+//! with `key` alone, because the signature proves the sender, and the claim is its address. Over a
+//! stream, the handshake with the load balancer proves its address, so a claim there stays the
+//! sender of an update.
 
 use dns_proto::{IpNet, ProtoError, Update};
 use metrics::counter;
@@ -142,24 +144,40 @@ impl QueryContext {
     }
 }
 
-/// The verdict on an update that read: REFUSED for a datagram that came through a relay, ahead of
-/// every rule, and else [`update::judge`] on the client of `ctx`, at `clock`.
+/// The sender of the update of `ctx`, as the rules read it: the client, the way, and the key whose
+/// signature passed the TSIG step. A datagram that came through a relay is [`zone::Transport::Relayed`],
+/// which only a rule with `key` takes. The one place that builds it, so the applier gets the value
+/// that the policy read.
+pub(crate) fn sender_of(ctx: &QueryContext) -> zone::Sender {
+    let way = match (ctx.relayed_datagram(), ctx.transport()) {
+        (true, _) => zone::Transport::Relayed,
+        (false, Transport::Udp) => zone::Transport::Udp,
+        (false, _) => zone::Transport::Stream,
+    };
+    let sender = zone::Sender::new(ctx.client_ip(), way);
+    match ctx.signed_by() {
+        Some(key) => sender.with_key(key.clone()),
+        None => sender,
+    }
+}
+
+/// The verdict on an update that read from `sender`, the sender of `ctx`: REFUSED for an unsigned
+/// datagram that came through a relay, ahead of every rule, and else [`update::judge`], at `clock`.
 pub(crate) fn judged(
     zones: &Zones,
     query_from: &[IpNet],
     read: &Update<'_>,
-    ctx: &QueryContext,
+    (ctx, sender): (&QueryContext, &zone::Sender),
     clock: &crate::stop::Clock,
 ) -> update::Verdict {
     if refused(ctx) {
         return update::Verdict::Refused;
     }
-    let (sender, transport) = (ctx.client_ip(), ctx.transport());
-    update::judge(zones, query_from, read, sender, transport, clock)
+    update::judge(zones, query_from, read, sender, ctx.transport(), clock)
 }
 
-/// The verdict on an update that did not read: REFUSED for a datagram that came through a relay,
-/// ahead of the format and the zone, and else [`update::unread`] on the client of `ctx`.
+/// The verdict on an update that did not read: REFUSED for an unsigned datagram that came through a
+/// relay, ahead of the format and the zone, and else [`update::unread`] on the sender of `ctx`.
 pub(crate) fn unread(
     zones: &Zones,
     query_from: &[IpNet],
@@ -170,13 +188,14 @@ pub(crate) fn unread(
     if refused(ctx) {
         return update::Verdict::Refused;
     }
-    update::unread(zones, query_from, query, error, ctx.client_ip())
+    update::unread(zones, query_from, query, error, &sender_of(ctx))
 }
 
-/// Whether the update of `ctx` is refused for its relay. A refusal logs at `debug`, because a
-/// forged datagram can come at any rate, and counts in `dns_refused_total`.
+/// Whether the update of `ctx` is refused for its relay: an unsigned datagram that came through
+/// one. A refusal logs at `debug`, because a forged datagram can come at any rate, and counts in
+/// `dns_refused_total`.
 fn refused(ctx: &QueryContext) -> bool {
-    if !ctx.relayed_datagram() {
+    if !ctx.relayed_datagram() || ctx.signed_by().is_some() {
         return false;
     }
     tracing::debug!(

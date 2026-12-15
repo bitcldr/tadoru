@@ -19,6 +19,7 @@ mod held_zones;
 mod identifiers;
 mod journal_places;
 mod journal_readers;
+mod keys;
 mod marks;
 mod notes_chains;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -108,7 +109,11 @@ pub(in crate::command) fn sent_by(
         sender, transport, ..
     } = &mut command.payload
     {
-        *sender = address;
+        let way = match over {
+            Transport::Udp => zone::Transport::Udp,
+            _ => zone::Transport::Stream,
+        };
+        *sender = zone::Sender::new(address, way);
         *transport = over;
     }
     command
@@ -129,7 +134,7 @@ pub(in crate::command) fn command(name: &str, update: Update<'static>) -> Comman
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("example-test").unwrap(),
             update,
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
     }
@@ -1235,7 +1240,7 @@ fn command_other(name: &str, update: Update<'static>) -> Command {
         payload: Payload::ZoneUpdate {
             zone: other_test(),
             update,
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
     }
@@ -1450,7 +1455,7 @@ fn forward_under_deleted_cuts(manager: &ConfigManager, labels: &[&str]) {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new(&zone).unwrap(),
                 update: update_in(&apex, &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot"),
-                sender: sender(),
+                sender: zone::Sender::new(sender(), zone::Transport::Stream),
                 transport: Transport::Tcp,
             },
         };
@@ -1591,7 +1596,7 @@ fn command_in(label: &str, name: &str, update: Update<'static>) -> Command {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new(&zone).unwrap(),
             update,
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
     }
@@ -1946,7 +1951,7 @@ impl Million {
             payload: Payload::ZoneUpdate {
                 zone: Self::id(),
                 update,
-                sender: sender(),
+                sender: zone::Sender::new(sender(), zone::Transport::Stream),
                 transport: Transport::Tcp,
             },
         }

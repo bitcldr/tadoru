@@ -1093,7 +1093,7 @@ fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("third-test").unwrap(),
             update: update_in(b"\x05third\x04test\x00", &mx, b"\x02mx"),
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
         ..command("t1", add("a", 1))

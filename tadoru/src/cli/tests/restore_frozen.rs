@@ -712,7 +712,10 @@ fn an_update_of(id: &str, label: u8) -> config::Command {
         payload: config::Payload::ZoneUpdate {
             zone: zone::ZoneId::new("home-arpa").unwrap(),
             update: dns_proto::Update::parse(&bytes).unwrap().into_owned(),
-            sender: std::net::IpAddr::from([192, 0, 2, 1]),
+            sender: zone::Sender::new(
+                std::net::IpAddr::from([192, 0, 2, 1]),
+                zone::Transport::Stream,
+            ),
             transport: tadoru_core::Transport::Tcp,
         },
     }

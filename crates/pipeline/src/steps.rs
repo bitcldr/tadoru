@@ -48,7 +48,8 @@ impl DnsService {
                     .meters
                     .now()
                     .count_query(ctx.transport(), Opcode::UPDATE);
-                let verdict = relayed::judged(zones, query_from, &read, ctx, clock);
+                let sender = relayed::sender_of(ctx);
+                let verdict = relayed::judged(zones, query_from, &read, (ctx, &sender), clock);
                 // An OPT record of a version this server does not speak is BADVERS, which
                 // `update::write` answers. It never reaches the command applier. Review found
                 // it queued.
@@ -72,6 +73,7 @@ impl DnsService {
                         updates,
                         zone,
                         request,
+                        sender,
                         pending,
                     });
                 }
@@ -623,12 +625,30 @@ pub(crate) fn stranger_decision<'a, 'p>(
     (None, query_log::PolicyState::Applied, Some(route))
 }
 
-/// The ask of the command applier that an update makes, where its verdict lets it in.
+/// The ask of the command applier that an update makes, where its verdict lets it in, with the
+/// sender that the verdict read.
 pub(crate) struct UpdateAsk<'s, 'p> {
     pub(crate) updates: &'s update::Updates,
     pub(crate) zone: &'p zone::Zone,
     pub(crate) request: dns_proto::Update<'static>,
+    pub(crate) sender: zone::Sender,
     pub(crate) pending: update::Pending,
+}
+
+impl<'s> UpdateAsk<'s, '_> {
+    /// The ask of the update to the command applier, as `transport` brought it, which waits for its
+    /// answer until `deadline` ([`update::Updates::ask`]). It is that future itself, not a future
+    /// that holds it, so the future of a query keeps its size.
+    pub(crate) fn ask(
+        self,
+        transport: tadoru_core::Transport,
+        deadline: tokio::time::Instant,
+    ) -> impl std::future::Future<Output = update::Asked> + 's {
+        let zone = self.zone.id().clone();
+        let (update, sender, pending) = (self.request, self.sender, Some(self.pending));
+        self.updates
+            .ask(zone, update, sender, transport, deadline, pending)
+    }
 }
 
 /// Who asked: the client subnet option of the query and what it means to this server, and the

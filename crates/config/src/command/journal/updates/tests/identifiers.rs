@@ -164,8 +164,18 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
 /// journal differ too. Each names the zone as its origin.
 #[test]
 fn two_commands_of_one_update_get_two_ids() {
-    let one = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
-    let two = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
+    let one = update_command(
+        example_test(),
+        add("a", 1),
+        zone::Sender::new(sender(), zone::Transport::Stream),
+        Transport::Tcp,
+    );
+    let two = update_command(
+        example_test(),
+        add("a", 1),
+        zone::Sender::new(sender(), zone::Transport::Stream),
+        Transport::Tcp,
+    );
     assert_ne!(one.id, two.id);
     assert_ne!(command_digest(&one.id), command_digest(&two.id));
     for command in [&one, &two] {
@@ -183,10 +193,20 @@ fn two_commands_of_one_update_get_two_ids() {
 #[test]
 fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
     let (_dir, manager, _live) = serving();
-    let first = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
+    let first = update_command(
+        example_test(),
+        add("a", 1),
+        zone::Sender::new(sender(), zone::Transport::Stream),
+        Transport::Tcp,
+    );
     let outcome = manager.zones().submit_update(first.clone(), 200);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
-    let second = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
+    let second = update_command(
+        example_test(),
+        add("a", 1),
+        zone::Sender::new(sender(), zone::Transport::Stream),
+        Transport::Tcp,
+    );
     let outcome = manager.zones().submit_update(second, 210);
     assert_eq!(outcome.unwrap(), UpdateDone::Unchanged);
     let outcome = manager.zones().submit_update(first, 220);
@@ -235,7 +255,7 @@ fn a_reused_identifier_for_another_zone_is_refused() {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("other-zone").unwrap(),
             update: add("a", 1),
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
         ..command("u1", add("a", 1))

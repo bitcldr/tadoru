@@ -1369,7 +1369,10 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
                     payload: Payload::ZoneUpdate {
                         zone: zone::ZoneId::new("example-test").unwrap(),
                         update,
-                        sender: std::net::IpAddr::from([192, 0, 2, 1]),
+                        sender: zone::Sender::new(
+                            std::net::IpAddr::from([192, 0, 2, 1]),
+                            zone::Transport::Stream,
+                        ),
                         transport: tadoru_core::Transport::Tcp,
                     },
                 },

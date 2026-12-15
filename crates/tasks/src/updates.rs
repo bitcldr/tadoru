@@ -203,6 +203,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         ..
     } = request;
     let wanted = wanted(&reply, deadline);
+    // The sender whole, its way and its key with it, so the second check reads what the first read.
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
     let answer = match manager
@@ -453,7 +454,7 @@ mod tests {
         UpdateRequest::new(
             zone::ZoneId::new("home-arpa").unwrap(),
             update,
-            "192.0.2.1".parse().unwrap(),
+            zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream),
             pipeline::Transport::Tcp,
             deadline,
         )
@@ -581,7 +582,7 @@ mod tests {
             .request(
                 zone.clone(),
                 update(&[], &[("a", &address(1))]),
-                "192.0.2.1".parse().unwrap(),
+                zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream),
                 pipeline::Transport::Tcp,
                 tokio::time::Instant::now() + std::time::Duration::from_secs(20),
             )
@@ -609,7 +610,7 @@ mod tests {
             .request(
                 zone::ZoneId::new("home-arpa").unwrap(),
                 update(&[], &[("a", &address(1))]),
-                "192.0.2.1".parse().unwrap(),
+                zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream),
                 pipeline::Transport::Tcp,
                 tokio::time::Instant::now() + std::time::Duration::from_secs(30),
             )
@@ -634,7 +635,7 @@ mod tests {
             queue.request(
                 zone::ZoneId::new("home-arpa").unwrap(),
                 update(&[], &[("b", &address(2))]),
-                "192.0.2.1".parse().unwrap(),
+                zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream),
                 pipeline::Transport::Tcp,
                 tokio::time::Instant::now() + std::time::Duration::from_secs(30),
             )
@@ -845,7 +846,7 @@ mod tests {
                 .request(
                     home(),
                     update(&[], &[(label, &address(last))]),
-                    "192.0.2.1".parse().unwrap(),
+                    zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream),
                     pipeline::Transport::Tcp,
                     tokio::time::Instant::now() + wait,
                 )
@@ -1091,7 +1092,7 @@ mod tests {
             .request(
                 zone::ZoneId::new("home-arpa").unwrap(),
                 update(&[], &[("b", &address(2))]),
-                "192.0.2.1".parse().unwrap(),
+                zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream),
                 pipeline::Transport::Tcp,
                 tokio::time::Instant::now() + wait,
             )
@@ -1169,5 +1170,114 @@ mod tests {
         timer.await.unwrap();
         drop(channel);
         answering.await.unwrap();
+    }
+    /// `zone.toml` of `home.arpa` with `rules`, as a revision at `at`.
+    fn rules(manager: &ConfigManager, name: &str, rules: &str, at: i64) {
+        let command = config::Command {
+            id: config::CommandId::new(name).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/home-arpa/zone.toml"),
+                content: format!(
+                    "name = \"home.arpa\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \
+                     \"::/0\"]\n{rules}"
+                ),
+            },
+        };
+        manager.submit(command, at).unwrap();
+    }
+
+    /// A rule of the key `up.home.arpa` alone for the A records below the apex, with the default
+    /// of `udp`.
+    const OF_KEY: &str = "[[update.allow]]\nkey = [\"up.home.arpa\"]\nnames = [\"*.home.arpa\"]\n\
+                          types = [\"A\"]\n";
+
+    /// A request of `home.arpa` that adds `b`, from `sender` over `transport`.
+    fn sent(
+        sender: zone::Sender,
+        transport: pipeline::Transport,
+    ) -> (UpdateRequest, oneshot::Receiver<UpdateAnswer>) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        UpdateRequest::new(
+            zone::ZoneId::new("home-arpa").unwrap(),
+            update(&[], &[("b", &address(2))]),
+            sender,
+            transport,
+            deadline,
+        )
+    }
+
+    /// The sender at `address`, `way`, signed by `up.home.arpa`.
+    fn of_the_key(address: [u8; 4], way: zone::Transport) -> zone::Sender {
+        zone::Sender::new(address.into(), way)
+            .with_key(dns_proto::Name::from_text("up.home.arpa.").unwrap())
+    }
+
+    /// A request signed by the key goes through `apply` to the real applier and applies under the
+    /// rule of the key alone, over a stream and as a relayed datagram. Break: `apply` builds the
+    /// sender again with no key.
+    #[tokio::test]
+    async fn a_request_of_a_key_applies_through_the_applier() {
+        let (_dir, manager, live) = served(None);
+        rules(&manager, "of-key", OF_KEY, 160);
+        let stream = sent(
+            of_the_key([192, 0, 2, 1], zone::Transport::Stream),
+            pipeline::Transport::Tcp,
+        );
+        let relayed = sent(
+            of_the_key([192, 0, 2, 9], zone::Transport::Relayed),
+            pipeline::Transport::Udp,
+        );
+        for (answer, case) in answered(&manager, vec![stream])
+            .await
+            .into_iter()
+            .zip(["stream"])
+        {
+            assert_eq!(
+                answer,
+                Some(replied(Rcode::NOERROR, UpdateResult::Applied)),
+                "{case}"
+            );
+        }
+        assert!(holds(&live, "b"));
+        let answers = answered(&manager, vec![relayed]).await;
+        assert_eq!(
+            answers,
+            [Some(replied(Rcode::NOERROR, UpdateResult::Unchanged))]
+        );
+    }
+
+    /// A relayed request of the key waits while a revision puts in the place of the rule of the key
+    /// a rule by address that holds the client that the header claims and takes UDP. Through
+    /// `apply` and the real applier, it is REFUSED, the zone holds no new record, and the journal no
+    /// new transaction. Break: `apply` builds the sender again as one over UDP, so the way is lost
+    /// at this boundary and the rule by address takes it.
+    #[tokio::test]
+    async fn a_relayed_request_meets_no_rule_by_address_through_the_applier() {
+        let (dir, manager, live) = served(None);
+        rules(&manager, "of-key", OF_KEY, 160);
+        let journal = dir.path().join("state/zones/home-arpa/updates.jnl");
+        let count = || match journal.exists() {
+            true => transactions(&dir),
+            false => 0,
+        };
+        let before = count();
+        let request = sent(
+            of_the_key([192, 0, 2, 9], zone::Transport::Relayed),
+            pipeline::Transport::Udp,
+        );
+        rules(
+            &manager,
+            "by-address",
+            "[[update.allow]]\nfrom = [\"192.0.2.9\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n\
+             udp = true\n",
+            170,
+        );
+        let answers = answered(&manager, vec![request]).await;
+        let rcode = answers[0].as_ref().map(|answer| answer.rcode);
+        assert_eq!(rcode, Some(Rcode::REFUSED));
+        assert!(!holds(&live, "b"));
+        assert_eq!(count(), before);
     }
 }

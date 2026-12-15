@@ -1890,6 +1890,92 @@ async fn a_remove_of_a_key_of_a_rule_of_updates_answers_its_place() {
     assert_eq!(json(&body)["keys"][0]["used_by"], place);
 }
 
+/// An update of `home.arpa` that adds `a.home.arpa` A 192.0.2.9, signed by `key` over TCP.
+fn update_of_key(key: &str) -> config::Command {
+    let apex = b"\x04home\x04arpa\x00";
+    let mut bytes = vec![0x12, 0x35, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    bytes.extend_from_slice(apex);
+    bytes.extend_from_slice(&[0, 6, 0, 1]);
+    bytes.extend_from_slice(b"\x01a");
+    bytes.extend_from_slice(apex);
+    bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 9]);
+    let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
+    let sender = zone::Sender::new(
+        std::net::IpAddr::from([192, 0, 2, 1]),
+        zone::Transport::Stream,
+    )
+    .with_key(Name::from_text(key).unwrap());
+    config::command::update_command(
+        zone::ZoneId::new("home").unwrap(),
+        update,
+        sender,
+        tadoru_core::Transport::Tcp,
+    )
+}
+
+/// Through the real router, a `DELETE` of a key while an update of that key waits under the lock
+/// of the applier answers 409 `tsig-key-in-use` with the place of its rule, reaches no task, and
+/// the key stays in the list. Then the update applies. Break: the remove goes to the task before
+/// the read of the uses, so the key goes while its rule names it.
+#[tokio::test]
+async fn a_remove_of_a_key_whose_update_waits_answers_409_and_the_update_applies() {
+    let (_dir, state, manager, token, script) = served_listing(&["up.example"]);
+    let rules = "query_from = [\"0.0.0.0/0\", \"::/0\"]\n\n[[update.allow]]\nkey = [\"up.example\"]\n\
+                 names = [\"*.home.arpa\"]\ntypes = [\"A\"]\n";
+    applied(&manager, "updates", zone_with("home", "home.arpa", rules));
+    let live = Arc::clone(&state.live);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    // The applier holds the update in `wanted`, under its lock, until the remove is answered.
+    let (waiting, waits) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some((waiting, released)));
+    let applier = Arc::clone(&manager);
+    let applying = std::thread::spawn(move || {
+        let wanted = || {
+            if let Some((waiting, released)) = held.lock().unwrap().take() {
+                waiting.send(()).unwrap();
+                released.recv().unwrap();
+            }
+            true
+        };
+        applier
+            .zones()
+            .submit_update_while(update_of_key("up.example."), 500, &wanted, &|| 500)
+    });
+    tokio::task::spawn_blocking(move || waits.recv_timeout(Duration::from_secs(60)))
+        .await
+        .unwrap()
+        .expect("the applier holds the update");
+    let (status, _, body) = call(
+        &router,
+        request("DELETE", "/api/tsig-keys/up.example", proof, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body = json(&body);
+    assert_eq!(body["type"], "/problems/tsig-key-in-use");
+    let place = serde_json::json!([{"zone": "home", "setting": "update.allow[0].key"}]);
+    assert_eq!(body["used_by"], place);
+    assert!(script.seen().is_empty(), "no task met the refused remove");
+    let (status, _, body) = call(&router, request("GET", "/api/tsig-keys", proof, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["keys"][0]["name"], "up.example");
+    release.send(()).unwrap();
+    let done = tokio::task::spawn_blocking(move || applying.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(done.unwrap(), config::UpdateDone::Applied);
+    let name = Name::from_text("a.home.arpa.").unwrap();
+    let snapshot = live.snapshot();
+    assert!(
+        snapshot
+            .zones
+            .iter()
+            .any(|zone| zone.holds().any(|record| record.name == name))
+    );
+}
+
 /// The list names the places of each key from the revision in force: `used_by` of a key that no
 /// rule names is empty. Break: the uses of `server.toml` left out.
 #[tokio::test]

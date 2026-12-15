@@ -165,7 +165,7 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("nothing-here").unwrap(),
             update: add_host(),
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         },
         ..command("u2", add_host())

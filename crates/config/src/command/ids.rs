@@ -251,8 +251,9 @@ pub(crate) fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             hasher.update(b"zone-update");
             field(zone.as_str().as_bytes(), hasher);
             hash_update(update, hasher);
-            field(sender.to_canonical().to_string().as_bytes(), hasher);
+            field(sender.address().to_string().as_bytes(), hasher);
             field(transport.label().as_bytes(), hasher);
+            signer(sender, hasher);
         }
         Payload::AcmeRecord(record) => record.hash(hasher),
         Payload::RecordChange(change) => change.hash(hasher),
@@ -464,22 +465,24 @@ pub(crate) fn summarize(payload: &Payload) -> String {
             thaw.serial_before,
             files.len()
         ),
-        // With one digest of the update and the transport, so the row of a command says which
-        // change it was, and a repeated identifier with other content or another transport is
-        // told apart (`command/journal/updates.rs`). The sender stays out, even of the digest: the row is
-        // kept, backed up and listed by the audit, and an IPv4 address in a digest is found by
+        // With one digest of the update, the transport, and the key and the relay of the sender
+        // where there are any, so the row of a command says which change it was, and a repeated
+        // identifier with other content, another transport or another key is told apart
+        // (`command/journal/updates.rs`). The address of the sender stays out, even of the
+        // digest: the row is kept, backed up and listed by the audit, and an IPv4 address in a digest is found by
         // trying each of the 2^32, which would reach a backup where `store_clients` is off
         // (`manual/server/query-log.md`). An update id is random and made by the server, so no sender
         // reuses one. Nothing reads the summary back but that comparison.
         Payload::ZoneUpdate {
             zone,
             update,
+            sender,
             transport,
-            ..
         } => {
             let mut hasher = sha2::Sha256::new();
             hash_update(update, &mut hasher);
             field(transport.label().as_bytes(), &mut hasher);
+            signer(sender, &mut hasher);
             let digest: String = hasher.finalize()[..8]
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
@@ -507,5 +510,19 @@ pub(crate) fn summarize(payload: &Payload) -> String {
                 std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(through.get())
             )
         ),
+    }
+}
+
+/// The key and the relay of `sender`, where they say more than an unsigned sender does: the name of
+/// the key that signed, and a mark for a relayed datagram. An unsigned sender adds nothing, so the
+/// id and the summary of an unsigned update are those of a build before keys, and a row of such a
+/// build answers it. A key name is not secret.
+fn signer(sender: &zone::Sender, hasher: &mut sha2::Sha256) {
+    if let Some(key) = sender.key() {
+        hasher.update(b"key");
+        field(key.to_string().as_bytes(), hasher);
+    }
+    if sender.way() == zone::Transport::Relayed {
+        hasher.update(b"relayed");
     }
 }

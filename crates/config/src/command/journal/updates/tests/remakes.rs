@@ -556,7 +556,7 @@ fn a_remake_comes_only_after_its_check() {
         let payload = Payload::ZoneUpdate {
             zone: example_test(),
             update: add("a", 1),
-            sender: sender(),
+            sender: zone::Sender::new(sender(), zone::Transport::Stream),
             transport: Transport::Tcp,
         };
         match case {

@@ -437,7 +437,7 @@ mod updates {
             biased;
             request = requests.recv() => {
                 let request = request.expect("a request");
-                let sender = request.sender;
+                let sender = request.sender.address();
                 request.reply.send(UpdateAnswer {
                     rcode: Rcode::NOERROR,
                     result: UpdateResult::Applied,
