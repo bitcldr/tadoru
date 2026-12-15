@@ -204,6 +204,43 @@ impl ConfigManager {
         }
     }
 
+    /// The refusal of a checkpoint of zone `id` where the published view, or the revision
+    /// `revision` that runs, holds it as the local root, naming `kind` of its `zone.toml`. The
+    /// local root keeps no journal, so nothing folds. Asked under the lock of the applier, before
+    /// any work on a journal, so a revision that makes the zone the local root after the check of
+    /// the route cannot reach a journal left under its id.
+    pub(in crate::command) fn refuse_onto_local_root(
+        &self,
+        id: &zone::ZoneId,
+        revision: u64,
+    ) -> Result<(), CommandError> {
+        let published = self.live.as_ref().is_some_and(|live| {
+            live.snapshot()
+                .local_root
+                .as_ref()
+                .is_some_and(|local| local.id() == id)
+        });
+        let meta = std::path::Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        let running = matches!(
+            self.file_of(revision, &meta),
+            Ok(Some(bytes)) if std::str::from_utf8(&bytes)
+                .is_ok_and(|text| crate::zones::says_kind(text, crate::zones::LOCAL_ROOT))
+        );
+        if !published && !running {
+            return Ok(());
+        }
+        Err(CommandError::Invalid(ConfigError::invalid(
+            &self.meta_path(id),
+            "kind",
+            format!(
+                "zone {id} is the local root, a copy of the root zone that the resolver keeps, so \
+                 it keeps no journal"
+            ),
+        )))
+    }
+
     /// The `zone.toml` of zone `id` in the config root, which a refusal names.
     fn meta_path(&self, id: &zone::ZoneId) -> std::path::PathBuf {
         self.roots

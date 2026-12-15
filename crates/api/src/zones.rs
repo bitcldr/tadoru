@@ -1245,7 +1245,7 @@ pub struct RecordLine {
             example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}, {"record": "pc.example.net. 3600 IN A 192.0.2.30", "off": false, "modified_at": 1793534400, "refreshed_at": 1793620800, "comment": "the laptop of the office", "expires_at": 1796083200}], "next": 2}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -1362,7 +1362,7 @@ pub async fn records(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "`zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "`zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone"),
     ),
@@ -1444,6 +1444,12 @@ fn at_head<'v>(
     now: std::time::SystemTime,
 ) -> Result<Head<'v>, Problem> {
     statuses_of(view)?;
+    // The local root holds no zone of the set, and no route reads its records.
+    if crate::zone_local_root::is_local_root(&view.snapshot, id)
+        && let Some(problem) = crate::zone_kind::refused(&view.snapshot, id)
+    {
+        return Err(problem);
+    }
     let Some(zone) = view
         .snapshot
         .zones

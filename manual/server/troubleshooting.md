@@ -814,6 +814,7 @@ the `setting` in the answer say why:
 
 | Status | `type`                  | Means                                                                                                   | Do                                                                                     |
 | ------ | ----------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 409    | `zone-kind`             | The records, the export, a change of records, an import, a merge, a freeze, a thaw or a checkpoint of the local root. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Nothing to do. The root zone is published by IANA |
 | 409    | `zone-kind`             | A convert of the local root, or a convert into one, with `setting` `kind`                               | Delete the zone and make it again as the kind you want, or make the local root with `POST /api/zones` |
 | 409    | `zone-exists`           | `POST /api/zones`, an import or a convert at the id of the local root                                   | Use another id                                                                         |
 | 422    | `invalid-zone`          | `POST /api/zones` with `kind` `local_root` and a `name` that is not `.`, or the name `.` with another kind. `setting` is `name` | Send the name `.` with `kind` `local_root` alone. Any other zone is named for what it serves, such as `home.arpa` |

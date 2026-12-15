@@ -1,7 +1,9 @@
 //! The kinds of zone that take no write of their records: a catalog zone, whose records the
-//! server builds from the zones that name it, and a secondary zone, whose records come from its
-//! primaries. A route that writes the records of a zone, or freezes, thaws or checkpoints it,
-//! answers `409 zone-kind` for either, before it submits anything, as the view holds the zone.
+//! server builds from the zones that name it, a secondary zone, whose records come from its
+//! primaries, and the local root, a copy of the root zone that no route reads or writes. A route
+//! that writes the records of a zone, or freezes, thaws or checkpoints it, answers `409 zone-kind`
+//! for each, before it submits anything, as the view holds the zone. The read of the records and
+//! the export answer it for the local root too.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -20,9 +22,20 @@ pub(crate) fn secondary_words(id: &zone::ZoneId) -> String {
     )
 }
 
+/// The words of a refusal of a route of the records of the local root `id`.
+pub(crate) fn local_root_words(id: &zone::ZoneId) -> String {
+    format!(
+        "zone {id} is the local root, a copy of the root zone for the walk of this server alone, \
+         so no route reads or changes its records. The root zone is published by IANA"
+    )
+}
+
 /// The words of the refusal of zone `id` where `snapshot` holds it as a catalog or a secondary
-/// zone, and `None` for every other zone.
+/// zone or as the local root, and `None` for every other zone.
 fn words_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<String> {
+    if crate::zone_local_root::is_local_root(snapshot, id) {
+        return Some(local_root_words(id));
+    }
     if crate::zone_catalog::is_catalog(snapshot, id) {
         return Some(crate::zone_catalog::kind_words(id));
     }
@@ -33,7 +46,7 @@ fn words_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<String> {
 }
 
 /// The `409 zone-kind` of a route that changes the records of zone `id`, where `snapshot` holds it
-/// as a catalog or a secondary zone, with the setting `kind`.
+/// as a catalog or a secondary zone or as the local root, with the setting `kind`.
 pub(crate) fn refused(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<Problem> {
     words_of(snapshot, id).map(|words| Problem {
         setting: Some(String::from("kind")),
@@ -65,3 +78,9 @@ pub(crate) fn record_refused(state: &ApiState, id: &zone::ZoneId) -> Option<Resp
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+// The local root of these tests needs a manager that takes the kind, through a hook of `config`
+// that a build with debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod local_root_tests;

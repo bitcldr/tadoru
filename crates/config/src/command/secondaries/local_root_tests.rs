@@ -206,6 +206,100 @@ fn a_local_root_over_a_journal_takes_no_change_of_kind() {
     .expect("its delete");
 }
 
+/// A checkpoint that reaches the applier where the revision that runs holds the zone as the local
+/// root, as a revision that lands after the check of a route makes it, is refused under the lock,
+/// naming `kind`, before any work on a journal: the journal of the primary that was there and a
+/// `.new` left beside it stay as they were. A key that a checkpoint of the primary settled before
+/// the change of kind, with its refusal of a zone with no journal, still answers that refusal as
+/// its first try. Break: the refusal of the local root dropped from the checkpoint, so the finish
+/// of the journal moves the `.new` aside.
+#[test]
+fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
+    use crate::command::journal::updates::tests::{add, command as update, serving_with};
+    let (dir, manager, _live) = serving_with(ConfigManager::with_local_roots);
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    let origin = ChangeOrigin::Api {
+        user: String::from("ops"),
+    };
+    let keyed = |at: i64| {
+        let answer = manager
+            .zones()
+            .checkpoint_keyed(&zone, id("cp-key"), origin.clone(), at)
+            .map(|done| done.checkpointed);
+        format!("{answer:?}")
+    };
+    let first = keyed(105);
+    assert!(first.contains("it has no journal"), "{first}");
+    manager
+        .zones()
+        .submit_update(update("u1", add("a", 1)), 110)
+        .expect("an update journals a transaction");
+    let meta = std::path::PathBuf::from("zones/example-test/zone.toml");
+    let submit = |name: &str, payload: Payload, at: i64| {
+        let command = Command {
+            id: id(name),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload,
+        };
+        manager.submit(command, at).map(|done| done.revision)
+    };
+    submit(
+        "delete-primary",
+        Payload::Batch(vec![
+            Payload::DeleteFile { path: meta.clone() },
+            Payload::DeleteFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            },
+        ]),
+        120,
+    )
+    .expect("the primary goes, and its journal stays");
+    submit(
+        "local-root",
+        Payload::CreateFile {
+            path: meta,
+            content: LOCAL_ROOT.into(),
+        },
+        130,
+    )
+    .expect("a local root over a trace is made");
+    let place = dir
+        .path()
+        .join("state")
+        .join(crate::zones::DIR)
+        .join("example-test");
+    let new = place.join("updates.jnl.new");
+    std::fs::write(&new, b"a journal that a writer left").unwrap();
+    let journal = std::fs::read(place.join(zone_store::journal::FILE)).unwrap();
+    let again = keyed(135);
+    assert!(
+        again.starts_with("Err(AlreadyFailed") && again.contains("it has no journal"),
+        "{again}"
+    );
+    let answer = manager.zones().checkpoint(&zone, origin.clone(), 140);
+    assert_eq!(
+        std::fs::read(&new).ok().as_deref(),
+        Some(&b"a journal that a writer left"[..]),
+        "{answer:?}"
+    );
+    assert_eq!(
+        std::fs::read(place.join(zone_store::journal::FILE)).unwrap(),
+        journal
+    );
+    let refused = match answer {
+        Err(CommandError::Invalid(error)) => error,
+        other => panic!("not a refusal of the configuration: {other:?}"),
+    };
+    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("zone example-test is the local root"),
+        "{refused}"
+    );
+}
+
 /// Before the first replay of the process, a journal under the id of a local root that does not
 /// read, here a directory at its place, holds no file of the local root: a change of its settings
 /// lands, and so does its delete, with no word of a freeze or a thaw. A change of kind over it is

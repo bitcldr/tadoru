@@ -1368,7 +1368,7 @@ pub(crate) fn says_catalog(meta: &str) -> bool {
 }
 
 /// Whether the text of a `zone.toml` says the kind `kind`. A text that does not read says no kind.
-fn says_kind(meta: &str, kind: &str) -> bool {
+pub(crate) fn says_kind(meta: &str, kind: &str) -> bool {
     meta.parse::<toml::Table>()
         .ok()
         .is_some_and(|table| table.get("kind").and_then(toml::Value::as_str) == Some(kind))

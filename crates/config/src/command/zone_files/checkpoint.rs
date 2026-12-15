@@ -464,6 +464,7 @@ impl ConfigManager {
         // A secondary keeps no journal and no records of this server, so nothing folds. Here, so
         // the checkpoint with the server running and the one with it stopped both refuse it.
         self.refuse_onto_journalless(zone)?;
+        self.refuse_onto_local_root(zone, revision)?;
         // A person who names a zone hears first that the revision does not hold it, or turns it
         // off, rather than why its journal does not read.
         if asked == Asked::Hand {
