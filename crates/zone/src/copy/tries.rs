@@ -172,6 +172,18 @@ impl CopyLastTry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CopyTries {
     pub zones: BTreeMap<ZoneId, CopyTry>,
+    /// The local root that the task follows, where it follows one: the row of `zones` at its id is
+    /// of that local root, and of no zone that held the id before. `None` where the task follows
+    /// none, as while the local root is off or idle.
+    pub root: Option<RootFollowed>,
+}
+
+/// The local root that the refresh task follows: its id, and the token of the revision since which
+/// it is at that id, so a local root made again at the same id is another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootFollowed {
+    pub id: ZoneId,
+    pub since: u64,
 }
 
 impl CopyTries {

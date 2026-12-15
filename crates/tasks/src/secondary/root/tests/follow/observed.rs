@@ -366,3 +366,90 @@ async fn a_copy_of_the_book_that_does_not_build_reports_unloaded() {
     assert_eq!(lines.len(), 1, "{}", seen.kept.text());
     assert!(lines[0].contains("reason=\"unloaded\""), "{}", lines[0]);
 }
+
+/// A new local root whose source holds no copy: the follow asks the slot at 1970 for what it holds,
+/// and the look of the task at its turn is a timed look. So the slot keeps the wall time of the
+/// look of the task as the time out of use, not 1970. Break: the look of the task left on the
+/// pure report, which moves no time.
+#[tokio::test(start_paused = true)]
+async fn the_look_of_the_task_counts_the_time_out_of_use() {
+    let source = Source::new().await;
+    let rooted = rooted(&[&source]);
+    rooted
+        .until("a timed look out of use", |rooted| {
+            rooted
+                .slot
+                .report(SystemTime::UNIX_EPOCH, None)
+                .out_since
+                .is_some()
+        })
+        .await;
+    let since = rooted
+        .slot
+        .report(SystemTime::UNIX_EPOCH, None)
+        .out_since
+        .unwrap();
+    assert!(since.at >= wall_start(), "{since:?}");
+}
+
+/// A secondary at the id `root` that a revision makes the local root while the resolver forwards:
+/// the follow knows the id and its token, and the report names no local root, because the task
+/// does not follow it. Once the resolver walks again, the report names it with the token of the
+/// state. Break: the local root of the report taken from what the follow knows alone.
+#[tokio::test(start_paused = true)]
+async fn the_report_names_the_local_root_only_while_the_task_follows_it() {
+    let (source, rooted) = in_force_at_10().await;
+    let named = |rooted: &Rooted| rooted.tries.load().root.clone();
+    rooted
+        .until("the local root in the report", |rooted| {
+            named(rooted).is_some()
+        })
+        .await;
+    rooted.revise(
+        "secondary",
+        Payload::ReplaceFile {
+            path: meta("root"),
+            content: format!(
+                "name = \"example\"\nkind = \"secondary\"\nprimaries = [\"{}\"]\n",
+                source.address
+            ),
+        },
+    );
+    rooted
+        .until("the secondary in the report", |rooted| {
+            named(rooted).is_none() && rooted.tries.load().zones.contains_key(&id("root"))
+        })
+        .await;
+    rooted.revise(
+        "root-forwarding",
+        Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: meta("root"),
+                content: root_toml(&[&source], ""),
+            },
+            Payload::ReplaceFile {
+                path: PathBuf::from("server.toml"),
+                content: String::from("resolution = \"forward\"\n"),
+            },
+        ]),
+    );
+    rooted
+        .until("the idle local root", |rooted| {
+            rooted.in_force() == Err(Unused::Forwarding)
+        })
+        .await;
+    // Turns of the task after the sync, each of which can publish its report.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(named(&rooted), None, "{:?}", rooted.tries.load());
+    rooted.serve("recurse", "resolution = \"recurse\"\n");
+    let since = rooted.live.local_root().since();
+    rooted
+        .until("the followed local root", |rooted| {
+            named(rooted)
+                == Some(zone::copy::RootFollowed {
+                    id: id("root"),
+                    since,
+                })
+        })
+        .await;
+}

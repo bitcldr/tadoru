@@ -16,7 +16,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use dns_proto::{RData, Serial};
@@ -261,6 +261,9 @@ pub struct LocalRootReport {
     /// When and why the walk withdrew the copy. `None` where a copy installed since, or where the
     /// walk withdrew none.
     pub withdrawn: Option<Withdrawn>,
+    /// When a timed look first found the copy out of use, for a reason that is not of a revision,
+    /// with no look in use, off or idle since. `None` otherwise.
+    pub out_since: Option<OutSince>,
 }
 
 impl LocalRootReport {
@@ -268,6 +271,17 @@ impl LocalRootReport {
     pub fn in_use(&self) -> bool {
         self.unused.is_none()
     }
+}
+
+/// When a timed look ([`LocalRoot::observe`]) first found the copy out of use: the wall clock of
+/// that look, to show, and its monotonic clock, to count how long. A wall clock that jumps moves
+/// the first and not the second, so the count stays true. `token` is the token of the use that the
+/// look was under: a look under another token starts the count again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutSince {
+    pub at: SystemTime,
+    pub instant: Instant,
+    pub token: u64,
 }
 
 /// What the walk reads.
@@ -314,6 +328,10 @@ struct Book {
     /// The last copy whose failure [`LocalRoot::withdraw_judged`] met, held weakly, so a later
     /// failure of it drops nothing again.
     failed: Option<Weak<RootIndex>>,
+    /// When a timed look first found the copy out of use for a reason that is not of a revision,
+    /// where no look since found it in use, off or idle, and no install or withdraw of a revision
+    /// came since.
+    out_since: Option<OutSince>,
 }
 
 /// What [`LocalRoot::withdraw_judged`] met.
@@ -430,6 +448,7 @@ impl LocalRoot {
         book.highest = Some(generation);
         book.revised = false;
         book.judged = None;
+        book.out_since = None;
         let installed = Installed {
             index,
             expiry,
@@ -452,6 +471,7 @@ impl LocalRoot {
         }
         book.highest = Some(generation);
         book.revised = true;
+        book.out_since = None;
         if reason == Revised::Deleted {
             book.judged = None;
         }
@@ -508,11 +528,55 @@ impl LocalRoot {
     }
 
     /// What the read of the zone shows at `at`: whether the walk reads the copy, why not, its
-    /// serial, and the withdraw of the walk.
+    /// serial, and the withdraw of the walk. It changes nothing, so a look of the slot that is not
+    /// at a time of the clock, such as at `UNIX_EPOCH`, can ask it. [`LocalRoot::observe`] is the
+    /// look that counts the time out of use.
     pub fn report(&self, at: SystemTime, validating: Option<Validating<'_>>) -> LocalRootReport {
         let book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = self.now.load();
-        let (unused, serial) = match &**held {
+        Self::reported(&book, &self.now.load(), at, validating)
+    }
+
+    /// [`LocalRoot::report`] at `at`, the wall clock, and `now`, the monotonic clock of the same
+    /// moment, which also keeps when the copy went out of use. `usable` is the token of the use
+    /// where the revision in force makes the local root usable, and `None` where it is off or
+    /// idle, which is a choice of the operator and counts no time. Under a usable revision, a look
+    /// out of use for any reason sets the time, a reason of a revision before that the slot still
+    /// holds among them. A look under another token starts the count again, so a root turned off
+    /// and on, which moves the token, starts from its own first look. A look in use clears the
+    /// time, and so do an install and a withdraw of a revision. Only a look at the time of the
+    /// clock calls it: the read of the zone and the turn of the refresh task.
+    pub fn observe(
+        &self,
+        at: SystemTime,
+        now: Instant,
+        validating: Option<Validating<'_>>,
+        usable: Option<u64>,
+    ) -> LocalRootReport {
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut report = Self::reported(&book, &self.now.load(), at, validating);
+        book.out_since = match (report.unused, usable) {
+            (Some(_), Some(token)) => match book.out_since {
+                Some(since) if since.token == token => Some(since),
+                Some(_) | None => Some(OutSince {
+                    at,
+                    instant: now,
+                    token,
+                }),
+            },
+            (None, _) | (Some(_), None) => None,
+        };
+        report.out_since = book.out_since;
+        report
+    }
+
+    /// The report of `book` and `held` at `at`.
+    fn reported(
+        book: &Book,
+        held: &Held,
+        at: SystemTime,
+        validating: Option<Validating<'_>>,
+    ) -> LocalRootReport {
+        let (unused, serial) = match held {
             Held::Installed(installed) => (
                 installed.unused_at(at, validating),
                 Some(installed.index.serial()),
@@ -526,6 +590,7 @@ impl LocalRoot {
             unused,
             serial,
             withdrawn: book.judged.as_ref().map(|judged| judged.withdrawn.clone()),
+            out_since: book.out_since,
         }
     }
 }

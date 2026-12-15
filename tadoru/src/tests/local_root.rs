@@ -6,6 +6,7 @@
 //! walk asks the source, the root server and the servers of `com` and `net` of `scratch` on
 //! loopback, through the routes of the walk.
 
+mod api_read;
 mod scratch;
 mod steps;
 

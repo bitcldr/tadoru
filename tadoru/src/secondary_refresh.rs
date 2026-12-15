@@ -27,8 +27,14 @@ impl Refresh {
     /// API's end of its asks and of its report, from [`copy_handles`]. The caller keeps a clone of
     /// the API's end until the stop, so the task reads its channel as open for the whole run, also
     /// after the API is gone.
+    /// The API's end carries the look of the slot of the local root, with the anchors and the
+    /// clock gate that the task gets, so the read of the zone says what the walk does.
     pub(super) fn of(reload: &Arc<Reload>, wake: pipeline::NotifyWake) -> (api::CopyRefresh, Self) {
         let (copies, asks) = copy_handles();
+        let copies = match look_of(reload) {
+            Some(look) => copies.with_local_root(Arc::new(look)),
+            None => copies,
+        };
         (copies, Self::with_asks(reload, wake, asks))
     }
 
@@ -74,6 +80,23 @@ impl Refresh {
     ) -> secondary::Watching {
         start_refresh(live, manager, state_root, self.asks, self.wake, self.client)
     }
+}
+
+/// The look of the slot of the local root of `reload`, with the anchors and the clock gate of its
+/// walk, or `None` for a `Walking` with no clock gate, which only a test makes: its walk holds no
+/// validator, and the task follows no local root.
+pub(super) fn look_of(reload: &Reload) -> Option<crate::local_root::SlotLook> {
+    let walking = reload
+        .walking
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    walking.clock.as_ref().map(|clock| {
+        crate::local_root::SlotLook::new(
+            Arc::clone(&walking.local_root),
+            Arc::clone(&walking.anchors),
+            Arc::clone(clock),
+        )
+    })
 }
 
 /// The refresh task of the secondary zones of `live`, through the applier of `manager`, with its

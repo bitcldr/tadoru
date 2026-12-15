@@ -1943,7 +1943,22 @@ impl Task {
                 (id.clone(), tried)
             })
             .collect();
-        CopyTries { zones }
+        // The local root that the task follows: only where its row is of the local root, so a
+        // root that is off or idle, whose id and token the follow still knows, names none.
+        let root = self
+            .root
+            .as_ref()
+            .and_then(root::follow::RootFollow::followed)
+            .filter(|(id, _)| {
+                self.followed
+                    .get(*id)
+                    .is_some_and(|followed| followed.kind == Kind::Root)
+            })
+            .map(|(id, since)| zone::copy::RootFollowed {
+                id: id.clone(),
+                since,
+            });
+        CopyTries { zones, root }
     }
 
     /// How long to sleep: until the next zone is due that [`Task::start_due`] can start, the next

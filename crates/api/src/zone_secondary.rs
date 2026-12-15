@@ -47,10 +47,23 @@ static NO_REPORT: std::sync::LazyLock<arc_swap::ArcSwap<CopyTries>> =
 
 /// The API's ends of the refresh task of the secondary zones: the asks of a refresh on demand, and
 /// the report of the tries that the task publishes, which a route reads and never writes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CopyRefresh {
     asks: tokio::sync::mpsc::Sender<zone::RefreshAsk>,
     tries: Published<CopyTries>,
+    /// The look of the slot of the local root, which the binary hands in with the slot that the
+    /// task installs into. `None` where nothing looks, and the local root then reads `pending`.
+    local_root: Option<Arc<dyn crate::zone_local_root::LocalRootLook>>,
+}
+
+impl std::fmt::Debug for CopyRefresh {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("CopyRefresh")
+            .field("asks", &self.asks)
+            .field("tries", &self.tries)
+            .field("local_root", &self.local_root.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CopyRefresh {
@@ -59,7 +72,21 @@ impl CopyRefresh {
         asks: tokio::sync::mpsc::Sender<zone::RefreshAsk>,
         tries: Published<CopyTries>,
     ) -> Self {
-        Self { asks, tries }
+        Self {
+            asks,
+            tries,
+            local_root: None,
+        }
+    }
+
+    /// The same ends, with `look`, the look of the slot of the local root that the task installs
+    /// into.
+    #[must_use]
+    pub fn with_local_root(self, look: Arc<dyn crate::zone_local_root::LocalRootLook>) -> Self {
+        Self {
+            local_root: Some(look),
+            ..self
+        }
     }
 
     /// The report of the tries that the task published last. Once the task no longer reads its

@@ -162,3 +162,66 @@ pub(crate) async fn withdrawn(
         deleted.store(count, Ordering::SeqCst);
     }
 }
+
+/// The look of the slot for the read of the zone: the slot, with the trust anchors and the clock
+/// gate that the walk and the refresh task read, so the read says what the walk does at its time.
+pub(crate) struct SlotLook {
+    slot: Arc<LocalRoot>,
+    anchors: Arc<resolver::Anchors>,
+    gate: Arc<tadoru_core::ClockGate>,
+}
+
+impl SlotLook {
+    pub(crate) fn new(
+        slot: Arc<LocalRoot>,
+        anchors: Arc<resolver::Anchors>,
+        gate: Arc<tadoru_core::ClockGate>,
+    ) -> Self {
+        Self {
+            slot,
+            anchors,
+            gate,
+        }
+    }
+}
+
+impl api::LocalRootLook for SlotLook {
+    /// A timed look of the slot at `at`, which also counts how long the copy has been out of use,
+    /// under `usable`, the token of the use where the revision in force makes the root usable.
+    fn look(&self, at: std::time::SystemTime, usable: Option<u64>) -> api::LocalRootSeen {
+        let now = std::time::Instant::now();
+        let anchors = self.anchors.load();
+        let validating = resolver::local_root::Validating {
+            anchors: &anchors,
+            wall: resolver::Wall::of(self.gate.clock(at, now), at, false),
+        };
+        let report = self.slot.observe(at, now, Some(validating), usable);
+        api::LocalRootSeen {
+            unused: report.unused.map(reason_of),
+            serial: report.serial,
+            withdrawn: report.withdrawn.map(|withdrawn| api::SlotWithdrawn {
+                at: withdrawn.at(),
+                detail: withdrawn.detail().to_owned(),
+            }),
+            out_of_use: report.out_since.map(|since| api::OutOfUse {
+                since: since.at,
+                lasted: now.saturating_duration_since(since.instant),
+            }),
+        }
+    }
+}
+
+/// The reason of the read for `unused`, the reason of the slot: the same word.
+pub(crate) fn reason_of(unused: resolver::local_root::Unused) -> api::LocalRootReason {
+    use resolver::local_root::Unused;
+    match unused {
+        Unused::Off => api::LocalRootReason::Off,
+        Unused::Forwarding => api::LocalRootReason::Forwarding,
+        Unused::NotValidating => api::LocalRootReason::NotValidating,
+        Unused::Unloaded => api::LocalRootReason::Unloaded,
+        Unused::Expired => api::LocalRootReason::Expired,
+        Unused::Withdrawn => api::LocalRootReason::Withdrawn,
+        Unused::NoAnchor => api::LocalRootReason::NoAnchor,
+        Unused::Clock => api::LocalRootReason::Clock,
+    }
+}

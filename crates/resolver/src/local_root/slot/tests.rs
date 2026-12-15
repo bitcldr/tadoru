@@ -5,6 +5,8 @@ use dns_proto::{Algorithm, Class, Dnskey, Name, Record, RecordType, Rrsig, Soa, 
 
 use super::*;
 
+mod out_of_use;
+
 /// The wall clock of the tests, in seconds since 1970: in 2026, where the built-in anchors hold
 /// keys.
 const NOW: u64 = 1_795_000_000;
@@ -480,6 +482,7 @@ fn the_report_follows_each_state() {
         unused: Some(Unused::Unloaded),
         serial: None,
         withdrawn: None,
+        out_since: None,
     };
     assert_eq!(report(&slot), unloaded);
     assert!(!report(&slot).in_use());
@@ -495,6 +498,7 @@ fn the_report_follows_each_state() {
             unused: None,
             serial: Some(Serial::new(10)),
             withdrawn: None,
+            out_since: None,
         }
     );
     // The report reads the conditions of the use too.
@@ -514,6 +518,7 @@ fn the_report_follows_each_state() {
             unused: Some(Unused::Withdrawn),
             serial: Some(Serial::new(10)),
             withdrawn: Some(withdrawn.clone()),
+            out_since: None,
         }
     );
 
@@ -524,6 +529,7 @@ fn the_report_follows_each_state() {
             unused: Some(Unused::Off),
             serial: Some(Serial::new(10)),
             withdrawn: Some(withdrawn),
+            out_since: None,
         }
     );
 
@@ -535,6 +541,7 @@ fn the_report_follows_each_state() {
             unused: None,
             serial: Some(Serial::new(11)),
             withdrawn: None,
+            out_since: None,
         }
     );
 
@@ -618,6 +625,7 @@ fn a_deleted_zone_forgets_the_withdrawn_copy() {
         unused: Some(Unused::Unloaded),
         serial: None,
         withdrawn: None,
+        out_since: None,
     };
     let judged = index(10, 1);
     let slot = LocalRoot::new();
@@ -661,6 +669,7 @@ fn an_idle_zone_reports_no_serial() {
             unused: Some(Unused::Forwarding),
             serial: None,
             withdrawn: None,
+            out_since: None,
         }
     );
 }

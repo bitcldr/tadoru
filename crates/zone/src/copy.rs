@@ -75,7 +75,7 @@ pub use stamp::CopyStamp;
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
 pub use tries::{
     CopyLastTry, CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry, CopyVerification,
-    VerificationOutcome,
+    RootFollowed, VerificationOutcome,
 };
 
 /// The servers that offer the root zone by AXFR to anybody (RFC 8806 Appendix A), one IPv4 and one

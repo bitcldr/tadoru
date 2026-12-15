@@ -51,8 +51,8 @@ pub(crate) use slot::Met;
 #[cfg(test)]
 pub(crate) use slot::test_copy;
 pub use slot::{
-    CopyExpiry, CopyGeneration, Installed, LocalRoot, LocalRootReport, Origin, Revised, Stale,
-    Unused, Validating, Withdrawn,
+    CopyExpiry, CopyGeneration, Installed, LocalRoot, LocalRootReport, Origin, OutSince, Revised,
+    Stale, Unused, Validating, Withdrawn,
 };
 
 /// A copy of the root zone, read into an index that answers a question as a root server does.

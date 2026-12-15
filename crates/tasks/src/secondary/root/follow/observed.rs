@@ -57,7 +57,18 @@ impl RootFollow {
                     anchors: &anchors,
                     wall: resolver::Wall::of(clock, now, false),
                 };
-                let report = self.slot.report(now, Some(validating));
+                // A timed look, so the slot counts how long the copy is out of use. A reason of a
+                // revision before that the slot holds under a usable revision counts too.
+                // The token of the use is the generation of the state, which a revision that turns
+                // the root off and on moves, so the time off counts nothing.
+                let usable = self
+                    .state
+                    .as_ref()
+                    .filter(|state| state.usage() == config::RootUse::Usable)
+                    .map(|state| state.generation().value());
+                let report = self
+                    .slot
+                    .observe(now, Instant::now(), Some(validating), usable);
                 Look {
                     unused: report.unused,
                     serial: report.serial.filter(|_| report.unused.is_none()),

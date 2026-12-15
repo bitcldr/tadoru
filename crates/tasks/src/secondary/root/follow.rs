@@ -99,6 +99,12 @@ impl RootFollow {
         self.state.as_ref().map(|state| state.revision())
     }
 
+    /// The id and the token of the local root that the task knows, also while it is off or idle.
+    /// The report names it only where the task follows it.
+    pub(in crate::secondary) fn followed(&self) -> Option<(&ZoneId, u64)> {
+        self.at.as_ref().map(|(id, since)| (id, *since))
+    }
+
     /// Take what a try reads of the revision of `snapshot`: the algorithms of the validator and
     /// the outbound addresses.
     pub(in crate::secondary) fn revision(&mut self, snapshot: &config::Snapshot) {

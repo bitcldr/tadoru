@@ -61,6 +61,7 @@ pub mod zone_convert;
 pub mod zone_freeze;
 pub mod zone_import;
 pub mod zone_kind;
+pub mod zone_local_root;
 pub mod zone_records;
 pub mod zone_refresh;
 pub mod zone_secondary;
@@ -76,6 +77,7 @@ use config::{ConfigManager, Live};
 
 pub use guard::{Door, FromDoor};
 pub use problem::Problem;
+pub use zone_local_root::{LocalRootLook, LocalRootReason, LocalRootSeen, OutOfUse, SlotWithdrawn};
 pub use zone_refresh::StubRefresh;
 pub use zone_secondary::CopyRefresh;
 
