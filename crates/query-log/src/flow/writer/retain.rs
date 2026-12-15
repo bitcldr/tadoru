@@ -42,6 +42,17 @@ pub(crate) struct Retain {
     /// a seal, a delete of a redaction and a rewrite. So a turn of the writer reads no segment for
     /// it, and a job of many segments counts no segment twice.
     not_in_full: usize,
+    /// The parts that step 4 of a redaction wrote of a segment that one trailer cannot hold,
+    /// before that segment is written again as its first part. Their rows are in that segment
+    /// too, so they stay out of `segments`, of the catalog, of the prune and of the rollups, and
+    /// each counts as a file that a count of rows does not read in full.
+    staged: Vec<Known>,
+    /// The splits that hold their source and their parts against the prune: each by its source,
+    /// with the range of the numbers of its parts. A split holds from the rename of its first part
+    /// until the job moves its cursor past the source. At a start, each split of the job whose
+    /// places are named holds, as its first part can stand already. A job that stalls lets each go,
+    /// so no prune waits on a job that has no turn.
+    held: Vec<(u64, (u64, u64))>,
 }
 
 impl Retain {
@@ -56,6 +67,8 @@ impl Retain {
             last: None,
             reads: None,
             not_in_full: 0,
+            staged: Vec::new(),
+            held: Vec::new(),
         };
         retain.settle_floor();
         retain
@@ -75,6 +88,152 @@ impl Retain {
     /// The segments of the log after the start, the open one left out.
     pub(crate) fn started(&mut self, segments: Vec<Known>) {
         self.segments = segments;
+    }
+
+    /// The parts of the splits of the job of a start, each of the numbers `first ..= last` of a
+    /// range of `reserves`: each segment that holds one leaves `segments` for the staged parts,
+    /// before the feed of the catalog.
+    pub(crate) fn stage(&mut self, reserves: &[(u64, u64)]) {
+        let reserved = |number: Option<u64>| {
+            number.is_some_and(|n| reserves.iter().any(|(a, b)| (*a..=*b).contains(&n)))
+        };
+        let (staged, kept): (Vec<Known>, Vec<Known>) = std::mem::take(&mut self.segments)
+            .into_iter()
+            .partition(|known| reserved(known.number));
+        self.segments = kept;
+        self.staged.extend(staged);
+    }
+
+    /// The splits of the job of a start whose places are named hold their sources and their parts
+    /// against the prune: the first part of such a split can stand already, and its parts with it.
+    pub(crate) fn hold_named(&mut self, job: &crate::frame::Job) {
+        self.held = job
+            .split
+            .iter()
+            .filter(|split| split.slots.first().is_some_and(Option::is_some))
+            .map(|split| (split.segment, (split.first, split.last())))
+            .collect();
+    }
+
+    /// The job stalls: no split holds.
+    pub(crate) fn release_all(&mut self) {
+        self.held.clear();
+    }
+
+    /// Step 4 wrote the part of `known`: it is staged until its segment is written again.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn stage_part(&mut self, known: Known) {
+        self.staged.retain(|other| other.number != known.number);
+        self.staged.push(known);
+    }
+
+    /// The place of the staged part `number`, where one stands.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn staged_place(&self, number: u64) -> Option<Place> {
+        self.staged
+            .iter()
+            .find(|known| known.number == Some(number))
+            .map(|known| known.place)
+    }
+
+    /// The staged part `number` went by a delete of step 4.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn unstage(&mut self, number: u64) {
+        self.staged.retain(|known| known.number != Some(number));
+    }
+
+    /// Step 4 wrote the segment of `first` again as its first part: it takes the place of the old
+    /// summary, and each staged part of the numbers `parts` joins the segments, in one change of
+    /// the catalog.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn split(&mut self, first: Known, parts: std::ops::RangeInclusive<u64>) {
+        let (joined, staged): (Vec<Known>, Vec<Known>) = std::mem::take(&mut self.staged)
+            .into_iter()
+            .partition(|known| known.number.is_some_and(|number| parts.contains(&number)));
+        self.staged = staged;
+        let mut entries: Vec<SegmentEntry> = SegmentEntry::of_known(&first).into_iter().collect();
+        match self
+            .segments
+            .iter_mut()
+            .find(|other| other.place == first.place)
+        {
+            Some(old) => {
+                let was = usize::from(!counted_in_full(old));
+                self.not_in_full =
+                    self.not_in_full.saturating_sub(was) + usize::from(!counted_in_full(&first));
+                *old = first;
+            }
+            None => {
+                self.not_in_full += usize::from(!counted_in_full(&first));
+                self.insert(first);
+            }
+        }
+        for known in joined {
+            entries.extend(SegmentEntry::of_known(&known));
+            self.not_in_full += usize::from(!counted_in_full(&known));
+            self.insert(known);
+        }
+        if let Some(reads) = &self.reads {
+            reads.replace_all(entries);
+        }
+    }
+
+    /// The floor of coverage: the last position that the durable seals cover for a start.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) const fn floor(&self) -> Option<Position> {
+        self.floor
+    }
+
+    /// Each segment past the bounds of an index, of a number past `after` and up to `through`,
+    /// in the order of the numbers, with its place: those that the reserve of a split clears.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn past_bounds(&self, after: u64, through: u64) -> Vec<(Place, u64)> {
+        self.segments
+            .iter()
+            .filter(|known| known.shape == Shape::Kept(Kept::Bounds))
+            .filter_map(|known| Some((known.place, known.number?)))
+            .filter(|(_, number)| (after + 1..=through).contains(number))
+            .collect()
+    }
+
+    /// Each segment of a number past `number` that is a part of a split of it that no job owns any
+    /// more, as a job file that did not read leaves one, with its path: its head holds no bound
+    /// and the time of the open of `number`, `opened_at`, it is in the folder of the day of
+    /// `number`, `day`, and its rows lie inside the ids `least ..= most` of `number`. Its rows are
+    /// in the segment `number` too.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn orphans(
+        &self,
+        number: u64,
+        (opened_at, day): (i64, &str),
+        (least, most): (u64, u64),
+    ) -> Vec<(String, u64)> {
+        self.segments
+            .iter()
+            .filter(|known| orphan_of(known, number, (opened_at, day), (least, most)))
+            .filter_map(|known| Some((known.place.path(), known.number?)))
+            .collect()
     }
 
     /// Feed the catalog of `reads` from now on: each segment that retention knows with a number
@@ -110,7 +269,8 @@ impl Retain {
     /// segment where `open_untiled`, as one that the start took up with damaged bytes.
     pub(crate) fn feed_uncounted(&self, open_untiled: bool) {
         if let Some(reads) = &self.reads {
-            let counted = uncounted(self.not_in_full, Some(&self.account), open_untiled);
+            let files = self.not_in_full + self.staged.len();
+            let counted = uncounted(files, Some(&self.account), open_untiled);
             reads.catalog().set_uncounted(counted);
         }
     }
@@ -273,6 +433,7 @@ impl Retain {
             keep,
             slot,
         };
+        mark_held(&self.held, &mut self.segments);
         let pruned = retention::prune(tree, &out, &self.account, &mut self.segments, &ask);
         if let Err(error) = segment::remove_empty_folders(tree, &out, open) {
             tracing::warn!(target: TARGET, %error, "an empty folder of the query log was not removed, and goes at the next prune");
@@ -303,6 +464,7 @@ impl Retain {
             keep: retention::carrier(&surveyed, None),
             slot: self.needs_slot(),
         };
+        mark_held(&self.held, &mut surveyed);
         let pruned = retention::prune(tree, &out, &self.account, &mut surveyed, &ask);
         let _ = segment::remove_empty_folders(tree, &out, None);
         self.after(&pruned);
@@ -334,6 +496,7 @@ impl Retain {
             keep: retention::carrier(segments, Some(open.bound())),
             slot: self.needs_slot(),
         };
+        mark_held(&self.held, segments);
         let pruned = retention::prune(tree, &out, &self.account, segments, &ask);
         let _ = segment::remove_empty_folders(tree, &out, Some(place));
         self.after(&pruned);
@@ -380,6 +543,42 @@ impl Retain {
     }
 }
 
+/// Whether `known` is a part of a split of the segment `number` that no job owns any more: its
+/// number is past `number`, it holds rows, all inside the ids `least ..= most` of `number`, its head
+/// holds no bound and the time of the open of `number`, `opened_at`, and it is in the folder of
+/// the day of `number`, `day`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )
+)]
+pub(crate) fn orphan_of(
+    known: &Known,
+    number: u64,
+    (opened_at, day): (i64, &str),
+    (least, most): (u64, u64),
+) -> bool {
+    known.number.is_some_and(|other| other > number)
+        && known.opened_at == Some(opened_at)
+        && known.bound == Some(crate::frame::HeadBound::Unknown)
+        && known.place.folder() == day
+        && known.first_id.is_some_and(|first| first >= least)
+        && known.last_id.is_some_and(|last| last <= most)
+}
+
+/// Mark each of `segments` whose number a split of `held` holds, its source or a part, and no
+/// other.
+fn mark_held(held: &[(u64, (u64, u64))], segments: &mut [Known]) {
+    for known in segments {
+        known.held = known.number.is_some_and(|number| {
+            held.iter()
+                .any(|(source, (from, to))| number == *source || (*from..=*to).contains(&number))
+        });
+    }
+}
+
 /// The segments of `segments` that a count of rows does not read in full.
 pub(crate) fn not_in_full(segments: &[Known]) -> usize {
     segments
@@ -420,6 +619,64 @@ fn counted_in_full(known: &Known) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    /// A part of a split that no job owns: each condition of `orphan_of` alone keeps a segment.
+    /// Breaks: each condition left out, one at a time.
+    #[test]
+    fn an_orphan_meets_each_condition_and_no_other_segment_is_one() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = Tree::make(root.path(), "telemetry", crate::flow::testing::free()).unwrap();
+        let at = NOW - 2 * HOUR;
+        let write = |number: u64,
+                     (day, slot): (i64, u32),
+                     opened_at: i64,
+                     bound: HeadBound,
+                     ids: &[u64]| {
+            let place = segment::Place::of_day(day, slot).unwrap();
+            tree.make_folders(&place.folder()).unwrap();
+            let mut open = segment::OpenSegment::open_with(
+                &tree,
+                place,
+                number,
+                [7; 16],
+                (opened_at, segment::ROOM_STEP),
+                bound,
+            )
+            .unwrap();
+            for id in ids {
+                let row = crate::reads::testing::row(*id, opened_at + 1, 1);
+                open.append(&crate::frame::Body::Rows(vec![row])).unwrap();
+            }
+            open.sync().unwrap();
+            open.seal(Rule::Size).unwrap();
+        };
+        write(10, (at, 1), at, HeadBound::Unknown, &[5, 6]);
+        write(
+            11,
+            (at, 2),
+            at,
+            HeadBound::Open {
+                hour: NOW - HOUR,
+                policy: false,
+            },
+            &[5, 6],
+        );
+        write(12, (at, 3), at + 1, HeadBound::Unknown, &[5, 6]);
+        write(13, (at, 4), at, HeadBound::Unknown, &[5, 99]);
+        write(14, (at, 5), at, HeadBound::Unknown, &[]);
+        write(15, (at + 24 * HOUR, 1), at, HeadBound::Unknown, &[5, 6]);
+        write(3, (at, 6), at, HeadBound::Unknown, &[5, 6]);
+        let known = segment::survey(&tree).unwrap();
+        let day = segment::Place::of_day(at, 1).unwrap().folder();
+        let orphans: Vec<u64> = known
+            .iter()
+            .filter(|known| super::orphan_of(known, 9, (at, &day), (1, 50)))
+            .filter_map(|known| known.number)
+            .collect();
+        // 11: a bound; 12: another time of open; 13: ids past the range; 14: no row, so no ids;
+        // 15: another folder; 3: a number before the segment.
+        assert_eq!(orphans, [10]);
+    }
 
     use super::Retain;
     use crate::durable::Tree;

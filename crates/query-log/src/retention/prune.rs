@@ -12,11 +12,12 @@
 //! parts. The parts past the first take numbers past the open segment of that time, so their rows
 //! are older than those of the segments of the numbers between. Where the walk stops, the days
 //! still take such a part `S`: it holds rows and is past its days, the seals cover it, its number
-//! is below the segment of the floor, and each segment of rows of a lower number
+//! is below the segment of the floor, no split holds it, and each segment of rows of a lower number
 //! that stands holds ids above the first id of `S`. A segment of no row is no witness. The start
 //! reads only the segment of the floor and of the last seal for a loss, and each Lost gap of a split
 //! stays in its first part, so such a delete reads as no loss. An ordinary segment, whose ids rise
-//! with its number, never passes that test, also after a step of the clock back.
+//! with its number, never passes that test, also after a step of the clock back. A segment that a
+//! split holds stops the walk, as one that waits for the seals does.
 
 use crate::durable::{BackupsOut, DurableError, Tree};
 use crate::frame::{HeadBound, Position};
@@ -158,7 +159,10 @@ pub fn prune(
             return pruned;
         };
         let known = &segments[index];
-        if Some(known.place) == ask.open || (ask.keep_newest && known.number == newest) {
+        if Some(known.place) == ask.open
+            || (ask.keep_newest && known.number == newest)
+            || known.held
+        {
             break;
         }
         let Some(bound) = due(account, known, ask, false) else {
@@ -209,7 +213,7 @@ pub fn prune(
 
 /// Whether `known` is a part that a redaction wrote past the open segment of its time, which the
 /// days take out of the order of the numbers: it holds rows and is past its days, the seals cover
-/// it, its number is below the segment of the floor, and it is no segment that
+/// it, its number is below the segment of the floor, no split holds it, and it is no segment that
 /// the prune keeps. `least` is the least first id of the segments of rows of lower numbers that
 /// stand: each holds ids above the first id of the part. A segment of no row is no witness.
 fn older_part(known: &Known, ask: &Ask, newest: Option<u64>, least: Option<u64>) -> bool {
@@ -220,6 +224,7 @@ fn older_part(known: &Known, ask: &Ask, newest: Option<u64>, least: Option<u64>)
         && Some(known.place) != ask.open
         && !(ask.keep_newest && Some(number) == newest)
         && ask.keep != Some(number)
+        && !known.held
         && past_days(known, ask, false)
         && known.covered(ask.floor)
         && least.is_none_or(|least| least > first)

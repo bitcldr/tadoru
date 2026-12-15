@@ -256,6 +256,22 @@ impl Catalog {
         entries.segments.insert(entry.number, entry);
     }
 
+    /// The writer wrote a segment again as parts: the entry of each part takes the place of one of
+    /// its number, in one change, and none of them is the open one.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn put_all(&self, put: Vec<SegmentEntry>) {
+        let mut entries = self.lock();
+        for entry in put {
+            if entries.open.is_some_and(|(open, _)| open == entry.number) {
+                entries.open = None;
+            }
+            entries.segments.insert(entry.number, entry);
+        }
+    }
+
     /// The catalog of the log as a read of the disk found it again: `segments` in place of every
     /// entry, `open` as the open segment, and `uncounted` as its files that a count does not read
     /// in full, in one change, so no count reads the new entries with the old files.

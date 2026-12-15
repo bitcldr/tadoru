@@ -467,6 +467,21 @@ impl Redaction {
     pub(crate) const fn in_work(&self) -> bool {
         self.work.is_some()
     }
+
+    /// The places that the splits of the job named for the parts of their segments: a new
+    /// segment takes none of them.
+    pub(crate) fn split_places(&self) -> Vec<crate::segment::Place> {
+        self.work
+            .iter()
+            .flat_map(|work| &work.file.split)
+            .flat_map(|split| {
+                split
+                    .slots
+                    .iter()
+                    .filter_map(|slot| crate::segment::Place::of_day(split.day, (*slot)?))
+            })
+            .collect()
+    }
 }
 
 /// A hold of `prune.lock` for one step of the writer: the hold of the job, or one of its own.
@@ -1862,6 +1877,8 @@ impl Writer {
     /// never runs in it. The next start goes on from the job file.
     fn stall(&mut self, why: String) {
         self.redaction.held = None;
+        // A job with no turn holds no split against the prune.
+        self.retain.release_all();
         tracing::error!(target: TARGET, %why, "the job of a redaction stalls in this run");
         self.shared.stop_redaction(why);
         if let Some(work) = self.redaction.work.as_mut() {

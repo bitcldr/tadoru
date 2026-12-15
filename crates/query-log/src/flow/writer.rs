@@ -318,6 +318,16 @@ fn serve(
 ) {
     let (size_bound, stats_days, found, mut retain, room) = bounds;
     let covered = found.covered;
+    // The splits of a job of a redaction whose places are named, from a read of its file before
+    // the start of the log, so the prunes of the start take no source and no part of them. The read
+    // tries again where it failed for a while, and stops the start where no try clears it. A file
+    // that does not read holds none: the read below decides what the job is.
+    let Some(peek) = tree.as_ref().and_then(|tree| begin::read_job(shared, tree)) else {
+        return;
+    };
+    if let super::redact::Found::Job(job) = &peek {
+        retain.hold_named(job);
+    }
     let Some(ready) = tree.as_ref().and_then(|tree| {
         begin::start(
             shared,
@@ -333,11 +343,24 @@ fn serve(
     let Some(job) = tree.as_ref().and_then(|tree| begin::read_job(shared, tree)) else {
         return;
     };
+    if let super::redact::Found::Job(job) = &job {
+        retain.hold_named(job);
+    }
     let Some(tree) = tree.take() else {
         return;
     };
     let (part, store, open, ids, segments, known) = ready;
     retain.started(known);
+    // The parts of a split that the job names stay out of the catalog until their segment is
+    // written again: their rows are in that segment too.
+    if let super::redact::Found::Job(job) = &job {
+        let reserves: Vec<(u64, u64)> = job
+            .split
+            .iter()
+            .map(|split| (split.first, split.last()))
+            .collect();
+        retain.stage(&reserves);
+    }
     let writer = slot.insert(Writer::started(
         Arc::clone(shared),
         tree,
@@ -1565,6 +1588,13 @@ impl Writer {
     /// a read finds those rows in the frames of the sealed segment. A seal that fails stops the
     /// writes.
     fn roll(&mut self, rule: Rule) -> Result<(), Fault> {
+        self.roll_past(rule, 0)
+    }
+
+    /// [`Self::roll`], with the `skip` numbers after the sealed segment left to the parts of a
+    /// split of a redaction: the next segment takes the number past them. Once that segment is
+    /// open, the newest number on the disk is past them, so no start opens one of them.
+    fn roll_past(&mut self, rule: Rule, skip: u64) -> Result<(), Fault> {
         if self.open.is_none() {
             return Err(Fault::Again);
         }
@@ -1597,7 +1627,7 @@ impl Writer {
         self.open_not_in_full = false;
         #[cfg(test)]
         self.shared.after_seal_feed.run();
-        self.next_number = number + 1;
+        self.next_number = number + 1 + skip;
         self.published = 0;
         self.open_next()
     }
@@ -1654,12 +1684,15 @@ impl Writer {
             self.prune(true);
         }
         let now = self.shared.clock.wall_ms();
-        let open = segment::open_next_with(
+        // The places that a split of a redaction named for its parts stay theirs.
+        let taken = self.redaction.split_places();
+        let open = segment::open_next_beside(
             &self.tree,
             self.store,
             self.next_number,
             (now, self.size_bound),
             self.head_bound(),
+            &taken,
         )
         .map_err(|error| match error {
             // The file of the head stands with a head that no sync covers: a second try would

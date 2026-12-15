@@ -511,6 +511,9 @@ pub(crate) struct SealedRead {
     pub(crate) entries: Vec<IndexEntry>,
     /// Its footer marks damaged bytes before the trailer.
     pub(crate) damaged: bool,
+    /// The number of the first part of its trailer: each frame that the segment held had a lower
+    /// number, also a frame that a redaction moved into a part of its own.
+    pub(crate) next_frame: u32,
 }
 
 /// What the trailer of a segment with a valid footer gives.
@@ -599,12 +602,13 @@ pub(crate) fn trailing(
         (Some(entry), First::Nothing) => entry.kind == Kind::Head && entry.offset == 0,
         (None, _) => false,
     };
-    match parts_follow && head_first {
-        true => Ok(Trailing::Sealed(SealedRead {
+    match (parts_follow && head_first, first_part) {
+        (true, Ok(next_frame)) => Ok(Trailing::Sealed(SealedRead {
             entries,
             damaged: footer.damaged,
+            next_frame,
         })),
-        false => Ok(Trailing::Broken),
+        _ => Ok(Trailing::Broken),
     }
 }
 

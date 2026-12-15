@@ -100,7 +100,9 @@ pub struct Known {
     pub with_client: u64,
     /// The damaged bytes between valid frames that its scan found, from and to.
     pub damaged: Vec<(u64, u64)>,
-    /// The number after the largest number of a frame of its index, where it has one.
+    /// The number after the largest number of a frame of its index, where it has one. For a
+    /// trailer that reads, the number of its first part where that is larger: the trailer of a
+    /// segment that a redaction wrote as parts keeps the numbers of the frames that moved.
     pub next_frame: Option<u32>,
     /// Each valid gap frame that it holds, with its number: so a start writes no gap of a lost seal
     /// twice, though the segment that holds it is no longer the newest.
@@ -113,6 +115,9 @@ pub struct Known {
     /// The largest number of a frame of rows or counts that reads. Where the segment holds damaged
     /// bytes, which can be input of any number, it is [`DAMAGED_INPUT`].
     pub last_input: Option<u32>,
+    /// A split of a redaction owns the segment, as its source or one of its parts, until the job
+    /// moves its cursor past the source: no prune takes it meanwhile.
+    pub held: bool,
 }
 
 impl Known {
@@ -282,6 +287,7 @@ pub(super) fn known(
             .filter(|entry| matches!(entry.kind, Kind::Rows | Kind::Counts))
             .map(|entry| entry.number)
             .max(),
+        held: false,
     };
     if damaged {
         known.last_input = Some(DAMAGED_INPUT);
@@ -323,8 +329,9 @@ fn most<T: Ord + Copy>(one: Option<T>, two: T) -> Option<T> {
 /// What the read of one segment found.
 pub(super) enum Read {
     Empty,
-    /// A trailer that reads: its index, and whether its footer marks damaged bytes.
-    Sealed(Vec<IndexEntry>, bool),
+    /// A trailer that reads: its index, whether its footer marks damaged bytes, and the number of
+    /// the first part of the trailer.
+    Sealed(Vec<IndexEntry>, bool, u32),
     Kept(Kept, Option<Scan>),
     /// No footer that reads: the open segment, or a seal that a cut stopped.
     Scanned(Scan, Vec<u8>),
@@ -342,7 +349,11 @@ pub(super) fn read_one(found: &Found) -> Result<Read, SegmentError> {
     if let Footing::Valid(footer) = footing {
         match read::trailing(&found.reading, footer, found.first)? {
             Trailing::Sealed(sealed) => {
-                return Ok(Read::Sealed(sealed.entries, sealed.damaged));
+                return Ok(Read::Sealed(
+                    sealed.entries,
+                    sealed.damaged,
+                    sealed.next_frame,
+                ));
             }
             Trailing::Later => return Ok(Read::Kept(Kept::Later, None)),
             Trailing::Broken => {}
@@ -654,9 +665,10 @@ pub fn survey(tree: &Tree) -> Result<Vec<Known>, SegmentError> {
         let read = read_one(&found)?;
         let torn = torn_scan(&read).is_some();
         let facts = scan_facts(&read);
+        let trailer_next = trailer_next(&read);
         let (shape, entries, damaged, marked) = match read {
             Read::Empty => (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new(), false),
-            Read::Sealed(entries, marked) => (Shape::Sealed, entries, Vec::new(), marked),
+            Read::Sealed(entries, marked, _) => (Shape::Sealed, entries, Vec::new(), marked),
             Read::Kept(kept, scan) => {
                 let (entries, damaged) =
                     scan.map_or_else(Default::default, |scan| (scan.entries, scan.damaged));
@@ -669,6 +681,7 @@ pub fn survey(tree: &Tree) -> Result<Vec<Known>, SegmentError> {
             }
         };
         let mut known = known(place, first, shape, &entries, marked);
+        known.next_frame = known.next_frame.max(trailer_next);
         with_scan(&mut known, facts);
         known.input_known &= !torn;
         known.damaged = damaged;
@@ -729,6 +742,17 @@ fn with_scan(known: &mut Known, facts: ScanFacts) {
     }
 }
 
+/// The number of the first part of the trailer of `read`, where its trailer reads. Each frame
+/// that the segment held has a lower number: a redaction that moved frames into a part of their
+/// own keeps the numbers of its trailer past them, so a seal that names one of them does not read
+/// as a seal of frames that the log lost.
+pub(super) const fn trailer_next(read: &Read) -> Option<u32> {
+    match read {
+        Read::Sealed(_, _, next) => Some(*next),
+        _ => None,
+    }
+}
+
 /// The scan of `read` where it ends at a torn tail of rows.
 fn torn_scan(read: &Read) -> Option<&Scan> {
     match read {
@@ -783,7 +807,7 @@ fn cut_head(read: &Read) -> bool {
 /// again, so a start that stops after the seal still lists what it found.
 fn record(sink: &Damaged, path: &str, segment: Option<u64>, read: &Read) {
     match read {
-        Read::Sealed(_, true) => {
+        Read::Sealed(_, true, _) => {
             sink.record_footer(path, segment);
         }
         Read::Kept(_, Some(scan)) | Read::Scanned(scan, _) | Read::Broken(scan, _) => {
@@ -879,6 +903,7 @@ pub(super) fn settle(
         }
     }
     let facts = scan_facts(&read);
+    let trailer_next = trailer_next(&read);
     let (shape, entries, damaged, gaps, marked) = match read {
         Read::Empty => {
             if let Some(out) = tree.backups_out()? {
@@ -895,7 +920,7 @@ pub(super) fn settle(
                 false,
             )
         }
-        Read::Sealed(entries, marked) => {
+        Read::Sealed(entries, marked, _) => {
             let gaps = read::gaps(&found.reading, &entries)?;
             report.start_id = report
                 .start_id
@@ -937,6 +962,7 @@ pub(super) fn settle(
         .damaged
         .extend(damaged.iter().map(|(from, to)| (path.clone(), *from, *to)));
     let mut known = known(found.place, found.first, shape, &entries, marked);
+    known.next_frame = known.next_frame.max(trailer_next);
     with_scan(&mut known, facts);
     known.damaged = damaged;
     known.gaps = gaps;
@@ -967,8 +993,31 @@ pub(super) fn warn_kept(path: &str, kept: Kept) {
 
 /// The place of a new segment: the next number in the folder of the day of the clock.
 pub(super) fn new_place(tree: &Tree, start: &Start) -> Result<Place, SegmentError> {
+    new_place_beside(tree, start, &[])
+}
+
+/// [`new_place`], past each place of `taken` in the same folder too: the places that a split of
+/// a redaction named for its parts before it wrote them.
+fn new_place_beside(tree: &Tree, start: &Start, taken: &[Place]) -> Result<Place, SegmentError> {
     let day = Place::of_day(start.now, 1).ok_or(SegmentError::Clock(start.now))?;
-    let taken = files::list(tree, &day.folder())?
+    let slots = free_slots(tree, day, taken, 1)?;
+    Ok(slots[0])
+}
+
+/// `count` places of new segments in the folder of `day`, each past every name of that folder, a
+/// `.new` too, and past each place of `taken` in it, the one after the other.
+///
+/// # Errors
+///
+/// A folder that the layer does not trust, or its list that failed.
+pub(crate) fn free_slots(
+    tree: &Tree,
+    day: Place,
+    taken: &[Place],
+    count: usize,
+) -> Result<Vec<Place>, SegmentError> {
+    let folder = day.folder();
+    let listed = files::list(tree, &folder)?
         .into_iter()
         .filter_map(|(name, _)| {
             let name = name
@@ -979,10 +1028,22 @@ pub(super) fn new_place(tree: &Tree, start: &Start) -> Result<Place, SegmentErro
         })
         .max()
         .unwrap_or(0);
-    Ok(Place {
-        number: taken + 1,
-        ..day
-    })
+    let held = taken
+        .iter()
+        .filter(|place| place.folder() == folder)
+        .map(|place| place.number)
+        .max()
+        .unwrap_or(0);
+    let past = listed.max(held);
+    (1..=count)
+        .map(|n| {
+            let number = u32::try_from(n)
+                .ok()
+                .and_then(|n| past.checked_add(n))
+                .ok_or(SegmentError::Clock(day.day_start()))?;
+            Ok(Place { number, ..day })
+        })
+        .collect()
 }
 
 /// Open the segment `number` of the store `store` after the open one was sealed: in the folder of
@@ -1011,8 +1072,25 @@ pub fn open_next_with(
     tree: &Tree,
     store: [u8; 16],
     number: u64,
+    at: (i64, u64),
+    bound: HeadBound,
+) -> Result<OpenSegment, SegmentError> {
+    open_next_beside(tree, store, number, at, bound, &[])
+}
+
+/// [`open_next_with`], at a place past each place of `taken` in the folder of its day too: the
+/// places that a split of a redaction named for its parts and did not write yet.
+///
+/// # Errors
+///
+/// As [`open_next`].
+pub(crate) fn open_next_beside(
+    tree: &Tree,
+    store: [u8; 16],
+    number: u64,
     (now, size_bound): (i64, u64),
     bound: HeadBound,
+    taken: &[Place],
 ) -> Result<OpenSegment, SegmentError> {
     let start = Start {
         store,
@@ -1020,7 +1098,15 @@ pub fn open_next_with(
         covered: None,
         size_bound,
     };
-    open_new_with(tree, &start, number, bound)
+    let place = new_place_beside(tree, &start, taken)?;
+    OpenSegment::open_with(
+        tree,
+        place,
+        number,
+        start.store,
+        (start.now, start.size_bound),
+        bound,
+    )
 }
 
 /// Open a new segment of number `number` in the folder of the day of the clock. A start opens it

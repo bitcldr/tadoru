@@ -40,7 +40,7 @@ pub(super) fn newest_segment(
     report.store = Some(head.store);
     let (scan, bytes) = match read_one(&newest)? {
         Read::Scanned(scan, bytes) => (scan, bytes),
-        Read::Sealed(entries, marked) => {
+        Read::Sealed(entries, marked, next) => {
             if marked {
                 sink.record_footer(&path, Some(head.segment));
             }
@@ -48,6 +48,7 @@ pub(super) fn newest_segment(
             file.cut(newest.reading.size())?;
             file.sync_data()?;
             let mut known = known(newest.place, newest.first, Shape::Sealed, &entries, marked);
+            known.next_frame = known.next_frame.max(Some(next));
             known.gaps = read::gaps(&newest.reading, &entries)?;
             report.start_id = report
                 .start_id

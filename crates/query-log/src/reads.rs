@@ -397,6 +397,21 @@ impl Reads {
         self.cache().forget(number);
     }
 
+    /// A segment was written again as parts: the entry of each part takes the place of one of its
+    /// number, all in one change of the catalog, and the index of each of their numbers goes.
+    #[expect(
+        dead_code,
+        reason = "step 4 writes the parts of a split in the next commit"
+    )]
+    pub(crate) fn replace_all(&self, entries: Vec<SegmentEntry>) {
+        let numbers: Vec<u64> = entries.iter().map(|entry| entry.number).collect();
+        self.catalog.put_all(entries);
+        let cache = self.cache();
+        for number in numbers {
+            cache.forget(number);
+        }
+    }
+
     /// The log as a read of the disk found it again, after a panic of the writer: `segments`, the
     /// open segment `open` and the files `uncounted` in place of the whole catalog. The cache of indexes starts again
     /// too, as that read can seal a segment again at its path.

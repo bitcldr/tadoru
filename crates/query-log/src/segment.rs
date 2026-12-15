@@ -68,9 +68,14 @@ pub(crate) use read::{First, Footing, Frames, Reading, first, footing, min_head_
 pub(crate) use read::{WINDOW_BYTES, hooks as read_hooks};
 pub use seal::Sealed;
 pub(crate) use seal::{tiles, trailer};
+pub(crate) use start::open_next_beside;
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    allow(unused_imports, reason = "the tests and the benches read it")
+)]
+pub use start::open_next_with;
 pub use start::{
-    DAMAGED_INPUT, Kept, Known, Log, Shape, Start, of_sealed, open_next, open_next_with,
-    start_into, survey,
+    DAMAGED_INPUT, Kept, Known, Log, Shape, Start, of_sealed, open_next, start_into, survey,
 };
 #[cfg(any(test, feature = "bench-internals"))]
 pub use start::{Report, start};
