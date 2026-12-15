@@ -12,6 +12,12 @@
 
 use dns_proto::transfer::Limits;
 
+// The round of the sync, in the next commit, reads the pace.
+#[allow(dead_code)]
+mod pace;
+
+pub use pace::{SYNC_DAY, SYNC_GAP};
+
 pub use zone::catalog::CATALOG_RECORDS;
 
 /// The octets of one transfer of a catalog zone.
