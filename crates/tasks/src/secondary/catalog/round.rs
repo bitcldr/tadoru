@@ -1,6 +1,6 @@
 //! One round of the sync of the secondary catalog zones, on a blocking thread through the
-//! applier: the read of the ledger where the pace is not known, then the plan of each catalog zone
-//! and its submit, one at a time.
+//! applier: the read of the ledger where the pace is not known, the release that waits, then the
+//! plan of each catalog zone and its submit, one at a time.
 //!
 //! The round writes the pace as it goes, in its mutex, and never holds the mutex across a call of
 //! the applier. It logs nothing: the join of the round writes the reports and the log lines on the
@@ -23,7 +23,7 @@ use config::{CommandError, ConfigManager, PlanRead, SyncEnded, SyncTry, Synced, 
 use dns_proto::Serial;
 use tokio::time::Instant;
 use zone::ZoneId;
-use zone::catalog::{CatalogPlan, Held, Over, Planned};
+use zone::catalog::{CatalogPlan, CatalogReleased, Held, Over, Planned};
 
 use super::super::{Shared, Wall, seconds};
 use super::pace::{Accounting, DAY, Gate, Pace};
@@ -42,6 +42,8 @@ pub(in super::super) struct RoundIn {
     /// The clock of the accounts, from the first reading of the wall clock that the clock gate
     /// trusted, or `None` while it trusted none: the read of a start waits for it.
     pub(super) accounting: Option<Accounting>,
+    /// The release that the round takes first.
+    pub(super) release: Option<super::release::Pending>,
 }
 
 /// What a round saw of one catalog zone.
@@ -104,6 +106,8 @@ pub(in super::super) struct RoundEnd {
     pub(super) unsettled: Option<String>,
     /// The applier is closed.
     pub(super) stopping: bool,
+    /// The release that the round took, with its answer, which the join gives.
+    pub(super) released: Option<(super::release::Pending, CatalogReleased)>,
 }
 
 /// The two clocks of now.
@@ -127,6 +131,7 @@ pub(in super::super) fn round(
         pace,
         wall,
         accounting,
+        release,
     } = input;
     let mut end = RoundEnd::default();
     #[cfg(test)]
@@ -140,6 +145,11 @@ pub(in super::super) fn round(
     match filled(manager, shared, &pace, accounting) {
         Ok(unsettled) => end.unsettled = unsettled,
         Err(why) => {
+            end.released = release.map(|pending| {
+                let words =
+                    format!("the syncs of the catalog zones did not read from the ledger: {why}");
+                (pending, CatalogReleased::Failed(words))
+            });
             end.unread = Some(why);
             return end;
         }
@@ -147,7 +157,21 @@ pub(in super::super) fn round(
     let mut fenced = !locked(&pace).known();
     // The count before a charge of this round, for the plans of the report after it.
     let mut shown = None;
+    let mut released = None;
+    if let Some(pending) = release {
+        let clocks = (wall, accounting, &ids[..]);
+        let marks = (&mut fenced, &mut shown);
+        let (pending, answer, synced) =
+            super::release::run(manager, shared, &pace, clocks, pending, marks);
+        released = synced;
+        end.released = Some((pending, answer));
+    }
     for id in ids {
+        // The catalog zone of a release that ran takes what the release saw, and no other plan.
+        if let Some((_, seen)) = released.take_if(|(catalog, _)| *catalog == id) {
+            end.seen.push((id, seen));
+            continue;
+        }
         let (_, instant) = now(wall);
         if let Gate::Gap(gap) = locked(&pace).gate(&id, instant) {
             end.seen.push((id, Seen::Deferred(gap)));

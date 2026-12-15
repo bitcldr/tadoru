@@ -75,7 +75,7 @@ pub(super) fn boot(
     wall: SystemTime,
     sync: Option<Sync>,
 ) -> Running {
-    boot_delayed(dir, now, wall, sync, &Arc::default())
+    boot_delayed(dir, now, wall, sync, &Arc::default(), None)
 }
 
 /// [`boot`], where the publish of the next revision takes ten seconds of the wall clock of the
@@ -86,6 +86,7 @@ pub(super) fn boot_delayed(
     wall: SystemTime,
     sync: Option<Sync>,
     delay: &Arc<std::sync::atomic::AtomicBool>,
+    releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
 ) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
@@ -131,6 +132,9 @@ pub(super) fn boot_delayed(
     let mut asks_of = Asks::new(asking, Arc::clone(&tries)).with_notifies(wake);
     if let Some((reports, clock)) = sync {
         asks_of = asks_of.with_catalog_reports(reports, clock);
+    }
+    if let Some(releases) = releases {
+        asks_of = asks_of.with_catalog_releases(releases);
     }
     let ended = run(&live, Arc::clone(&shared), asks_of, |_| {
         resolver::UpstreamClient::new()
@@ -225,11 +229,20 @@ pub(super) fn syncing(zones: &[(&str, String)], trusted: bool) -> Synced {
     let wall = SystemTime::UNIX_EPOCH
         + Duration::from_secs(crate::secondary::seconds(SystemTime::now()).unsigned_abs());
     let delay = Arc::default();
-    let running = boot_delayed(dir, NOW + 10, wall, Some(sync.clone()), &delay);
+    let (releases, releasing) = tokio::sync::mpsc::channel(64);
+    let running = boot_delayed(
+        dir,
+        NOW + 10,
+        wall,
+        Some(sync.clone()),
+        &delay,
+        Some(releasing),
+    );
     Synced {
         running,
         sync,
         delay,
+        releases,
     }
 }
 
@@ -239,6 +252,8 @@ pub(super) struct Synced {
     pub(super) sync: Sync,
     /// The publish of the next revision takes ten seconds of the wall clock while this is set.
     pub(super) delay: Arc<std::sync::atomic::AtomicBool>,
+    /// The sender of the releases, as the route of the API holds it.
+    pub(super) releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
 }
 
 /// The address that the catalog zones of the tests that load their copies by hand name as their
@@ -437,6 +452,7 @@ impl Synced {
         wrong: i64,
     ) -> Self {
         let Synced { running, delay, .. } = self;
+        let (releases, releasing) = tokio::sync::mpsc::channel(64);
         let wall = running.shared.wall.now() + after;
         let Running {
             _dir: dir,
@@ -460,11 +476,12 @@ impl Synced {
         // whatever the wall clock of the task reads.
         let now = crate::secondary::seconds(SystemTime::now()) + wrong;
         let sync: Sync = (Arc::default(), gate);
-        let running = boot_delayed(dir, now, wall, Some(sync.clone()), &delay);
+        let running = boot_delayed(dir, now, wall, Some(sync.clone()), &delay, Some(releasing));
         let server = Synced {
             running,
             sync,
             delay,
+            releases,
         };
         server.followed().await;
         server
@@ -533,5 +550,65 @@ impl Synced {
                 .count()
                 + report.refused_more
         })
+    }
+}
+
+impl Synced {
+    /// The digest of the plan of `apex` that waits, read by hand.
+    pub(super) fn held_digest(&self, apex: &str) -> zone::catalog::PlanDigest {
+        let read = self
+            .running
+            .manager
+            .zones()
+            .catalog_plan(&super::super::zone_id(apex), 0, self.wall())
+            .unwrap();
+        match read {
+            config::PlanRead::Planned { plan, .. } => match *plan {
+                zone::catalog::CatalogPlan::Held(_, held) => *held.digest(),
+                other => panic!("no plan waits: {other:?}"),
+            },
+            other => panic!("no plan: {other:?}"),
+        }
+    }
+
+    /// Send a release of `digest` for `apex`, and give the end of its answer.
+    pub(super) fn send_release(
+        &self,
+        apex: &str,
+        digest: zone::catalog::PlanDigest,
+    ) -> tokio::sync::oneshot::Receiver<zone::catalog::CatalogReleased> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        self.releases
+            .try_send(zone::catalog::CatalogRelease {
+                catalog: super::super::zone_id(apex),
+                digest,
+                reply: Box::new(move |released| {
+                    let _ = answer.send(released);
+                }),
+            })
+            .unwrap();
+        answered
+    }
+
+    /// Release `digest` for `apex`, and wait for its answer within `most` of virtual time.
+    pub(super) async fn release(
+        &self,
+        apex: &str,
+        digest: zone::catalog::PlanDigest,
+        most: Duration,
+    ) -> zone::catalog::CatalogReleased {
+        let mut answered = self.send_release(apex, digest);
+        let real = std::time::Instant::now() + Duration::from_secs(20);
+        let end = tokio::time::Instant::now() + most;
+        loop {
+            if let Ok(answer) = answered.try_recv() {
+                return answer;
+            }
+            assert!(
+                std::time::Instant::now() < real && tokio::time::Instant::now() < end,
+                "the release got no answer"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 }

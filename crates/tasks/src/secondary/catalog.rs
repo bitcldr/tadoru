@@ -35,6 +35,7 @@ use round::{Done, Seen, wall_of};
 use super::{REMOVAL_RETRY, Wall};
 
 mod pace;
+mod release;
 mod round;
 
 pub use pace::{SYNC_DAY, SYNC_GAP};
@@ -133,6 +134,8 @@ pub(super) struct Syncs {
     /// The moment a round is due by the pace, a retry, or the clock gate.
     due: Option<Instant>,
     states: BTreeMap<ZoneId, CatalogReport>,
+    /// The releases that wait for a round.
+    releases: release::Queue,
 }
 
 impl Syncs {
@@ -154,7 +157,13 @@ impl Syncs {
             started: None,
             due: None,
             states: BTreeMap::new(),
+            releases: release::Queue::default(),
         }
+    }
+
+    /// Queue `release` for the next round, which comes at once after the floor.
+    pub(super) fn queue(&mut self, release: zone::catalog::CatalogRelease) {
+        self.releases.push(release);
     }
 
     /// Follow `ids`, the secondary catalog zones of a new revision in force, or of the first
@@ -203,23 +212,25 @@ impl Syncs {
     }
 
     /// Whether a round is due at `now`: none runs, the floor passed since the last, and a trigger
-    /// came or a moment of the pace passed.
+    /// came or a moment of the pace passed. A release that waits is due with no catalog zone too,
+    /// so it gets its answer.
     pub(super) fn due(&self, now: Instant) -> bool {
         !self.running
-            && !self.ids.is_empty()
+            && (!self.ids.is_empty() || !self.releases.is_empty())
             && self
                 .started
                 .is_none_or(|started| now >= started + ROUND_FLOOR)
-            && (self.wanted || self.due.is_some_and(|due| due <= now))
+            && (self.wanted || !self.releases.is_empty() || self.due.is_some_and(|due| due <= now))
     }
 
     /// When the task wakes for the next round, where one waits.
     pub(super) fn wake(&self) -> Option<Instant> {
-        if self.running || self.ids.is_empty() {
+        if self.running || (self.ids.is_empty() && self.releases.is_empty()) {
             return None;
         }
         let floor = self.started.map(|started| started + ROUND_FLOOR);
-        let wanted = self.wanted.then(|| floor.unwrap_or_else(Instant::now));
+        let wanted =
+            (self.wanted || !self.releases.is_empty()).then(|| floor.unwrap_or_else(Instant::now));
         let due = self
             .due
             .map(|due| floor.map_or(due, |floor| due.max(floor)));
@@ -250,6 +261,7 @@ impl Syncs {
             pace: Arc::clone(&self.pace),
             wall,
             accounting: self.accounting,
+            release: self.releases.take(),
         }
     }
 
@@ -265,11 +277,12 @@ impl Syncs {
     ) {
         self.running = false;
         let now = (wall.now(), Instant::now());
-        let Some(end) = end else {
+        let Some(mut end) = end else {
             round::locked(&self.pace).fence(now.1);
             self.due = Some(now.1 + REMOVAL_RETRY);
             return;
         };
+        let released = end.released.take();
         let mut due: Vec<Instant> = Vec::new();
         if let Some(why) = &end.unread {
             tracing::warn!(target: TARGET, %why, "the syncs of the catalog zones did not read from the ledger, so no catalog zone syncs, and the task tries again");
@@ -307,6 +320,10 @@ impl Syncs {
         }
         self.due = due.into_iter().min();
         self.publish();
+        // The answer comes after the report, so a read of the report after it shows the sync.
+        if let Some((pending, answer)) = released {
+            pending.answer(answer);
+        }
     }
 
     /// The report of `id` after the round saw `seen`, from the report before, or `None` where the

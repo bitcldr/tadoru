@@ -138,6 +138,7 @@ pub struct Asks {
     notifies: Option<pipeline::NotifyWake>,
     root: Option<root::follow::RootFollow>,
     catalogs: Option<catalog::Syncs>,
+    releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
 }
 
 impl Asks {
@@ -152,6 +153,7 @@ impl Asks {
             notifies: None,
             root: None,
             catalogs: None,
+            releases: None,
         }
     }
 
@@ -187,6 +189,17 @@ impl Asks {
         clock: Arc<tadoru_core::ClockGate>,
     ) -> Self {
         self.catalogs = Some(catalog::Syncs::new(reports, clock));
+        self
+    }
+
+    /// The same, with the end of the releases of the API, each of which the task answers once.
+    /// A release finds no catalog zone where [`Asks::with_catalog_reports`] gave no sync.
+    #[must_use]
+    pub fn with_catalog_releases(
+        mut self,
+        releases: tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>,
+    ) -> Self {
+        self.releases = Some(releases);
         self
     }
 }
@@ -1221,6 +1234,8 @@ struct Task {
     /// The secondary catalog zones of the revision that the task just followed, which the sync
     /// takes with the zones that serve now.
     catalogs_read: Option<BTreeSet<ZoneId>>,
+    /// The end of the releases of the API, or `None` where the task takes none.
+    releasing: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
     /// The zone and the first primary of each try that started, for the tests in memory.
     #[cfg(test)]
     firsts: Vec<(ZoneId, Option<SocketAddr>)>,
@@ -2287,6 +2302,16 @@ async fn withdrawn(
     }
 }
 
+/// The next release of `releases`, or `None` once every sender is gone.
+async fn released(
+    releases: Option<&mut tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+) -> Option<zone::catalog::CatalogRelease> {
+    match releases {
+        Some(releases) => releases.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The next wake of `wake`, or never where there is none.
 async fn woken(wake: Option<&mut pipeline::NotifyWake>) -> Result<(), pipeline::WakeGone> {
     match wake {
@@ -2392,6 +2417,7 @@ fn spawned(
         notifies: wake,
         root,
         catalogs,
+        releases: releasing,
     } = asks;
     let task = tokio::spawn(async move {
         // The gauge of the states reads 0 once the task ends, however it ends, and so do the gauges
@@ -2403,6 +2429,7 @@ fn spawned(
             wake,
             root,
             syncs: catalogs,
+            releasing,
             ..Task::default()
         };
         let mut zones_open = true;
@@ -2528,6 +2555,16 @@ fn spawned(
                             drop(owner);
                             task.ask(&shared, ask, Now::read(shared.wall), revision);
                         }
+                        release = released(task.releasing.as_mut()), if task.releasing.is_some() => {
+                            match (release, task.syncs.as_mut()) {
+                                (Some(release), Some(syncs)) => syncs.queue(release),
+                                (Some(release), None) => {
+                                    (release.reply)(zone::catalog::CatalogReleased::NotCatalog);
+                                }
+                                // Every sender is gone.
+                                (None, _) => task.releasing = None,
+                            }
+                        }
                         woke = woken(task.wake.as_mut()), if task.wake.is_some() => {
                             // A wake ends the wait, and the turn takes the slots. Once every sender is
                             // gone, the task takes the slots left, and runs on without NOTIFY.
@@ -2575,6 +2612,17 @@ fn spawned(
         // included, so none of them runs or sends once the stop returns. A drop of the set alone
         // asks them to stop and waits for none.
         task.jobs.shutdown().await;
+        // Each release that waits gets its answer: those of the queue as it drops, and those that
+        // the task did not take yet here.
+        drop(task.syncs.take());
+        if let Some(mut releasing) = task.releasing.take() {
+            releasing.close();
+            while let Ok(release) = releasing.try_recv() {
+                (release.reply)(zone::catalog::CatalogReleased::Failed(String::from(
+                    "the release was not done: the refresh task stopped",
+                )));
+            }
+        }
     });
     (ended, task)
 }
