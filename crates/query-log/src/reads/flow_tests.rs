@@ -30,9 +30,14 @@ const LIMIT: usize = 1000;
 
 /// A page of `run` from `cursor`, newest first, of every row.
 fn page(run: &Run, cursor: Cursor) -> Result<PageBody, ReadError> {
+    page_from(run, cursor, i64::MIN)
+}
+
+/// A page of `run` from `cursor`, newest first, of every row at `from` or later.
+fn page_from(run: &Run, cursor: Cursor, from: i64) -> Result<PageBody, ReadError> {
     let filter = Filter::default();
     run.flow().page(&Ask {
-        from: i64::MIN,
+        from,
         to: i64::MAX,
         order: NEWEST,
         cursor,
@@ -48,7 +53,12 @@ fn chunks(mut body: PageBody) -> Vec<BodyChunk> {
 
 /// The JSON of a whole page of `run` from `cursor`.
 fn json(run: &Run, cursor: Cursor) -> serde_json::Value {
-    let bytes: Vec<u8> = chunks(page(run, cursor).unwrap())
+    json_from(run, cursor, i64::MIN)
+}
+
+/// The JSON of a whole page of `run` from `cursor`, of the rows at `from` or later.
+fn json_from(run: &Run, cursor: Cursor, from: i64) -> serde_json::Value {
+    let bytes: Vec<u8> = chunks(page_from(run, cursor, from).unwrap())
         .iter()
         .flat_map(|chunk| chunk.bytes().to_vec())
         .collect();
@@ -285,18 +295,21 @@ fn a_page_shows_what_the_privacy_of_the_read_lets_a_row_hold() {
     );
 }
 
-/// A run with 110 rows on the disk and 10 that wait, and the `after` of a page of them: the id of
-/// the last row. The reads of a flow read no segment until the flow feeds their catalog, so the
-/// page holds the rows that wait alone.
+/// The time of the 10 rows that wait of [`with_waiting_tail`], after the 110 rows on the disk.
+const TAIL: i64 = NOW + 30_000;
+
+/// A run with 110 rows on the disk and 10 that wait at [`TAIL`], and the `after` of a page of
+/// them: the id of the last row. The page asks for the rows from [`TAIL`] on, so the rows on the
+/// disk, which the reads of the flow read too, are outside it.
 fn with_waiting_tail() -> (Run, i64) {
     let run = Run::started();
     send(&run, 0, 110, NOW);
     taken(&run);
     on_disk(&run, 110);
-    send(&run, 110, 10, NOW);
+    send(&run, 110, 10, TAIL);
     taken(&run);
     shown(&run, 10);
-    let first = json(&run, Cursor::Newest);
+    let first = json_from(&run, Cursor::Newest, TAIL);
     assert_eq!(ids(&first).len(), 10);
     let last = after(&first);
     assert_eq!(ids(&first)[0], last);
@@ -326,17 +339,17 @@ fn a_cursor_stays_good_where_the_ceiling_falls() {
         0,
         "the tail dropped"
     );
-    let newest = json(&run, Cursor::Newest);
+    let newest = json_from(&run, Cursor::Newest, TAIL);
     assert_eq!(ids(&newest), [] as [i64; 0]);
     assert_eq!(after(&newest), last - 10, "the ceiling fell");
-    let kept = json(&run, Cursor::After(last));
+    let kept = json_from(&run, Cursor::After(last), TAIL);
     assert_eq!(ids(&kept), [] as [i64; 0], "no row at or below the cursor");
     assert_eq!(after(&kept), last);
     go.send(()).unwrap();
     run.flush_until("the sync after the drop", |flow| {
         flow.shared().lock().in_flight.is_none()
     });
-    let kept = json(&run, Cursor::After(last));
+    let kept = json_from(&run, Cursor::After(last), TAIL);
     assert_eq!((ids(&kept).len(), after(&kept)), (0, last));
 }
 
@@ -384,8 +397,13 @@ fn a_cursor_stays_good_across_a_start_that_lost_rows() {
     );
     drop(still.lock().unwrap().take());
     run.until_started();
+    let first = run.flow().shared().lock().ids.as_ref().unwrap().next();
     let kept = json(&run, Cursor::After(last));
-    assert_eq!((ids(&kept).len(), after(&kept)), (0, last));
+    // The synced id of the new run before its first sync is the id before its first id, past
+    // `last`, as every row on the disk is at or below it: the page goes on from there.
+    let first = i64::try_from(first).unwrap();
+    assert!(first > last, "{first} after {last}");
+    assert_eq!((ids(&kept).len(), after(&kept)), (0, first - 1));
     send(&run, 200, 5, run.flow().shared().clock.wall_ms());
     taken(&run);
     shown(&run, 5);

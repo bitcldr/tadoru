@@ -99,7 +99,8 @@ impl Snapshot {
         self.chunks.iter().flat_map(|chunk| chunk.rows.iter())
     }
 
-    /// The last id of the rows that a sync covered in this run.
+    /// The last id of the rows that a sync covered in this run. Before the first sync of the run,
+    /// once it has its ids, the id before its first id: every row on the disk is at or below it.
     #[must_use]
     pub const fn synced(&self) -> Option<u64> {
         self.synced
@@ -370,6 +371,21 @@ pub(crate) struct Shared {
     /// What the writer runs at the end of the limit, after the sync of what it wrote.
     #[cfg(test)]
     pub(crate) end_turn: Hook,
+    /// What the writer and the intake run in each publish of a snapshot, after its swap and
+    /// inside the lock of the state.
+    #[cfg(test)]
+    pub(crate) on_publish: Hook,
+    /// What the writer runs in a roll once the seal is on the disk, before the catalog takes it.
+    #[cfg(test)]
+    pub(crate) before_seal_feed: Hook,
+    /// What the writer runs in a roll once the catalog took the seal, before the next segment
+    /// opens.
+    #[cfg(test)]
+    pub(crate) after_seal_feed: Hook,
+    /// What a count of the rows that carry a value runs between its read of the snapshot and its
+    /// read of the catalog.
+    #[cfg(test)]
+    pub(crate) in_carrying: Hook,
     /// How many times a stop past its limit looked whether the writer is late.
     #[cfg(test)]
     pub(crate) past_looks: AtomicUsize,
@@ -648,6 +664,14 @@ impl Shared {
             #[cfg(test)]
             end_turn: Hook::default(),
             #[cfg(test)]
+            on_publish: Hook::default(),
+            #[cfg(test)]
+            before_seal_feed: Hook::default(),
+            #[cfg(test)]
+            after_seal_feed: Hook::default(),
+            #[cfg(test)]
+            in_carrying: Hook::default(),
+            #[cfg(test)]
             redaction_hooks: RedactionHooks::default(),
             #[cfg(test)]
             past_looks: AtomicUsize::new(0),
@@ -812,6 +836,8 @@ impl Shared {
             frames: state.frames.clone(),
         });
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = snapshot;
+        #[cfg(test)]
+        self.on_publish.run();
     }
 
     /// The snapshot that the intake or the writer published last.

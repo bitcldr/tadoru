@@ -134,6 +134,7 @@ fn a_stop_after_the_writes_stopped_counts_every_item_that_no_sync_covers_as_drop
     send(&run, 0, 20, NOW);
     taken(&run);
     shown(&run, 20);
+    let first = run.flow().snapshot().waiting().map(Held::id).min().unwrap();
     run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.step(FLUSH_EVERY);
@@ -146,7 +147,9 @@ fn a_stop_after_the_writes_stopped_counts_every_item_that_no_sync_covers_as_drop
         feed.count(count(NOW, 1));
     }
     taken(&run);
-    assert_eq!(run.flow().snapshot().synced(), None);
+    // No sync of the run covered a row: the synced id stays the one of its start, the id before
+    // its first id, which every row on the disk is at or below and no row of the run is.
+    assert_eq!(run.flow().snapshot().synced(), Some(first - 1));
     assert!(run.stop());
     // No sync covers a row or a count: each of the 54 is counted.
     assert_eq!(shared.dropped.ever(), 54);

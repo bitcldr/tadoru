@@ -11,9 +11,11 @@ use std::sync::Arc;
 use crate::HOUR_MS;
 use crate::durable::{BackupsOut, Tree};
 use crate::frame::Position;
+use crate::index::{SegmentEntry, Uncounted};
+use crate::reads::Reads;
 use crate::retention::{self, Account, Ask, Bound, Pruned, Retained};
 use crate::rollup::Found;
-use crate::segment::{self, Known, OpenSegment, Place};
+use crate::segment::{self, DAMAGED_INPUT, Kept, Known, OpenSegment, Place, Shape};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -32,6 +34,14 @@ pub(crate) struct Retain {
     ends: Vec<(i64, Option<Position>)>,
     /// The last bound that took a segment in the run.
     last: Option<Bound>,
+    /// The reads of the run, whose catalog each change of `segments` changes too, from
+    /// [`Self::feed`] on.
+    reads: Option<Arc<Reads>>,
+    /// The segments of `segments` that a count of rows does not read in full, kept at each change
+    /// of `segments`: counted again at the feed and at a prune that deleted, and moved by one at
+    /// a seal, a delete of a redaction and a rewrite. So a turn of the writer reads no segment for
+    /// it, and a job of many segments counts no segment twice.
+    not_in_full: usize,
 }
 
 impl Retain {
@@ -44,6 +54,8 @@ impl Retain {
             floor: None,
             ends: found.seal_ends(),
             last: None,
+            reads: None,
+            not_in_full: 0,
         };
         retain.settle_floor();
         retain
@@ -63,6 +75,44 @@ impl Retain {
     /// The segments of the log after the start, the open one left out.
     pub(crate) fn started(&mut self, segments: Vec<Known>) {
         self.segments = segments;
+    }
+
+    /// Feed the catalog of `reads` from now on: each segment that retention knows with a number
+    /// goes into it now, and each later change of the segments changes it too.
+    pub(crate) fn feed(&mut self, reads: Arc<Reads>) {
+        for entry in self.segments.iter().filter_map(SegmentEntry::of_known) {
+            reads.catalog().put(entry);
+        }
+        self.reads = Some(reads);
+        self.recount();
+    }
+
+    /// Count again the segments that a count of rows does not read in full.
+    fn recount(&mut self) {
+        self.not_in_full = not_in_full(&self.segments);
+    }
+
+    /// The segments of the log but the open one, for a test that compares them with the catalog.
+    #[cfg(test)]
+    pub(crate) fn segments(&self) -> &[Known] {
+        &self.segments
+    }
+
+    /// The segment `number` went: the catalog forgets it, with its index.
+    fn forget(&self, number: u64) {
+        if let Some(reads) = &self.reads {
+            reads.forget(number);
+        }
+    }
+
+    /// Give the catalog the files of the log that a count of rows does not read in full: the
+    /// segments that retention cannot count in full, each file of `set-aside/`, and the open
+    /// segment where `open_untiled`, as one that the start took up with damaged bytes.
+    pub(crate) fn feed_uncounted(&self, open_untiled: bool) {
+        if let Some(reads) = &self.reads {
+            let counted = uncounted(self.not_in_full, Some(&self.account), open_untiled);
+            reads.catalog().set_uncounted(counted);
+        }
     }
 
     /// The paths of the segments that no build can clear, for step 1 of a redaction: those of a
@@ -108,9 +158,46 @@ impl Retain {
             .min_by_key(|(_, number)| *number)
     }
 
-    /// Step 1 of a redaction deleted the segment at `path`.
+    /// A step of a redaction deleted the segment at `path`.
     pub(crate) fn deleted(&mut self, path: &str) {
-        self.segments.retain(|known| known.place.path() != path);
+        let (mut gone, mut uncounted) = (Vec::new(), 0);
+        self.segments.retain(|known| {
+            let stays = known.place.path() != path;
+            if !stays {
+                gone.extend(known.number);
+                uncounted += usize::from(!counted_in_full(known));
+            }
+            stays
+        });
+        self.not_in_full = self.not_in_full.saturating_sub(uncounted);
+        for number in gone {
+            self.forget(number);
+        }
+    }
+
+    /// Step 4 of a redaction wrote the segment of `known` again at its place: its summary takes
+    /// the place of the old one, and its entry that of the old entry in one change of the catalog.
+    pub(crate) fn rewritten(&mut self, known: Known) {
+        let entry = SegmentEntry::of_known(&known);
+        let uncounted = usize::from(!counted_in_full(&known));
+        match self
+            .segments
+            .iter_mut()
+            .find(|other| other.place == known.place)
+        {
+            Some(old) => {
+                let was = usize::from(!counted_in_full(old));
+                self.not_in_full = self.not_in_full.saturating_sub(was) + uncounted;
+                *old = known;
+            }
+            None => {
+                self.not_in_full += uncounted;
+                self.insert(known);
+            }
+        }
+        if let (Some(reads), Some(entry)) = (&self.reads, entry) {
+            reads.replace(entry);
+        }
     }
 
     /// After a close: the seals that the rollups committed, each the hour after its hours and the
@@ -125,8 +212,17 @@ impl Retain {
         self.settle_floor();
     }
 
-    /// A segment that the writer sealed.
+    /// A segment that the writer sealed: it goes into the catalog before the next one opens.
     pub(crate) fn sealed(&mut self, known: Known) {
+        if let (Some(reads), Some(entry)) = (&self.reads, SegmentEntry::of_known(&known)) {
+            reads.catalog().put(entry);
+        }
+        self.not_in_full += usize::from(!counted_in_full(&known));
+        self.insert(known);
+    }
+
+    /// Put `known` into the segments, in the order of the log.
+    fn insert(&mut self, known: Known) {
         let at = self
             .segments
             .iter()
@@ -250,11 +346,18 @@ impl Retain {
         if let Some(&(_, _, bound)) = pruned.deleted.last() {
             self.last = Some(bound);
         }
-        pruned
+        let deleted: Vec<u64> = pruned
             .deleted
             .iter()
             .filter_map(|(_, number, _)| *number)
-            .collect()
+            .collect();
+        for number in &deleted {
+            self.forget(*number);
+        }
+        if !pruned.deleted.is_empty() {
+            self.recount();
+        }
+        deleted
     }
 
     /// What retention did in the run, for the health, with `open_at` the least time of the rows of
@@ -275,6 +378,43 @@ impl Retain {
                 .min(),
         })
     }
+}
+
+/// The segments of `segments` that a count of rows does not read in full.
+pub(crate) fn not_in_full(segments: &[Known]) -> usize {
+    segments
+        .iter()
+        .filter(|known| !counted_in_full(known))
+        .count()
+}
+
+/// The files of the log that a count of rows does not read in full: `segments` segments, each
+/// file of `set-aside/` that `account` holds, and the open segment where `open_untiled`. Where
+/// `set-aside/` did not list, or no account is bound, the count of its files is not known.
+pub(crate) fn uncounted(
+    segments: usize,
+    account: Option<&Account>,
+    open_untiled: bool,
+) -> Uncounted {
+    let aside = account.and_then(Account::aside_names);
+    Uncounted {
+        files: segments + aside.unwrap_or(0) + usize::from(open_untiled),
+        unlisted: aside.is_none(),
+    }
+}
+
+/// Whether a count of rows reads every row of the segment of `known` from its summary: its head
+/// names its number, the scan reached the end of its input, its frames fit the bounds of an index,
+/// and it holds no damaged bytes, which can be rows of any count.
+fn counted_in_full(known: &Known) -> bool {
+    known.number.is_some()
+        && known.input_known
+        && !matches!(
+            known.shape,
+            Shape::Kept(Kept::Later | Kept::Unknown | Kept::NoHead | Kept::Bounds)
+        )
+        && known.last_input != Some(DAMAGED_INPUT)
+        && known.damaged.is_empty()
 }
 
 #[cfg(test)]

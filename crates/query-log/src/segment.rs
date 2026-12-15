@@ -65,7 +65,7 @@ pub(crate) use read::{First, Footing, Frames, Reading, first, footing, min_head_
 #[cfg(test)]
 pub(crate) use read::{WINDOW_BYTES, hooks as read_hooks};
 pub use seal::Sealed;
-pub(crate) use seal::trailer;
+pub(crate) use seal::{tiles, trailer};
 pub use start::{
     DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, open_next_with,
     start, start_into, survey,

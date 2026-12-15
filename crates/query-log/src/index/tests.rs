@@ -450,3 +450,86 @@ fn the_largest_indexes_of_every_read_thread_fit_in_the_cache_at_once() {
     drop(cache.get::<CacheFull>(more, || unreachable!()).unwrap());
     assert!(cache.charged() <= INDEX_CACHE);
 }
+
+/// The entry of a segment that rolled, with rows that carry a name and a client, of the ids
+/// `ids`, and its client bloom `bloom`.
+fn carrying(number: u64, ids: (u64, u64), bloom: u8) -> SegmentEntry {
+    let mut rows = frame(1, ids, (1_000, 2_000), bloom);
+    rows.with_name = rows.rows;
+    rows.with_client = rows.rows;
+    SegmentEntry::of_sealed(&sealed(number, vec![head(), rows]))
+}
+
+/// A put of the entry of a segment that the catalog holds takes its place, as after a rewrite
+/// that cleared the clients, and a put of the open number makes it sealed. Break: a put keeps
+/// an entry that the catalog holds.
+#[test]
+fn a_put_takes_the_place_of_the_entry_of_its_number_and_ends_the_open_one() {
+    let catalog = Catalog::default();
+    catalog.put(carrying(1, (1, 10), 0xff));
+    let mut cleared = carrying(1, (1, 10), 0);
+    cleared.with_client = 0;
+    catalog.put(cleared.clone());
+    let (entries, _, _) = catalog.entries();
+    assert_eq!(entries, [cleared]);
+    assert_eq!(catalog.carrying(crate::Column::Client, None).0, 0);
+    let open = Place::of_day(1_796_256_000_000, 2).unwrap();
+    catalog.opened(2, open);
+    assert_eq!(catalog.place_of(2), Some((open, false)));
+    catalog.put(carrying(2, (11, 20), 0));
+    let sealed_place = catalog.place_of(2).unwrap();
+    assert!(sealed_place.1, "sealed");
+    assert_eq!(catalog.entries().1, None);
+}
+
+/// A restart takes the log of the read of the disk in place of the catalog: an entry that the read
+/// does not name goes, each new one comes in, and the open segment is the new one. Break: a
+/// restart adds and never takes out.
+#[test]
+fn a_restart_holds_the_log_of_the_read_alone() {
+    let catalog = Catalog::default();
+    catalog.put(carrying(1, (1, 10), 0));
+    catalog.put(carrying(2, (11, 20), 0));
+    let open = Place::of_day(1_796_256_000_000, 4).unwrap();
+    catalog.restart(
+        [carrying(2, (11, 20), 0), carrying(3, (21, 30), 0)],
+        (4, open),
+        Uncounted::default(),
+    );
+    let (entries, held_open, _) = catalog.entries();
+    let numbers: Vec<u64> = entries.iter().map(|entry| entry.number).collect();
+    assert_eq!(numbers, [2, 3]);
+    assert_eq!(held_open, Some((4, open)));
+}
+
+/// A restart takes the files that a count does not read in full with its entries, in the same
+/// change, in place of those that the catalog held. Break: a restart keeps the files of before.
+#[test]
+fn a_restart_takes_the_files_that_a_count_does_not_read_with_its_entries() {
+    let catalog = Catalog::default();
+    catalog.set_uncounted(Uncounted {
+        files: 3,
+        unlisted: false,
+    });
+    let open = Place::of_day(1_796_256_000_000, 2).unwrap();
+    let after = Uncounted {
+        files: 1,
+        unlisted: true,
+    };
+    catalog.restart([carrying(1, (1, 10), 0)], (2, open), after);
+    assert_eq!(catalog.entries().2, after);
+    assert_eq!(catalog.carrying(crate::Column::Name, Some(2)), (10, after));
+}
+
+/// A count of the rows that carry a value takes the entries below the open number of a snapshot
+/// alone, each once. Break: the bound takes the entry at the open number too.
+#[test]
+fn a_count_of_the_catalog_stops_below_the_open_number() {
+    let catalog = Catalog::default();
+    for number in 1..=3 {
+        catalog.put(carrying(number, (number * 10, number * 10 + 4), 0));
+    }
+    assert_eq!(catalog.carrying(crate::Column::Name, Some(3)).0, 10);
+    assert_eq!(catalog.carrying(crate::Column::Name, Some(4)).0, 15);
+    assert_eq!(catalog.carrying(crate::Column::Name, None).0, 15);
+}

@@ -250,8 +250,7 @@ impl Writer {
             size: u64::try_from(cleared.bytes.len()).unwrap_or(u64::MAX),
             damaged: false,
         };
-        self.retain.deleted(&path);
-        self.retain.sealed(of_sealed(
+        self.retain.rewritten(of_sealed(
             &sealed,
             Head {
                 store: self.store,

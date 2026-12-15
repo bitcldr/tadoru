@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::Column;
 use crate::frame::{BLOOM_BYTES, IndexEntry, Kind};
 use crate::segment::{Known, Log, Place, Sealed, Shape};
 
@@ -26,6 +27,9 @@ pub struct SegmentEntry {
     /// The union of the client blooms of its frames.
     pub client_bloom: [u8; BLOOM_BYTES],
     pub rows: u64,
+    /// The rows that carry a field of the name, and those that carry a field of the client.
+    pub(crate) with_name: u64,
+    pub(crate) with_client: u64,
 }
 
 impl SegmentEntry {
@@ -44,6 +48,8 @@ impl SegmentEntry {
             max_elapsed_us: known.max_elapsed_us.unwrap_or(0),
             client_bloom: known.client_bloom,
             rows: known.rows,
+            with_name: known.with_name,
+            with_client: known.with_client,
         })
     }
 
@@ -62,6 +68,8 @@ impl SegmentEntry {
             max_elapsed_us: 0,
             client_bloom: [0; BLOOM_BYTES],
             rows: 0,
+            with_name: 0,
+            with_client: 0,
         };
         for frame in sealed
             .entries
@@ -92,6 +100,16 @@ impl SegmentEntry {
             *union |= bits;
         }
         self.rows += u64::from(frame.rows);
+        self.with_name += u64::from(frame.with_name);
+        self.with_client += u64::from(frame.with_client);
+    }
+
+    /// The rows of the segment that carry a field of `column`.
+    const fn carrying(&self, column: Column) -> u64 {
+        match column {
+            Column::Name => self.with_name,
+            Column::Client => self.with_client,
+        }
     }
 }
 
@@ -118,20 +136,45 @@ impl Copied {
     }
 }
 
+/// How many rows still carry a value of a column: the count of the files that a count reads in
+/// full, and where some file is not read in full, the least that the log holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carried {
+    /// Each file of the log was counted in full: this many rows carry the value. For each kind of
+    /// file that the count knows not to read in full, none stands, so the count is never below
+    /// the rows of the files. The rows that wait for their frame are not in it.
+    Exact(u64),
+    /// At least `rows` rows carry the value. `files` files of the log were not counted in full, as
+    /// a file of `set-aside/`, a segment whose head or whose frames do not read in full, or one with
+    /// damaged bytes. `files` is none where `set-aside/` did not list, so their count is not known.
+    AtLeast { rows: u64, files: Option<usize> },
+}
+
+/// The files of the log that a count of rows does not read in full.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Uncounted {
+    /// The files that a count of rows does not read in full.
+    pub(crate) files: usize,
+    /// `set-aside/` did not list, so it can hold more files than `files` counts.
+    pub(crate) unlisted: bool,
+}
+
 #[derive(Debug, Default)]
 struct Entries {
     segments: BTreeMap<u64, SegmentEntry>,
     open: Option<(u64, Place)>,
+    uncounted: Uncounted,
 }
 
 /// The first level of the index. The writer changes it at each open, seal and delete of a
 /// segment, each change a short hold of its lock, and a read copies the part of it that it needs.
 ///
-/// The writer changes the catalog before it publishes the snapshot that the change goes with. A
-/// seal and the open of the next segment are one change, [`Catalog::rolled`], made before the
-/// publish of the snapshot that names the next segment. So a read of the new snapshot finds the
-/// sealed segment in the catalog, and a read of the snapshot before it, whose open segment is the
-/// sealed one, still finds the place of that segment and reads its rows from its own frames.
+/// The writer changes the catalog before it publishes the snapshot that the change goes with. The
+/// seal of a segment and the open of the next one are two changes: the put of the sealed segment
+/// first, then [`Catalog::opened`], before the publish of the snapshot that names the next
+/// segment. So a read of the new snapshot finds the sealed segment in the catalog. A read
+/// of a snapshot before it, whose open segment is the sealed one, still finds the place of that
+/// segment and reads its rows from its own frames, also while no next segment opened.
 #[derive(Debug, Default)]
 pub struct Catalog {
     entries: Mutex<Entries>,
@@ -166,12 +209,7 @@ impl Catalog {
     /// The writer sealed a segment with no segment after it, as at a stop: it is no longer the
     /// open one.
     pub fn sealed(&self, sealed: &Sealed) {
-        let entry = SegmentEntry::of_sealed(sealed);
-        let mut entries = self.lock();
-        if entries.open.is_some_and(|(open, _)| open == entry.number) {
-            entries.open = None;
-        }
-        entries.segments.insert(entry.number, entry);
+        self.put(SegmentEntry::of_sealed(sealed));
     }
 
     /// The writer sealed a segment and opened the segment `next` at `place`, in one change,
@@ -186,6 +224,62 @@ impl Catalog {
     /// The segment `number` was deleted: its entry goes at once.
     pub fn forget(&self, number: u64) {
         self.lock().segments.remove(&number);
+    }
+
+    /// The writer sealed the segment of `entry`, or wrote it again: its entry takes the place of
+    /// one of the same number, and it is no longer the open one.
+    pub(crate) fn put(&self, entry: SegmentEntry) {
+        let mut entries = self.lock();
+        if entries.open.is_some_and(|(open, _)| open == entry.number) {
+            entries.open = None;
+        }
+        entries.segments.insert(entry.number, entry);
+    }
+
+    /// The catalog of the log as a read of the disk found it again: `segments` in place of every
+    /// entry, `open` as the open segment, and `uncounted` as its files that a count does not read
+    /// in full, in one change, so no count reads the new entries with the old files.
+    pub(crate) fn restart(
+        &self,
+        segments: impl IntoIterator<Item = SegmentEntry>,
+        open: (u64, Place),
+        uncounted: Uncounted,
+    ) {
+        let mut entries = self.lock();
+        entries.segments = segments
+            .into_iter()
+            .map(|entry| (entry.number, entry))
+            .collect();
+        entries.open = Some(open);
+        entries.uncounted = uncounted;
+    }
+
+    /// The files of the log that a count of rows does not read in full, as the writer counted
+    /// them last.
+    pub(crate) fn set_uncounted(&self, uncounted: Uncounted) {
+        self.lock().uncounted = uncounted;
+    }
+
+    /// The rows of the segments below the number `below` that carry a field of `column`, and the
+    /// files that the count does not read in full. With no bound, every segment counts.
+    pub(crate) fn carrying(&self, column: Column, below: Option<u64>) -> (u64, Uncounted) {
+        let entries = self.lock();
+        let rows = entries
+            .segments
+            .values()
+            .filter(|segment| below.is_none_or(|below| segment.number < below))
+            .map(|segment| segment.carrying(column))
+            .sum();
+        (rows, entries.uncounted)
+    }
+
+    /// Each entry, the open segment and the files that a count does not read in full, for a test
+    /// that compares the catalog with the log.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> (Vec<SegmentEntry>, Option<(u64, Place)>, Uncounted) {
+        let entries = self.lock();
+        let segments = entries.segments.values().cloned().collect();
+        (segments, entries.open, entries.uncounted)
     }
 
     /// The segments that the catalog holds, the open one aside.

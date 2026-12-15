@@ -33,6 +33,8 @@ mod counts_tests;
 #[cfg(test)]
 mod damage_tests;
 #[cfg(test)]
+mod feed_tests;
+#[cfg(test)]
 mod held_tests;
 #[cfg(test)]
 mod intake_tests;

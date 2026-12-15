@@ -20,7 +20,8 @@ mod names;
 mod tests;
 
 pub use cache::{Cache, CacheFull, Loaded, SegmentIndex};
-pub use catalog::{Catalog, Copied, SegmentEntry};
+pub(crate) use catalog::Uncounted;
+pub use catalog::{Carried, Catalog, Copied, SegmentEntry};
 pub use names::Dictionary;
 
 use crate::frame;

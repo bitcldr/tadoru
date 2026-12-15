@@ -120,7 +120,7 @@ struct Book {
     policy: Policy,
     entries: HashMap<u64, Entry>,
     /// The generation of the live entry of each path.
-    live: HashMap<String, u64>,
+    live: Live,
     next: u64,
     total: u64,
     segments: u64,
@@ -130,6 +130,49 @@ struct Book {
     excesses: u64,
     /// A start runs: each file that it deletes or replaces keeps its charge until it ends.
     scope: Option<Vec<u64>>,
+}
+
+/// The generation of the live entry of each path, and how many of the paths are files of
+/// `set-aside/`, kept as the paths come and go so no count reads every path.
+#[derive(Debug, Default)]
+struct Live {
+    paths: HashMap<String, u64>,
+    aside: usize,
+}
+
+impl Live {
+    /// Whether `path` names a file of `set-aside/`: the charge of a folder that did not list is
+    /// none of them.
+    fn in_aside(path: &str) -> bool {
+        path.strip_prefix(crate::segment::SET_ASIDE)
+            .is_some_and(|rest| rest.starts_with('/'))
+            && path != super::UNLISTED
+    }
+
+    fn insert(&mut self, path: String, generation: u64) -> Option<u64> {
+        let aside = Self::in_aside(&path);
+        let old = self.paths.insert(path, generation);
+        if old.is_none() && aside {
+            self.aside += 1;
+        }
+        old
+    }
+
+    fn remove(&mut self, path: &str) -> Option<u64> {
+        let old = self.paths.remove(path);
+        if old.is_some() && Self::in_aside(path) {
+            self.aside = self.aside.saturating_sub(1);
+        }
+        old
+    }
+
+    fn get(&self, path: &str) -> Option<&u64> {
+        self.paths.get(path)
+    }
+
+    fn contains_key(&self, path: &str) -> bool {
+        self.paths.contains_key(path)
+    }
 }
 
 impl Book {
@@ -279,7 +322,7 @@ impl Account {
             book: Mutex::new(Book {
                 policy,
                 entries: HashMap::new(),
-                live: HashMap::new(),
+                live: Live::default(),
                 next: 1,
                 total: 0,
                 segments: 0,
@@ -329,6 +372,20 @@ impl Account {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The files of `set-aside/` that the account holds, or none where its list failed, so that the
+    /// folder can hold files that no name of the account counts.
+    #[must_use]
+    pub(crate) fn aside_names(&self) -> Option<usize> {
+        if matches!(self.aside_room(), Some(super::AsideRoom::Unlisted { .. })) {
+            return None;
+        }
+        let book = self.book();
+        if book.live.contains_key(super::UNLISTED) {
+            return None;
+        }
+        Some(book.live.aside)
     }
 
     /// Note what the bind did with `set-aside/`.

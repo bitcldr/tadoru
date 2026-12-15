@@ -468,9 +468,9 @@ fn page_of(run: &Run) {
     until("a page of the run", || run.flow().page(&ask).is_ok());
 }
 
-/// A page of every row of the sealed segments of `run`, by the reads of its flow, which record
-/// into the sink of the run. Their catalog is that of the segments on the disk: the catalog of the
-/// reads of a page of a run holds no segment until the writer feeds it.
+/// A page of every row of the sealed segments of `run`, by reads behind the barrier of its flow,
+/// which record into the sink of the run. The test builds their catalog from the segments on the
+/// disk, so a page of them reads each sealed segment, and its sink is that of the run.
 fn sealed_page(run: &Run) -> Page {
     let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
     let catalog = catalog_of(&tree);

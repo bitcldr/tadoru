@@ -15,7 +15,7 @@ use super::shared::{Chunk, Shared, Snapshot};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
 use crate::frame::Kind;
-use crate::index::Catalog;
+use crate::index::{Carried, Catalog, Uncounted};
 use crate::reads::{
     Ask, Busy, Fault, Lease, PageBody, Published, READ_TIME, ReadError, Reads, Slot, View,
 };
@@ -242,8 +242,8 @@ impl Flow {
         let shared = Arc::new(shared);
         // The job file of a redaction can exist until the writer looks: no read runs before.
         shared.barrier.shut();
-        // The catalog of the segments starts empty: until its feed, no segment has a place in it,
-        // the open one too, so a page reads the rows that wait alone.
+        // The catalog of the segments starts empty, and the writer feeds it with the log of its
+        // start before the run has its ids, so no read of the run sees it empty.
         let reads = Arc::new(Reads::with_barrier(
             Arc::new(tree.share()),
             Catalog::default(),
@@ -289,11 +289,12 @@ impl Flow {
         let into = Arc::clone(&shared);
         let end = Ends(ends);
         let waker = feed.sender();
+        let fed = Arc::clone(&reads);
         let writer = std::thread::Builder::new()
             .name("query-log-writer".to_owned())
             .spawn(move || {
                 let _end = end;
-                writer::run(into, (tree, part), &settings, waker);
+                writer::run(into, (tree, part), (&settings, fed), waker);
             });
         let flow = Self {
             feed,
@@ -517,6 +518,59 @@ impl Flow {
     #[cfg(test)]
     pub(crate) fn flow_stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// The reads of the pages of the flow, with the catalog that its writer feeds.
+    #[cfg(test)]
+    pub(crate) const fn flow_reads(&self) -> &Arc<Reads> {
+        &self.reads
+    }
+
+    /// How many rows of the log still carry a value of `column`: the rows of the sealed segments,
+    /// by their trailers, and the rows of the synced frames of the open segment. The rows that
+    /// wait for their frame are not in it: they reach the disk within a flush. It is
+    /// [`Carried::AtLeast`] while a file of the log is not counted in full: a file of
+    /// `set-aside/`, a segment whose head or frames do not read in full, or one with damaged bytes.
+    /// The count takes no lease of the reads, as it gives no value: while a job of a redaction
+    /// runs, it can stand between the counts before and after the job.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::page`] before the run has its ids: [`ReadError::Busy`] while the start runs,
+    /// and a [`ReadError::Fault`] of the kind `Ended` where the writes of the run stopped, or its
+    /// writer ended, before it had them.
+    pub fn carrying(&self, column: Column) -> Result<Carried, ReadError> {
+        if self.shared.lock().ids.is_none() {
+            return Err(match ended(&self.shared) {
+                true => ReadError::Fault(Fault::ended()),
+                false => ReadError::Busy(Busy::NoProgress),
+            });
+        }
+        // The snapshot first: where a roll comes between the two, the catalog holds the segment
+        // that the snapshot names as open, and the count takes it from the snapshot alone.
+        let snapshot = self.shared.snapshot();
+        #[cfg(test)]
+        self.shared.in_carrying.run();
+        let (sealed, uncounted) = self.reads.catalog().carrying(column, snapshot.segment());
+        let open: u64 = snapshot
+            .frames()
+            .filter(|entry| entry.kind == Kind::Rows)
+            .map(|entry| match column {
+                Column::Name => u64::from(entry.with_name),
+                Column::Client => u64::from(entry.with_client),
+            })
+            .sum();
+        let rows = sealed.saturating_add(open);
+        Ok(match uncounted {
+            Uncounted {
+                files: 0,
+                unlisted: false,
+            } => Carried::Exact(rows),
+            Uncounted { files, unlisted } => Carried::AtLeast {
+                rows,
+                files: (!unlisted).then_some(files),
+            },
+        })
     }
 
     /// The reads of the log of `tree`, the tree of the store of the flow, whose first level is

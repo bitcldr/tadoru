@@ -64,6 +64,7 @@ use crate::frame::{
     Unwritable,
 };
 use crate::part::{Ids, Part};
+use crate::reads::Reads;
 use crate::rollup::{
     Closed, Found, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of,
     target_before,
@@ -72,7 +73,7 @@ use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentE
 use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
 pub(crate) use redact::TICK;
-pub(crate) use retain::Retain;
+pub(crate) use retain::{Retain, not_in_full, uncounted};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -214,6 +215,21 @@ pub(crate) struct Writer {
     /// rollups keep it. It stays when the rollups stop, so a prune by room with the rollups off
     /// keeps that file also after a step of the clock back.
     last_sealed_file: Option<(i32, u8)>,
+    /// The reads of the run, whose catalog the writer feeds at each open of a segment. `retain`
+    /// feeds it at each seal, delete and rewrite.
+    reads: Arc<Reads>,
+    /// A count of rows does not read the open segment in full: the start took it up with bytes that
+    /// no frame covers, or a stop of the writes left frames or bytes in it that no snapshot holds,
+    /// and no seal of the run sealed it since. It outlives the handle of the segment, which a stop
+    /// of the writes drops while the file stays on the disk, and a later start takes it up.
+    open_not_in_full: bool,
+}
+
+/// Whether the frames of `open` leave bytes that no frame covers, as damaged bytes that the start
+/// kept in the segment that it took up: the check of the seal for its mark of damage. A count of
+/// rows then does not read the segment in full.
+pub(super) fn untiled(open: &OpenSegment) -> bool {
+    !segment::tiles(open.entries(), open.written_end)
 }
 
 /// Run the writer: the start of its run, its turns until a stop, and the hand back of what it did
@@ -223,7 +239,7 @@ pub(crate) struct Writer {
 pub(crate) fn run(
     shared: Arc<Shared>,
     (tree, part_at): (Tree, super::PartAt),
-    settings: &Settings,
+    (settings, reads): (&Settings, Arc<Reads>),
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
     let _end = End(Arc::clone(&shared));
@@ -265,7 +281,7 @@ pub(crate) fn run(
         serve(
             &shared,
             (&mut tree, &mut writer),
-            (fresh, &part_at),
+            (fresh, &part_at, Arc::clone(&reads)),
             (size_bound, stats_days, found, retain, room),
             waker,
         );
@@ -288,7 +304,7 @@ pub(crate) fn run(
         covered,
         size_bound,
     };
-    panicked::recover(&shared, &tree, &start, at);
+    panicked::recover(&shared, (&tree, &reads), &start, at);
 }
 
 /// The start of the run, then the turns of the writer and its hand back. The tree leaves `tree`
@@ -296,7 +312,7 @@ pub(crate) fn run(
 fn serve(
     shared: &Arc<Shared>,
     (tree, slot): (&mut Option<Tree>, &mut Option<Writer>),
-    (fresh, part_at): ([u8; 16], &super::PartAt),
+    (fresh, part_at, reads): ([u8; 16], &super::PartAt, Arc<Reads>),
     bounds: (u64, u32, Found, Retain, Option<Arc<MonthRoom>>),
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
@@ -327,7 +343,7 @@ fn serve(
         tree,
         (part, store, size_bound),
         open,
-        retain,
+        (retain, reads),
     ));
     writer.stats_days = stats_days;
     writer.room = room;
@@ -345,6 +361,12 @@ fn serve(
         writer.lock_unmade = Some(why);
     }
     shared.on_disk(|| writer.start_rollups(found, segments, purge.as_ref()));
+    // A start of the rollups that stopped the writes gives no ids: a read of the run then ends,
+    // and no page or count reads a run with no open segment as an empty log.
+    if shared.stopped.get().is_some() {
+        writer.hand_back();
+        return;
+    }
     writer.give(ids);
     writer.serve();
     writer.hand_back();
@@ -394,9 +416,15 @@ impl Writer {
         tree: Tree,
         held: (Part, [u8; 16], u64),
         open: OpenSegment,
-        retain: Retain,
+        (mut retain, reads): (Retain, Arc<Reads>),
     ) -> Self {
         let (part, store, size_bound) = held;
+        // The catalog of the reads takes the log of the start before any close of the start of
+        // the rollups can roll, and before the ids, so no read of the run sees it empty.
+        retain.feed(Arc::clone(&reads));
+        reads.catalog().opened(open.number(), open.place());
+        let open_not_in_full = untiled(&open);
+        retain.feed_uncounted(open_not_in_full);
         let last_flush = shared.clock.mono();
         let limit = retain.account.policy().limit;
         let aside_due = retain
@@ -444,7 +472,15 @@ impl Writer {
             window: false,
             replay_try: false,
             last_sealed_file: None,
+            reads,
+            open_not_in_full,
         }
+    }
+
+    /// What retention keeps of the segments, and the open segment, for a test of the feed.
+    #[cfg(test)]
+    pub(super) fn fed(&self) -> (&Retain, Option<&OpenSegment>) {
+        (&self.retain, self.open.as_ref())
     }
 
     /// The start of the rollups: the counting rebuilt from the log past the seals, and the close
@@ -667,6 +703,12 @@ impl Writer {
     /// Give the ids to the intake: first to the rows that it kept while the start ran, in their
     /// order, then to every row after them.
     fn give(&self, mut ids: Ids) {
+        // Every row on the disk has an id below the first id of the run, and every row of the run
+        // one at or past it. So before the first sync of the run, the id before its first id is
+        // the synced id, taken before the rows that waited through the start take their ids.
+        let before_run = ids.next().checked_sub(1);
+        // A close of the start of the rollups can link a month file into `set-aside/`.
+        self.retain.feed_uncounted(self.open_not_in_full);
         let mut state = self.shared.lock();
         let rows = std::mem::take(&mut state.unnumbered);
         let taken = state.unnumbered_since.take().unwrap_or_default();
@@ -695,6 +737,9 @@ impl Writer {
             }));
         }
         state.ids = Some(ids);
+        if state.synced.is_none() {
+            state.synced = before_run;
+        }
         state.segment = self.open.as_ref().map(OpenSegment::number);
         // The frames of a segment that the start took up again are on the disk.
         state.frames = self
@@ -755,6 +800,12 @@ impl Writer {
                     return;
                 }
             }
+            // At the end of each turn that does not end the run: a step of a redaction or the trim
+            // of `set-aside/` can take away a file that a count of rows did not read in full. Each
+            // such file comes in at the start alone, as a start of the rollups again in a run comes
+            // in a job, which keeps no copy in `set-aside/`. The count reads no file: each part of
+            // it is kept as its files come and go, and a stop of the writes feeds it itself.
+            self.retain.feed_uncounted(self.open_not_in_full);
         }
     }
 
@@ -1536,7 +1587,14 @@ impl Writer {
                 )));
             }
         };
+        #[cfg(test)]
+        self.shared.before_seal_feed.run();
         self.retain.sealed(segment::of_sealed(&sealed, head));
+        // The summary of the seal marks bytes that no frame covers, so the count goes on to take
+        // the segment as not read in full, and the next segment covers each of its bytes.
+        self.open_not_in_full = false;
+        #[cfg(test)]
+        self.shared.after_seal_feed.run();
         self.next_number = number + 1;
         self.published = 0;
         self.open_next()
@@ -1618,6 +1676,8 @@ impl Writer {
                 Fault::Again
             }
         })?;
+        // The catalog knows the place of the segment before any snapshot names it.
+        self.reads.catalog().opened(open.number(), open.place());
         let mut state = self.shared.lock();
         state.segment = Some(open.number());
         state.frames.clear();
@@ -1682,6 +1742,14 @@ impl Writer {
     }
 
     fn stop(&mut self, why: String) {
+        // The file stays on the disk with what the handle holds past the snapshot, frames or
+        // bytes that no sync covers, and a later start takes them up: the count waits for it.
+        if self.open.as_ref().is_some_and(|open| {
+            open.durable_end() != open.written_end || open.entries().len() > self.published
+        }) {
+            self.open_not_in_full = true;
+        }
+        self.retain.feed_uncounted(self.open_not_in_full);
         self.open = None;
         stop(&self.shared, why);
     }

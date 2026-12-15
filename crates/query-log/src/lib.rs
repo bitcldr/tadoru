@@ -181,6 +181,7 @@ mod reader;
 pub mod reads;
 #[cfg(not(feature = "bench-internals"))]
 pub(crate) mod reads;
+pub use index::Carried;
 pub use reads::{
     Ask, BodyChunk, Busy, CHUNK_BYTES, Fault, FaultKind, PageBody, READ_THREADS, READ_TIME,
     ReadError,

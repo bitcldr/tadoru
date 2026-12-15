@@ -75,9 +75,9 @@ pub use threads::Slot;
 use crate::Filter;
 use crate::durable::Tree;
 use crate::frame::{IndexEntry, Position, Row};
-use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD};
+use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD, SegmentEntry, Uncounted};
 use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
-use crate::segment::{Damaged, First, Reading, SegmentError, first};
+use crate::segment::{Damaged, First, Place, Reading, SegmentError, first};
 use threads::Threads;
 
 /// The threads that run the reads of the log: so the store holds at most this many descriptors of
@@ -370,13 +370,6 @@ impl Reads {
     }
 
     /// The first level of the index, which the writer changes at each open, seal and delete.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        expect(
-            dead_code,
-            reason = "the feed of the catalog calls it, and it comes later"
-        )
-    )]
     #[must_use]
     pub const fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -389,16 +382,32 @@ impl Reads {
     }
 
     /// The segment `number` was deleted: its entry and its index go.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        expect(
-            dead_code,
-            reason = "the feed of the catalog calls it, and it comes later"
-        )
-    )]
     pub fn forget(&self, number: u64) {
         self.catalog.forget(number);
         self.cache().forget(number);
+    }
+
+    /// The segment of `entry` was written again at its place: its entry takes the place of the old
+    /// one in one change of the catalog, and the index of the old file goes.
+    pub(crate) fn replace(&self, entry: SegmentEntry) {
+        let number = entry.number;
+        self.catalog.put(entry);
+        self.cache().forget(number);
+    }
+
+    /// The log as a read of the disk found it again, after a panic of the writer: `segments`, the
+    /// open segment `open` and the files `uncounted` in place of the whole catalog. The cache of indexes starts again
+    /// too, as that read can seal a segment again at its path.
+    pub(crate) fn restart(
+        &self,
+        segments: impl IntoIterator<Item = SegmentEntry>,
+        open: (u64, Place),
+        uncounted: Uncounted,
+    ) {
+        self.catalog.restart(segments, open, uncounted);
+        let mut cached = self.cached();
+        let bound = cached.bound;
+        cached.cache = Arc::new(Cache::new(bound));
     }
 
     /// Run `job` on a free thread of the reads. Its answer comes on the receiver; a job that

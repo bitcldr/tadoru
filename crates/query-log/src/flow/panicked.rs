@@ -28,7 +28,9 @@ use super::writer;
 use crate::HOUR_MS;
 use crate::durable::Tree;
 use crate::frame::{Body, Gap, GapCause, Kind};
-use crate::segment::{self, AppendError, OpenSegment, Start};
+use crate::index::SegmentEntry;
+use crate::reads::Reads;
+use crate::segment::{self, AppendError, Known, OpenSegment, Start};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -54,7 +56,7 @@ pub(super) fn mark(shared: &Shared, why: &str) {
 /// After a panic at `at`: the log read again from the disk as `start` says, the first gap of the
 /// panic appended and synced, then at the stop the second one. Each step on the disk counts in
 /// the limit of the stop, and a panic in one of them is a step that failed.
-pub(super) fn recover(shared: &Shared, tree: &Tree, start: &Start, at: i64) {
+pub(super) fn recover(shared: &Shared, (tree, reads): (&Tree, &Reads), start: &Start, at: i64) {
     let opened = panic::catch_unwind(AssertUnwindSafe(|| {
         shared.on_disk(|| {
             #[cfg(test)]
@@ -68,6 +70,7 @@ pub(super) fn recover(shared: &Shared, tree: &Tree, start: &Start, at: i64) {
         .store(true, std::sync::atomic::Ordering::Release);
     let Recovered {
         open,
+        segments,
         first,
         store,
         last_id,
@@ -83,6 +86,19 @@ pub(super) fn recover(shared: &Shared, tree: &Tree, start: &Start, at: i64) {
         }
     };
     tracing::info!(target: TARGET, from = first.from_at, to = first.to_at, "after a panic, the query log wrote the gap of the loss");
+    // The catalog of the reads takes the log as the read of the disk found it, with the seal of
+    // the gap, before the snapshot names its open segment: a panic between a change of the disk
+    // and its feed leaves it naming a segment that went, or missing one.
+    let counted = writer::uncounted(
+        writer::not_in_full(&segments),
+        tree.account().map(AsRef::as_ref),
+        writer::untiled(&open),
+    );
+    reads.restart(
+        segments.iter().filter_map(SegmentEntry::of_known),
+        (open.number(), open.place()),
+        counted,
+    );
     // The rows that the read of the disk found are on the disk: the end of the flow does not
     // count them as lost.
     on_the_disk(shared, &open, last_id);
@@ -111,9 +127,13 @@ pub(super) fn recover(shared: &Shared, tree: &Tree, start: &Start, at: i64) {
     let start = Start { now, ..*start };
     let closed = panic::catch_unwind(AssertUnwindSafe(|| {
         shared.on_disk(|| {
+            // No read runs once the stop began, so no seal here goes to the catalog.
             let open = match below {
-                Some(below) => append_synced(tree, open, &below, store, &start)
-                    .map_err(|why| format!("the gap of a loss before the first gap: {why}"))?,
+                Some(below) => {
+                    append_synced(tree, open, &below, store, &start)
+                        .map_err(|why| format!("the gap of a loss before the first gap: {why}"))?
+                        .0
+                }
                 None => open,
             };
             append_synced(tree, open, &second, store, &start)
@@ -130,10 +150,12 @@ pub(super) fn recover(shared: &Shared, tree: &Tree, start: &Start, at: i64) {
     }
 }
 
-/// What the read of the log after a panic gives: the segment that holds the first gap, the gap,
-/// the store of the log, and the last id of the rows on the disk.
+/// What the read of the log after a panic gives: the segment that holds the first gap, the other
+/// segments, the gap, the store of the log, and the last id of the rows on the disk.
 struct Recovered {
     open: OpenSegment,
+    /// The segments of the log but the open one, as the read found them, with the seal of the gap.
+    segments: Vec<Known>,
     first: Gap,
     store: [u8; 16],
     last_id: Option<u64>,
@@ -200,7 +222,7 @@ fn open_with_gap(
 ) -> Result<Recovered, String> {
     let segment::Log {
         open,
-        segments,
+        mut segments,
         report,
     } = segment::start_into(tree, start, &shared.damaged)
         .map_err(|error| format!("the start of the log: {error}"))?;
@@ -224,9 +246,11 @@ fn open_with_gap(
         cause: GapCause::Dropped,
     };
     let last_id = report.last_id;
-    let open = append_synced(tree, open, &gap, store, start)?;
+    let (open, sealed) = append_synced(tree, open, &gap, store, start)?;
+    segments.extend(sealed);
     Ok(Recovered {
         open,
+        segments,
         first: gap,
         store,
         last_id,
@@ -234,21 +258,26 @@ fn open_with_gap(
 }
 
 /// Append `gap` to `open` and sync it. Where a rule of the seal refuses it, the segment is sealed
-/// by the rule and the gap goes to the next one. The segment that holds it.
+/// by the rule and the gap goes to the next one. The segment that holds it, and the summary of the
+/// segment that it sealed, where it sealed one.
 fn append_synced(
     tree: &Tree,
     mut open: OpenSegment,
     gap: &Gap,
     store: [u8; 16],
     start: &Start,
-) -> Result<OpenSegment, String> {
+) -> Result<(OpenSegment, Option<Known>), String> {
     let body = Body::Gap(*gap);
+    let mut sealed = None;
     match open.append(&body) {
         Ok(_) => {}
         Err(AppendError::SealFirst(rule)) => {
             let number = open.number();
-            open.seal(rule)
+            let head = open.head(store);
+            let seal = open
+                .seal(rule)
                 .map_err(|error| format!("the seal of segment {number}: {error}"))?;
+            sealed = Some(segment::of_sealed(&seal, head));
             open = segment::open_next(tree, store, number + 1, start.now, start.size_bound)
                 .map_err(|error| format!("the segment of the gap: {error}"))?;
             open.append(&body)
@@ -258,7 +287,7 @@ fn append_synced(
     }
     open.sync()
         .map_err(|error| format!("the sync of the gap of the panic: {error}"))?;
-    Ok(open)
+    Ok((open, sealed))
 }
 
 /// Wait until a stop of the flow begins and the intake drained the queue, or the limit of the stop
