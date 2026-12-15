@@ -66,8 +66,8 @@ use crate::frame::{
 use crate::part::{Ids, Part};
 use crate::reads::Reads;
 use crate::rollup::{
-    Closed, Found, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of,
-    target_before,
+    Closed, Found, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment, StartBound, StartError,
+    hour_of, target_before,
 };
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
@@ -298,11 +298,13 @@ pub(crate) fn run(
         return;
     };
     drop(writer);
+    // The writer held frames since the start, so the bound of the start no longer holds.
     let start = Start {
         store: fresh,
         now: shared.clock.wall_ms(),
         covered,
         size_bound,
+        bound: HeadBound::Unknown,
     };
     panicked::recover(&shared, (&tree, &reads), &start, at);
 }
@@ -317,7 +319,6 @@ fn serve(
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
     let (size_bound, stats_days, found, mut retain, room) = bounds;
-    let covered = found.covered;
     // The splits of a job of a redaction whose places are named, from a read of its file before
     // the start of the log, so the prunes of the start take no source and no part of them. The read
     // tries again where it failed for a while, and stops the start where no try clears it. A file
@@ -328,13 +329,16 @@ fn serve(
     if let super::redact::Found::Job(job) = &peek {
         retain.hold_named(job);
     }
+    // The bound of the heads of the start, read by each try of the start of the log after its
+    // prunes and before it writes anything.
+    let mut bound = StartBound::UNKNOWN;
     let Some(ready) = tree.as_ref().and_then(|tree| {
         begin::start(
             shared,
             (tree, part_at),
             fresh,
-            (size_bound, covered),
-            &mut retain,
+            (size_bound, &found),
+            (&mut retain, &mut bound),
         )
     }) else {
         return;

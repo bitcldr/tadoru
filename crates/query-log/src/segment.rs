@@ -18,6 +18,7 @@
 mod damaged;
 mod files;
 mod folders;
+mod heads;
 mod newest;
 mod open;
 mod read;
@@ -60,6 +61,7 @@ pub use folders::{
 };
 #[cfg(any(test, feature = "bench-internals"))]
 pub use folders::{SET_ASIDE_FILES, set_aside, stamp};
+pub(crate) use heads::{HeadOf, Heads, heads};
 #[cfg(test)]
 pub(crate) use open::holds;
 pub use open::{AppendError, OpenSegment, SegmentError};

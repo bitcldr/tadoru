@@ -89,6 +89,7 @@ fn a_start_on_a_segment_at_the_bound_of_its_index_writes_its_start_frame_in_the_
             now: NOW,
             covered: None,
             size_bound: run.size_bound,
+            bound: crate::frame::HeadBound::Unknown,
         };
         let mut log = segment::start(&tree, &begin).unwrap();
         let gap = Body::Gap(Gap {

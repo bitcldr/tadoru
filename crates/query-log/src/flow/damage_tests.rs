@@ -531,6 +531,7 @@ fn the_health_lists_each_kind_of_damage_and_the_set_aside_and_no_cut() {
         now: DAY_BEFORE + 2 * HOUR,
         covered: None,
         size_bound: segment_bytes(1024),
+        bound: crate::frame::HeadBound::Unknown,
     };
     let log = segment::start_into(&tree, &earlier, &Damaged::new()).unwrap();
     let (slot, number) = (log.open.place().number + 1, log.open.number() + 1);

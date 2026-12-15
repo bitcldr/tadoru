@@ -44,6 +44,9 @@ pub struct Start {
     pub covered: Option<Position>,
     /// The size at which a segment seals, in bytes.
     pub size_bound: u64,
+    /// The bound of each head that the start opens, from the seals and the frames on the disk
+    /// before the start: `Unknown` where the caller knows none.
+    pub bound: HeadBound,
 }
 
 /// Why a segment stays as it is, and takes no write.
@@ -195,7 +198,10 @@ pub(super) struct Found {
 }
 
 /// Each segment and each `.new` of a segment under `log/`, with the names that are no segment.
-fn list(tree: &Tree, report: &mut Report) -> Result<(Vec<Place>, Vec<Place>), SegmentError> {
+pub(super) fn list(
+    tree: &Tree,
+    report: &mut Report,
+) -> Result<(Vec<Place>, Vec<Place>), SegmentError> {
     let mut segments = Vec::new();
     let mut news = Vec::new();
     let mut odd = |path: String| report.not_segments.push(path);
@@ -1097,6 +1103,7 @@ pub(crate) fn open_next_beside(
         now,
         covered: None,
         size_bound,
+        bound,
     };
     let place = new_place_beside(tree, &start, taken)?;
     OpenSegment::open_with(
@@ -1110,13 +1117,14 @@ pub(crate) fn open_next_beside(
 }
 
 /// Open a new segment of number `number` in the folder of the day of the clock. A start opens it
-/// before the rollups of its run count, so its head knows no bound.
+/// before the rollups of its run count, so its head takes the bound that the caller of the start
+/// read from the seals and the frames on the disk.
 pub(super) fn open_new(
     tree: &Tree,
     start: &Start,
     number: u64,
 ) -> Result<OpenSegment, SegmentError> {
-    open_new_with(tree, start, number, HeadBound::Unknown)
+    open_new_with(tree, start, number, start.bound)
 }
 
 /// [`open_new`], with `bound` in the head.

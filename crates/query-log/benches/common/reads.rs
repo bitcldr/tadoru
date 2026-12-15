@@ -192,6 +192,7 @@ impl Opened {
                 now,
                 covered: None,
                 size_bound: settings().size_bound,
+                bound: query_log::frame::HeadBound::Unknown,
             },
         )
         .expect("a start of the log");

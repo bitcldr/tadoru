@@ -22,10 +22,10 @@ use std::time::Duration;
 use super::shared::Shared;
 use super::writer::{CLOSE_AGAIN, Retain, stopped};
 use crate::durable::Tree;
-use crate::frame::{Begin, Body, Position};
+use crate::frame::{Begin, Body, HeadBound};
 use crate::part::{self, Ids, Part, StoreId};
 use crate::retention::Retained;
-use crate::rollup::Segment;
+use crate::rollup::{Found, Segment, StartBound};
 use crate::segment::{self, AppendError, Known, OpenSegment, Rule, SegmentError, Start};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -54,6 +54,19 @@ enum Begun {
     Failed(String),
 }
 
+/// The bound of a start of the log of `tree` with the month files `found`, read from the log as the
+/// prunes of the start left it. A read of the heads that fails leaves every head of the start
+/// `Unknown`, and the start goes on.
+fn start_bound_of(tree: &Tree, found: &Found) -> StartBound {
+    match segment::heads(tree) {
+        Ok(heads) => crate::rollup::start_bound(tree, found, &heads),
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "the heads of the log did not read, so the heads of the start hold no bound");
+            StartBound::UNKNOWN
+        }
+    }
+}
+
 /// Why the start frame of the run is not on the disk.
 enum Unstarted {
     /// The segment cannot take it by a rule of the seal.
@@ -69,14 +82,17 @@ pub(super) fn start(
     shared: &Arc<Shared>,
     (tree, part_at): (&Tree, &super::PartAt),
     fresh: [u8; 16],
-    bounds: (u64, Option<Position>),
-    retain: &mut Retain,
+    (size_bound, found): (u64, &Found),
+    (retain, bound): (&mut Retain, &mut StartBound),
 ) -> Option<Ready> {
-    let (size_bound, covered) = bounds;
+    let covered = found.covered;
     let mut log = None;
     let mut broken_once = false;
     let mut told = false;
     let mut told_room = false;
+    // The bound is read at the first try, and again only after a try whose wait deleted a file of
+    // the log or of `set-aside/`: a wait for a backup changes nothing that it reads.
+    let mut stale = true;
     if retain.above_target() {
         let now = shared.clock.wall_ms();
         let retained = shared.on_disk(|| retain.before_start(tree, now));
@@ -95,11 +111,19 @@ pub(super) fn start(
         let started = match log.take() {
             Some(started) => started,
             None => {
+                // The bound of this try reads the log that its prunes left, so the gap that it
+                // finds is the one that the start of the rollups finds.
+                #[cfg(test)]
+                crate::rollup::bound_hooks::note_try(tree);
+                if std::mem::replace(&mut stale, false) {
+                    *bound = shared.on_disk(|| start_bound_of(tree, found));
+                }
                 let begin = Start {
                     store: fresh,
                     now,
                     covered,
                     size_bound,
+                    bound: bound.head,
                 };
                 let account = Arc::clone(&retain.account);
                 match shared.on_disk(|| {
@@ -107,7 +131,8 @@ pub(super) fn start(
                 }) {
                     Ok(started) => started,
                     Err(error) if error.is_no_room() => {
-                        wait_for_room(shared, tree, retain, (None, &error), &mut told_room);
+                        stale |=
+                            wait_for_room(shared, tree, retain, (None, &error), &mut told_room);
                         continue;
                     }
                     // A start can owe the record of a loss that only a segment written whole holds,
@@ -134,7 +159,15 @@ pub(super) fn start(
                 }
             }
         };
-        match shared.on_disk(|| begin((tree, part_at), started, fresh, now, size_bound)) {
+        match shared.on_disk(|| {
+            begin(
+                (tree, part_at),
+                started,
+                fresh,
+                now,
+                (size_bound, bound.head),
+            )
+        }) {
             Begun::Started(ready) => {
                 shared
                     .appends_short
@@ -148,7 +181,10 @@ pub(super) fn start(
             }
             Begun::Room(kept, error) => {
                 log = kept.map(|kept| *kept);
-                wait_for_room(shared, tree, retain, (log.as_mut(), &error), &mut told_room);
+                let deleted =
+                    wait_for_room(shared, tree, retain, (log.as_mut(), &error), &mut told_room);
+                // A try that gives no log back can have changed the files of the log.
+                stale |= deleted || log.is_none();
             }
         }
     }
@@ -164,7 +200,7 @@ fn wait_for_room(
     retain: &mut Retain,
     refused: (Option<&mut segment::Log>, &SegmentError),
     told: &mut bool,
-) {
+) -> bool {
     let (kept, error) = refused;
     shared
         .appends_short
@@ -172,41 +208,47 @@ fn wait_for_room(
     if !std::mem::replace(told, true) {
         tracing::warn!(target: TARGET, %error, "the start of the query log waits for room: it prunes and tries again each minute, and where the seals cover no segment that can go, it needs a larger retention_mib");
     }
-    trim_aside(shared, tree, retain);
+    let trimmed = trim_aside(shared, tree, retain);
     let now = shared.clock.wall_ms();
     let retained = shared.on_disk(|| match kept {
         Some(log) => retain.prune_kept(tree, now, &mut log.segments, &log.open),
         None => retain.before_start(tree, now),
     });
+    let deleted = retained.is_some();
     publish(shared, retained);
     continue_after(shared, CLOSE_AGAIN);
+    trimmed || deleted
 }
 
 /// Trim `set-aside/` again where the trim of the bind waited for a backup and the folder holds
 /// more than the whole bound of the log, so the start can find room. A backup that still holds
-/// the lock leaves it for the next try.
-fn trim_aside(shared: &Shared, tree: &Tree, retain: &Retain) {
+/// the lock leaves it for the next try. Whether the trim ran.
+fn trim_aside(shared: &Shared, tree: &Tree, retain: &Retain) -> bool {
     let account = &retain.account;
     let limit = account.policy().limit;
     if !account
         .aside_room()
         .is_some_and(|room| room.trim_waits(limit))
     {
-        return;
+        return false;
     }
     let out = match tree.backups_out() {
         Ok(Some(out)) => out,
-        Ok(None) => return,
+        Ok(None) => return false,
         Err(error) => {
             tracing::warn!(target: TARGET, %error, "the hold of the backups for the trim of set-aside/ failed");
-            return;
+            return false;
         }
     };
     match shared.on_disk(|| crate::retention::trim_aside(tree, &out, account)) {
-        Ok(Some(room)) => shared.damaged.note_room(room),
-        Ok(None) => {}
+        Ok(Some(room)) => {
+            shared.damaged.note_room(room);
+            true
+        }
+        Ok(None) => false,
         Err(error) => {
             tracing::warn!(target: TARGET, %error, "the trim of set-aside/ failed");
+            false
         }
     }
 }
@@ -283,14 +325,14 @@ fn begin(
     log: segment::Log,
     fresh: [u8; 16],
     now: i64,
-    size_bound: u64,
+    (size_bound, bound): (u64, HeadBound),
 ) -> Begun {
     let out = match tree.backups_out() {
         Ok(Some(out)) => out,
         Ok(None) => return Begun::Wait(Box::new(log)),
         Err(error) => return Begun::Failed(format!("the hold of the backups: {error}")),
     };
-    let log = match seal_first(tree, log, fresh, now, size_bound) {
+    let log = match seal_first(tree, log, fresh, now, (size_bound, bound)) {
         Ok(log) => log,
         Err(begun) => return begun,
     };
@@ -369,7 +411,7 @@ fn seal_first(
     log: segment::Log,
     fresh: [u8; 16],
     now: i64,
-    size_bound: u64,
+    (size_bound, bound): (u64, HeadBound),
 ) -> Result<segment::Log, Begun> {
     let Some(rule) = log.open.seal_rule(&largest_start(now)) else {
         return Ok(log);
@@ -406,7 +448,7 @@ fn seal_first(
         .position(|known| known.number.is_none())
         .unwrap_or(segments.len());
     segments.insert(at, segment::of_sealed(&sealed, head));
-    match segment::open_next(tree, store, number + 1, now, size_bound) {
+    match segment::open_next_with(tree, store, number + 1, (now, size_bound), bound) {
         Ok(open) => Ok(segment::Log {
             open,
             report,

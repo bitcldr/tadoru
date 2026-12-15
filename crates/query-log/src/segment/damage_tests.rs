@@ -110,6 +110,7 @@ fn config(now: i64) -> Start {
         now,
         covered: None,
         size_bound: segment_bytes(1024),
+        bound: crate::frame::HeadBound::Unknown,
     }
 }
 
@@ -1360,6 +1361,7 @@ fn a_seeded_loop_of_hits_over_every_structure_keeps_the_rest_of_the_log() {
                 now,
                 covered: None,
                 size_bound: segment_bytes(1024),
+                bound: crate::frame::HeadBound::Unknown,
             };
             let started = super::start(&tree, &begin).unwrap();
             // A cut only of the file hit, and with no frame after it that the hit did not touch:

@@ -19,6 +19,7 @@ fn config(now: i64) -> Start {
         now,
         covered: None,
         size_bound: segment_bytes(1024),
+        bound: crate::frame::HeadBound::Unknown,
     }
 }
 

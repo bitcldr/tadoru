@@ -202,6 +202,7 @@ fn a_read_gives_no_index_from_a_trailer_exactly_where_a_start_finds_it_broken() 
                 now: DAY + 300_000,
                 covered: None,
                 size_bound: segment_bytes(1024),
+                bound: crate::frame::HeadBound::Unknown,
             },
         )
         .unwrap();

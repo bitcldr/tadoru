@@ -826,6 +826,7 @@ fn damage_then_metadata_in_a_resumed_segment_counts_as_input_through_its_seal_an
             now: T0 + 4,
             covered: at_the_rows,
             size_bound: 8 << 20,
+            bound: crate::frame::HeadBound::Unknown,
         },
     )
     .unwrap();
@@ -975,6 +976,7 @@ const fn tail_start() -> crate::segment::Start {
             frame: 1,
         }),
         size_bound: 8 << 20,
+        bound: crate::frame::HeadBound::Unknown,
     }
 }
 

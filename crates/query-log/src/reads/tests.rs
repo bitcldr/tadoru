@@ -642,6 +642,7 @@ fn the_catalog_of_a_start_reads_every_row_of_the_log() {
             now: DAY + 300_000,
             covered: None,
             size_bound: crate::segment::segment_bytes(1024),
+            bound: crate::frame::HeadBound::Unknown,
         },
     )
     .unwrap();

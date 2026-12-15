@@ -939,8 +939,9 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
 
 /// A start whose segment takes no start frame seals it and opens the next one in the same try. The
 /// sealed segment is in retention before the open one: a bound of size takes it at a prune of the
-/// run, and a restart then records no loss. The head of the segment of the start holds no bound.
-/// So the bound roll seals it at the first flush, and the size takes it too.
+/// run, and a restart then records no loss. The start takes no bound from the data, by the hook of
+/// a read that fails, so the head of the segment of the start holds no bound. So the bound roll
+/// seals it at the first flush, and the size takes it too.
 #[test]
 fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() {
     let mut run = Run::new();
@@ -952,6 +953,7 @@ fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() 
     };
     run.policy = Some(room);
     let tree = survey_tree(&run);
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     let account = Arc::clone(run.account.as_ref().unwrap());

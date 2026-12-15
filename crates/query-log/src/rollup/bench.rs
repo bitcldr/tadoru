@@ -285,6 +285,7 @@ impl Bench {
             now,
             covered: found.covered,
             size_bound: segment_bytes(1024),
+            bound: crate::frame::HeadBound::Unknown,
         };
         let started = segment::start(&tree, &begin).unwrap();
         let open = started.open;

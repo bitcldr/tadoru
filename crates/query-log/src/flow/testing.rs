@@ -296,6 +296,16 @@ impl Run {
         self.root.path().join("telemetry")
     }
 
+    /// The next start of the run takes no bound from the data: its read of the bound fails, so
+    /// each head that it opens holds `Unknown`, and the rollups give no bound until their replay is
+    /// done, as before a start took a bound from the data.
+    pub(crate) fn no_start_bound(&self) {
+        crate::rollup::bound_hooks::FAIL_ONCE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(self.telemetry());
+    }
+
     /// The ids of every row of every frame that the files hold, in the order of the files and their
     /// frames.
     pub(crate) fn ids_on_disk(&self) -> Vec<u64> {

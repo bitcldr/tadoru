@@ -26,6 +26,7 @@ pub(super) fn begin(tree: &Tree, now: i64, covered: Option<Position>) -> Log {
             now,
             covered,
             size_bound: segment_bytes(1024),
+            bound: crate::frame::HeadBound::Unknown,
         },
     )
     .unwrap()
@@ -366,6 +367,7 @@ fn a_folder_of_the_log_that_another_user_can_write_refuses_the_start() {
             now: DAY + HOUR,
             covered: None,
             size_bound: segment_bytes(1024),
+            bound: crate::frame::HeadBound::Unknown,
         },
     );
     assert!(
@@ -417,6 +419,7 @@ fn a_new_head_takes_the_store_of_the_newest_head_and_not_that_of_the_caller() {
         now: DAY + 25 * HOUR,
         covered: None,
         size_bound: segment_bytes(1024),
+        bound: crate::frame::HeadBound::Unknown,
     };
     // A start on the next day opens a segment with a new head.
     let next = start(&tree, &other).unwrap();

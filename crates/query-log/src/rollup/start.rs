@@ -53,10 +53,11 @@
 //!
 //! A start meets a hole where the segment of the floor is not in the log, or where with no floor
 //! the first segment is not segment 1: retention can have deleted frames that only a lost seal
-//! covered. The head of each segment holds the open hour of the rollups at its open, so the first
-//! head past the gap with a bound bounds the hours of those frames: the hour after it. Where no
-//! head past the gap holds one, the clock bounds them, with the latest hour of a head or a question
-//! of the frames that are left. The hours from the open hour through that bound are dark: no seal
+//! covered. The head of each segment bounds the hours of the questions of the frames before it, so
+//! the first head past the gap whose bound is known bounds the hours of those frames: the hour
+//! after it. A head of a start takes its bound from the seals and the frames on the disk, as the
+//! module `bound` says. Where no head past the gap holds one, the clock bounds them, with the
+//! latest hour of a head or a question of the frames that are left. The hours from the open hour through that bound are dark: no seal
 //! holds them, and each question of them counts in the dark range alone. The counting opens at the
 //! hour after them. Before any seal, the start makes the file of each month again that a fault
 //! deleted whole, with a mark of its month, as the marks of its days went with it.
@@ -304,14 +305,18 @@ pub(super) fn seal_end(seal: &Seal) -> i64 {
 /// where a start meets a hole: the segment of the floor `skip` is not in the log, or with no floor
 /// the first segment is not segment 1. A segment that the start set aside is not in the log.
 fn gap_of(skip: Option<Position>, segments: &[Segment]) -> Option<usize> {
+    let numbers: Vec<u64> = segments.iter().map(|segment| segment.number).collect();
+    gap_of_numbers(skip, &numbers)
+}
+
+/// [`gap_of`] over the numbers of the segments of the log, in its order.
+pub(super) fn gap_of_numbers(skip: Option<Position>, numbers: &[u64]) -> Option<usize> {
     match skip {
-        Some(floor) => (!segments
-            .iter()
-            .any(|segment| segment.number == floor.segment))
-        .then(|| segments.partition_point(|segment| segment.number < floor.segment)),
-        None => segments
+        Some(floor) => (!numbers.contains(&floor.segment))
+            .then(|| numbers.partition_point(|number| *number < floor.segment)),
+        None => numbers
             .first()
-            .is_some_and(|segment| segment.number != 1)
+            .is_some_and(|number| *number != 1)
             .then_some(0),
     }
 }
@@ -401,7 +406,7 @@ fn lost_months(
 }
 
 /// The least and the largest hour of the questions of a frame of rows or counts.
-fn hours_of(body: &Body<'_>) -> Option<(i64, i64)> {
+pub(super) fn hours_of(body: &Body<'_>) -> Option<(i64, i64)> {
     let hours: Box<dyn Iterator<Item = i64> + '_> = match body {
         Body::Rows(rows) => Box::new(
             rows.iter()

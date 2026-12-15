@@ -244,6 +244,7 @@ fn the_index_that_a_read_loads_from_a_trailer_is_the_index_of_the_seal() {
             now: DAY + 600_000,
             covered: None,
             size_bound: crate::segment::segment_bytes(1024),
+            bound: crate::frame::HeadBound::Unknown,
         },
     )
     .unwrap();

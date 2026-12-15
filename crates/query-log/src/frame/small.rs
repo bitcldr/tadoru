@@ -17,22 +17,29 @@ pub struct Head {
     pub segment: u64,
     /// When the writer opened the segment, in milliseconds since the Unix epoch.
     pub opened_at: i64,
-    /// How far the rollups counted the frames before the segment, at its open.
+    /// How far the questions of the frames before the segment reach, at its open.
     pub bound: HeadBound,
 }
 
-/// What a head knows of the questions in the frames before its segment.
+/// What a head knows of the questions in the frames before its segment. The frames are those of
+/// a version that the writer of the head reads: a frame of a later version counts in no build that
+/// wrote such a head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadBound {
-    /// No bound is known: the segment opened at a start, after a panic, or in a run whose
-    /// rollups were off or had not counted every frame before it.
+    /// No bound is known: the segment opened after a start whose read of the bound failed, a start
+    /// that met a hole with no head that holds a bound, a log with no head that reads, a start with
+    /// no seal that finds a file with no head, a file in `set-aside/` or a missing number that no
+    /// head of `Empty` explains, a month file of a later version, or a panic, or in a run whose
+    /// rollups had none to give. A head of a build before the bound of the start is `Unknown` too.
     Unknown,
-    /// No frame before the segment holds a question: the first segment of a new store.
+    /// No frame before the segment holds a question: the first segment of a new store, or a log
+    /// of segments 1 to n with no seal, no question and nothing else that names an earlier log.
     Empty,
-    /// The rollups of the run counted every frame before the segment, while their open hour was
-    /// `hour` at most. So each question of those frames counted into an hour of `hour` + 1 h at
-    /// most. `policy` marks a bound of a run whose start took its bound from the clock, as no head
-    /// held one.
+    /// Each question of a frame before the segment that went into the count of its own hour has
+    /// an hour of `hour` + 1 h at most. The writer gives the open hour of its rollups once they
+    /// counted every frame. A start gives the later of the open hour after the last valid seal and
+    /// the hour before the latest question past that seal, with no count. `policy` marks a bound
+    /// of a run whose start took its bound from the clock, as no head held one.
     Open { hour: i64, policy: bool },
 }
 

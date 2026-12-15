@@ -183,17 +183,21 @@ fn seal_newest(run: &crate::flow::testing::Run) {
         now: crate::flow::testing::NOW,
         covered: None,
         size_bound: run.size_bound,
+        bound: crate::frame::HeadBound::Unknown,
     };
     let log = segment::start(&tree, &begin).unwrap();
     log.open.seal(Rule::Size).unwrap();
 }
 
-/// One run of the flow from the hour `at` of the clock on: its start and bound roll, `count`
+/// One run of the flow from the hour `at` of the clock on, with no bound of the start from the
+/// data: its start and bound roll, `count`
 /// rows of five past the hour, and the close of that hour an hour later. The run stops, with its
 /// newest segment sealed.
 fn flow_hour(run: &mut crate::flow::testing::Run, from: u64, count: u64, at: i64) {
     use crate::flow::testing::{free, send, taken};
     let segments = heads(run.root.path()).len();
+    // The start takes no bound from the data, so it rolls to the head of the open hour.
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     if segments > 0 {

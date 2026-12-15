@@ -329,6 +329,7 @@ fn a_gap_that_no_other_segment_records_waits_for_the_lock_of_the_backups() {
             now: DAY + HOUR,
             covered,
             size_bound: segment_bytes(1024),
+            bound: crate::frame::HeadBound::Unknown,
         },
     );
     assert!(

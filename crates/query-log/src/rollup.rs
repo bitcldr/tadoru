@@ -15,6 +15,7 @@
 //! that they need, and `redact` what a redaction asks of them. `room` holds the account of the
 //! month files in memory mode.
 
+mod bound;
 mod close;
 mod count;
 mod fit;
@@ -68,8 +69,13 @@ mod runs_tests;
 #[cfg(test)]
 mod seal_damage_tests;
 #[cfg(test)]
+mod start_bound_tests;
+#[cfg(test)]
 mod start_tests;
 
+#[cfg(test)]
+pub(crate) use bound::hooks as bound_hooks;
+pub(crate) use bound::{StartBound, start_bound};
 #[cfg(any(test, feature = "bench-internals"))]
 pub use close::HOURLY_KEPT;
 #[cfg(feature = "bench-internals")]

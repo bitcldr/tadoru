@@ -450,8 +450,10 @@ pub(super) fn later_frame(number: u32, at: i64) -> Vec<u8> {
 /// Step 1 deletes the files that no build can clear: a segment of a later version, a segment
 /// with no head and so no number, which the start sets aside, and a file whose name is not
 /// UTF-8. Each holds a raw value, and no file holds it after step 1. The rollups were off for
-/// the segment of a later version, and run again. Break: leave the segments that no build can
-/// clear.
+/// the segment of a later version, and run again. The start of the run read the rows of that
+/// segment before its frame of a later version, and its head holds the bound from the data: the
+/// hour of the seals, which the rows do not pass. Breaks: leave the segments that no build can
+/// clear, and a start that takes no bound from the data.
 #[test]
 fn step_1_deletes_the_segments_that_no_build_clears() {
     use std::os::unix::ffi::OsStrExt;
@@ -478,6 +480,19 @@ fn step_1_deletes_the_segments_that_no_build_clears() {
     run.start(free());
     run.until_started();
     assert!(run.flow().health().rollups_stopped.is_some());
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    // The newest segment, which the start opened past the file with no head.
+    let second = survey(&tree)
+        .unwrap()
+        .into_iter()
+        .filter(|known| known.number.is_some())
+        .max_by_key(|known| known.number)
+        .and_then(|known| known.bound);
+    let bound = frame::HeadBound::Open {
+        hour: hour_of(NOW),
+        policy: false,
+    };
+    assert_eq!(second, Some(bound), "the head of the start");
     assert_eq!(raw_value_under(&run.telemetry()).len(), 3);
     run.flow()
         .redact(Column::Name, false, "admin", NOW, PATIENCE)
@@ -497,18 +512,21 @@ fn step_1_deletes_the_segments_that_no_build_clears() {
         flow.health().rollups_stopped.is_none()
     });
     // Step 1 deleted a segment whose input no seal holds, so the start of the rollups meets a
-    // hole and leaves the hour of the clock dark. The rollups count again from the hour after
-    // it: the close of that hour writes its seal, and the dark hour has none.
+    // hole. The head of the start bounds it, with no clock: the hour of the seals and the hour
+    // after it are dark. The rollups count again from the hour after them: the close of that hour
+    // writes its seal, and the dark hours have none.
     let dark = run.flow().health().uncounted.expect("a dark range");
-    assert_eq!(dark.through, hour_of(NOW));
-    run.step(Duration::from_secs(3_600));
-    send(&run, 10, 3, NOW + HOUR + 1_000);
+    assert_eq!(dark.through, hour_of(NOW) + HOUR);
+    assert_eq!(dark.bound, crate::segment::DarkBound::Head);
+    run.step(Duration::from_secs(2 * 3_600));
+    send(&run, 10, 3, NOW + 2 * HOUR + 1_000);
     taken(&run);
     run.step(Duration::from_secs(3_600));
     run.step_until("a seal of the hour", Duration::from_secs(600), |_| {
-        seal_of(&run.telemetry(), hour_of(NOW) + HOUR)
+        seal_of(&run.telemetry(), hour_of(NOW) + 2 * HOUR)
     });
     assert!(!seal_of(&run.telemetry(), hour_of(NOW)));
+    assert!(!seal_of(&run.telemetry(), hour_of(NOW) + HOUR));
 }
 
 /// The start of the hour of `at`.

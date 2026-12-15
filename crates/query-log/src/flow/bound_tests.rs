@@ -1,6 +1,8 @@
 //! The bound in the heads that the writer writes. Each live open takes the open hour of the
 //! rollups. The bound roll comes once for each start whose segment holds none. It does not come
 //! where the rollups are off, where a job of a redaction is in work, or where no room stands.
+//! Each start here takes no bound from the data, by the hook of a read of the bound that fails, so
+//! its heads hold none until the bound roll.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -55,6 +57,7 @@ fn seal_newest(run: &Run) {
         now: NOW,
         covered: None,
         size_bound: run.size_bound,
+        bound: crate::frame::HeadBound::Unknown,
     };
     let log = segment::start(&tree, &begin).unwrap();
     log.open.seal(Rule::Size).unwrap();
@@ -101,6 +104,7 @@ fn flushes(run: &Run, flushes: u32) {
 #[test]
 fn a_start_past_a_sealed_segment_rolls_once_to_a_head_with_the_open_hour() {
     let mut run = sealed_run();
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     run.flush_until("the bound roll", |_| heads(&run).len() == 3);
@@ -154,6 +158,7 @@ fn a_run_with_the_rollups_off_rolls_by_no_bound() {
 #[test]
 fn a_job_of_a_redaction_holds_the_bound_roll_and_its_boundary_gives_the_bound() {
     let mut run = sealed_run();
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     // No flush came yet, as the clock did not move.
@@ -239,6 +244,7 @@ fn at_the_most_segment_files_the_bound_roll_waits_and_drops_no_row() {
         target: 1 << 40,
         max_segments: 2,
     });
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     send(&run, 10, 3, NOW + 2);
@@ -287,6 +293,7 @@ fn with_no_room_for_a_roll_the_bound_roll_waits_and_drops_no_row() {
         target: 0,
         max_segments: 8,
     });
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     send(&run, 5_000, 3, NOW + 2);
@@ -314,10 +321,11 @@ fn with_no_room_for_a_roll_the_bound_roll_waits_and_drops_no_row() {
 }
 
 /// A start whose start frame does not fit the newest segment seals it first, and opens the next
-/// with `Unknown`: the rollups of the run do not exist yet. The bound roll then gives the next
-/// head the open hour. Break: the seal before the start frame passes `Empty`.
+/// with the bound of the start: the open hour after the seals of the empty hours before the
+/// rows, which the rows of that hour do not pass. So no bound roll follows. Break: the seal before
+/// the start frame writes `Unknown`.
 #[test]
-fn the_seal_before_the_start_frame_opens_with_unknown() {
+fn the_seal_before_the_start_frame_opens_with_the_bound_of_the_start() {
     let mut run = Run::started();
     send(&run, 0, 50, NOW);
     taken(&run);
@@ -326,15 +334,9 @@ fn the_seal_before_the_start_frame_opens_with_unknown() {
     run.size_bound = super::testing::valid_end(&bytes) as u64 + 8;
     run.start(free());
     run.until_started();
-    run.flush_until("the bound roll", |_| heads(&run).len() == 3);
-    assert_eq!(
-        heads(&run),
-        [
-            (1, HeadBound::Empty),
-            (2, HeadBound::Unknown),
-            (3, open(NOW))
-        ]
-    );
+    assert_eq!(heads(&run), [(1, HeadBound::Empty), (2, open(NOW))]);
+    flushes(&run, 5);
+    assert_eq!(heads(&run).len(), 2, "no bound roll: {:?}", heads(&run));
 }
 
 /// The offset and the length of the first frame of `kind` of the segment file `bytes`.
@@ -374,6 +376,7 @@ fn a_sealed_newest_whose_frame_of_counts_does_not_read_rolls_to_the_open_hour() 
     let (at, len) = frame_of(&bytes, crate::frame::Kind::Counts);
     bytes[at + len - 1] ^= 0xff;
     std::fs::write(&path, &bytes).unwrap();
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     assert_eq!(heads(&run)[1], (2, HeadBound::Unknown));
@@ -403,6 +406,7 @@ fn no_bound_roll_comes_while_frames_of_the_start_wait_for_their_count() {
         .fail(crate::durable::Step::Write, month, rustix::io::Errno::NOSPC);
     run.recorder
         .fail(crate::durable::Step::Write, month, rustix::io::Errno::NOSPC);
+    run.no_start_bound();
     run.start(free());
     run.until_started();
     run.flush_until("full", |flow| flow.health().full);

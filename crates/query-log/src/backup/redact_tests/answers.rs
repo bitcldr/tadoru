@@ -74,6 +74,7 @@ pub(super) fn read_back(root: &Path, from: i64, now: i64) -> Answers {
         now,
         covered: None,
         size_bound: 4 << 10,
+        bound: crate::frame::HeadBound::Unknown,
     };
     let started = segment::start(&tree, &begin).unwrap();
     let newest = started.report.newest();

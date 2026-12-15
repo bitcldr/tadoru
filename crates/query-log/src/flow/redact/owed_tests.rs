@@ -85,6 +85,7 @@ fn keep_segment_1(run: &mut Run) {
         now: crate::flow::testing::NOW,
         covered: None,
         size_bound: run.size_bound,
+        bound: crate::frame::HeadBound::Unknown,
     };
     segment::start(&tree, &begin)
         .unwrap()
