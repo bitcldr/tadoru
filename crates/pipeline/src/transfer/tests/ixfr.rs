@@ -309,6 +309,55 @@ async fn a_client_at_a_start_of_the_list_gets_the_differences_from_it() {
     assert_eq!(single(&current).0.answers.len(), 1);
 }
 
+/// A signed IXFR from a start of the list gets its differences in a stream with a seal. Every
+/// message carries a TSIG record and checks in order through `StreamCheck`, and what `Reader` reads
+/// of the checked messages applies strictly to the copy at the serial of the client.
+///
+/// Break: a signed IXFR that needs a stream gets a signed REFUSED with code 21.
+#[tokio::test]
+async fn a_signed_ixfr_streams_its_differences_signed() {
+    let versions = versions();
+    let service = super::signed::keyed(gated(&listed(&versions), crate::Ixfr::Incremental));
+    let (bytes, asked) = super::signed::signed(&ixfr(2), 0x5500);
+    let mut out = Vec::new();
+    let streamed = service
+        .handle_stream(&bytes, context(CLIENT, Transport::Tcp), &mut out)
+        .await;
+    let run = transfer((streamed, out));
+    assert_eq!(run.kind(), TransferKind::IxfrIncremental);
+    let messages = super::signed::checked(&asked, &super::signed::sealed(&run));
+    let mut reader = Reader::new(
+        0x5500,
+        Name::from_text("example.test.").expect("a name"),
+        Mode::Ixfr {
+            serial: Serial::new(2),
+            datagram: false,
+        },
+        Limits {
+            records: 1_000,
+            messages: 1_000,
+            octets: 1 << 20,
+        },
+    );
+    let mut done = None;
+    for message in &messages {
+        match reader.read(message).expect("a message that reads") {
+            Step::More(next) => reader = next,
+            Step::Done(read) => {
+                done = Some(read);
+                break;
+            }
+        }
+    }
+    let Some(Transferred::Incremental { differences, .. }) = done else {
+        panic!("not an incremental answer");
+    };
+    assert_eq!(
+        apply_strict(&Secondary::of(&versions[0]), differences.iter()).expect("a strict apply"),
+        Secondary::of(&versions[2])
+    );
+}
+
 /// A client at a serial that the list does not start at gets the whole zone: before the list
 /// (`not-held`), at a serial behind the zone that it never served (`not-held`), and exactly 2^31
 /// away (`undefined`). Each stream reads back whole. The control: a client at the first serial of

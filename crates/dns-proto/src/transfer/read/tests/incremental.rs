@@ -46,6 +46,7 @@ pub(super) fn packed(apex: &str, records: &[Record<'static>], aim: usize) -> Vec
         false,
         Some(&Edns::new(1232)),
         1232,
+        0,
         records.iter(),
     )
     .with_aim(aim)

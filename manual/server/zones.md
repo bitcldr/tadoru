@@ -990,9 +990,13 @@ onto the wrong records. No server can tell. A cluster of servers sends whole zon
 A transfer goes over plain TCP alone. DNS over TLS, HTTPS and QUIC refuse it. A rule trusts the
 network of an address, and is no proof of who sent the request: TCP proves that the reply reached
 the address, and not which program on that machine asked. So keep this server and its secondaries
-on a network that you trust, such as a VPN between them. This build has no signed transfer and no
-transfer over TLS. A signed transfer request gets REFUSED with code 21 (Not Supported), and a
-signed IXFR that holds the serial of the zone gets the one SOA of the zone, signed.
+on a network that you trust, such as a VPN between them. This build has no transfer over TLS.
+
+A transfer request signed with a TSIG key that this server holds gets a signed answer. Each message
+of an AXFR or IXFR carries its own TSIG record, the first and the last included, so the secondary
+checks the whole stream (RFC 8945). A signed request still needs a rule that allows its address,
+and it spends a start of its client as an unsigned one does. This build has no transfer rule by key
+yet.
 
 Each client gets a share of the server. One address runs at most 2 transfers at once and starts at
 most 6 a minute. One range, a `/24` of IPv4 or a `/56` of IPv6, runs at most 2 at once and starts

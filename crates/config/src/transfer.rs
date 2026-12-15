@@ -464,7 +464,9 @@ pub(crate) fn warnings_with(
 /// The owner and the type of each record of `zone` that no message of a transfer holds, even
 /// alone, in the order of a transfer. The verdict is the one of [`Pack`]: the record alone in a
 /// first message, after the question at the apex and an OPT record, which is where it is largest.
-/// A record within the aim of a message fits whatever the apex, so only a longer one is packed.
+/// The message keeps the room of the longest TSIG record that this server signs, since any
+/// transfer can be signed by any key. A record within the aim of a message fits whatever the apex,
+/// so only a longer one is packed.
 fn oversized_in(zone: &Zone) -> impl Iterator<Item = (Name<'static>, RecordType)> + '_ {
     let question = Question {
         name: zone.apex().clone(),
@@ -483,6 +485,7 @@ fn oversized_in(zone: &Zone) -> impl Iterator<Item = (Name<'static>, RecordType)
                 false,
                 Some(&edns),
                 Edns::DEFAULT_PAYLOAD_SIZE,
+                tadoru_core::TsigKey::TRAILER_MAX,
                 std::iter::once(*record),
             );
             matches!(alone.next(), Some(Err(_)))

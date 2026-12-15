@@ -1116,6 +1116,43 @@ fn the_trailer_bounds_what_the_signature_adds() {
     }
 }
 
+/// `TsigKey::TRAILER_MAX` bounds every trailer that this server signs: each algorithm, each
+/// algorithm name that it takes on the wire, and the longest request MAC, the output, with a key
+/// name of 128 octets. The largest is 235 octets, a literal: `hmac-sha512-256` named in full with a
+/// MAC of 64 octets.
+///
+/// Break: `TRAILER_MAX` counts the MAC that the key sends, 32 octets for `hmac-sha512-256`.
+#[test]
+fn the_longest_trailer_is_235_octets() {
+    assert_eq!(TsigKey::TRAILER_MAX, 235);
+    let long = format!("{}.{}.", "a".repeat(63), "b".repeat(62));
+    let mut longest = 0;
+    for algorithm in TsigAlgorithm::ALL {
+        let key = key_of(&long, algorithm);
+        let keys = set(&[&key]);
+        let names = [algorithm.wire_name(), algorithm.name()];
+        for named in names.into_iter().filter(|named| *named != "hmac-sha1-96") {
+            let wire = Sign {
+                algorithm: format!("{named}."),
+                mac_size: algorithm.output_len(),
+                ..Sign::by(&key)
+            }
+            .of(&query());
+            let judged = judge_at(&wire, &keys, NOW);
+            let Judged::Signed(signed) = &judged else {
+                panic!("not signed: {} as {named}: {judged:?}", algorithm.name());
+            };
+            assert!(
+                signed.trailer_len() <= TsigKey::TRAILER_MAX,
+                "{} as {named}",
+                algorithm.name()
+            );
+            longest = longest.max(signed.trailer_len());
+        }
+    }
+    assert_eq!(longest, 235);
+}
+
 /// `appended_len` is what `sign` adds to an answer, by the first question of the answer alone: a
 /// key name in full, a key name that shares the labels of the question (`k.a.` and `a.`, and
 /// `key.example.com.` and `example.com.`), and an answer with no question, where the key name goes

@@ -249,6 +249,7 @@ fn stream(
         false,
         Some(&Edns::new(1232)),
         1232,
+        0,
         records.iter(),
     )
     .with_aim(aim)

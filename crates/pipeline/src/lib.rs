@@ -152,7 +152,7 @@ pub use transfer::fuzzing::{
     answer_for_fuzzing, padding_for_fuzzing, refusal_for_fuzzing, stream_for_fuzzing,
 };
 pub use transfer::{
-    CutReason, Ended, Ixfr, Stop, Transfer, TransferKind, TransferPlaces, WholeReason,
+    CutReason, Ended, Ixfr, Seal, Stop, Transfer, TransferKind, TransferPlaces, WholeReason,
 };
 
 /// What the transport must do with the buffer after `handle` returns.

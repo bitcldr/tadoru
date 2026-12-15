@@ -16,8 +16,9 @@ pub const TRANSFER_MESSAGE: usize = 16_000;
 /// A record that no message of a transfer holds, even alone.
 ///
 /// `len` is the octets of a message that holds the record alone with every name in full: the
-/// header, the question and the OPT record where it is the first message, and the record. It is
-/// past 65,535, the most a message holds (RFC 1035 section 4.2.2).
+/// header, the question and the OPT record where it is the first message, the record, and the
+/// room that every message keeps for its TSIG record. It is past 65,535, the most a message holds
+/// (RFC 1035 section 4.2.2).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("a {rtype} record at {owner} takes a message of {len} octets, and no message holds that")]
 pub struct Oversized {
@@ -37,6 +38,9 @@ pub struct Oversized {
 ///   option of the response that the caller names, EDNS EXPIRE ([`Pack::with_expire`]).
 /// - Each message has its own table of names, which compares labels with their case (RFC 5936
 ///   section 3.4). A record of a type that may not compress keeps its names in full.
+/// - Every message keeps room at its end for a TSIG record of `trailer` octets, which the caller
+///   appends after it (RFC 8945 section 5.3.1). The aim and the bound of 65,535 count that room.
+///   A transfer of an unsigned query keeps none.
 /// - A message takes records until the next one passes the aim, [`TRANSFER_MESSAGE`]. A record that
 ///   passes the aim alone goes alone, in a message of up to 65,535 octets.
 /// - A record is written only where its length with every name in full ([`Record::wire_len`])
@@ -56,6 +60,8 @@ pub struct Pack<'q, I: Iterator> {
     /// The OPT record of the first message, written once. Its length is the room that the first
     /// message keeps at its end.
     opt: Option<Vec<u8>>,
+    /// The octets that every message keeps at its end for a TSIG record.
+    trailer: usize,
     aim: usize,
     records: Peekable<I>,
     /// No message went out yet, so the next one holds the question and the OPT record.
@@ -67,13 +73,15 @@ pub struct Pack<'q, I: Iterator> {
 impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Pack<'q, I> {
     /// The messages of a transfer that answers a query with `id`, `question` and the RD bit
     /// `recursion_desired`, whose OPT record is `query_edns`, from a server whose payload size is
-    /// `payload_size`.
+    /// `payload_size`. Every message keeps `trailer` octets for the TSIG record of a signed
+    /// transfer, or 0.
     pub fn new(
         id: u16,
         question: Question<'q>,
         recursion_desired: bool,
         query_edns: Option<&Edns<'_>>,
         payload_size: u16,
+        trailer: usize,
         records: I,
     ) -> Self {
         let flags = Flags::query(Opcode::QUERY)
@@ -92,6 +100,7 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Pack<'q, I> {
             question,
             edns,
             opt,
+            trailer,
             aim: TRANSFER_MESSAGE,
             records: records.peekable(),
             first: true,
@@ -153,7 +162,7 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Iterator for Pack<'q, I
         let room = match (opening, &self.opt) {
             (true, Some(opt)) => opt.len(),
             _ => 0,
-        };
+        } + self.trailer;
         let mut out = Vec::with_capacity(self.aim);
         let mut offsets = NameOffsets::new(0);
         out.extend_from_slice(&[0; Header::LEN]);
@@ -252,7 +261,7 @@ mod tests {
         records: &[Record<'static>],
         aim: usize,
     ) -> Vec<Result<Vec<u8>, Oversized>> {
-        Pack::new(0x1234, question, true, query_edns, 1232, records.iter())
+        Pack::new(0x1234, question, true, query_edns, 1232, 0, records.iter())
             .with_aim(aim)
             .collect()
     }
@@ -285,6 +294,7 @@ mod tests {
                     recursion_desired,
                     query.as_ref(),
                     1232,
+                    0,
                     records.iter(),
                 )
                 .with_aim(1)
@@ -618,10 +628,95 @@ mod tests {
         );
     }
 
+    /// Every message keeps the room of its TSIG record, the first and each later one. The aim is
+    /// 12 + 17 + 4 * 16 + 40, 133 octets. With a room of 40, a first message without an OPT record
+    /// takes the question and four A records at the apex of 16 octets, 93 octets. A later message
+    /// holds no question: its first owner is in full, 27 octets, and each next one 16, so it takes
+    /// four records too, 87 octets. Without the room the same aim takes six in each message, up to
+    /// 125 and 119 octets. Break: the room counts on the first message alone.
+    #[test]
+    fn every_message_keeps_the_room_of_its_trailer() {
+        let records: Vec<_> = (1..=20).map(|last| a("example.com.", last)).collect();
+        let aim = 12 + 17 + 4 * 16 + 40;
+        let counts = |trailer: usize| -> Vec<usize> {
+            Pack::new(
+                1,
+                question("example.com."),
+                false,
+                None,
+                1232,
+                trailer,
+                records.iter(),
+            )
+            .with_aim(aim)
+            .map(|message| Message::parse(&message.unwrap()).unwrap().answers.len())
+            .collect()
+        };
+        assert_eq!(counts(40), [4, 4, 4, 4, 4]);
+        assert_eq!(counts(0), [6, 6, 6, 2]);
+    }
+
+    /// The bound of 65,535 counts the room on every message. In a later message, a record of
+    /// 65,500 octets of data fills 65,535 with no room; with a room of 235 it fits at 65,265
+    /// octets of data, and one octet more is `Oversized` with `len` 65,536. In a first message
+    /// with its OPT record the edge moves the same: 65,472 less 235 octets of data fit, and one
+    /// more does not. Break: the bound leaves out the room.
+    #[test]
+    fn a_message_near_65535_fits_with_its_trailer() {
+        let lead = a("example.com.", 1);
+        let later = |data: usize| -> Vec<Result<usize, Oversized>> {
+            let records = [lead.clone(), opaque("example.com.", &zeros(data))];
+            Pack::new(
+                1,
+                question("example.com."),
+                false,
+                None,
+                1232,
+                235,
+                records.iter(),
+            )
+            .map(|message| message.map(|message| message.len()))
+            .collect()
+        };
+        assert_eq!(later(65_265), [Ok(45), Ok(65_300)]);
+        assert_eq!(
+            later(65_266),
+            [
+                Ok(45),
+                Err(Oversized {
+                    owner: name("example.com."),
+                    rtype: RecordType::new(65280),
+                    len: 65_536,
+                })
+            ]
+        );
+        let opt = query_opt(false);
+        let first = |data: usize| {
+            let records = [opaque("example.com.", &zeros(data))];
+            Pack::new(
+                1,
+                question("example.com."),
+                false,
+                Some(&opt),
+                1232,
+                235,
+                records.iter(),
+            )
+            .next()
+            .unwrap()
+        };
+        // The owner points at the question, so the message is 11 octets shorter than its bound.
+        assert_eq!(first(65_237).map(|message| message.len()), Ok(65_289));
+        assert_eq!(
+            first(65_238).map_err(|oversized| oversized.len),
+            Err(65_536)
+        );
+    }
+
     /// No record, no message: a transfer never holds a message with an empty answer section.
     #[test]
     fn an_empty_iterator_gives_no_message() {
-        let mut pack = Pack::new(1, question("example.com."), false, None, 1232, [].iter());
+        let mut pack = Pack::new(1, question("example.com."), false, None, 1232, 0, [].iter());
         assert_eq!(pack.next(), None);
         assert_eq!(pack.next(), None);
     }
@@ -650,6 +745,7 @@ mod tests {
                 false,
                 query,
                 1232,
+                0,
                 records.iter(),
             )
             .with_expire(expire)
@@ -697,6 +793,7 @@ mod tests {
                 false,
                 Some(&query),
                 1232,
+                0,
                 big.iter(),
             )
             .with_expire(expire)

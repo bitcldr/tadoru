@@ -613,6 +613,18 @@ impl Logged {
             .collect()
     }
 
+    /// The `records` of each `cut a zone transfer` line so far, in order: the records that the
+    /// transfer gave to its connection before the cut.
+    pub(crate) fn cut_records(&self) -> Vec<u64> {
+        self.lines("cut a zone transfer")
+            .iter()
+            .filter_map(|line| {
+                let records = line.split("records=").nth(1)?;
+                records.split_whitespace().next()?.parse().ok()
+            })
+            .collect()
+    }
+
     /// How many `sent a zone transfer` lines were logged so far.
     pub(crate) fn sent(&self) -> usize {
         self.lines("sent a zone transfer").len()

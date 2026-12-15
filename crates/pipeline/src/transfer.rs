@@ -19,6 +19,7 @@ use metrics::counter;
 use query_log::Source;
 
 use crate::answer::Answer;
+pub use crate::tsig::Seal;
 use crate::{
     Asker, ConnectionGate, DnsService, Entry, Outcome, Policy, QueryContext, Rcode, Transport,
     row_for, telemetry, update,
@@ -288,6 +289,9 @@ pub struct Transfer {
     sent: [AtomicU64; 3],
     /// [`Transfer::end`] ran, so the drop notes nothing more.
     ended: bool,
+    /// The signer of each message, where the query was signed. The writer of the connection signs
+    /// each message with it right before the write.
+    seal: Option<Seal>,
 }
 
 /// Why the messages of a transfer stopped before the closing SOA. The transport then ends the
@@ -415,7 +419,21 @@ impl Transfer {
             started: std::time::Instant::now(),
             sent: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
             ended: false,
+            seal: None,
         }
+    }
+
+    /// The same transfer, each message of which `seal` signs at its write.
+    pub(crate) fn with_seal(mut self, seal: Seal) -> Self {
+        self.seal = Some(seal);
+        self
+    }
+
+    /// The signer of the messages of a transfer of a signed query, which the writer of the
+    /// connection calls on each message and on the terminator, in the order of its writes. `None`
+    /// for an unsigned query.
+    pub fn seal(&self) -> Option<&Seal> {
+        self.seal.as_ref()
     }
 
     /// Each message of the transfer, whole and without the two-octet length of TCP, the first
@@ -423,7 +441,8 @@ impl Transfer {
     /// or over the SOA of the zone, the records of each difference of its run in the order of RFC
     /// 1995 section 4, and the SOA again.
     ///
-    /// Each message is charged to the octets of the hour of the client before it is given, so the
+    /// A transfer with a seal keeps the room of its TSIG record on every message. Each message is
+    /// charged to the octets of the hour of the client before it is given, with that room, so the
     /// limit is a bound, two transfers of one client together included. A message that
     /// does not fit gives [`Stop::Octets`] and is not charged. A record that fits no message gives
     /// [`Stop::Oversized`], and its warning names its owner and its type. A stop is the last item.
@@ -434,6 +453,7 @@ impl Transfer {
             edns
         });
         let mut stopped = false;
+        let trailer = self.seal.as_ref().map_or(0, Seal::trailer_len);
         let records: Box<dyn Iterator<Item = &Record<'static>> + Send + '_> = match &self.body {
             Body::Whole(zone) => Box::new(zone.transfer_order()),
             Body::Incremental(run) => Box::new(
@@ -448,6 +468,7 @@ impl Transfer {
             self.recursion_desired,
             edns.as_ref(),
             self.payload_size,
+            trailer,
             records,
         )
         .with_expire(crate::expire::option(self.expire))
@@ -456,12 +477,15 @@ impl Transfer {
                 return None;
             }
             let given = match message {
-                Ok(message) => match self.held.charge(message.len(), std::time::Instant::now()) {
+                Ok(message) => match self
+                    .held
+                    .charge(message.len() + trailer, std::time::Instant::now())
+                {
                     true => {
                         let records = message
                             .get(6..8)
                             .map_or(0, |count| u16::from_be_bytes([count[0], count[1]]));
-                        let len = u64::try_from(message.len()).unwrap_or(u64::MAX);
+                        let len = u64::try_from(message.len() + trailer).unwrap_or(u64::MAX);
                         for (sent, more) in self.sent.iter().zip([1, u64::from(records), len]) {
                             sent.fetch_add(more, Ordering::Relaxed);
                         }
@@ -658,14 +682,13 @@ impl DnsService {
         if !datagram && (entry != Entry::Stream || ctx.transport() != Transport::Tcp) {
             return refused("transport", None);
         }
-        // Every transfer query on plain TCP is a start of its client, a FORMERR and a refusal
-        // included. The limit of the starts is enforced after the descendants, so a code decided
-        // before it wins, and a stranger never meets it. An IXFR over UDP spends no start, since it
-        // takes no place and no octet of a transfer. A signed query spends its start below, once
-        // it passed the rules, so the signed REFUSED of a transfer that needs a stream spends none.
+        // Every transfer query on plain TCP is a start of its client, signed or not, a FORMERR and
+        // a refusal of the transfer rules included. A request that the TSIG check refuses never
+        // comes here, so it spends none. The limit of the starts is enforced after the
+        // descendants, so a code decided before it wins, and a stranger never meets it. An IXFR
+        // over UDP spends no start, since it takes no place and no octet of a transfer.
         let now = std::time::Instant::now();
-        let signed = ctx.signed().is_some();
-        if !datagram && !signed {
+        if !datagram {
             self.inner.transfers.start(ctx.client_ip(), now);
         }
         // 2. The shape. Neither query holds a record in its answer section, nor an additional
@@ -776,25 +799,6 @@ impl DnsService {
                 "refused a zone transfer at a limit");
             Decision::answer(Answer::code(Rcode::SERVFAIL))
         };
-        let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
-        // A transfer of a signed request waits for the signature of each message of its stream.
-        // A signed AXFR, and a signed IXFR that needs a stream, get a signed REFUSED with code 21
-        // before they spend a start, so no stream goes out unsigned and a refused retry costs the
-        // client no limit. A signed IXFR that is current keeps its one signed SOA below.
-        let current = |serial: Serial| client_serial == serial || client_serial.is_ahead_of(serial);
-        let streams =
-            question.qtype != RecordType::IXFR || whole_zone_time || !current(zone.soa().serial);
-        if signed && streams {
-            counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_TRANSFER).increment(1);
-            tracing::debug!(%name, client = %ctx.client_ip(), reason = "signed",
-                "refused a zone transfer");
-            return Decision::answer(
-                Answer::code(Rcode::REFUSED).with_extended(InfoCode::NOT_SUPPORTED),
-            );
-        }
-        if signed {
-            self.inner.transfers.start(ctx.client_ip(), now);
-        }
         if let Err(limit) = self.inner.transfers.starts_within(requester.address(), now) {
             return busy(limit);
         }
@@ -809,9 +813,12 @@ impl DnsService {
         // does not. Under the gate `Whole` no list is read. Inside the whole-zone time of its apex,
         // every IXFR gets the whole zone, a client at the serial of the zone or ahead of it too: a
         // new history can reuse the serial of an old content that the client still holds.
+        let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
         let kind = match question.qtype {
             RecordType::IXFR => {
-                if current(zone.soa().serial) && !whole_zone_time {
+                let serial = zone.soa().serial;
+                let held = client_serial == serial || client_serial.is_ahead_of(serial);
+                if held && !whole_zone_time {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
                     // before.
                     outcome(TransferKind::IxfrWhole.family(), "sent");

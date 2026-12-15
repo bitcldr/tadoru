@@ -26,6 +26,8 @@ mod ixfr;
 mod runs;
 // The transfers out of the copy of a secondary, and EDNS EXPIRE on their first message.
 mod copied;
+// The transfers of a signed request, each message signed by the seal of its transfer.
+mod signed;
 
 /// The zone of most tests: its apex, a delegation with glue, and names of its own.
 pub(super) const EXAMPLE: &str = "$TTL 300\n\

@@ -424,8 +424,9 @@ impl Asking {
 /// question; no update in the channel; no count of a query; one count of its word. A replay and a
 /// full book refuse only the requests that the book takes: an UPDATE, an AXFR, and an IXFR off UDP.
 /// Every other request passes both and gets what the same request unsigned gets, signed, with its
-/// count of a query and `valid`. A transfer that passes gets a signed REFUSED, since its stream is
-/// not signed yet. Break: the book takes every opcode, and a replay of a query is refused.
+/// count of a query and `valid`. A transfer that passes streams, and its first message checks as
+/// the first of a signed stream. Break: the book takes every opcode, and a replay of a query is
+/// refused.
 /// Break: the branch of an update runs before the step, and an update with a fault reaches the
 /// channel.
 #[test]
@@ -516,18 +517,31 @@ fn checked_by(mut unsigned: Vec<u8>, key: &Arc<TsigKey>) -> (Vec<u8>, ClientSide
 }
 
 /// That `answered` is what a signed request of a passing cell gets: the answer of `control`, the
-/// same request unsigned, signed and checked by `client`. A transfer of a signed request gets a
-/// signed REFUSED in place of its stream.
+/// same request unsigned, signed and checked by `client`. A transfer of a signed request streams
+/// with its seal, and its first message, signed by the seal, checks as the first of a stream.
 fn passes(answered: &(Streamed, Vec<u8>), control: &str, client: &ClientSide, cell: &str) {
-    let wanted = match control {
-        "a transfer" => format!("{:?}", Rcode::REFUSED),
-        other => other.to_owned(),
-    };
-    assert_eq!(shape(answered), wanted, "{cell}");
-    if let (Streamed::Once(Response::Answered), out) = answered {
-        client
-            .check_reply(out, now())
-            .unwrap_or_else(|fault| panic!("{cell}: the answer does not check: {fault:?}"));
+    assert_eq!(shape(answered), control, "{cell}");
+    match answered {
+        (Streamed::Once(Response::Answered), out) => {
+            client
+                .check_reply(out, now())
+                .unwrap_or_else(|fault| panic!("{cell}: the answer does not check: {fault:?}"));
+        }
+        (Streamed::Transfer(transfer), _) => {
+            let seal = transfer
+                .seal()
+                .unwrap_or_else(|| panic!("{cell}: a signed transfer with no seal"));
+            let mut first = transfer
+                .messages()
+                .next()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| panic!("{cell}: a transfer with no first message"));
+            seal.sign(&mut first).expect("the room of the record");
+            client.stream().next(&first, now()).unwrap_or_else(|fault| {
+                panic!("{cell}: the first message does not check: {fault:?}")
+            });
+        }
+        (Streamed::Once(_), _) => {}
     }
 }
 

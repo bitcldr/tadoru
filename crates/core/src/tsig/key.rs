@@ -39,6 +39,13 @@ impl TsigKey {
     /// fits in 512 octets. A request can carry a longer name, which no key has.
     pub const NAME_MAX: usize = 128;
 
+    /// The longest TSIG record that this server appends to an answer or to a message of a
+    /// stream: a key name of [`Self::NAME_MAX`] octets in full, the 10 fixed octets of a record,
+    /// and 97 octets of data. That data is the algorithm name `hmac-sha512-256` (17 octets), a MAC
+    /// of 64 octets, which a request of that key can carry, and the 16 fixed octets. A transfer can
+    /// be signed by any key, so a check of a zone that holds no key keeps this much room.
+    pub const TRAILER_MAX: usize = 235;
+
     /// The shortest secret, 128 bits. An old peer with a secret of 16 octets can keep it.
     pub const SECRET_MIN: usize = 16;
 

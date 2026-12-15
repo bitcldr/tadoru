@@ -132,6 +132,7 @@ fn an_answer_reads_whole_across_messages() {
             false,
             Some(&Edns::new(1232)),
             1232,
+            0,
             records.iter(),
         )
         .with_aim(aim)

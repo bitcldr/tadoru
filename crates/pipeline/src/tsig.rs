@@ -23,18 +23,19 @@
 //! Every answer to a request that passed is signed at one place, the exit of the entry point,
 //! whatever path wrote it: a zone, the cache, the resolver, a refusal of a rule, the slip of a
 //! stranger, an update and a NOTIFY. Each writer keeps the room of the record in its budget
-//! ([`QueryContext::room`]), so the record always fits. A transfer is not signed yet, so a signed
-//! request of one gets a signed REFUSED.
+//! ([`QueryContext::room`]), so the record always fits. A transfer of a signed request leaves the
+//! same exit with a [`Seal`], which the writer of its connection calls on each message in the
+//! order of its writes (RFC 8945 section 5.3.1).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use dns_proto::{Header, Message, Opcode, RecordType};
+use dns_proto::{Header, Message, Opcode, ProtoError, RecordType};
 use metrics::{counter, gauge};
 use tadoru_core::TsigKeys;
-use tadoru_core::tsig::{Judged, Replays, Signed, TsigRefusal, judge};
+use tadoru_core::tsig::{Judged, Replays, Signed, StreamSigner, TsigRefusal, judge};
 
 use crate::policy::Policy;
 use crate::{DnsService, QueryContext, Response, Streamed, notify, stranger, telemetry, update};
@@ -226,21 +227,54 @@ pub(crate) fn sealed(signed: Option<&Signed>, response: Response, out: &mut Vec<
     }
 }
 
-/// [`sealed`] for the stream entry. No transfer of a signed request comes here: its decision
-/// answers a signed REFUSED, so a transfer here gives its places back and sends nothing.
+/// [`sealed`] for the stream entry. A transfer of a signed request leaves with the seal of its
+/// stream, so every message of it is signed, and none of an unsigned one.
 pub(crate) fn sealed_stream(
     signed: Option<&Signed>,
     streamed: Streamed,
     out: &mut Vec<u8>,
 ) -> Streamed {
-    match streamed {
-        Streamed::Once(response) => Streamed::Once(sealed(signed, response, out)),
-        Streamed::Transfer(transfer) if signed.is_some() => {
-            drop(transfer);
-            out.clear();
-            Streamed::Once(Response::Drop)
+    match (streamed, signed) {
+        (Streamed::Once(response), _) => Streamed::Once(sealed(signed, response, out)),
+        (Streamed::Transfer(transfer), Some(signed)) => {
+            Streamed::Transfer(transfer.with_seal(Seal::new(signed.stream())))
         }
-        Streamed::Transfer(transfer) => Streamed::Transfer(transfer),
+        (Streamed::Transfer(transfer), None) => Streamed::Transfer(transfer),
+    }
+}
+
+/// The signer of the messages of one signed zone transfer. Each item of the transfer carries a
+/// clone to the writer of its connection, which signs each message right before it writes it and
+/// after it skips the items of a transfer that ended early. So the chain of MACs is the messages
+/// as the client gets them, and a message that waits in the queue is signed at the time that it
+/// goes. Its print holds the key name and the length of the prior MAC, never a MAC.
+///
+/// The lock never waits: the one writer of a connection signs, between two awaits.
+#[derive(Clone, Debug)]
+pub struct Seal(Arc<Mutex<StreamSigner>>);
+
+impl Seal {
+    fn new(signer: StreamSigner) -> Self {
+        Self(Arc::new(Mutex::new(signer)))
+    }
+
+    /// Append the TSIG record of the next message of the stream to `message`, signed now by the
+    /// wall clock that the TSIG step reads. The first message is signed over the request MAC, and
+    /// each later one over the MAC of the one before. Refused, with `message` and the chain as
+    /// they were, where the record does not fit, which the room of each message rules out.
+    pub fn sign(&self, message: &mut Vec<u8>) -> Result<(), ProtoError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sign(message, unix_now())
+    }
+
+    /// The octets that each message of the transfer keeps for its TSIG record.
+    pub(crate) fn trailer_len(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .trailer_len()
     }
 }
 

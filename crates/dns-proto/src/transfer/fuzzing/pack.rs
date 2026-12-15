@@ -3,7 +3,8 @@
 //!
 //! - octet 0: bit 0 the RD bit of the query, bit 1 an OPT record in the query, bit 2 its DO bit,
 //!   bit 3 an EDNS EXPIRE of the server ([`Pack::with_expire`]), and bit 4 that it is the option
-//!   with no data, where the seconds are otherwise octets 1, 2 and 7;
+//!   with no data, where the seconds are otherwise octets 1, 2 and 7, and bits 5 to 7 the room of a
+//!   TSIG record that every message keeps, one of [`TRAILERS`];
 //! - octets 1 and 2: the ID;
 //! - octets 3 and 4: the aim, where 0 is [`TRANSFER_MESSAGE`];
 //! - octets 5 and 6: the length of a record of type 65280 of zero octets that the target puts
@@ -12,15 +13,17 @@
 //! - the rest: a question, or the root of type AXFR where none reads, and then records read one
 //!   after another until one does not read, at most [`MAX_RECORDS`].
 //!
-//! What the target holds `Pack` to: each message reads, is at most 65,535 octets, and has the
+//! What the target holds `Pack` to: each message reads, is at most 65,535 octets with its room, and
+//! has the
 //! header of RFC 5936 section 2.2.1; the first message holds the question as it was given and the
 //! OPT record that the query asks for, with the EXPIRE of the server as its one option, and a later
 //! one neither; each message holds a record, and
-//! one of two or more records is at most the aim; each message is the octets that
+//! one of two or more records is at most the aim with its room; each message is the octets that
 //! `Message::write` gives for its parts; a message ends only where the next record passes the aim
-//! or would pass 65,535 in full; the records of the messages are the records given, in their
-//! order, octet for octet once written in full; and an `Oversized` names the next record, with the
-//! length of a message that holds it alone, past 65,535, and ends the messages.
+//! or would pass 65,535 in full, each with the room; the records of the messages are the records
+//! given, in their order, octet for octet once written in full; and an `Oversized` names the next
+//! record, with the length of a message that holds it alone with the room, past 65,535, and ends
+//! the messages.
 
 use crate::message::MAX_MESSAGE_LEN;
 use crate::transfer::{Oversized, Pack, TRANSFER_MESSAGE};
@@ -35,6 +38,10 @@ const MAX_RECORDS: usize = 2_000;
 /// The payload size that the target's server advertises.
 const PAYLOAD: u16 = 1232;
 
+/// The rooms of a TSIG record that bits 5 to 7 of the first octet choose: none, the edges of one
+/// octet and of a full pair of the aim, the longest record that the server signs, and more.
+const TRAILERS: [usize; 8] = [0, 1, 22, 64, 100, 128, 235, 1_000];
+
 /// The choices of the first eight octets.
 struct Choices {
     recursion_desired: bool,
@@ -43,6 +50,7 @@ struct Choices {
     id: u16,
     aim: usize,
     filler: Option<(usize, u8)>,
+    trailer: usize,
 }
 
 impl Choices {
@@ -71,6 +79,7 @@ impl Choices {
             id: u16::from_be_bytes([control[1], control[2]]),
             aim: if aim == 0 { TRANSFER_MESSAGE } else { aim },
             filler,
+            trailer: TRAILERS[usize::from(control[0] >> 5)],
         }
     }
 }
@@ -154,8 +163,12 @@ fn check_message(
     held: &[Record<'_>],
 ) -> Result<(), String> {
     let at = format!("message {index}");
-    if bytes.len() > MAX_MESSAGE_LEN {
-        return Err(format!("{at} is {} octets", bytes.len()));
+    if bytes.len() + choices.trailer > MAX_MESSAGE_LEN {
+        return Err(format!(
+            "{at} is {} octets, with a room of {}",
+            bytes.len(),
+            choices.trailer
+        ));
     }
     let read = Message::parse(bytes).map_err(|error| format!("{at} does not read: {error}"))?;
     let flags = read.flags;
@@ -200,11 +213,12 @@ fn check_message(
     if !opt_kept || !read.authorities.is_empty() || !read.additionals.is_empty() {
         return Err(format!("{at} has the wrong OPT record or another section"));
     }
-    if held.is_empty() || (held.len() > 1 && bytes.len() > choices.aim) {
+    if held.is_empty() || (held.len() > 1 && bytes.len() + choices.trailer > choices.aim) {
         return Err(format!(
-            "{at} holds {} records in {} octets, against an aim of {}",
+            "{at} holds {} records in {} octets and a room of {}, against an aim of {}",
             held.len(),
             bytes.len(),
+            choices.trailer,
             choices.aim
         ));
     }
@@ -247,6 +261,7 @@ fn pack(
         choices.recursion_desired,
         choices.opt.as_ref(),
         PAYLOAD,
+        choices.trailer,
         records.iter(),
     )
     .with_aim(choices.aim)
@@ -284,15 +299,16 @@ pub fn transfer_pack_for_fuzzing(data: &[u8]) -> Result<(), String> {
         }
         check_message(&choices, &question, index, bytes, held)?;
         sent += count;
-        // A message ends where the next record passes the aim, or would pass 65,535 in full. A
-        // record alone past the aim ends its message too.
-        let alone = count == 1 && bytes.len() > choices.aim;
+        // A message ends where the next record passes the aim, or would pass 65,535 in full, each
+        // with the room. A record alone past the aim ends its message too.
+        let trailer = choices.trailer;
+        let alone = count == 1 && bytes.len() + trailer > choices.aim;
         if let (Some(next), false) = (records.get(sent), alone) {
             let mut more = held.to_vec();
             more.push(next.clone());
             let passes_aim = general(&choices, (index == 0).then_some(&question), &more)
-                .map_or(true, |longer| longer.len() > choices.aim);
-            if !passes_aim && bytes.len() + next.wire_len() <= MAX_MESSAGE_LEN {
+                .map_or(true, |longer| longer.len() + trailer > choices.aim);
+            if !passes_aim && bytes.len() + next.wire_len() + trailer <= MAX_MESSAGE_LEN {
                 return Err(format!("message {index} ended before {next}, which fits"));
             }
         }
@@ -304,8 +320,8 @@ pub fn transfer_pack_for_fuzzing(data: &[u8]) -> Result<(), String> {
 }
 
 /// The checks of an `Oversized` in place of message `index`: it names the next record, whose
-/// message alone with every name in full, and with the OPT record of the first message, is its
-/// `len`, past 65,535.
+/// message alone with every name in full, with the OPT record of the first message and with the
+/// room, is its `len`, past 65,535.
 fn check_oversized(
     choices: &Choices,
     question: &Question<'_>,
@@ -327,7 +343,7 @@ fn check_oversized(
     } else {
         0
     };
-    let len = start + next.wire_len() + room;
+    let len = start + next.wire_len() + room + choices.trailer;
     let named = oversized.owner.eq_exact(&next.name) && oversized.rtype == next.record_type();
     if !named || oversized.len != len || len <= MAX_MESSAGE_LEN {
         return Err(format!("{oversized} for {next}, alone {len} octets"));
@@ -456,6 +472,10 @@ mod tests {
                 "first-message-alone-with-expire-asked",
                 input([26, 0, 7, 0, 0, 0xff, 0xbd, 0], &zone[..1]),
             ),
+            (
+                "trailer-235-splits-sets",
+                input([0xc2, 0, 8, 0x01, 0x90, 0, 0, 0], &zone),
+            ),
         ]
     }
 
@@ -519,5 +539,23 @@ mod tests {
         assert_eq!(outcome("first-message-alone"), (1, true));
         assert_eq!(outcome("expire-seconds"), (1, false));
         assert_eq!(outcome("first-message-alone-with-expire-asked"), (1, true));
+        // The room of 235 octets splits the zone into more messages than the same input with no
+        // room, and some of them still hold two records or more.
+        let (_, roomed) = pack_seeds()
+            .into_iter()
+            .find(|(label, _)| *label == "trailer-235-splits-sets")
+            .unwrap();
+        let mut bare = roomed.clone();
+        bare[0] &= 0x1f;
+        let counts = |bytes: &[u8]| -> Vec<usize> {
+            let (choices, question, records) = prepare(bytes).unwrap();
+            pack(&choices, &question, &records)
+                .into_iter()
+                .map(|item| Message::parse(&item.unwrap()).unwrap().answers.len())
+                .collect()
+        };
+        let (with, without) = (counts(&roomed), counts(&bare));
+        assert!(with.len() > without.len(), "{with:?} against {without:?}");
+        assert!(with.iter().any(|records| *records >= 2), "{with:?}");
     }
 }

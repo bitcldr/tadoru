@@ -1,7 +1,7 @@
 //! The signature of every answer to a signed request: each path of an answer signed and checked by
 //! the client side of `tadoru-core`, the room of the record in each budget, the TC answer, the
-//! padding to the block with the record, the slip of a stranger, and a transfer of a signed
-//! request, which gets a signed REFUSED until its stream is signed.
+//! padding to the block with the record, the slip of a stranger, and the one SOA of a signed IXFR.
+//! A transfer of a signed request streams, and `transfer/tests/signed.rs` checks its messages.
 
 use super::tsig::{KEY, key, now, signing};
 use super::*;
@@ -70,13 +70,12 @@ const STRANGER: &str = "198.51.100.7";
 /// Each path of an answer to a signed request comes back signed, and checks: a zone, the cache, a
 /// forward, the REFUSED of the recursion list over TCP, the answer of an update, the answer of an
 /// IXFR over UDP, the REFUSED of a limited resolution over TCP, the FORMERR of two questions,
-/// SERVFAIL after the deadline, and the REFUSED of a signed transfer. Break: the exit signs
-/// `Answered` alone, and the REFUSED of the limited resolution goes unsigned.
+/// and SERVFAIL after the deadline. Break: the exit signs `Answered` alone, and the REFUSED of the
+/// limited resolution goes unsigned.
 #[tokio::test]
 async fn each_path_of_an_answer_is_signed() {
     let (service, _) = signing();
-    // Each path, beside the code that the same request unsigned gets: a signed transfer gets
-    // REFUSED in place of its stream.
+    // Each path, beside the code that the same request unsigned gets.
     let cases: Vec<(&str, Vec<u8>, &str, Transport)> = vec![
         (
             "a zone",
@@ -112,18 +111,10 @@ async fn each_path_of_an_answer_is_signed() {
             NAMED,
             Transport::Udp,
         ),
-        (
-            "a transfer",
-            request(Opcode::QUERY, "example.test.", RecordType::AXFR, Some(1232)),
-            NAMED,
-            Transport::Tcp,
-        ),
     ];
     for (path, unsigned, client, transport) in cases {
-        let control = match ask(&service, &unsigned, client, transport).await {
-            (Streamed::Transfer(_), _) => Rcode::REFUSED,
-            (Streamed::Once(_), out) => Message::parse(&out).expect("an answer").rcode(),
-        };
+        let (_, out) = ask(&service, &unsigned, client, transport).await;
+        let control = Message::parse(&out).expect("an answer").rcode();
         let (query, asked) = signed(unsigned, &ours());
         let (streamed, out) = ask(&service, &query, client, transport).await;
         assert!(
@@ -202,94 +193,6 @@ async fn the_refusal_of_a_limited_resolution_is_signed() {
         Streamed::Once(Response::AnsweredThenClose)
     ));
     assert_eq!(checked(&asked, &out).rcode(), Rcode::REFUSED);
-}
-
-/// A signed AXFR spends no start of the client: under the default limit of 6 starts a minute, 7
-/// signed AXFRs each get the signed REFUSED with code 21, and an unsigned AXFR after them still
-/// streams. Break: the refusal comes after the limit of the starts, so the unsigned one gets the
-/// SERVFAIL of a busy client.
-#[tokio::test]
-async fn a_signed_transfer_spends_no_start() {
-    let service = DnsService::new()
-        .built_with(super::tsig::settings_with(tadoru_core::RateLimits::off()))
-        .with_tsig(
-            Arc::new(ArcSwap::from_pointee(super::tsig::held())),
-            Arc::new(Replays::new()),
-        );
-    for sent in 0..7 {
-        let unsigned = {
-            let mut bytes = request(Opcode::QUERY, "example.test.", RecordType::AXFR, Some(1232));
-            bytes[1] = u8::try_from(sent).expect("a small count");
-            bytes
-        };
-        let (query, asked) = signed(unsigned, &ours());
-        let (streamed, out) = ask(&service, &query, NAMED, Transport::Tcp).await;
-        assert!(
-            matches!(streamed, Streamed::Once(Response::Answered)),
-            "signed {sent}"
-        );
-        assert_eq!(
-            checked(&asked, &out).rcode(),
-            Rcode::REFUSED,
-            "signed {sent}"
-        );
-    }
-    let plain = request(Opcode::QUERY, "example.test.", RecordType::AXFR, Some(1232));
-    let (streamed, out) = ask(&service, &plain, NAMED, Transport::Tcp).await;
-    let code = Message::parse(&out).map(|message| message.rcode()).ok();
-    assert!(
-        matches!(streamed, Streamed::Transfer(_)),
-        "the unsigned AXFR after them streams, not {code:?}"
-    );
-}
-
-/// A signed AXFR and a signed IXFR over TCP from the client that the rule names get one signed
-/// REFUSED with code 21 each, no stream, and no count of a transfer. Break: the transfer streams.
-#[tokio::test]
-async fn a_signed_transfer_gets_a_signed_refusal() {
-    let (service, _) = signing();
-    for qtype in [RecordType::AXFR, RecordType::IXFR] {
-        let mut unsigned = request(Opcode::QUERY, "example.test.", qtype, Some(1232));
-        if qtype == RecordType::IXFR {
-            // An IXFR with no SOA of its client is FORMERR before the decision of a transfer.
-            unsigned = {
-                let mut message = Message::parse(&unsigned).expect("a request").into_owned();
-                message.authorities.push(Record::new(
-                    Name::from_text("example.test.").expect("a name"),
-                    Class::IN,
-                    Ttl::new(300).expect("a ttl"),
-                    RData::Soa(dns_proto::Soa {
-                        mname: Name::from_text("ns.example.test.").expect("a name"),
-                        rname: Name::from_text("admin.example.test.").expect("a name"),
-                        serial: dns_proto::Serial::new(6),
-                        refresh: 3600,
-                        retry: 600,
-                        expire: 604_800,
-                        minimum: 300,
-                    }),
-                ));
-                let mut bytes = Vec::new();
-                message.write(&mut bytes).expect("a request");
-                bytes
-            };
-        }
-        let (query, asked) = signed(unsigned, &ours());
-        let (streamed, out) = ask(&service, &query, NAMED, Transport::Tcp).await;
-        assert!(
-            matches!(streamed, Streamed::Once(Response::Answered)),
-            "{qtype:?}"
-        );
-        let answer = checked(&asked, &out);
-        assert_eq!(answer.rcode(), Rcode::REFUSED, "{qtype:?}");
-        let codes: Vec<u16> = answer
-            .edns
-            .iter()
-            .flat_map(|edns| edns.extended_errors())
-            .filter_map(Result::ok)
-            .map(|error| error.code().value())
-            .collect();
-        assert_eq!(codes, [21], "{qtype:?}");
-    }
 }
 
 /// The first label of a second owner of the large set, so a key name can share a long suffix with
@@ -694,8 +597,8 @@ async fn a_record_shorter_than_its_bound_still_ends_on_the_last_block() {
 
 /// A signed IXFR over TCP at the serial of the zone, or ahead of it, gets the one SOA of the zone,
 /// signed, and checks. It spends a start of the client as an unsigned one does: under the default
-/// limit of 6 starts a minute, the seventh such poll gets SERVFAIL, signed. Break: every signed
-/// IXFR gets REFUSED with code 21. Break: a signed IXFR spends no start.
+/// limit of 6 starts a minute, the seventh such poll gets SERVFAIL, signed. Break: a signed IXFR
+/// spends no start.
 #[tokio::test]
 async fn a_signed_ixfr_that_holds_the_serial_gets_its_signed_soa() {
     let service = DnsService::new()
@@ -755,20 +658,4 @@ async fn a_signed_ixfr_that_holds_the_serial_gets_its_signed_soa() {
             assert_eq!(answer.rcode(), Rcode::SERVFAIL, "the seventh poll");
         }
     }
-}
-
-/// The signed REFUSED of a transfer counts in `dns_refused_total` with the reason `transfer`, as
-/// every refusal of a transfer does. Break: the refusal counts nothing.
-#[test]
-fn the_signed_refusal_of_a_transfer_counts_as_a_refused_transfer() {
-    let tally = super::tsig::Tally::default();
-    super::tsig::counted(&tally, async {
-        let (service, _) = signing();
-        let (query, _) = signed(
-            request(Opcode::QUERY, "example.test.", RecordType::AXFR, Some(1232)),
-            &ours(),
-        );
-        ask(&service, &query, NAMED, Transport::Tcp).await;
-    });
-    assert_eq!(tally.of(telemetry::REFUSED, "reason=transfer"), 1);
 }

@@ -787,10 +787,11 @@ mod warnings {
     }
 
     /// The edge of a record too large for a transfer, by hand. The first message holds the header
-    /// (12), the question at `example.com.` (13 + 4), an OPT record (11) and the record: its owner
-    /// `big.example.com.` (17), its type, class, lifetime and length (10), and its data. So data of
-    /// 65,468 octets fits 65,535, and 65,469 does not. `Pack` gives the same verdict at both, and
-    /// a record turned off with `;off` warns nothing.
+    /// (12), the question at `example.com.` (13 + 4), an OPT record (11), the record and the room of
+    /// the longest TSIG record (235). The record is its owner `big.example.com.` (17), its type,
+    /// class, lifetime and length (10), and its data. So data of 65,233 octets fits 65,535, and
+    /// 65,234 does not. `Pack` with that room gives the same verdict at both, and a record turned
+    /// off with `;off` warns nothing. Break: the warning keeps no room for the TSIG record.
     #[test]
     fn a_record_past_any_message_warns() {
         let open = defaults(EVERY, &[&["192.0.2.53"]]);
@@ -800,8 +801,8 @@ mod warnings {
                 &set(vec![zone("top", "example.com", lines, None, None)]),
             )
         };
-        assert_eq!(of(&txt(65_468)), []);
-        let found = of(&txt(65_469));
+        assert_eq!(of(&txt(65_233)), []);
+        let found = of(&txt(65_234));
         assert_eq!(
             found,
             [TransferWarning::Oversized {
@@ -816,7 +817,7 @@ mod warnings {
             "zone top holds a TXT record at big.example.com. too large for a transfer"
         );
         // Held to `Pack`: the same records, alone in a first message with an OPT record.
-        for (len, fits) in [(65_468, true), (65_469, false)] {
+        for (len, fits) in [(65_233, true), (65_234, false)] {
             let zone = zone("top", "example.com", &txt(len), None, None);
             let record = zone
                 .transfer_order()
@@ -833,6 +834,7 @@ mod warnings {
                 false,
                 Some(&edns),
                 dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
+                235,
                 std::iter::once(record),
             );
             assert_eq!(matches!(alone.next(), Some(Ok(_))), fits, "{len}");

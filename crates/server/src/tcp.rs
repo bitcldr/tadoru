@@ -155,6 +155,9 @@ struct Outgoing {
     /// The zone transfer the message belongs to, or `None` for an ordinary answer and for the
     /// terminator of a transfer.
     transfer: Option<transfer::Queued>,
+    /// The signer of a message of a signed transfer, its terminator included. The writer signs
+    /// the message with it right before the write.
+    seal: Option<pipeline::Seal>,
 }
 
 impl Outgoing {
@@ -164,6 +167,7 @@ impl Outgoing {
             message,
             last,
             transfer: None,
+            seal: None,
         }
     }
 }
@@ -1554,6 +1558,10 @@ async fn read_length<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<
 ///
 /// An item of a zone transfer that ended early is skipped. The check runs before the write, so a
 /// transfer that ends during a write never cuts it: no item goes out in part.
+///
+/// A message of a signed transfer is signed after that check and right before its write, so the
+/// chain of its MACs holds the messages that went out, in their order, and never one that was
+/// skipped. A message that its seal cannot sign ends the connection: none goes out unsigned.
 async fn write_answers<W: AsyncWrite + Unpin>(
     mut pending: mpsc::Receiver<Outgoing>,
     mut writer: W,
@@ -1564,6 +1572,15 @@ async fn write_answers<W: AsyncWrite + Unpin>(
     while let Some(mut item) = pending.recv().await {
         if item.transfer.as_ref().is_some_and(|queued| !queued.take()) {
             continue;
+        }
+        if let Some(seal) = &item.seal
+            && let Err(error) = seal.sign(&mut item.message)
+        {
+            // The room that every message of a transfer keeps rules this out.
+            warn!(%client, %error, "could not sign a message of a zone transfer");
+            streams.end_as(CutReason::Drain);
+            streams.wake();
+            return None;
         }
         let message_len = item.message.len();
         let Some(framed) = frame(std::mem::take(&mut item.message)) else {

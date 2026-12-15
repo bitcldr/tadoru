@@ -703,6 +703,10 @@ serves. Where no serial can pass the old serials, `way_out` names `tadoru zone w
 The records of a cut and `dns_transfer_bytes_total` count each message as the transfer queues it.
 So a cut counts up to 10 messages that never reached the client.
 
+A message of a signed transfer counts with the room of its TSIG record in
+`dns_transfer_bytes_total`, in the `octets` of `sent a zone transfer`, and in the octets of the
+hour of its client.
+
 A NOTIFY to a secondary ([NOTIFY](zones.md#notify)) logs `notified a secondary`. The level is `info`
 at the first answer of that secondary after a start or after a failure, and `debug` after that.
 A secondary that does not take it gets one warning while it stays in that state. So one that is

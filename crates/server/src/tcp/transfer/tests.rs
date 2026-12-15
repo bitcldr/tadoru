@@ -13,6 +13,10 @@ use tokio::io::{AsyncReadExt, DuplexStream};
 use super::*;
 use crate::tcp::{Relayed, plain, read_message, serve_connection, write_answers, write_message};
 
+// The transfers of a signed request: each message signed by the writer, in the order of its
+// writes.
+mod signed;
+
 /// The peer of every connection of these tests, and the address the rules open the zone to.
 pub(super) const PEER: &str = "192.0.2.1:53535";
 
@@ -301,6 +305,7 @@ async fn the_writer_skips_a_cancelled_message_and_never_writes_half() {
                 _place: Arc::clone(&places).try_acquire_owned().unwrap(),
                 last: None,
             }),
+            seal: None,
         };
         if cancel_first {
             line.cancel(CutReason::Drain);

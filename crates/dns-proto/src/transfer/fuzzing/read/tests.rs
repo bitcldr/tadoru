@@ -47,6 +47,7 @@ fn packed(qtype: RecordType, records: &[Record<'static>], aim: usize) -> Vec<Vec
         false,
         Some(&Edns::new(1232)),
         1232,
+        0,
         records.iter(),
     )
     .with_aim(aim)

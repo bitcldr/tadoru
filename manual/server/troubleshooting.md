@@ -1043,7 +1043,6 @@ The connection stays open after each refusal, so the next query on it gets its a
 | REFUSED, with code 18 and `a zone below this zone does not answer this client` | The `query_from` of a zone of yours below this one leaves the client out                             | Add the address to the `query_from` of the zone below, or transfer from an address that it allows                                    |
 | FORMERR                                                                   | The query holds a record in its answer or authority section, an IXFR holds no SOA record at the name of its question, or the query holds an extra record other than one OPT record | Send the query without those records                                     |
 | NOTAUTH, with a TSIG error                                                | The query is signed, and its TSIG record did not pass: BADKEY for a key that this server does not hold, BADSIG for a wrong secret, BADTIME for a clock out of the fudge or a replay | Add the key to this server, or fix the secret or the clock of the client                                     |
-| REFUSED, with code 21                                                     | The AXFR is signed, or the IXFR is signed and needs more than the one SOA of the zone. This build signs no stream of a transfer yet, so it refuses one and signs the refusal | Send the transfer request unsigned, from an address that a rule allows |
 | SERVFAIL                                                                  | The zone is stopped, and its SOA query answers SERVFAIL too                                               | Read [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) and [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) below |
 | SERVFAIL                                                                  | The client passed a limit of transfers                                                                    | Wait for it to pass, as below                                                                                                        |
 
@@ -1057,7 +1056,7 @@ limit:
 
 | Limit      | What it means                                                                                                    |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| `starts`   | The address started 6 transfers in the last minute, or its `/24` of IPv4 or `/56` of IPv6 started 12. Each AXFR and IXFR query over TCP counts, a refusal included. A signed query counts only once it passed the rules, so a signed one that gets REFUSED with code 21, or an earlier refusal, spends no start |
+| `starts`   | The address started 6 transfers in the last minute, or its `/24` of IPv4 or `/56` of IPv6 started 12. Each AXFR and IXFR query over TCP counts, signed or not, a refusal of the transfer rules included. A request that the TSIG check refuses spends none |
 | `places`   | The server runs 10 transfers, or the address or its range runs 2. A place frees when a transfer ends            |
 | `octets`   | The address took 1 GiB of transfers in the last hour                                                             |
 | `versions` | Running transfers hold 2 versions of the zone already. A version frees when the last transfer that holds it ends |
@@ -1080,7 +1079,9 @@ the reason and the count of records sent so far. The counter `dns_transfers_tota
 | `octets`               | The address reached its 1 GiB of the hour during the transfer. The secondary gets one SERVFAIL message           |
 
 A revision warns of a record too large for a transfer before any secondary asks, as
-[Configuration](configuration.md) says.
+[Configuration](configuration.md) says. The check keeps room in each message for the longest TSIG
+record that this server signs, 235 octets, because any transfer can be signed. So it also warns of
+a record that only a signed transfer cannot carry.
 
 ### A secondary that gets the whole zone for an IXFR
 

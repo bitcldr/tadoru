@@ -450,6 +450,7 @@ async fn run(
                     _place: place,
                     last,
                 }),
+                seal: transfer.seal().cloned(),
             }));
             if let Some(heard) = heard {
                 break 'queue Queue::Whole(heard);
@@ -518,10 +519,13 @@ async fn terminate(
     };
     match slot {
         Some(slot) => {
+            // A signed transfer signs its terminator as the next message that goes out, after the
+            // messages that the writer skips.
             slot.send(Outgoing {
                 message: transfer.terminator(Rcode::SERVFAIL),
                 last: false,
                 transfer: None,
+                seal: transfer.seal().cloned(),
             });
         }
         None => streams.close_now(),
