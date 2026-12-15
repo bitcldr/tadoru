@@ -6,6 +6,7 @@
 
 use metrics::{counter, gauge};
 use pipeline::telemetry::{SECONDARY_TRANSFERS, SECONDARY_TRIES, SECONDARY_ZONES};
+use resolver::telemetry::{LOCAL_ROOT_IN_USE, LOCAL_ROOT_SERIAL};
 use zone::copy::{CopyOutcome, CopyState, CopyTries};
 
 /// The word of an outcome of a try, as the label of [`SECONDARY_TRIES`] reads it.
@@ -110,5 +111,17 @@ impl Drop for Zeroed {
         for state in STATES {
             gauge!(SECONDARY_ZONES, "state" => state).set(0.0);
         }
+    }
+}
+
+/// Sets [`LOCAL_ROOT_IN_USE`] and [`LOCAL_ROOT_SERIAL`] to 0 when it drops, as [`Zeroed`] does for
+/// the states: the task that sets them ended, so no look follows the slot any more. Only a task
+/// that follows a local root holds one.
+pub(super) struct RootZeroed;
+
+impl Drop for RootZeroed {
+    fn drop(&mut self) {
+        gauge!(LOCAL_ROOT_IN_USE).set(0.0);
+        gauge!(LOCAL_ROOT_SERIAL).set(0.0);
     }
 }

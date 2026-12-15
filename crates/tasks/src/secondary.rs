@@ -2128,6 +2128,16 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
     }
 }
 
+/// The next withdraw of the walk that `withdraws` counts, or no end where there is none to watch.
+async fn withdrawn(
+    withdraws: Option<&mut tokio::sync::watch::Receiver<u64>>,
+) -> Result<(), tokio::sync::watch::error::RecvError> {
+    match withdraws {
+        Some(withdraws) => withdraws.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The next wake of `wake`, or never where there is none.
 async fn woken(wake: Option<&mut pipeline::NotifyWake>) -> Result<(), pipeline::WakeGone> {
     match wake {
@@ -2234,8 +2244,10 @@ fn spawned(
         root,
     } = asks;
     let task = tokio::spawn(async move {
-        // The gauge of the states reads 0 once the task ends, however it ends.
+        // The gauge of the states reads 0 once the task ends, however it ends, and so do the gauges
+        // of the local root.
         let _zeroed = meters::Zeroed;
+        let _root_zeroed = root.is_some().then_some(meters::RootZeroed);
         let closing = Arc::clone(&shared);
         let mut task = Task {
             wake,
@@ -2244,6 +2256,8 @@ fn spawned(
         };
         let mut zones_open = true;
         let mut root_open = task.root.is_some();
+        // Each withdraw of the walk wakes the task, so its look at the local root shows it.
+        let mut withdraws = task.root.as_ref().map(root::follow::RootFollow::withdraws);
         // The loop owns what it reads, and borrows the task alone, whose jobs outlive it.
         let turns = {
             let task = &mut task;
@@ -2300,6 +2314,9 @@ fn spawned(
                     let now = Now::read(shared.wall);
                     task.starts(&shared, now);
                     let now = now.wall;
+                    if let Some(root) = task.root.as_mut() {
+                        root.observe(now);
+                    }
                     let report = task.report(&snapshot, now);
                     meters::states(&snapshot, &report);
                     if **tries.load() != report {
@@ -2355,6 +2372,11 @@ fn spawned(
                                 task.drain();
                                 task.wake = None;
                                 tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
+                            }
+                        }
+                        changed = withdrawn(withdraws.as_mut()), if withdraws.is_some() => {
+                            if changed.is_err() {
+                                withdraws = None;
                             }
                         }
                         // A publish of the state of the local root.

@@ -232,6 +232,28 @@ pub const DNSSEC_NSEC3_CALLS: &str = "dns_dnssec_nsec3_calls_total";
 /// in.
 pub const SECONDARY_TRANSFER_OCTETS: &str = "dns_secondary_transfer_octets_total";
 
+/// Replies that the walk took from the local copy of the root (RFC 8806) in place of a root
+/// server: one for each question of the root zone that the copy answered, the probe of a negative
+/// trust anchor at the root included.
+pub const LOCAL_ROOT_ANSWERS: &str = "dns_local_root_answers_total";
+
+/// Questions of the root zone that went to the root servers while the walk holds the local root,
+/// labelled by `reason`: why the copy was not in force (`unloaded`, `expired`, `withdrawn`,
+/// `no-anchor` or `clock`), or `useless`, a reply of the copy that says nothing. A zone that is
+/// off or idle counts nothing, and neither does a question asked again past the copy.
+pub const LOCAL_ROOT_FALLBACKS: &str = "dns_local_root_fallbacks_total";
+
+/// Copies of the root that the walk withdrew, because a set that the root signs failed from it.
+pub const LOCAL_ROOT_WITHDRAWALS: &str = "dns_local_root_withdrawals_total";
+
+/// 1 where the walk reads the local copy of the root, else 0. A gauge, which the refresh task sets
+/// at each change that it sees.
+pub const LOCAL_ROOT_IN_USE: &str = "dns_local_root_in_use";
+
+/// The serial of the copy of the root in force, 0 where none is. A gauge, which shows that the copy
+/// moves (RFC 8806 section 3).
+pub const LOCAL_ROOT_SERIAL: &str = "dns_local_root_serial";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -259,6 +281,9 @@ mod tests {
         DNSSEC_PROOFS,
         DNSSEC_NSEC3_CALLS,
         SECONDARY_TRANSFER_OCTETS,
+        LOCAL_ROOT_ANSWERS,
+        LOCAL_ROOT_FALLBACKS,
+        LOCAL_ROOT_WITHDRAWALS,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -284,6 +309,11 @@ mod tests {
         DNSSEC_PROOFS,
         DNSSEC_NSEC3_CALLS,
         SECONDARY_TRANSFER_OCTETS,
+        LOCAL_ROOT_ANSWERS,
+        LOCAL_ROOT_FALLBACKS,
+        LOCAL_ROOT_WITHDRAWALS,
+        LOCAL_ROOT_IN_USE,
+        LOCAL_ROOT_SERIAL,
     ];
 
     #[test]
@@ -304,6 +334,8 @@ mod tests {
         // number that goes up and down so it carries neither.
         assert!(UPSTREAM_DURATION.ends_with("_seconds"));
         assert!(!INFLIGHT.ends_with("_total"));
+        assert!(!LOCAL_ROOT_IN_USE.ends_with("_total"));
+        assert!(!LOCAL_ROOT_SERIAL.ends_with("_total"));
     }
 
     /// Two metrics sharing a name silently add their values together, and the
@@ -357,6 +389,11 @@ mod tests {
         assert_eq!(DNSSEC_CRYPTO_LIMITS, "dns_dnssec_crypto_limits_total");
         assert_eq!(DNSSEC_PROOFS, "dns_dnssec_proofs_total");
         assert_eq!(DNSSEC_NSEC3_CALLS, "dns_dnssec_nsec3_calls_total");
+        assert_eq!(LOCAL_ROOT_ANSWERS, "dns_local_root_answers_total");
+        assert_eq!(LOCAL_ROOT_FALLBACKS, "dns_local_root_fallbacks_total");
+        assert_eq!(LOCAL_ROOT_WITHDRAWALS, "dns_local_root_withdrawals_total");
+        assert_eq!(LOCAL_ROOT_IN_USE, "dns_local_root_in_use");
+        assert_eq!(LOCAL_ROOT_SERIAL, "dns_local_root_serial");
     }
 
     /// The DNSSEC counters share one prefix, so a dashboard selects them together.

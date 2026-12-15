@@ -15,6 +15,8 @@ use crate::local_root::{CopyExpiry, CopyGeneration, LocalRoot, Origin, RootIndex
 use dns_proto::{Nsec, TypeBitmap};
 use tadoru_core::Validation;
 
+mod meters;
+
 /// A deadline that the copy can move.
 #[derive(Default)]
 struct Deadline(AtomicBool);

@@ -18,6 +18,11 @@
 //! its DS evidence, and the root delegation of the copy. So does the reply, which [`Walk`] records
 //! where its records go into the answer, and which a chain reply then carries. A chase that judges
 //! such evidence later, or in another walk, still knows where it came from.
+//!
+//! Each reply that the walk takes from the copy counts in [`LOCAL_ROOT_ANSWERS`]. Each question of
+//! the root zone that goes to the root servers while the walk holds the slot counts in
+//! [`LOCAL_ROOT_FALLBACKS`], with the reason: why the copy is not in force, or a reply of the copy
+//! that says nothing. A zone that is off or idle counts nothing.
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
@@ -29,11 +34,12 @@ use tokio::time::Instant;
 
 use super::{Heard, Iteration, IterationError, Judging, ask, follows, step_records, unwalkable};
 use crate::delegation::Delegation;
-use crate::local_root::{Installed, LocalRoot, Validating};
+use crate::local_root::{Installed, LocalRoot, Unused, Validating};
 use crate::offer::Offer;
 use crate::priming::PrimingError;
 use crate::request::Request;
 use crate::step::{Asked, Query, Reading, Step};
+use crate::telemetry::{LOCAL_ROOT_ANSWERS, LOCAL_ROOT_FALLBACKS};
 use crate::walk::{Bound, Walk};
 
 /// The address that a reply of the copy is heard from. No server has it, so a question asked
@@ -56,17 +62,29 @@ impl Iteration {
     /// installed and not withdrawn, its expiry has not passed, the walk validates, the trust
     /// anchors hold a key, and the clock gate gives `Wall::Checked`.
     pub(super) fn copy_in_force(&self) -> Option<Arc<Installed>> {
-        let slot = self.local_root.as_deref()?;
-        let system_time = SystemTime::now();
-        let read = self.validator.as_deref().map(|validator| {
-            let wall = validator.wall(&Name::root(), system_time, StdInstant::now());
-            (validator.anchors.load(), wall)
-        });
-        let validating = read.as_ref().map(|(anchors, wall)| Validating {
-            anchors,
-            wall: *wall,
-        });
-        slot.in_force(system_time, validating).ok()
+        read_copy(self, self.local_root.as_deref()?).ok()
+    }
+
+    /// The same, for a question of the root zone that the walk asks now. Where this walk holds
+    /// the slot and the copy is not in force, the question goes to the root servers, and it counts
+    /// in [`LOCAL_ROOT_FALLBACKS`] with the reason, unless the zone is off or idle. A walk with no
+    /// validator is idle whatever the slot holds, so it counts nothing, also where the slot reads
+    /// an expiry first.
+    pub(super) fn copy_asked(&self) -> Option<Arc<Installed>> {
+        let unused = match read_copy(self, self.local_root.as_deref()?) {
+            Ok(copy) => return Some(copy),
+            Err(_) if self.validator.is_none() => return None,
+            Err(unused) => unused,
+        };
+        match unused {
+            Unused::Unloaded
+            | Unused::Expired
+            | Unused::Withdrawn
+            | Unused::NoAnchor
+            | Unused::Clock => fell_back(unused.label()),
+            Unused::Off | Unused::Forwarding | Unused::NotValidating => {}
+        }
+        None
     }
 
     /// The root delegation of the copy in force, made now. It writes nothing to the store, so a
@@ -138,8 +156,27 @@ impl Iteration {
 
     /// The reply of `copy` to `asking`, a question to the root zone `zone`, read as the reply of a
     /// root server. `None` where the reader finds nothing the walk can act on, which is a defect of
-    /// the copy. It marks no server lame, and the walk asks the root servers.
+    /// the copy. It marks no server lame, and the walk asks the root servers. A reply counts in
+    /// [`LOCAL_ROOT_ANSWERS`], and a reply that says nothing in [`LOCAL_ROOT_FALLBACKS`].
     pub(super) fn ask_copy(
+        &self,
+        walk: &mut Walk,
+        zone: &Delegation,
+        asking: &Request<'_>,
+        query: Query,
+        copy: &Arc<Installed>,
+        deadline: Instant,
+    ) -> Result<Option<Heard>, IterationError> {
+        let heard = self.reply_of_copy(walk, zone, asking, query, copy, deadline)?;
+        match heard {
+            Some(_) => answered(),
+            None => fell_back("useless"),
+        }
+        Ok(heard)
+    }
+
+    /// The reply of `copy` to `asking`, as [`Iteration::ask_copy`] reads it, with no count.
+    fn reply_of_copy(
         &self,
         walk: &mut Walk,
         zone: &Delegation,
@@ -215,7 +252,7 @@ impl Iteration {
         if closest.is_some_and(|zone| !zone.apex().is_root()) {
             return None;
         }
-        let copy = self.copy_in_force()?;
+        let copy = self.copy_asked()?;
         let zone = root_of(&copy, now)?;
         Some(self.probe_of_copy(&copy, &zone, request, deadline).await)
     }
@@ -233,9 +270,11 @@ impl Iteration {
         let mut walk = Walk::new(self.limits)
             .offering(&Offer::default().unwaited())
             .seeing(self.flushes.as_ref().map(|flushes| flushes.seen()));
+        // A reply that says nothing ends the probe, and sends nothing to the root servers.
         let Heard { step, .. } = self
-            .ask_copy(&mut walk, zone, request, Query::Whole, copy, deadline)
+            .reply_of_copy(&mut walk, zone, request, Query::Whole, copy, deadline)
             .ok()??;
+        answered();
         let chase = self.probe_chase(&step, &request.question, zone.apex())?;
         let chase = chase.with_copy(Some(Arc::clone(copy)));
         let mut judging = Judging::new(validator, &request.question.name, walk.seen());
@@ -250,6 +289,31 @@ impl Iteration {
         .ok()
         .map(|verdict| verdict.validation)
     }
+}
+
+/// The copy in force in `slot` for the walk of `iteration` now, or why none is: the walk validates,
+/// with the trust anchors and the verdict of the clock gate of its validator now.
+fn read_copy(iteration: &Iteration, slot: &LocalRoot) -> Result<Arc<Installed>, Unused> {
+    let system_time = SystemTime::now();
+    let read = iteration.validator.as_deref().map(|validator| {
+        let wall = validator.wall(&Name::root(), system_time, StdInstant::now());
+        (validator.anchors.load(), wall)
+    });
+    let validating = read.as_ref().map(|(anchors, wall)| Validating {
+        anchors,
+        wall: *wall,
+    });
+    slot.in_force(system_time, validating)
+}
+
+/// Count a reply that the walk took from the copy.
+fn answered() {
+    metrics::counter!(LOCAL_ROOT_ANSWERS).increment(1);
+}
+
+/// Count a question of the root zone that goes to the root servers for `reason`.
+fn fell_back(reason: &'static str) {
+    metrics::counter!(LOCAL_ROOT_FALLBACKS, "reason" => reason).increment(1);
 }
 
 /// The root delegation of `copy`, made at `now`, each of its sets tagged with the generation of the

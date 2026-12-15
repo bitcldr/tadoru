@@ -299,6 +299,8 @@ struct Built {
     ready: Result<Ready, Stop>,
     verification: Option<CopyVerification>,
     refusal: Option<Refusal>,
+    /// The serial of the records, where they built.
+    serial: Option<Serial>,
 }
 
 impl Built {
@@ -307,6 +309,7 @@ impl Built {
             ready: Err(Stop::Next(why)),
             verification: None,
             refusal: None,
+            serial: None,
         }
     }
 }
@@ -453,12 +456,15 @@ impl<'a> With<'a> {
                     && !serial.is_ahead_of(copy)
                 {
                     let why = Why::Behind { serial, copy };
+                    refused_copy(self.source, Some(serial), &why);
                     return (Turn::Done(Err(Stop::Next(why))), Ended::Witness);
                 }
+                let serial = serial_of(&soa);
                 records.push(soa);
                 let id = self.ask.id.clone();
-                let built =
-                    self.built(move || RootRecords::whole(id, records).map_err(whole_refused));
+                let built = self.built(serial, move || {
+                    RootRecords::whole(id, records).map_err(whole_refused)
+                });
                 (built.await, CopyTransfer::Whole)
             }
             Transferred::Incremental { differences, .. } => {
@@ -469,7 +475,7 @@ impl<'a> With<'a> {
                 let transfer = CopyTransfer::incremental(&differences);
                 let base = Arc::clone(from.records());
                 (
-                    self.built(move || applied(&base, &differences)).await,
+                    self.built(None, move || applied(&base, &differences)).await,
                     transfer,
                 )
             }
@@ -497,9 +503,12 @@ impl<'a> With<'a> {
     }
 
     /// Step 2 of the module documentation over the records that `records` gives, on one blocking
-    /// thread, within the time of the try. The counts of a verification run on that thread.
+    /// thread, within the time of the try. The counts of a verification run on that thread. A
+    /// refusal of a check logs, with the serial of the records, or `serial` where they did not
+    /// build.
     async fn built(
         &mut self,
+        serial: Option<Serial>,
         records: impl FnOnce() -> Result<RootRecords, Why> + Send + 'static,
     ) -> Result<Ready, (Stop, Ended)> {
         #[cfg(test)]
@@ -530,6 +539,9 @@ impl<'a> With<'a> {
         };
         self.verification = built.verification.or(self.verification.take());
         self.refusals.extend(built.refusal);
+        if let Err(Stop::Next(why) | Stop::End(why)) = &built.ready {
+            refused_copy(self.source, built.serial.or(serial), why);
+        }
         built.ready.map_err(|stop| (stop, Ended::Build))
     }
 
@@ -556,6 +568,10 @@ impl<'a> With<'a> {
         })
         .await
         .map_err(|why| (Stop::End(why), Ended::Local))?;
+        if let Err(CheckRefused::Refused(refused)) = &done {
+            let (Stop::Next(why) | Stop::End(why)) = root_stop(&self.ask.id, refused);
+            refused_copy(self.source, Some(serial), &why);
+        }
         let id = &self.ask.id;
         Err(match done {
             Ok(held) => return Ok(Done::Checked(Box::new(held))),
@@ -589,6 +605,7 @@ impl<'a> With<'a> {
             self.holds(),
         );
         let (bounds, deadline) = (self.ask.definition.bounds, self.until.into_std());
+        let serial = ready.records.serial();
         let loaded = on_manager(self.shared, move |manager, shared| {
             let Ready {
                 records,
@@ -639,7 +656,10 @@ impl<'a> With<'a> {
             })
         })
         .await
-        .map_err(|why| (Stop::End(why), Ended::Local))??;
+        .map_err(|why| (Stop::End(why), Ended::Local))?
+        .inspect_err(|(Stop::Next(why) | Stop::End(why), _)| {
+            refused_copy(self.source, Some(serial), why);
+        })?;
         Ok(Done::Loaded(Box::new(loaded)))
     }
 }
@@ -651,6 +671,33 @@ fn root_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         LoadRefused::Witness { reason } => Stop::Next(Why::Other(format!("witness: {reason}"))),
         refused => load_stop(id, refused),
     }
+}
+
+/// The steps of the checks of a copy, as the words of a refusal start.
+const STEPS: [&str; 5] = ["shape", "root_nsec3", "apex", "zonemd", "witness"];
+
+/// Log the copy of the root from `source` at `serial` that a check refused, where `why` names
+/// one of [`STEPS`]. A copy behind the serial witness, or one at its serial with other records,
+/// is a refusal of the witness too, in the words of `why`. A refusal for any other reason, such
+/// as a stream or a write, logs nothing here.
+fn refused_copy(source: SocketAddr, serial: Option<Serial>, why: &Why) {
+    let words = why.to_string();
+    let replay = matches!(why, Why::Behind { .. } | Why::KeptSerial { .. });
+    let stepped = STEPS.into_iter().find_map(|step| {
+        let reason = words.strip_prefix(step)?.strip_prefix(": ")?;
+        Some((step, reason))
+    });
+    let Some((step, reason)) = stepped.or(replay.then_some(("witness", words.as_str()))) else {
+        return;
+    };
+    tracing::warn!(
+        target: TARGET,
+        %source,
+        serial = serial.map(Serial::value),
+        step,
+        reason,
+        "a copy of the root did not pass its checks"
+    );
 }
 
 /// The words of a whole copy that `RootRecords::whole` refused.
@@ -680,7 +727,12 @@ fn proved(
 ) -> Built {
     let index = match RootIndex::build(records.received()) {
         Ok(index) => index,
-        Err(error) => return Built::stop(Why::Other(format!("shape: {error}"))),
+        Err(error) => {
+            return Built {
+                serial: Some(records.serial()),
+                ..Built::stop(Why::Other(format!("shape: {error}")))
+            };
+        }
     };
     let (serial, wall) = (records.serial(), shared.wall.now());
     let clock = trust.clock.clock(wall, std::time::Instant::now());
@@ -723,6 +775,7 @@ fn proved(
                 reason,
                 detail,
             }),
+            serial: Some(serial),
         }
     };
     match apex {
@@ -768,6 +821,7 @@ fn proved(
                 ready: Err(Stop::Next(Why::Zonemd(refusal.clone()))),
                 verification: Some(verdict.reported),
                 refusal: Some(refusal),
+                serial: Some(serial),
             };
         }
     };
@@ -781,6 +835,7 @@ fn proved(
         }),
         verification: Some(verdict.reported),
         refusal: None,
+        serial: Some(serial),
     }
 }
 

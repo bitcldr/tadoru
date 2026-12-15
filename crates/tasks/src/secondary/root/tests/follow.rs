@@ -20,6 +20,8 @@ use super::source::{Fault, Scratch, Source};
 use crate::secondary::root::follow::{Path, SlotWrite};
 use crate::secondary::{Asks, Hooks, Places, Shared, Stop, Wall, run};
 
+mod observed;
+
 /// The time of the commands that make the local root.
 const NOW: i64 = 1_791_374_400;
 
@@ -116,6 +118,11 @@ struct Rooted {
 /// A server whose first revision holds the local root `root` with `text` as its `zone.toml`, and
 /// `server.toml` as `server`, started with its witness, and the refresh task with a new slot.
 fn rooted_at(root: &str, text: &str, server: &str) -> Rooted {
+    rooted_gated(root, text, server, trusted())
+}
+
+/// The same, with `gate` as the clock gate of the task.
+fn rooted_gated(root: &str, text: &str, server: &str, gate: Arc<ClockGate>) -> Rooted {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
@@ -135,11 +142,11 @@ fn rooted_at(root: &str, text: &str, server: &str) -> Rooted {
         .submit(command("local-root", Payload::Batch(files)), NOW)
         .unwrap();
     drop(writer);
-    boot(
+    boot_gated(
         dir,
         Scratch::new(wall_start()),
         LocalRoot::new(),
-        NOW + 10,
+        (NOW + 10, gate),
         |_| {},
     )
 }
@@ -160,6 +167,17 @@ fn boot(
     scratch: Scratch,
     slot: Arc<LocalRoot>,
     now: i64,
+    before: impl FnOnce(&Hooks),
+) -> Rooted {
+    boot_gated(dir, scratch, slot, (now, trusted()), before)
+}
+
+/// The same, with `gate` as the clock gate of the task.
+fn boot_gated(
+    dir: tempfile::TempDir,
+    scratch: Scratch,
+    slot: Arc<LocalRoot>,
+    (now, gate): (i64, Arc<ClockGate>),
     before: impl FnOnce(&Hooks),
 ) -> Rooted {
     let roots = roots(&dir);
@@ -199,7 +217,7 @@ fn boot(
         Asks::new(asking, Arc::clone(&tries)).with_local_root(
             Arc::clone(&slot),
             scratch.anchors(),
-            trusted(),
+            gate,
         ),
         |_| resolver::UpstreamClient::new(),
     );

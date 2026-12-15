@@ -178,6 +178,9 @@ pub(crate) fn register() {
         config::RECORDS_EXPIRED => "Records that expiry sweeps removed, by zone identifier, since the process started.",
         config::ZONEMD_VERIFICATIONS => "ZONEMD verifications of a copy of a secondary zone, by outcome: verified, absent, unsupported, or refused.",
         config::ZONEMD_REFUSALS => "Copies of a secondary zone that their ZONEMD verification refused, by reason.",
+        resolver::LOCAL_ROOT_ANSWERS => "Replies that the walk took from the local copy of the root in place of a root server.",
+        resolver::LOCAL_ROOT_FALLBACKS => "Questions of the root zone that went to the root servers while the local root is on and not idle, by reason: unloaded, expired, withdrawn, no-anchor, clock, or useless.",
+        resolver::LOCAL_ROOT_WITHDRAWALS => "Copies of the root that the walk withdrew, because a set that the root signs failed from the copy.",
     );
     descriptions!(describe_gauge,
         pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",
@@ -194,6 +197,8 @@ pub(crate) fn register() {
         server::QUIC_CONNECTIONS_HELD => "QUIC connections of DoQ and DoH3 that hold a place of their budget of 1000: open, in their handshake, closed and not yet dropped by quinn, or held by a task of the server.",
         resolver::UPSTREAM_CONNECTIONS_OPEN => "Connections to encrypted upstreams open now, by protocol.",
         resolver::INFLIGHT => "Distinct questions in flight now.",
+        resolver::LOCAL_ROOT_IN_USE => "1 while the walk reads the local copy of the root, and 0 otherwise.",
+        resolver::LOCAL_ROOT_SERIAL => "Serial of the copy of the root in force, and 0 where no copy is in force.",
         cache::ENTRIES => "Names held in the cache now.",
         cache::BYTES => "Bytes accounted for by cache entries and shard tables, excluding allocator overhead.",
         cache::SPAN_BYTES => "Bytes accounted for by cached proofs of denial, excluding allocator overhead and dns_cache_accounted_bytes.",

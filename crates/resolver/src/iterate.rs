@@ -1928,7 +1928,7 @@ impl Iteration {
     ) -> Result<Heard, IterationError> {
         if passing.is_none()
             && zone.apex().is_root()
-            && let Some(copy) = self.copy_in_force()
+            && let Some(copy) = self.copy_asked()
             && let Some(heard) = self.ask_copy(walk, zone, asking, query, &copy, deadline)?
         {
             return Ok(heard);

@@ -1095,6 +1095,53 @@ The checks of a start count in the same metrics. Two lines at the level `warn` c
   of a check that passed, such as one that loaded under `off`, fails. It holds the zone, the file,
   the mark, the reason and the detail. The copy serves, and a try starts at once.
 
+### A local copy of the root
+
+A local root is a copy of the root zone that the walk reads in place of the root servers
+([RFC 8806](https://datatracker.ietf.org/doc/html/rfc8806)). Its tries and its transfers count in
+the metrics of [secondary zones](#secondary-zones), and its ZONEMD checks in those of
+[ZONEMD](#zonemd). On a server with no local root, the counters below do not move, and the
+gauges read 0.
+
+| Metric                             | Type    | Labels   | What it counts                                         |
+| ---------------------------------- | ------- | -------- | ------------------------------------------------------ |
+| `dns_local_root_answers_total`     | counter |          | Each reply that the walk took from the copy            |
+| `dns_local_root_fallbacks_total`   | counter | `reason` | Each question of the root zone that went to the root servers while the local root is on and not idle. The reasons are below |
+| `dns_local_root_withdrawals_total` | counter |          | Each copy that the walk withdrew, because a set that the root signs failed from it |
+| `dns_local_root_in_use`            | gauge   |          | 1 while the walk reads the copy, else 0. It reads 0 once the refresh task ends, also where the walk still reads the copy until its expiry or the end of its signatures |
+| `dns_local_root_serial`            | gauge   |          | The serial of the copy in force, and 0 where no copy is in force. RFC 8806 section 3 asks for a way to see that the serial moves |
+
+The reasons of `dns_local_root_fallbacks_total`:
+
+- `unloaded`: no copy is in force yet.
+- `expired`: the expiry of the copy passed, or the signatures of its apex ended.
+- `withdrawn`: a set that the root signs failed from the copy, and no new copy loaded since.
+- `no-anchor`: the trust anchors hold no key.
+- `clock`: the clock gate does not trust the clock yet.
+- `useless`: the copy gave a reply that says nothing. This is a defect of the copy.
+
+A question that the walk asks again after a reply, past the copy, counts no fallback. A zone that
+is off, or idle because the resolver forwards or does not validate, counts none either.
+
+The refresh task sets the two gauges at each change that it sees. It looks at each of its turns,
+and a withdraw of the walk starts a turn at once. Any other change, such as the expiry of the copy,
+the end of the grace window of the clock gate or a change of the trust anchors, shows at the next
+turn. A turn comes at least every 5 minutes. Both gauges read 0 once the task ends, also where the
+walk still reads the copy until its expiry or the end of its signatures.
+
+Log lines of a local root, beside the lines of a secondary zone:
+
+| Level | Message | Fields |
+| ----- | ------- | ------ |
+| info  | `the local root is in use` | `serial`, `source`. Once when the walk starts to read the copy, and once for each new serial |
+| warn  | `the local root is not in use, and the walk asks the root servers` | `reason`, one of the reasons above except `useless`. Once at each change |
+| info  | `the local root is idle` | `reason`: `forwarding` or `not-validating` |
+| warn  | `a reply of the local root failed validation` | `name`, `type`, `fault`, `serial`. The walk withdraws the copy |
+| warn  | `a copy of the root did not pass its checks` | `source`, `serial`, `step`, `reason`. The step is `shape`, `root_nsec3`, `apex`, `zonemd` or `witness`. A copy at a serial behind the one that the server holds, or at the same serial with other records, logs the step `witness` |
+
+A start logs no warning before the first copy loads. A local root that becomes usable with no copy,
+after it was off or idle, warns `unloaded` once.
+
 ### The query log and the configuration
 
 | Metric                         | Type    | Labels | What it counts                                                  |

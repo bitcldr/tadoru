@@ -46,6 +46,9 @@ pub(super) enum Fault {
     Nsec3,
     /// The ZONEMD record and its signature of the serial before.
     StaleZonemd,
+    /// Another address of `ns.com` before the digest: a valid copy with other records at the same
+    /// serial.
+    OtherGlue,
 }
 
 /// The scratch root, signed by its key for a window around the paused wall of the tests.
@@ -139,11 +142,11 @@ impl Scratch {
         ];
         records.extend(self.sign(vec![nsec(".", "com.", &apex)]));
         records.push(record("com.", 172_800, RData::Ns(name("ns.com."))));
-        records.push(record(
-            "ns.com.",
-            172_800,
-            RData::A(Ipv4Addr::new(192, 0, 2, 53)),
-        ));
+        let glue = match fault {
+            Fault::OtherGlue => Ipv4Addr::new(192, 0, 2, 55),
+            _ => Ipv4Addr::new(192, 0, 2, 53),
+        };
+        records.push(record("ns.com.", 172_800, RData::A(glue)));
         let cut = [RecordType::NS, RecordType::RRSIG, RecordType::NSEC];
         records.extend(self.sign(vec![nsec("com.", "net.", &cut)]));
         records.push(record(

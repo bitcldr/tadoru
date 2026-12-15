@@ -21,6 +21,8 @@ use super::super::*;
 use super::source::{Fault, Scratch, Source, ixfr};
 use crate::secondary::{Hooks, Places, Shared, Stop as Gate, Wall};
 
+mod checks;
+
 /// The time of the commands that make the local root.
 const NOW: i64 = 1_791_374_400;
 

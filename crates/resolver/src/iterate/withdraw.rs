@@ -113,6 +113,7 @@ impl Iteration {
                     serial = %index.serial(),
                     "a reply of the local root failed validation"
                 );
+                metrics::counter!(crate::telemetry::LOCAL_ROOT_WITHDRAWALS).increment(1);
                 Withdraw::Withdrawn
             }
         };

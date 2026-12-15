@@ -1,0 +1,114 @@
+//! What an operator sees of the local root: whether the walk reads the copy, and the serial of the
+//! copy in force. The refresh task is the one writer of the slot of the walk, so it is the one
+//! observer too. At each turn it reads the report of the slot with the trust anchors and the clock
+//! gate that the walk reads, and at each change it sets the gauges and writes one log line.
+//!
+//! The first look starts from a local root with no copy, which logs nothing, so a start, or a
+//! node with no local root, gives no warning before a load. The task wakes on each withdraw of the
+//! walk. A change that comes with no event, such as the deadline of the copy, the end of the grace
+//! window of the clock gate or a change of the anchors, shows at the next turn, which comes within
+//! the longest sleep of the task.
+
+use std::net::SocketAddr;
+use std::time::{Instant, SystemTime};
+
+use dns_proto::Serial;
+use resolver::local_root::{Unused, Validating};
+use resolver::telemetry::{LOCAL_ROOT_IN_USE, LOCAL_ROOT_SERIAL};
+use tokio::sync::watch;
+
+use super::RootFollow;
+
+/// The target of the log events of this module: the path that it would have in the crate
+/// `tadoru`, as the other tasks name theirs.
+const TARGET: &str = "tadoru::secondary::root::follow::observed";
+
+/// What the task last saw of the slot: why the walk does not read the copy, and the serial of the
+/// copy in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::secondary) struct Look {
+    unused: Option<Unused>,
+    serial: Option<Serial>,
+}
+
+impl Look {
+    /// A local root with no copy: the slot as it starts, and the look where the state of the
+    /// revision holds no local root.
+    const START: Self = Self {
+        unused: Some(Unused::Unloaded),
+        serial: None,
+    };
+}
+
+impl RootFollow {
+    /// The count of the withdraws of the walk, which wakes the task at each one.
+    pub(in crate::secondary) fn withdraws(&self) -> watch::Receiver<u64> {
+        self.slot.withdraws()
+    }
+
+    /// Look at the slot at `now`, by the wall clock of the task, and act on a change: the gauges,
+    /// and one log line.
+    pub(in crate::secondary) fn observe(&mut self, now: SystemTime) {
+        let seen = match self.at {
+            Some(_) => {
+                let anchors = self.anchors.load();
+                let clock = self.clock.clock(now, Instant::now());
+                let validating = Validating {
+                    anchors: &anchors,
+                    wall: resolver::Wall::of(clock, now, false),
+                };
+                let report = self.slot.report(now, Some(validating));
+                Look {
+                    unused: report.unused,
+                    serial: report.serial.filter(|_| report.unused.is_none()),
+                }
+            }
+            None => Look::START,
+        };
+        if self.look == Some(seen) {
+            return;
+        }
+        let before = self.look.replace(seen).unwrap_or(Look::START);
+        metrics::gauge!(LOCAL_ROOT_IN_USE).set(f64::from(u8::from(seen.unused.is_none())));
+        let serial = seen.serial.map_or(0.0, |serial| f64::from(serial.value()));
+        metrics::gauge!(LOCAL_ROOT_SERIAL).set(serial);
+        if self.at.is_some() {
+            self.said(before, seen);
+        }
+    }
+
+    /// The log line of a change from `before` to `seen`. A new serial in use is a change too.
+    fn said(&self, before: Look, seen: Look) {
+        match seen.unused {
+            None => {
+                let serial = seen.serial.map(Serial::value);
+                let source = self.source_of(seen.serial).map(tracing::field::display);
+                tracing::info!(target: TARGET, serial, source, "the local root is in use");
+            }
+            Some(_) if before.unused == seen.unused => {}
+            Some(Unused::Off) => tracing::debug!(target: TARGET, "the local root is off"),
+            Some(reason @ (Unused::Forwarding | Unused::NotValidating)) => tracing::info!(
+                target: TARGET,
+                reason = reason.label(),
+                "the local root is idle"
+            ),
+            Some(
+                reason @ (Unused::Unloaded
+                | Unused::Expired
+                | Unused::Withdrawn
+                | Unused::NoAnchor
+                | Unused::Clock),
+            ) => tracing::warn!(
+                target: TARGET,
+                reason = reason.label(),
+                "the local root is not in use, and the walk asks the root servers"
+            ),
+        }
+    }
+
+    /// The source of the copy of the book, where its serial is `serial`: the copy in force.
+    fn source_of(&self, serial: Option<Serial>) -> Option<SocketAddr> {
+        let held = self.state.as_ref()?.copy()?;
+        (Some(held.serial()) == serial).then(|| held.stamp().from())
+    }
+}

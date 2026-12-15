@@ -21,7 +21,9 @@
 //!   the task stops following it, so no try runs. The copy stays in the book.
 //! - Usable where it was not: the task follows it with a new incarnation and a try at once. Where
 //!   the book holds a copy that the task did not put in force, the index job builds its index, and
-//!   its join installs it from the book.
+//!   its join installs it from the book. Where the book holds none, or its copy does not build,
+//!   the slot is withdrawn as deleted, so it reports `unloaded` and no reason of a revision before
+//!   it.
 //! - Usable before and after: a change of the sources starts a try at once, and installs nothing.
 
 use std::net::IpAddr;
@@ -31,7 +33,7 @@ use std::time::SystemTime;
 use config::zones::{LocalRootZone, ZonemdPolicy};
 use config::{HeldRoot, LocalRootState, RootGeneration, RootLoaded, RootUse};
 use dns_proto::{Name, Serial};
-use resolver::local_root::{Origin, Revised, Stale};
+use resolver::local_root::{Origin, Revised, Stale, Unused};
 use resolver::{Anchors, CopyExpiry, CopyGeneration, LocalRoot, RootIndex, RootShapeError};
 use tadoru_core::ClockGate;
 use zone::copy::CopyDeadline;
@@ -40,6 +42,8 @@ use zone::{ContentDigest, ZoneId};
 use super::super::attempt::Way;
 use super::super::{Definition, Flight, Followed, Job, Kind, Shared, Task, on_manager};
 use super::{RootAsk, RootDefinition, RootTried, Trust, random, seen_of};
+
+mod observed;
 
 /// The target of the log events of this module: the path that it would have in the crate
 /// `tadoru`, as the other tasks name theirs.
@@ -65,6 +69,8 @@ pub(in crate::secondary) struct RootFollow {
     usable: bool,
     /// The serial and the digest of the copy that the task put in force since it was usable.
     installed: Option<(Serial, ContentDigest)>,
+    /// What the task last saw of the slot, or `None` before its first look.
+    look: Option<observed::Look>,
 }
 
 impl RootFollow {
@@ -84,6 +90,7 @@ impl RootFollow {
             acted: None,
             usable: false,
             installed: None,
+            look: None,
         }
     }
 
@@ -199,6 +206,11 @@ fn revised(usage: RootUse) -> Option<Revised> {
         RootUse::NotValidating => Some(Revised::NotValidating),
         RootUse::Usable => None,
     }
+}
+
+/// Whether `slot` holds no copy and reports no other reason: as it starts, or after a delete.
+fn unloaded(slot: &LocalRoot) -> bool {
+    slot.report(SystemTime::UNIX_EPOCH, None).unused == Some(Unused::Unloaded)
 }
 
 /// Whether `state` makes the local root at `id` with the token `since` usable.
@@ -372,10 +384,15 @@ impl Task {
             None if root.usable => {}
             None => {
                 root.usable = true;
-                if let Some(held) = state.copy()
-                    && root.installed != Some((held.serial(), held.digest()))
-                {
-                    self.start_root_index(shared, (&id, since), generation, held);
+                match state.copy() {
+                    Some(held) if root.installed != Some((held.serial(), held.digest())) => {
+                        self.start_root_index(shared, (&id, since), generation, held);
+                    }
+                    Some(_) => {}
+                    // No copy to put in force: the slot says so, not the reason of a revision
+                    // before, such as `forwarding` or `off`.
+                    None if unloaded(&root.slot) => {}
+                    None => withdraw(shared, &root.slot, path, generation, Revised::Deleted),
                 }
                 self.follow_root(shared, (&id, since), zone, state.copy());
             }
@@ -525,6 +542,27 @@ impl Task {
                     if built.is_none() {
                         followed.marked = None;
                     }
+                }
+                // No copy goes in force, so the slot says so where the state still makes this
+                // root usable, not the reason of a revision before, such as `forwarding`. A mark
+                // of a copy that the walk withdrew stays, because a delete would drop it, and the
+                // full try after this would put that copy back from the book.
+                if let (Some(state), Some(root)) = (state, self.root.as_ref())
+                    && usable_at(state, &id, since)
+                    && !unloaded(&root.slot)
+                    && root
+                        .slot
+                        .report(SystemTime::UNIX_EPOCH, None)
+                        .withdrawn
+                        .is_none()
+                {
+                    withdraw(
+                        shared,
+                        &root.slot,
+                        Path::Index,
+                        state.generation(),
+                        Revised::Deleted,
+                    );
                 }
                 return;
             }
