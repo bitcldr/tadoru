@@ -186,7 +186,9 @@ fn reported(roots: &Roots, archive: &Path) -> String {
 /// part is made, and a node whose file holds no part, over an archive with neither a copy nor a
 /// mark, holds a plain part. Read a lone side file as no witness where no mark stands, and the run
 /// onto the node with an orphan log refuses after its files, since it left no state file beside
-/// that log.
+/// that log. The run merges the copy of an archive that holds a row, and its report says so. Skip
+/// the merge of the copy where the part holds no mark of a loss, and the run onto the node whose
+/// part reads says no merge.
 #[cfg(debug_assertions)]
 #[test]
 fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too() {
@@ -224,6 +226,18 @@ fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too
                 ),
                 _ => assert!(said.contains("lost"), "{case}: {said}"),
             }
+            // The merge of the copy: its one row comes in fenced where the restore makes the part
+            // again, and it changes nothing in the part of a node that reads, where the report of
+            // the run still counts it.
+            let merged = match node {
+                Node::Valid => "1 of the rows of the copy change nothing here",
+                _ => "home.arpa.: a new row from the copy, first 1, serial 1, fenced",
+            };
+            assert_eq!(
+                said.contains(merged),
+                *kind == Archive::Started,
+                "{case}: {said}"
+            );
 
             let (_dir, roots) = node_of(node);
             RESTORE_STOPS_AT.with(|at| at.set(Some("after the publication")));
