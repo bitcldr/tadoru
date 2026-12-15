@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
 
-use super::testing::{HOUR, NOW, PATIENCE, Run, free, send, shown, switch, taken, until};
+use super::testing::{
+    HOUR, NOW, PATIENCE, Run, free, send, shown, step_shown, switch, taken, until,
+};
 use super::writer::Writer;
 use crate::durable::{Step, Tree};
 use crate::frame::{self, Before, Body, HEADER_BYTES, Kind, Read};
@@ -516,7 +518,10 @@ fn the_count_of_the_rows_that_carry_a_value_reads_the_sealed_and_the_open_segmen
     send_carrying(&run, 3, NOW + 4);
     taken(&run);
     on_disk(&run, 13);
-    assert_eq!(flow.carrying(Column::Name).unwrap(), Carried::Exact(3));
+    // The frames of the open segment count once the sync of the flush publishes them.
+    run.until("the count of the new rows", |flow| {
+        flow.carrying(Column::Name).unwrap() == Carried::Exact(3)
+    });
 }
 
 /// The writer waits in a roll after the catalog took the sealed segment and before the next one
@@ -534,7 +539,7 @@ fn a_count_in_a_roll_takes_the_sealed_segment_once() {
     roll_next(&run);
     send_carrying(&run, 2, NOW + 3);
     taken(&run);
-    run.step(super::FLUSH_EVERY);
+    step_shown(&run, super::FLUSH_EVERY);
     waits.recv_timeout(PATIENCE).unwrap();
     let flow = run.flow();
     assert_eq!(
@@ -547,7 +552,10 @@ fn a_count_in_a_roll_takes_the_sealed_segment_once() {
     assert_eq!(flow.carrying(Column::Name).unwrap(), Carried::Exact(10));
     go.send(()).unwrap();
     on_disk(&run, 12);
-    assert_eq!(flow.carrying(Column::Name).unwrap(), Carried::Exact(12));
+    // The frames of the open segment count once the sync of the flush publishes them.
+    run.until("the count of the new rows", |flow| {
+        flow.carrying(Column::Name).unwrap() == Carried::Exact(12)
+    });
 }
 
 /// A roll runs to its publish between the read of the snapshot and the read of the catalog of a
@@ -935,7 +943,7 @@ fn a_damaged_open_segment_stays_not_counted_after_the_writes_stop() {
     run.recorder.fail(Step::SyncData, &path, Errno::IO);
     send_carrying(&run, 2, NOW);
     taken(&run);
-    run.step(super::FLUSH_EVERY);
+    step_shown(&run, super::FLUSH_EVERY);
     run.until("the stop of the writes", |flow| {
         flow.health().writes_stopped.is_some()
     });
@@ -965,7 +973,7 @@ fn a_segment_that_a_failed_sync_leaves_behind_is_not_counted_in_full() {
     let path = format!("telemetry/{}", open.unwrap().1.path());
     run.recorder.fail(Step::SyncData, &path, Errno::IO);
     run.recorder.fail(Step::SyncData, &path, Errno::IO);
-    run.step(super::FLUSH_EVERY);
+    step_shown(&run, super::FLUSH_EVERY);
     run.until("the stop of the writes", |flow| {
         flow.health().writes_stopped.is_some()
     });
@@ -1033,7 +1041,7 @@ fn after_a_panic_the_count_still_waits_for_the_damaged_segment() {
         .set(|| panic!("the writer panics before a sync"));
     send_carrying(&run, 2, NOW);
     taken(&run);
-    run.step(super::FLUSH_EVERY);
+    step_shown(&run, super::FLUSH_EVERY);
     // The snapshot of the recovery holds the first gap of the panic, and the restart of the
     // catalog comes before it.
     until("the snapshot of the recovery", || {
@@ -1217,7 +1225,7 @@ fn after_a_panic_between_a_seal_and_its_feed_a_page_gives_each_synced_row_once()
     roll_next(&run);
     send(&run, 10, 2, NOW + 1);
     taken(&run);
-    run.step(super::FLUSH_EVERY);
+    step_shown(&run, super::FLUSH_EVERY);
     until("the recovery", || {
         run.flow().shared().recovered.load(Ordering::Acquire)
     });
