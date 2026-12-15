@@ -7,6 +7,7 @@
 //! loopback, through the routes of the walk.
 
 mod scratch;
+mod steps;
 
 use super::*;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -111,6 +112,8 @@ enum Task {
     None,
     /// Through `Refresh::of`, as the binary starts it.
     Of,
+    /// Through `Refresh::with_asks`, with an end of the asks that the test keeps.
+    WithAsks,
 }
 
 /// The loop of the withdraws of a server of the test.
@@ -142,6 +145,7 @@ struct Rig {
     withdraws: Option<Withdraws>,
     watching: Option<tasks::secondary::Watching>,
     copies: Option<api::CopyRefresh>,
+    asks: Option<tokio::sync::mpsc::Sender<zone::RefreshAsk>>,
     _notifies: pipeline::Notifies,
     servers: Servers,
     source: Source,
@@ -158,6 +162,8 @@ struct Start {
     watch: Loop,
     /// The minutes between two writes of the cache snapshot, from the start of its task.
     snapshot_minutes: u32,
+    /// The seconds of EDNS EXPIRE that the source sends in each transfer, where it sends one.
+    expire: Option<u32>,
 }
 
 impl Start {
@@ -168,6 +174,7 @@ impl Start {
             task,
             watch,
             snapshot_minutes: 60,
+            expire: None,
         }
     }
 }
@@ -189,6 +196,9 @@ impl Rig {
         let (source, servers) = runtime.block_on(async {
             let source = Source::new().await;
             source.serve(scratch.zone(SERIAL, start.fault));
+            if let Some(seconds) = start.expire {
+                source.expire_in(seconds);
+            }
             let truth = scratch.zone(SERIAL, Fault::None);
             let servers = Servers {
                 root: Server::root(&truth).await,
@@ -275,6 +285,7 @@ impl Rig {
             withdraws: None,
             watching: None,
             copies: None,
+            asks: None,
             _notifies: notifies,
             servers,
             source,
@@ -302,6 +313,18 @@ impl Rig {
                 let (copies, refresh) = Refresh::of(&rig.reload, wake);
                 rig.watching = Some(refresh.start(&rig.live, &rig.manager, state_root));
                 rig.copies = Some(copies);
+            }
+            Task::WithAsks => {
+                let (sender, receiver) = tokio::sync::mpsc::channel(8);
+                let tries: Arc<arc_swap::ArcSwap<zone::copy::CopyTries>> = Arc::default();
+                rig.copies = Some(api::CopyRefresh::new(
+                    sender.clone(),
+                    api::Published::new(Arc::clone(&tries)),
+                ));
+                let asks = tasks::secondary::Asks::new(receiver, tries);
+                let refresh = Refresh::with_asks(&rig.reload, wake, asks);
+                rig.watching = Some(refresh.start(&rig.live, &rig.manager, state_root));
+                rig.asks = Some(sender);
             }
         }
         rig

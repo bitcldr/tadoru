@@ -11,12 +11,12 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use dns_proto::{
-    Class, Edns, Message, Name, Nsec, RData, Record, RecordType, Rrsig, Serial, Soa, Ttl,
+    Class, Edns, Expire, Message, Name, Nsec, RData, Record, RecordType, Rrsig, Serial, Soa, Ttl,
     TypeBitmap,
 };
 use resolver::testing::Signed;
@@ -29,6 +29,10 @@ pub(super) const ROOT_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 pub(super) const COM_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 /// The address of the server of `net`, its glue in the root.
 pub(super) const NET_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
+/// The address of the server of `org`, its glue in a root of [`Fault::NewTld`]. No server answers
+/// there.
+const ORG_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 30);
+
 pub(super) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
@@ -49,15 +53,24 @@ fn nsec(owner: &str, next: &str, types: &[RecordType]) -> Record<'static> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fault {
     None,
+    /// The address of `ns.com` changed after the digest, so the ZONEMD digest does not match.
+    Glue,
+    /// No ZONEMD record, where the signed NSEC of the apex names ZONEMD.
+    NoZonemd,
+    /// The root signed by a key that no anchor holds.
+    OtherKey,
     /// The signature over the DS set of `com` broken before the digest, so the copy loads and its
     /// reply for `com` fails validation.
     BrokenDs,
+    /// The cut `org` added, with its glue and a signed NSEC, and no DS set.
+    NewTld,
 }
 
 /// The scratch root and the zone of `com`, each signed by its key for a window from 2 days before
 /// the wall clock to 14 days after it.
 pub(super) struct Scratch {
     root: Signed,
+    other: Signed,
     com: Signed,
     window: (u32, u32),
 }
@@ -71,6 +84,7 @@ impl Scratch {
         let at = u32::try_from(at).unwrap();
         Self {
             root: Signed::new("."),
+            other: Signed::new("."),
             com: Signed::new("com."),
             window: (at - 2 * 86_400, at + 14 * 86_400),
         }
@@ -87,10 +101,22 @@ impl Scratch {
 
     /// The records of the root at `serial` with `fault`, its SOA among them.
     pub(super) fn zone(&self, serial: u32, fault: Fault) -> Vec<Record<'static>> {
-        let signer = &self.root;
+        let signer = match fault {
+            Fault::OtherKey => &self.other,
+            _ => &self.root,
+        };
         let mut records = self.unsummed(signer, serial, fault);
-        let summed = zonemd(serial, &records);
-        records.extend(self.sign(signer, vec![summed]));
+        if fault != Fault::NoZonemd {
+            let summed = zonemd(serial, &records);
+            records.extend(self.sign(signer, vec![summed]));
+        }
+        if fault == Fault::Glue {
+            for record in &mut records {
+                if record.name == name("ns.com.") {
+                    record.rdata = RData::A(Ipv4Addr::new(192, 0, 2, 11));
+                }
+            }
+        }
         records
     }
 
@@ -146,7 +172,16 @@ impl Scratch {
             RData::A(ROOT_SERVER),
         ));
         let cut = [RecordType::NS, RecordType::RRSIG, RecordType::NSEC];
-        records.extend(self.sign(signer, vec![nsec("net.", ".", &cut)]));
+        let after_net = match fault {
+            Fault::NewTld => "org.",
+            _ => ".",
+        };
+        records.extend(self.sign(signer, vec![nsec("net.", after_net, &cut)]));
+        if fault == Fault::NewTld {
+            records.push(record("org.", 172_800, RData::Ns(name("ns.org."))));
+            records.push(record("ns.org.", 172_800, RData::A(ORG_SERVER)));
+            records.extend(self.sign(signer, vec![nsec("org.", ".", &cut)]));
+        }
         records
     }
 
@@ -352,6 +387,8 @@ impl Drop for Server {
 #[derive(Default)]
 struct Serving {
     zone: Vec<Record<'static>>,
+    /// The seconds of EDNS EXPIRE in each transfer, where it sends one.
+    expire: Option<u32>,
 }
 
 /// A source of the root: the SOA over UDP, and AXFR and IXFR over TCP, each with the whole zone,
@@ -359,15 +396,24 @@ struct Serving {
 pub(super) struct Source {
     server: Server,
     serving: Arc<Mutex<Serving>>,
+    silent: Arc<AtomicBool>,
     transfers: Arc<AtomicUsize>,
 }
 
 impl Source {
     pub(super) async fn new() -> Self {
         let serving: Arc<Mutex<Serving>> = Arc::default();
+        let silent: Arc<AtomicBool> = Arc::default();
         let transfers: Arc<AtomicUsize> = Arc::default();
-        let (served, counted) = (Arc::clone(&serving), Arc::clone(&transfers));
+        let (served, quiet, counted) = (
+            Arc::clone(&serving),
+            Arc::clone(&silent),
+            Arc::clone(&transfers),
+        );
         let server = Server::bind(Arc::new(move |query| {
+            if quiet.load(Ordering::SeqCst) {
+                return None;
+            }
             let qtype = query.questions.first()?.qtype;
             let serving = served.lock().unwrap();
             let soa = serving
@@ -391,12 +437,16 @@ impl Source {
                     .cloned(),
             );
             reply.answers.push(soa);
+            if let (Some(seconds), Some(_)) = (serving.expire, &query.edns) {
+                reply.edns = Some(Edns::new(1232).with_expire(Some(Expire::Seconds(seconds))));
+            }
             Some(reply)
         }))
         .await;
         Self {
             server,
             serving,
+            silent,
             transfers,
         }
     }
@@ -408,6 +458,16 @@ impl Source {
     /// Serve `zone` from now on.
     pub(super) fn serve(&self, zone: Vec<Record<'static>>) {
         self.serving.lock().unwrap().zone = zone;
+    }
+
+    /// Send an EDNS EXPIRE of `seconds` in each transfer from now on.
+    pub(super) fn expire_in(&self, seconds: u32) {
+        self.serving.lock().unwrap().expire = Some(seconds);
+    }
+
+    /// Answer nothing from now on.
+    pub(super) fn go_silent(&self) {
+        self.silent.store(true, Ordering::SeqCst);
     }
 
     /// The transfers that the source answered, AXFR and IXFR.
