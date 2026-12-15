@@ -12,20 +12,23 @@ use resolver::UpstreamClient;
 /// One store of zone cuts for the whole run, passed in rather than built here, so a reload keeps
 /// what the walk learned. The rest is per generation: the hints, the per-server timeout and the
 /// failure time each come from `server.toml`, and a new `Iteration` starts with a priming state of
-/// its own. It keeps what the walk before it measured
-/// of the servers, in either mode, because that is about the machines. Review found the walk for
-/// the stubs forgetting it at each reload.
+/// its own. It keeps what the walk before it measured of the servers, in either mode, because that
+/// is about the machines. Review found the walk for the stubs forgetting it at each reload.
+///
+/// The walk from the root reads the local copy of the root of the run where the revision makes it
+/// usable ([`crate::local_root::handed`]). `Iteration::keeping` carries no copy, so each revision
+/// hands it again.
 ///
 /// The walk for the stub zones alone has no root hints, and it never primes, because every walk
-/// made from it starts at the servers of a stub and never goes above the apex.
-/// It is built for every revision in forward mode,
-/// with a stub zone or without one, and the walk costs nothing until a stub is bound to it: its
-/// store is the store of the run, which a walk bound to a stub replaces with one of its own.
+/// made from it starts at the servers of a stub and never goes above the apex. It is built for
+/// every revision in forward mode, with a stub zone or without one, and the walk costs nothing
+/// until a stub is bound to it: its store is the store of the run, which a walk bound to a stub
+/// replaces with one of its own.
 pub(crate) fn build_walk_base(
-    settings: &config::Server,
-    node: &config::Node,
+    snapshot: &config::Snapshot,
     walking: &Walking,
 ) -> pipeline::WalkBase {
+    let (settings, node) = (&snapshot.server, &snapshot.node);
     let walk = walk_of(settings, node, walking);
     let recurses = *settings.resolving() == config::Resolving::Recurse;
     let walk = match recurses {
@@ -37,7 +40,11 @@ pub(crate) fn build_walk_base(
         None => walk,
     };
     match recurses {
-        true => pipeline::WalkBase::Root(walk),
+        true => pipeline::WalkBase::Root(crate::local_root::handed(
+            walk,
+            snapshot,
+            &walking.local_root,
+        )),
         false => pipeline::WalkBase::Stubs(walk),
     }
 }
@@ -160,11 +167,14 @@ pub(crate) struct Walking {
     /// The password of the outbound proxy for the run, which the client of the forwarders of each
     /// revision holds, and which the secret task sets.
     pub(crate) proxy_password: resolver::ProxyPassword,
+    /// The local copy of the root for the life of the process: the refresh task installs each copy
+    /// in it, and each walk of a revision with a usable local root reads it.
+    pub(crate) local_root: Arc<resolver::LocalRoot>,
 }
 
 impl Default for Walking {
     /// Nothing learned yet: an empty store of cuts, no walk, an empty chain, the built-in root
-    /// anchors, and no clock gate. The start builds the gate and hands it in.
+    /// anchors, no clock gate, and an empty local root. The start builds the gate and hands it in.
     ///
     /// The anchors are those valid at the later of the wall clock and the build floor. A board
     /// with no clock battery starts in 1970, and the list is built once. The wall clock alone then
@@ -185,6 +195,7 @@ impl Default for Walking {
             encrypted: None,
             sockets: resolver::SocketBudget::default(),
             proxy_password: resolver::ProxyPassword::default(),
+            local_root: resolver::LocalRoot::new(),
         }
     }
 }

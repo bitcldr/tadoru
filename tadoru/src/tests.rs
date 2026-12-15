@@ -14,6 +14,10 @@ mod exposure_log;
 /// The stop of the runtime with a held read of the accounts, through the doors of the listeners.
 #[cfg(debug_assertions)]
 mod held_read;
+/// The local copy of the root as the binary wires it: the walk, the task, and the flush and the
+/// delete of a withdraw. Its hooks of `config` and the routes of the walk need debug assertions.
+#[cfg(debug_assertions)]
+mod local_root;
 /// Each stage of the checks of this machine refuses with the variant of its cause.
 mod machine_refusals;
 /// The task of NOTIFY with the clients that the binary makes for each revision.

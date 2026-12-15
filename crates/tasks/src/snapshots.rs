@@ -5,13 +5,17 @@
 //! job in turn, a write, a deletion or the load, so a write that started before a deletion cannot
 //! rename its file over it. The owner lock of the state root means one process runs it.
 //!
+//! A writer that outlives the task, as a write that a stop leaves running does, renames its file only
+//! through the [`Fence`]. The last delete of a stop closes it first, so no such writer puts a file
+//! back after that delete.
+//!
 //! The task reads the clock gate too. The load
 //! waits for a clock the gate trusts, because a clock behind the true time gives every entry the
 //! time it is behind. Nothing is written before the load or while the clock is wrong.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use cache::telemetry as cache_telemetry;
@@ -66,9 +70,29 @@ impl Deleter {
     }
 }
 
+/// What each writer and the last delete of a stop share. A writer renames its file under the lock
+/// of the fence, and only while the fence is open. [`Fence::close_and_delete`] closes it under the
+/// same lock, then deletes. So a writer that outlives the task, past the deadline of a stop, either
+/// renamed before the delete, which then takes its file, or finds the fence closed and renames
+/// nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Fence(Arc<Mutex<bool>>);
+
+impl Fence {
+    /// Close the fence, then delete the file under `state_root`, and answer whether it is gone.
+    /// From here on no writer renames a file there. For the stop of the binary, after the runtime
+    /// stopped: the caller holds the lock of the state root.
+    pub fn close_and_delete(&self, state_root: &Path) -> bool {
+        let mut closed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = true;
+        delete(&state_root.join(DIRECTORY))
+    }
+}
+
 /// The handle the binary keeps, to stop the task with a final write.
 pub struct Snapshots {
     jobs: mpsc::UnboundedSender<Job>,
+    fence: Fence,
 }
 
 impl Snapshots {
@@ -90,10 +114,22 @@ impl Snapshots {
         }
         // Read here rather than in the task, so a flush before the task first runs still counts.
         let unflushed = service.flushes().seen();
+        let fence = Fence::default();
         runtime.spawn(run(
-            service, cache, live, clock, unflushed, directory, receiver,
+            service,
+            cache,
+            live,
+            clock,
+            unflushed,
+            (directory, fence.clone()),
+            receiver,
         ));
-        Self { jobs }
+        Self { jobs, fence }
+    }
+
+    /// The fence of the writers of this task, for the last delete of a stop.
+    pub fn fence(&self) -> Fence {
+        self.fence.clone()
     }
 
     /// The handle a flush deletes the file through.
@@ -149,7 +185,7 @@ async fn run(
     live: Arc<config::Live>,
     clock: Arc<ClockGate>,
     unflushed: tadoru_core::Seen,
-    directory: PathBuf,
+    (directory, fence): (PathBuf, Fence),
     mut jobs: mpsc::UnboundedReceiver<Job>,
 ) {
     let mut revisions = live.changed();
@@ -207,7 +243,7 @@ async fn run(
             () = tick => {
                 // A skipped write still moves `next`, so the one after it comes on time.
                 if writes(waiting, &clock) {
-                    write_now(&service, &directory, None).await;
+                    write_now(&service, &directory, None, &fence).await;
                 }
                 // From the moment that was due, so the time a write takes does not add up. A write
                 // or a sleep of the machine that ran past the next moment writes once, not twice.
@@ -242,7 +278,7 @@ async fn run(
                 Some(Job::Stop { deadline, done }) => {
                     // A stop during the wait leaves the file that was not loaded yet.
                     if interval(&live).is_some() && writes(waiting, &clock) {
-                        write_now(&service, &directory, Some(deadline)).await;
+                        write_now(&service, &directory, Some(deadline), &fence).await;
                     }
                     // A revision that turned the snapshot off while the write ran leaves no file.
                     if interval(&live).is_none() || service.names_turned_off() != turned_off {
@@ -277,10 +313,16 @@ async fn load_now(
 }
 
 /// Write a snapshot now, on a blocking thread, and count what happened.
-async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: Option<Instant>) {
-    let service = service.clone();
+async fn write_now(
+    service: &pipeline::DnsService,
+    directory: &Path,
+    deadline: Option<Instant>,
+    fence: &Fence,
+) {
+    let (service, fence) = (service.clone(), fence.clone());
     let directory = directory.to_path_buf();
-    let written = tokio::task::spawn_blocking(move || write(&service, &directory, deadline)).await;
+    let written =
+        tokio::task::spawn_blocking(move || write(&service, &directory, deadline, &fence)).await;
     match written {
         // `store_names` is off in the policy that runs, and the revision that says so deletes. Or a
         // flush or a change of the trust anchors ran through the copy, and the next tick writes.
@@ -307,16 +349,21 @@ async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: O
 /// file, and an `fsync` of the directory. A crash at any step leaves the old file or the new one,
 /// never half of one. Past `deadline`, the write stops before the rename, so the previous file
 /// stays. `None` where `store_names` is off, or went off during the write, and then nothing is
-/// written.
+/// written. `None` too where `fence` is closed at the rename, which runs under its lock.
 fn write(
     service: &pipeline::DnsService,
     directory: &Path,
     deadline: Option<Instant>,
+    fence: &Fence,
 ) -> std::io::Result<Option<usize>> {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    let _ended = held::Ended(directory.to_path_buf());
     let turned_off = service.names_turned_off();
     let Some(bytes) = service.cache_snapshot() else {
         return Ok(None);
     };
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    held::at_encoded(directory);
     if !directory.is_dir() {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -354,9 +401,159 @@ fn write(
             "the stop's deadline passed before the rename",
         ));
     }
+    let closed = fence.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if *closed {
+        let _ = std::fs::remove_file(&temporary);
+        return Ok(None);
+    }
     std::fs::rename(&temporary, directory.join(FILE))?;
     sync_directory(directory)?;
+    drop(closed);
     Ok(Some(bytes.len()))
+}
+
+/// Hold the next write under `state_root` after it read the cache and before it makes its
+/// temporary file, until [`WriteHold::release`]. For a test of the binary whose writer outlives a
+/// stop. Built only for tests and under the `test-support` feature in a build with debug
+/// assertions.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn hold_writes_for_tests(state_root: &Path) -> WriteHold {
+    WriteHold(held::add(state_root.join(DIRECTORY)))
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn hold_writes_for_tests() {}
+
+/// A hold of the writes of one directory, from [`hold_writes_for_tests`]. Its drop releases the
+/// write, so a test that fails before [`WriteHold::release`] leaves no writer held, and the stop of
+/// its runtime does not wait for one.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub struct WriteHold(held::Cell);
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl Drop for WriteHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl WriteHold {
+    /// Whether a write reached the hold within `most`.
+    pub fn reached(&self, most: Duration) -> bool {
+        self.wait(most, |state| state.reached)
+    }
+
+    /// Let the held write go on.
+    pub fn release(&self) {
+        let (state, woken) = &*self.0;
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .released = true;
+        woken.notify_all();
+    }
+
+    /// Whether the held write ended within `most`, whatever it did.
+    pub fn ended(&self, most: Duration) -> bool {
+        self.wait(most, |state| state.ended)
+    }
+
+    fn wait(&self, most: Duration, done: impl Fn(&held::State) -> bool) -> bool {
+        let (state, woken) = &*self.0;
+        let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (state, _) = woken
+            .wait_timeout_while(state, most, |state| !done(state))
+            .unwrap_or_else(PoisonError::into_inner);
+        done(&state)
+    }
+}
+
+/// The holds of [`hold_writes_for_tests`], each for one directory.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod held {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+    /// Where the held write is: at the hold, let go, and ended.
+    #[derive(Debug, Default)]
+    pub(super) struct State {
+        pub(super) reached: bool,
+        pub(super) released: bool,
+        pub(super) ended: bool,
+    }
+
+    pub(super) type Cell = Arc<(Mutex<State>, Condvar)>;
+
+    static HOLDS: Mutex<Vec<(PathBuf, Cell)>> = Mutex::new(Vec::new());
+
+    pub(super) fn add(directory: PathBuf) -> Cell {
+        let cell = Cell::default();
+        HOLDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((directory, Arc::clone(&cell)));
+        cell
+    }
+
+    /// The hold of `directory` that no write reached yet.
+    fn open(directory: &Path) -> Option<Cell> {
+        let holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        holds
+            .iter()
+            .filter(|(at, _)| at == directory)
+            .map(|(_, cell)| Arc::clone(cell))
+            .find(|cell| {
+                !cell
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .reached
+            })
+    }
+
+    /// The hold of `directory` that a write reached and that has not seen it end.
+    fn reached(directory: &Path) -> Option<Cell> {
+        let holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        holds
+            .iter()
+            .filter(|(at, _)| at == directory)
+            .map(|(_, cell)| Arc::clone(cell))
+            .find(|cell| {
+                let state = cell.0.lock().unwrap_or_else(PoisonError::into_inner);
+                state.reached && !state.ended
+            })
+    }
+
+    /// Wait at the hold of `directory`, where one is open, until its release.
+    pub(super) fn at_encoded(directory: &Path) {
+        let Some(cell) = open(directory) else {
+            return;
+        };
+        let (state, woken) = &*cell;
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.reached = true;
+        woken.notify_all();
+        let _released = woken
+            .wait_while(state, |state| !state.released)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    /// The end of a write, however it ends, which marks the hold that it reached.
+    pub(super) struct Ended(pub(super) PathBuf);
+
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            if let Some(cell) = reached(&self.0) {
+                let (state, woken) = &*cell;
+                state.lock().unwrap_or_else(PoisonError::into_inner).ended = true;
+                woken.notify_all();
+            }
+        }
+    }
 }
 
 /// A file only its owner reads, because it holds the names the house asked. The query log holds
@@ -552,7 +749,7 @@ mod tests {
     fn a_write_is_private_and_whole() {
         let directory = scratch("write");
         let service = pipeline::DnsService::new();
-        let bytes = write(&service, &directory, None)
+        let bytes = write(&service, &directory, None, &Fence::default())
             .expect("a write")
             .expect("store_names is on");
         let path = directory.join(FILE);
@@ -576,13 +773,78 @@ mod tests {
     fn a_write_past_its_deadline_keeps_the_previous_file() {
         let directory = scratch("deadline");
         let service = pipeline::DnsService::new();
-        write(&service, &directory, None).expect("a first write");
+        write(&service, &directory, None, &Fence::default()).expect("a first write");
         let before = std::fs::read(directory.join(FILE)).unwrap();
         let passed = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
-        assert!(write(&service, &directory, Some(passed)).is_err());
+        assert!(write(&service, &directory, Some(passed), &Fence::default()).is_err());
         assert_eq!(std::fs::read(directory.join(FILE)).unwrap(), before);
         assert!(!directory.join(TEMPORARY).exists());
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A write whose fence is closed renames nothing and leaves no temporary file, and the close
+    /// deletes the file that a write before it put there. A write that a hold keeps after it read
+    /// the cache, while the fence closes, renames nothing either. Breaks: the writer ignores the
+    /// fence; the close deletes without closing the fence.
+    #[test]
+    fn a_closed_fence_lets_no_write_put_a_file_back() {
+        let root = scratch("fence");
+        let directory = root.join(DIRECTORY);
+        let service = pipeline::DnsService::new();
+        let fence = Fence::default();
+        write(&service, &directory, None, &fence).expect("a first write");
+        assert!(directory.join(FILE).exists());
+
+        let hold = hold_writes_for_tests(&root);
+        let writer = {
+            let (service, directory, fence) = (service.clone(), directory.clone(), fence.clone());
+            std::thread::spawn(move || write(&service, &directory, None, &fence))
+        };
+        assert!(
+            hold.reached(Duration::from_secs(10)),
+            "the write reached its hold"
+        );
+        assert!(fence.close_and_delete(&root));
+        assert!(!directory.join(FILE).exists());
+        hold.release();
+        assert!(hold.ended(Duration::from_secs(10)), "the held write ended");
+        assert_eq!(writer.join().unwrap().unwrap(), None);
+        assert!(
+            !directory.join(FILE).exists(),
+            "the held write put its file back"
+        );
+        assert!(!directory.join(TEMPORARY).exists());
+
+        assert_eq!(write(&service, &directory, None, &fence).unwrap(), None);
+        assert!(!directory.join(FILE).exists());
+        assert!(!directory.join(TEMPORARY).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A hold that drops before its release lets its write go on, so the write ends within a bound.
+    /// Break: no drop of the hold.
+    #[test]
+    fn a_dropped_hold_lets_its_write_finish() {
+        let root = scratch("dropped-hold");
+        let directory = root.join(DIRECTORY);
+        let service = pipeline::DnsService::new();
+        let hold = hold_writes_for_tests(&root);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let written = write(&service, &directory, None, &Fence::default());
+            let _ = done.send(written.map(|bytes| bytes.is_some()).unwrap_or(false));
+        });
+        assert!(
+            hold.reached(Duration::from_secs(10)),
+            "the write reached its hold"
+        );
+        drop(hold);
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(10)),
+            Ok(true),
+            "the write held by a dropped hold did not finish"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A link left where the temporary file goes is removed, not followed, so the file it points at
@@ -595,7 +857,13 @@ mod tests {
         let elsewhere = directory.join("elsewhere");
         std::fs::write(&elsewhere, b"keep").unwrap();
         std::os::unix::fs::symlink(&elsewhere, directory.join(TEMPORARY)).unwrap();
-        write(&pipeline::DnsService::new(), &directory, None).expect("a write");
+        write(
+            &pipeline::DnsService::new(),
+            &directory,
+            None,
+            &Fence::default(),
+        )
+        .expect("a write");
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
         assert!(!directory.join(TEMPORARY).exists());
         let _ = std::fs::remove_dir_all(&directory);
@@ -648,7 +916,9 @@ mod tests {
             tadoru_core::Kept::UNCHECKED,
             Instant::now(),
         );
-        write(&filled, directory, None).unwrap().unwrap();
+        write(&filled, directory, None, &Fence::default())
+            .unwrap()
+            .unwrap();
         std::fs::read(directory.join(FILE)).unwrap()
     }
 
@@ -666,7 +936,7 @@ mod tests {
             Arc::new(config::Live::starting()),
             Arc::clone(clock),
             service.flushes().seen(),
-            directory.to_path_buf(),
+            (directory.to_path_buf(), Fence::default()),
             receiver,
         ));
         (service, jobs)

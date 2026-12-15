@@ -29,8 +29,36 @@ impl Refresh {
     /// after the API is gone.
     pub(super) fn of(reload: &Arc<Reload>, wake: pipeline::NotifyWake) -> (api::CopyRefresh, Self) {
         let (copies, asks) = copy_handles();
-        let client = Box::new(copy_client_of(reload));
-        (copies, Self { client, asks, wake })
+        (copies, Self::with_asks(reload, wake, asks))
+    }
+
+    /// The same, with the task's end of the asks and of the report from the caller, so a test
+    /// keeps the other end. The task gets the local copy of the root of the run, with the anchors
+    /// and the clock gate that the validator of each walk reads. So it proves the apex of each copy
+    /// with the trust that the walk judges its replies with. A `Walking` with no clock gate, which
+    /// only a test makes, gives the walk no validator, and the task then follows no local root.
+    pub(super) fn with_asks(
+        reload: &Arc<Reload>,
+        wake: pipeline::NotifyWake,
+        asks: secondary::Asks,
+    ) -> Self {
+        let walking = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let client = Box::new(clients(
+            walking.sockets.clone(),
+            Arc::clone(&walking.case_marks),
+        ));
+        let asks = match &walking.clock {
+            Some(clock) => asks.with_local_root(
+                Arc::clone(&walking.local_root),
+                Arc::clone(&walking.anchors),
+                Arc::clone(clock),
+            ),
+            None => asks,
+        };
+        Self { client, asks, wake }
     }
 
     /// The task, for the secondaries of `live`, through the applier of `manager`, with its copies
@@ -62,18 +90,6 @@ pub(super) fn start_refresh(
 ) -> secondary::Watching {
     let asks = asks.with_notifies(wake);
     secondary::watch(live, manager, state_root, asks, client_of)
-}
-
-/// The client of the refresh task of the secondary zones: the one of the walk, with the source
-/// addresses of `node.toml` and the sockets of the run, as for NOTIFY.
-fn copy_client_of(
-    reload: &Arc<Reload>,
-) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
-    let walking = reload
-        .walking
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
 }
 
 /// The stop of the task before the applier closes: no try starts from here on, and the stop waits

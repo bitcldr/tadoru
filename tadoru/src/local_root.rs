@@ -1,0 +1,164 @@
+//! The local copy of the root in the binary: which walk reads it, and what a withdraw of the walk
+//! flushes.
+//!
+//! One slot lives in `Walking` for the run. The walk of each revision whose local root is on and
+//! not idle gets it ([`handed`]), and the refresh task installs each copy in it. Where a walk
+//! withdraws a copy because a set that the root signed failed from it, the binary flushes every
+//! store of the service, as a change of the anchors does. Then the snapshot task deletes the cache
+//! snapshot on the disk, as the flush of the cache route does ([`watch_withdraws`]). A restart then
+//! restores no answer that the withdrawn copy proved. What the loop could not delete before the
+//! runtime stopped, the stop deletes ([`Withdraws::settle`]).
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pipeline::DnsService;
+use resolver::{Iteration, LocalRoot};
+use tadoru_core::cached::Flush;
+use tasks::snapshots::{Deleter, Fence, Snapshots};
+use tokio::sync::watch;
+
+use crate::Reload;
+
+/// `walk`, reading `slot` where the local root of `snapshot` is on and not idle. The use is read
+/// from the snapshot itself, never from the state of `Live`, which can still name the revision
+/// before. A walk of any other revision holds no slot, so it never reads a copy that the task has
+/// not withdrawn yet.
+pub(crate) fn handed(
+    walk: Iteration,
+    snapshot: &config::Snapshot,
+    slot: &Arc<LocalRoot>,
+) -> Iteration {
+    let usage = snapshot
+        .local_root
+        .as_ref()
+        .map(|zone| config::RootUse::of(zone, &snapshot.server));
+    match usage {
+        Some(config::RootUse::Usable) => walk.with_local_root(Arc::clone(slot)),
+        _ => walk,
+    }
+}
+
+/// The count of the withdraws of the slot, the count of the last withdraw whose flush and delete
+/// both went through, which the stop compares, and the fence of the writers of the snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct Withdraws {
+    /// The count of the slot, read again at the stop.
+    seen: watch::Receiver<u64>,
+    /// The count of the last withdraw after which the flush ran and the file is gone.
+    deleted: Arc<AtomicU64>,
+    /// What the last delete closes, so a writer of the snapshot that outlives the stop renames no
+    /// file after it.
+    fence: Fence,
+}
+
+impl Withdraws {
+    /// The withdraws that `seen` counts, with no delete yet, for the writers behind `fence`.
+    pub(crate) fn new(seen: watch::Receiver<u64>, fence: Fence) -> Self {
+        Self {
+            seen,
+            deleted: Arc::default(),
+            fence,
+        }
+    }
+
+    /// The count of the last withdraw whose flush and delete went through, which the loop sets.
+    pub(crate) fn deleted(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.deleted)
+    }
+
+    /// After the runtime stopped, so no walk withdraws a copy: close the fence of the writers and
+    /// delete the cache snapshot on the disk, where a withdraw came after the last delete that went
+    /// through. That covers a withdraw whose loop had not run when the snapshot task wrote its last
+    /// file and ended, and one whose delete the ended task could not take. A writer that the stop
+    /// of the runtime left running, past its deadline, renames no file after the delete, because
+    /// it renames only through the open fence.
+    pub(crate) fn settle(&self, state_root: &Path) {
+        let withdrawn = *self.seen.borrow();
+        if withdrawn != self.deleted.load(Ordering::SeqCst) {
+            // The delete logs its own failure.
+            let gone = self.fence.close_and_delete(state_root);
+            tracing::debug!(
+                withdrawn,
+                gone,
+                "the stop deleted the cache snapshot, because the local root was withdrawn"
+            );
+        }
+    }
+}
+
+/// After each withdraw of the slot of `reload`: flush every store of its service, then have the
+/// snapshot task of `snapshots` delete the file. The receiver is made here, before the caller
+/// starts the refresh task, which alone installs a copy that a walk can withdraw, so no withdraw
+/// goes unseen.
+pub(crate) fn watch_withdraws(
+    runtime: &tokio::runtime::Handle,
+    reload: &Reload,
+    snapshots: &Snapshots,
+) -> Withdraws {
+    let (withdraws, service) = {
+        let walking = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (walking.local_root.withdraws(), reload.service.clone())
+    };
+    let made = Withdraws::new(withdraws.clone(), snapshots.fence());
+    let (deleted, deleter) = (made.deleted(), snapshots.deleter());
+    runtime.spawn(each_withdraw(withdraws, move |count| {
+        withdrawn(
+            count,
+            service.clone(),
+            deleter.clone(),
+            Arc::clone(&deleted),
+        )
+    }));
+    made
+}
+
+/// Run `act` with the count of the slot once after each move of `withdraws`, until the slot drops.
+///
+/// The receiver comes from the caller, so a move between the spawn of the loop and its first poll
+/// still wakes it. The value is marked seen before `act` runs, so a move during `act` wakes the
+/// loop again. Many moves between two wakes make one `act`, which covers all of them.
+pub(crate) async fn each_withdraw<F: Future<Output = ()>>(
+    mut withdraws: watch::Receiver<u64>,
+    mut act: impl FnMut(u64) -> F,
+) {
+    while withdraws.changed().await.is_ok() {
+        let count = *withdraws.borrow_and_update();
+        act(count).await;
+    }
+}
+
+/// What one withdraw does: flush every store of `service` on the blocking pool, then delete the
+/// file whatever the flush did, as the cache route does, because a flush that failed part way
+/// removed some answers and the file must not bring them back. `deleted` takes `count` only once
+/// both went through.
+pub(crate) async fn withdrawn(
+    count: u64,
+    service: DnsService,
+    deleter: Deleter,
+    deleted: Arc<AtomicU64>,
+) {
+    let flushed = tokio::task::spawn_blocking(move || service.flush(&Flush::All)).await;
+    let gone = deleter.delete().await;
+    match &flushed {
+        Ok(flushed) => tracing::debug!(
+            answers = flushed.answers,
+            delegations = flushed.delegations,
+            links = flushed.links,
+            gone,
+            "the walk withdrew the local root, so the cache was flushed"
+        ),
+        Err(error) => tracing::error!(
+            error = %crate::ended(error),
+            "the flush after a withdraw of the local root failed"
+        ),
+    }
+    if flushed.is_ok() && gone {
+        deleted.store(count, Ordering::SeqCst);
+    }
+}
