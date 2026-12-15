@@ -26,6 +26,8 @@ mod charge_tests;
 #[cfg(test)]
 mod holds_tests;
 #[cfg(test)]
+mod order_tests;
+#[cfg(test)]
 mod prune_tests;
 
 use std::sync::Arc;

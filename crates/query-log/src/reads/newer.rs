@@ -1,6 +1,10 @@
 //! The walk of a newer read, from an `after` cursor: the rows past an id, in the order of the
-//! ids. The ids rise across the segments, the frames and the chunks in their order, so the walk
-//! reads them in that order, and each row that it reads is certified.
+//! ids. The ranges of the ids of two sealed segments never overlap, but a segment can hold older
+//! ids than one of a lower number: a redaction writes a segment that one trailer cannot hold as
+//! parts, and the parts past the first take numbers past the open segment of that time. So the
+//! walk reads the sealed segments in the order of their first ids, then the frames of the open
+//! segment and the chunks, each frame of a segment in its order. Each row that it reads is
+//! certified.
 //!
 //! The edge of the walk, the id that its next page starts after, never passes a row that the
 //! snapshot can still give: a frame on the disk moves it at most to the synced id, and a chunk at
@@ -65,8 +69,15 @@ impl<C> Walk<'_, C> {
         let synced = self.published().synced;
         let mut given = Vec::new();
         let mut edge = after;
-        // The sealed segments past `after`, each copied out of the copy only while it is read.
-        for at in 0..self.copied.segments.len() {
+        // The sealed segments past `after`, in the order of their first ids, each copied out of
+        // the copy only while it is read. The copy stays in the order of the numbers, which
+        // `place_of` searches.
+        let mut by_id: Vec<usize> = (0..self.copied.segments.len()).collect();
+        by_id.sort_by_key(|at| {
+            let segment = &self.copied.segments[*at];
+            (segment.first_id, segment.number)
+        });
+        for at in by_id {
             if self.copied.segments[at].last_id <= after {
                 continue;
             }

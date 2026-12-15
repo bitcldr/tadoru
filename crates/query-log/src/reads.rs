@@ -49,6 +49,8 @@ mod rank_tests;
 #[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
+mod split_tests;
+#[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

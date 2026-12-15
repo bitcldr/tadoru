@@ -288,6 +288,47 @@ impl TestLog {
         self.publish();
     }
 
+    /// Leave `count` ids to the rows of a part that a later segment of a higher number holds, as a
+    /// redaction writes a segment that one trailer cannot hold as parts. The first id left.
+    pub(crate) fn skip_ids(&mut self, count: u64) -> u64 {
+        let first = self.next_id;
+        self.next_id += count;
+        first
+    }
+
+    /// Leave `count` numbers of segments, as the reserve of a split does. The first one left.
+    pub(crate) fn skip_numbers(&mut self, count: u64) -> u64 {
+        let first = self.next_number;
+        self.next_number += count;
+        first
+    }
+
+    /// A sealed part of number `number`, in the folder of the day of `at`, with one frame of the
+    /// rows of the ids `ids` at `at`, from the client `client`: it goes into the catalog as a
+    /// sealed segment.
+    pub(crate) fn put_part(&mut self, number: u64, ids: std::ops::Range<u64>, at: i64, client: u8) {
+        let place = Place::of_day(at, u32::try_from(number).unwrap()).unwrap();
+        self.tree.make_folders(&place.folder()).unwrap();
+        let mut open =
+            OpenSegment::open(&self.tree, place, number, [7; 16], at, segment_bytes(1024)).unwrap();
+        let rows: Vec<Row<'static>> = ids.clone().map(|id| (self.make)(id, at, client)).collect();
+        open.append(&Body::Rows(rows)).unwrap();
+        open.sync().unwrap();
+        let sealed = open.seal(Rule::Size).unwrap();
+        for id in ids {
+            self.rows.insert(
+                id,
+                Written {
+                    at,
+                    client,
+                    segment: Some(number),
+                },
+            );
+        }
+        self.sealed.push((number, place));
+        self.reads.catalog().sealed(&sealed);
+    }
+
     /// Stop as a process stops: the open segment closes with no seal, and the rows that wait go.
     pub(crate) fn stop(&mut self) {
         self.open = None;

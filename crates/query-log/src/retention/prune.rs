@@ -7,6 +7,16 @@
 //! file with no number has no place in the order. Where its whole scan read and it holds no input,
 //! it goes before any numbered segment by size, and by age once the end of the day of its folder
 //! is past the days of retention.
+//!
+//! One delete is out of the order of the numbers: a part of a segment that a redaction wrote as
+//! parts. The parts past the first take numbers past the open segment of that time, so their rows
+//! are older than those of the segments of the numbers between. Where the walk stops, the days
+//! still take such a part `S`: it holds rows and is past its days, the seals cover it, its number
+//! is below the segment of the floor, and each segment of rows of a lower number
+//! that stands holds ids above the first id of `S`. A segment of no row is no witness. The start
+//! reads only the segment of the floor and of the last seal for a loss, and each Lost gap of a split
+//! stays in its first part, so such a delete reads as no loss. An ordinary segment, whose ids rise
+//! with its number, never passes that test, also after a step of the clock back.
 
 use crate::durable::{BackupsOut, DurableError, Tree};
 use crate::frame::{HeadBound, Position};
@@ -63,8 +73,20 @@ pub struct Pruned {
 
 /// Why the segment `known` goes at `ask`, if it does, before its coverage is checked.
 fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<Bound> {
+    if past_days(known, ask, unnumbered) {
+        return Some(Bound::Days);
+    }
     let usage = account.usage();
     let policy = account.policy();
+    if usage.bytes > policy.target {
+        return Some(Bound::Size);
+    }
+    (count_due(account, ask) && !unnumbered).then_some(Bound::Count)
+}
+
+/// Whether the segment `known` is past the days of retention at `ask`, by the newest of its rows,
+/// or with no row or no number by the end of the day of its folder.
+fn past_days(known: &Known, ask: &Ask, unnumbered: bool) -> bool {
     let before = ask
         .now
         .saturating_sub(i64::from(ask.days).saturating_mul(DAY_MS));
@@ -72,13 +94,7 @@ fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<
         (false, Some(at)) => at,
         _ => known.place.day_start().saturating_add(DAY_MS - 1),
     };
-    if newest < before {
-        return Some(Bound::Days);
-    }
-    if usage.bytes > policy.target {
-        return Some(Bound::Size);
-    }
-    (count_due(account, ask) && !unnumbered).then_some(Bound::Count)
+    newest < before
 }
 
 /// Whether the count takes a segment at `ask`: past the most segment files, or at the most where
@@ -143,23 +159,70 @@ pub fn prune(
         };
         let known = &segments[index];
         if Some(known.place) == ask.open || (ask.keep_newest && known.number == newest) {
-            return pruned;
+            break;
         }
         let Some(bound) = due(account, known, ask, false) else {
-            return pruned;
+            break;
         };
         if ask.keep.is_some() && known.number == ask.keep && carried(account, bound, ask) {
             tracing::debug!(target: TARGET, segment = %known.place.path(), "the segment that carries the bound of the query log waits for a newer head with one");
-            return pruned;
+            break;
         }
         if !known.covered(ask.floor) {
             tracing::debug!(target: TARGET, segment = %known.place.path(), ?bound, "the oldest segment of the query log waits for the seals to cover it");
-            return pruned;
+            break;
         }
         if !delete(tree, out, account, segments, index, bound, ask, &mut pruned) {
             return pruned;
         }
     }
+    // One pass in the order of the numbers, with the least first id of the segments of rows that
+    // stand before each: a part goes only where no segment before it holds an id at or below its
+    // first one.
+    let mut index = 0;
+    let mut least: Option<u64> = None;
+    while index < segments.len() {
+        let known = &segments[index];
+        if older_part(known, ask, newest, least) {
+            tracing::info!(target: TARGET, segment = %known.place.path(), "a part of a segment that a redaction wrote again is past its days, before segments of lower numbers");
+            if !delete(
+                tree,
+                out,
+                account,
+                segments,
+                index,
+                Bound::Days,
+                ask,
+                &mut pruned,
+            ) {
+                return pruned;
+            }
+            continue;
+        }
+        if let (Some(_), Some(first)) = (known.number, known.first_id) {
+            least = Some(least.map_or(first, |least| least.min(first)));
+        }
+        index += 1;
+    }
+    pruned
+}
+
+/// Whether `known` is a part that a redaction wrote past the open segment of its time, which the
+/// days take out of the order of the numbers: it holds rows and is past its days, the seals cover
+/// it, its number is below the segment of the floor, and it is no segment that
+/// the prune keeps. `least` is the least first id of the segments of rows of lower numbers that
+/// stand: each holds ids above the first id of the part. A segment of no row is no witness.
+fn older_part(known: &Known, ask: &Ask, newest: Option<u64>, least: Option<u64>) -> bool {
+    let (Some(number), Some(first)) = (known.number, known.first_id) else {
+        return false;
+    };
+    ask.floor.is_some_and(|floor| number < floor.segment)
+        && Some(known.place) != ask.open
+        && !(ask.keep_newest && Some(number) == newest)
+        && ask.keep != Some(number)
+        && past_days(known, ask, false)
+        && known.covered(ask.floor)
+        && least.is_none_or(|least| least > first)
 }
 
 /// Delete the segment at `index` of `segments` by form 5. Whether the prune goes on.
