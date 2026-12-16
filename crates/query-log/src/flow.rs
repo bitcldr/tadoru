@@ -65,8 +65,11 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::Duration;
 
 pub use begin::START_AGAIN;
+pub(crate) use clock::Clock;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use clock::Manual;
+pub(crate) use running::Prepared;
+pub(crate) use running::PrivacyOf;
 // The bench door alone names the held rows, the chunks and the snapshot of a flow: outside it, no
 // way leads from the crate to the rows that a read has not yet redacted.
 #[cfg(feature = "bench-internals")]
@@ -255,7 +258,7 @@ impl Feed {
                 epoch,
             }) {
                 Ok(()) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                     shared.sent.fetch_add(1, Ordering::AcqRel);
                     return;
                 }

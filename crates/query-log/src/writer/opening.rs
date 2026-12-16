@@ -86,7 +86,7 @@ pub(crate) fn place_in_thread(
     // keeps the log off, so `telemetry.place` always names the store that takes rows.
     let record = || {
         if let Some(keeping) = &prepared.keeping {
-            let recorded = placing::record(keeping, &placed);
+            let recorded = placing::record(keeping, placed.at());
             match (recorded.watch, recorded.off) {
                 (Some(watch), off) => {
                     gate::reach(gate::Point::AfterRecord, &asked.state_root.join(FILE));

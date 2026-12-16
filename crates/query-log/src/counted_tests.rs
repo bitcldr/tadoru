@@ -224,6 +224,7 @@ fn one_question_in_n_is_kept() {
         stage: Arc::new(Stage::new(Lifecycle::Ready)),
         live: Arc::default(),
         seen: Arc::default(),
+        feed: None,
     };
     let three = OneIn::of(3);
     let kept: Vec<bool> = (0..10).map(|_| log.keeps(three)).collect();

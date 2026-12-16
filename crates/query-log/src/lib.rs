@@ -244,6 +244,8 @@ pub mod segment;
 #[cfg(not(feature = "bench-internals"))]
 pub(crate) mod segment;
 mod share;
+pub mod store;
+pub use store::{LogStore, Placer, Running, STOP_WAIT, Unready};
 #[cfg(test)]
 mod stall_tests;
 #[cfg(test)]
@@ -1907,6 +1909,14 @@ impl Stage {
         }
     }
 
+    /// Whether an old copy, or a record whose end is owed, is watched.
+    fn watches(&self) -> bool {
+        self.watching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     /// No old copy: a start whose record holds no cleanup.
     fn no_old_copy(&self) {
         *self
@@ -2262,6 +2272,7 @@ impl TelemetryStore {
                 stage: Arc::clone(&stage),
                 live: Arc::clone(&live),
                 seen: Arc::default(),
+                feed: None,
             },
             store: Self {
                 file,

@@ -419,6 +419,19 @@ stats/json.rs impl Write for TopWriter
 stats/partition.rs impl Default for Tally
 stats/top.rs impl From Busy for StatsError
 stats/top.rs impl From ReadError for StatsError
+store.rs - const STOP_WAIT
+store.rs LogStore flow
+store.rs LogStore lifecycle
+store.rs LogStore old_copy
+store.rs LogStore reports
+store.rs LogStore set_privacy
+store.rs LogStore start_unplaced
+store.rs LogStore start_unplaced_on
+store.rs Placer place
+store.rs impl Drop for Ended
+store.rs impl Drop for Placer
+store.rs impl std fmt Debug for LogStore
+store.rs impl std fmt Debug for Placer
 telemetry.rs - const BYTES
 telemetry.rs - const DAMAGED_FRAMES
 telemetry.rs - const DROPPED

@@ -32,6 +32,27 @@ use super::{Place, Root, Storage, StoreId};
 /// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::placing";
 
+/// The place that settled, as the record of `telemetry.place` needs it: the held directory in
+/// memory, the directory of the store, and whether this start made it. A place of the database
+/// of the log and a place of the tree of the segment log both give one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct At<'a> {
+    pub(crate) held: Option<&'a super::mount::Held>,
+    pub(crate) directory: &'a Path,
+    pub(crate) made: bool,
+}
+
+impl Placed {
+    /// The view of the place for [`record`].
+    pub(crate) fn at(&self) -> At<'_> {
+        At {
+            held: self.file.held(),
+            directory: self.file.directory(),
+            made: self.made,
+        }
+    }
+}
+
 /// What the start read of the file, for the write after the open.
 #[derive(Debug)]
 pub(crate) struct Keeping {
@@ -311,9 +332,9 @@ fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>
 ///   state root, so the start read it as a missing file.
 /// - A place in the runtime root records the identity of the state root that the file as found was
 ///   bound to, which is the state root of this start.
-pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
+pub(crate) fn record(keeping: &Keeping, placed: At<'_>) -> Record {
     let root = Root::of(keeping.storage);
-    let identity = match placed.file.held() {
+    let identity = match placed.held {
         Some(held) => held.identity(),
         None => match identity_of(&keeping.state_root) {
             Ok(identity) => identity,
@@ -332,7 +353,7 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let runs = Runs {
         root,
         id: keeping.id,
-        memory: placed.file.held().map(|held| HeldAt {
+        memory: placed.held.map(|held| HeldAt {
             directory: held.identity(),
             runtime_root: held.runtime_root(),
         }),
@@ -342,7 +363,7 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let cleanup = pending.cleanup;
     // The runtime root as the checks held it, so a later change carries it into the cleanup, and
     // the look tells it from another directory at its path.
-    let runtime_root = placed.file.held().map(super::mount::Held::runtime_root);
+    let runtime_root = placed.held.map(super::mount::Held::runtime_root);
     let recorded = Recorded {
         place: Place::new(root, keeping.id),
         identity,
@@ -359,7 +380,7 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
             state_root: keeping.state_root.clone(),
             runtime_root: keeping.runtime_root.clone(),
             recorded,
-            running: Some(placed.file.directory().to_path_buf()),
+            running: Some(placed.directory.to_path_buf()),
         })
     };
     let written = match found == Some(&recorded) {
@@ -564,7 +585,7 @@ pub fn old_copy_of(
 /// keeps the store under the old root.
 fn say_pending(
     keeping: &Keeping,
-    placed: &Placed,
+    placed: At<'_>,
     found: Option<&Recorded>,
     pending: &Pending,
     held: bool,
@@ -587,11 +608,11 @@ fn say_pending(
     {
         match found.boot.is_some() && found.boot == boot_at(&keeping.state_root) {
             false => tracing::info!(target: TARGET,
-                directory = %placed.file.directory().display(),
+                directory = %placed.directory.display(),
                 "the query log in memory went with a reboot, so it starts empty. Nothing is deleted"
             ),
             true => tracing::warn!(target: TARGET,
-                directory = %placed.file.directory().display(),
+                directory = %placed.directory.display(),
                 "the directory of the query log in memory was gone in this boot, so it starts \
                  empty. Nothing is deleted"
             ),
@@ -607,7 +628,7 @@ fn say_pending(
             cleanup: Some(unkept),
             ..*found
         },
-        Some(placed.file.directory().to_path_buf()),
+        Some(placed.directory.to_path_buf()),
     );
     if looked.is_some() {
         tracing::warn!(target: TARGET,

@@ -37,7 +37,7 @@ pub(super) struct Threads {
     senders: Vec<Sender<Job>>,
     idle: Arc<Mutex<Vec<usize>>>,
     /// What a test runs at the points of each job.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(super) hooks: Hooks,
 }
 
@@ -70,7 +70,7 @@ impl Threads {
         Self {
             senders,
             idle,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             hooks: Hooks::default(),
         }
     }
@@ -87,18 +87,18 @@ impl Threads {
             return Err(Busy::Threads);
         };
         let (answer, answered) = channel();
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         let hooks = self.hooks.clone();
         let job: Job = Box::new(move |free| {
             let slot = Slot { lease };
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             hooks.run(Point::Start);
             let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(&slot)));
             drop(slot);
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             hooks.run(Point::BeforeFree);
             free();
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             hooks.run(Point::BeforeAnswer);
             match done {
                 Ok(value) => {
@@ -132,7 +132,7 @@ fn work(n: usize, jobs: &Receiver<Job>, idle: &Mutex<Vec<usize>>) {
 }
 
 /// A point of a job of the reads where a test runs its hook.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
     /// The job has its slot, with its lease, and has not begun: what it holds, such as the place
@@ -145,22 +145,22 @@ pub(crate) enum Point {
 }
 
 /// The hook of the tests at the points of each job of the reads.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[derive(Clone, Default)]
 pub(crate) struct Hooks(Arc<Mutex<Option<Hook>>>);
 
 /// The hook of a test at the points of a job.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 type Hook = Arc<dyn Fn(Point) + Send + Sync>;
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 impl std::fmt::Debug for Hooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Hooks")
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 impl Hooks {
     /// Run `hook` at each point of each job, until [`Self::clear`].
     pub(crate) fn set(&self, hook: impl Fn(Point) + Send + Sync + 'static) {

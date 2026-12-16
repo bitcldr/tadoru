@@ -282,13 +282,31 @@ fn a_room_below_the_least_refuses_before_any_call_and_makes_nothing() {
     assert!(settle(&memory(&roots, 128, ID)).is_ok());
 }
 
+/// The counts rule of the store of before does not bind the tree: a retention of the counts that
+/// does not fit the room refuses `telemetry.sqlite` in memory, and the tree settles on the same
+/// mount. Break: keep the counts rule for the tree.
+#[test]
+fn the_counts_rule_refuses_the_store_and_not_the_tree() {
+    let roots = roots();
+    let asked = Asked {
+        retention: retention_of(600),
+        ..memory(&roots, 128, ID)
+    };
+    let _fake = tmpfs(&roots.runtime, 256 * MIB);
+    assert!(matches!(super::settle(&asked), Err(Off::Unfit(_))));
+    restore(&roots);
+    assert!(settle(&asked).is_ok());
+    restore(&roots);
+}
+
 /// Each refusal of the settle of `telemetry.sqlite` in memory refuses the tree the same way,
 /// in the same order, with the refusal that its case means, and leaves the runtime root as it was
-/// where it refuses before the make. Break: remove any one check from the settle of the tree.
+/// where it refuses before the make. The counts rule is apart: it binds the store alone. Break:
+/// remove any one check from the settle of the tree.
 #[test]
 fn each_refusal_of_the_memory_settle_refuses_the_tree() {
     type Setup = fn(&crate::mount_tests::Roots) -> (Asked, Vec<fake::Given>);
-    let cases: [(&str, Setup); 10] = [
+    let cases: [(&str, Setup); 9] = [
         ("not memory", |roots| {
             (
                 memory(roots, 128, ID),
@@ -360,13 +378,6 @@ fn each_refusal_of_the_memory_settle_refuses_the_tree() {
                 vec![tmpfs(&roots.runtime, 256 * MIB)],
             )
         }),
-        ("unfit", |roots| {
-            let asked = Asked {
-                retention: retention_of(600),
-                ..memory(roots, 128, ID)
-            };
-            (asked, vec![tmpfs(&roots.runtime, 256 * MIB)])
-        }),
         ("after the make", |roots| {
             (
                 memory(roots, 128, ID),
@@ -405,7 +416,6 @@ fn each_refusal_of_the_memory_settle_refuses_the_tree() {
             "no id" => matches!(of_tree, Off::NoStoreId),
             "open path" => matches!(of_tree, Off::OpenPath { .. }),
             "directory" | "after the make" => matches!(of_tree, Off::Directory { .. }),
-            "unfit" => matches!(of_tree, Off::Unfit(_)),
             _ => false,
         };
         assert!(meant, "{case}: {of_tree:?}");
@@ -428,9 +438,9 @@ fn restore(roots: &crate::mount_tests::Roots) {
     std::fs::set_permissions(&roots.runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The room credits the files of `log/YYYY/MM/DD/`, `set-aside/` and `rollups/` alone. The files
-/// at the top, a file at another depth of `log/` and a folder that the tree does not have are not
-/// credited. A file with two names in one half counts once. A file with a name outside the tree,
+/// The room credits the files of `log/YYYY/MM/DD/`, `set-aside/` and `rollups/`, and the files of
+/// the store of before at the top. The other files at the top, a file at another depth of `log/`
+/// and a folder that the tree does not have are not credited. A file with two names in one half counts once. A file with a name outside the tree,
 /// and a link, refuse. Breaks: credit no file of `set-aside/`, or credit each name.
 #[test]
 fn the_room_credits_log_and_rollups_once_and_no_link() {
@@ -449,7 +459,12 @@ fn the_room_credits_log_and_rollups_once_and_no_link() {
     write(&tree.join("redaction.pending"), 4 << 10);
     write(&tree.join("log/2026/stray"), 50 << 10);
     write(&tree.join("other/file"), 30 << 10);
-    let credited = blocks_of(&segment) + blocks_of(&month) + blocks_of(&aside);
+    // The file of the store of before at the top counts in the room, as it takes room of the
+    // tmpfs, and refuses nothing.
+    let credited = blocks_of(&segment)
+        + blocks_of(&month)
+        + blocks_of(&aside)
+        + blocks_of(&tree.join("telemetry.sqlite"));
     let _fake = tmpfs(&roots.runtime, 0);
     let asked = memory(&roots, 128, ID);
     assert_eq!(held(&asked), credited);

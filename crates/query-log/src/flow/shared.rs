@@ -340,9 +340,9 @@ pub(crate) struct Shared {
     #[cfg(test)]
     pub(crate) on_writer: Mutex<Option<OnWriter>>,
     /// The items that the queue took, and those that the intake has kept or dropped.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) sent: AtomicUsize,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) handled: AtomicUsize,
     /// The rows that the intake took and holds open, which no snapshot shows yet.
     #[cfg(test)]
@@ -660,9 +660,9 @@ impl Shared {
             peak: AtomicUsize::new(0),
             #[cfg(test)]
             on_writer: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             sent: AtomicUsize::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             handled: AtomicUsize::new(0),
             #[cfg(test)]
             open_rows: AtomicUsize::new(0),

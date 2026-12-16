@@ -271,7 +271,14 @@ impl Walk<'_> {
                 credited: None,
             });
         inode.found += 1;
-        if matches!(level, Level::Top | Level::Above(_)) {
+        // A file of the store of before, beside the tree in memory, takes room on the mount, so
+        // the room counts it. No other file at the top of the tree counts.
+        let old_store = level == Level::Top
+            && at
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(crate::store::is_old_store_name);
+        if matches!(level, Level::Top | Level::Above(_)) && !old_store {
             return Ok(());
         }
         if inode.credited.is_none() {

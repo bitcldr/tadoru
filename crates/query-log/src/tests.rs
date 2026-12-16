@@ -327,6 +327,7 @@ fn a_full_queue_drops_rather_than_waiting() {
         stage: Arc::new(Stage::new(Lifecycle::Ready)),
         live: Arc::default(),
         seen: Arc::default(),
+        feed: None,
     };
 
     for at in 0..100 {
@@ -1332,6 +1333,7 @@ fn each_lost_row_counts_under_its_reason() {
             stage: Arc::new(Stage::new(Lifecycle::Ready)),
             live: Arc::default(),
             seen: Arc::default(),
+            feed: None,
         };
         // The first fills the queue, and the next two find it full.
         for at in [1, 2, 3] {

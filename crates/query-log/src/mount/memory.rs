@@ -33,13 +33,6 @@ pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
 
 /// The checks of [`settle`], in its order, for a tree of the segment log: the directory held, the
 /// canonical path of the runtime root, its name in it, and whether this start made it.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 pub(super) fn settle_tree(asked: &Asked) -> Result<(Arc<Held>, PathBuf, String, bool), Off> {
     let (found, path, runtime) = checked(asked, Files::Tree)?;
     let made = found.made;
@@ -57,13 +50,6 @@ enum Files {
     /// `telemetry.sqlite` and the files beside it.
     Store,
     /// The files of a tree of the segment log, by a walk of the tree.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "only the tests settle a tree until the switch to the new store"
-        )
-    )]
     Tree,
 }
 
@@ -73,10 +59,14 @@ fn checked(asked: &Asked, files: Files) -> Result<(Found, PathBuf, Root), Off> {
     let super::IdFrom::Given(id) = asked.id else {
         return Err(Off::NoStoreId);
     };
-    asked
-        .retention
-        .at(Storage::Memory, asked.room)
-        .map_err(Off::Unfit)?;
+    // The counts rule is of the database alone: the rollups of a tree keep to their own half of
+    // the room.
+    if files == Files::Store {
+        asked
+            .retention
+            .at(Storage::Memory, asked.room)
+            .map_err(Off::Unfit)?;
+    }
     let state = hold_root(&asked.state_root)?;
     let runtime = hold_root(&asked.runtime_root)?;
     let fake = fake::of(&runtime.path);

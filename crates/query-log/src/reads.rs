@@ -72,7 +72,7 @@ pub use fault::{Fault, FaultKind};
 pub use page_json::page_json;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use page_seeds::seeded_page;
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(crate) use threads::Point as ThreadPoint;
 pub use threads::Slot;
 
@@ -344,7 +344,7 @@ impl Reads {
     }
 
     /// What a test runs at the points of each job of the threads.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) const fn thread_hooks(&self) -> &threads::Hooks {
         &self.threads.hooks
     }

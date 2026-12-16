@@ -271,12 +271,10 @@ const fn spawns_fail(_: &Tree) -> (bool, bool) {
 /// the writer of the flow read the same ones, so a set or a close through this handle holds in
 /// every phase of the start.
 #[derive(Clone)]
-#[allow(dead_code, reason = "the store of the log calls it")]
 pub(crate) struct PrivacyOf(Arc<Shared>);
 
 impl PrivacyOf {
     /// Write what `privacy` lets a row hold, from the next item that the intake takes.
-    #[allow(dead_code, reason = "the store of the log calls it")]
     pub(crate) fn set(&self, privacy: Privacy) {
         self.0.switches.set(privacy);
     }
@@ -284,7 +282,6 @@ impl PrivacyOf {
     /// Close the queue of the flow to each later send, whatever phase the start is in: each such
     /// send counts its item as lost. An item that the queue took before stays for the refusal or
     /// the stop of the flow to count or write.
-    #[allow(dead_code, reason = "the store of the log calls it")]
     pub(crate) fn close_admission(&self) {
         self.0.closed.store(true, Ordering::SeqCst);
     }
@@ -307,7 +304,6 @@ impl Prepared {
     }
 
     /// The handle of the query path.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the store of the log calls it"))]
     pub(crate) fn feed(&self) -> Feed {
         self.feed.clone()
     }
@@ -319,7 +315,6 @@ impl Prepared {
     }
 
     /// The switches of privacy of the flow, which hold through the second phase and the run.
-    #[allow(dead_code, reason = "the store of the log calls it")]
     pub(crate) fn privacy(&self) -> PrivacyOf {
         PrivacyOf(Arc::clone(&self.shared))
     }
@@ -536,13 +531,11 @@ impl Flow {
     }
 
     /// Whether the run has its ids, so a read can answer.
-    #[allow(dead_code, reason = "the store of the log calls it")]
     pub(crate) fn has_ids(&self) -> bool {
         self.shared.lock().ids.is_some()
     }
 
     /// Whether the writes of the run stopped, or its writer ended.
-    #[allow(dead_code, reason = "the store of the log calls it")]
     pub(crate) fn has_ended(&self) -> bool {
         ended(&self.shared)
     }
@@ -572,6 +565,13 @@ impl Flow {
 
     fn snapshot_now(&self) -> Arc<Snapshot> {
         self.shared.snapshot()
+    }
+
+    /// The snapshot that the intake and the writer published last, for the helpers of the tests
+    /// of other crates, which count the rows that a read can see.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn published_snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot_now()
     }
 
     /// One page of the rows that `ask` names, as the body of the JSON of `GET /api/queries`. The
@@ -805,8 +805,14 @@ impl Flow {
         &self.stats
     }
 
+    /// The shared state of the flow, for the helpers of the tests of other crates.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) const fn shared_of_tests(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
     /// The reads of the pages of the flow, with the catalog that its writer feeds.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) const fn flow_reads(&self) -> &Arc<Reads> {
         &self.reads
     }
@@ -913,7 +919,6 @@ impl Flow {
     /// for the threads, the count past it, and the drain of the leases. The flow stops once: a
     /// second caller waits for the answer of the first, to `deadline`, and gets `false` where
     /// the deadline comes first. A caller after the end gets the answer at once.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the store of the log calls it"))]
     pub(crate) fn stop_by(&self, deadline: Instant) -> bool {
         let left = deadline.saturating_duration_since(Instant::now());
         self.stop_once(left, crate::reads::READ_TIME, Some(deadline))

@@ -185,6 +185,13 @@ fn each_reason_of_off_has_its_word() {
         (Off::Unmeasured { problem: problem() }, "unmeasured"),
         (Off::NoThread { problem: problem() }, "no_thread"),
         (Off::Panicked, "panicked"),
+        (
+            Off::BelowLeast {
+                room: query_log::Room::DEFAULT,
+            },
+            "below_least",
+        ),
+        (Off::Busy { problem: problem() }, "busy"),
     ];
     let mut words = std::collections::BTreeSet::new();
     let node = node("telemetry_storage = \"memory\"\n");
@@ -214,7 +221,7 @@ fn each_reason_of_off_has_its_word() {
         );
         assert!(read.get("effective").is_none(), "{read}");
     }
-    assert_eq!(words.len(), 20);
+    assert_eq!(words.len(), 22);
 }
 
 /// The room that `unfit` names is never under the least room that a change to memory takes, so
@@ -447,5 +454,5 @@ fn every_reason_of_off_is_in_its_list() {
     let distinct: std::collections::BTreeSet<String> =
         words.iter().map(ToString::to_string).collect();
     assert_eq!(distinct.len(), words.len());
-    assert_eq!(words.len(), 20);
+    assert_eq!(words.len(), 22);
 }

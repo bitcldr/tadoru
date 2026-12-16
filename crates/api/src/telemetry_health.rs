@@ -182,6 +182,10 @@ off_reasons! {
     NoThread,
     /// The writer panicked before the store opened.
     Panicked,
+    /// The room of a store in memory is under the least that the log needs.
+    BelowLeast,
+    /// The tree is still held by an earlier run in this process.
+    Busy,
 }
 
 impl From<&Off> for OffReason {
@@ -207,6 +211,8 @@ impl From<&Off> for OffReason {
             Off::Unmeasured { .. } => Self::Unmeasured,
             Off::NoThread { .. } => Self::NoThread,
             Off::Panicked => Self::Panicked,
+            Off::BelowLeast { .. } => Self::BelowLeast,
+            Off::Busy { .. } => Self::Busy,
         }
     }
 }

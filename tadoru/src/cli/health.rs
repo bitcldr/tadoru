@@ -73,7 +73,7 @@ fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
 /// The words of the reasons that this build knows. A later server can send another, which
 /// the line shows as `other`, as the schema asks of a client. A test holds the
 /// list to the enum of the API.
-const OFF_WORDS: [&str; 20] = [
+const OFF_WORDS: [&str; 22] = [
     "not_linux",
     "no_store_id",
     "place_unread",
@@ -94,6 +94,8 @@ const OFF_WORDS: [&str; 20] = [
     "unmeasured",
     "no_thread",
     "panicked",
+    "below_least",
+    "busy",
 ];
 
 /// What the line says of the place of the query log after its state: `in memory` for a log that

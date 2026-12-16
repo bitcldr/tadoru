@@ -54,6 +54,9 @@ pub struct QueryLog {
     pub(crate) live: Arc<Live>,
     /// The questions that [`QueryLog::keeps`] was asked about, shared by every clone.
     pub(crate) seen: Arc<AtomicU64>,
+    /// The feed of the log of segments, where the store that runs is that log: each row and each
+    /// count goes there, and nothing goes to the queue of the database.
+    pub(crate) feed: Option<crate::flow::Feed>,
 }
 
 /// One piece of work for the writer thread.
@@ -91,11 +94,31 @@ pub(crate) enum Work {
 }
 
 impl QueryLog {
+    /// The handle of the query path of the log of segments, whose items go to `feed`. The ways of
+    /// the database answer that the log is off: no fold and no redaction runs through it.
+    pub(crate) fn of_feed(feed: crate::flow::Feed) -> Self {
+        let (rows, _) = std::sync::mpsc::sync_channel(0);
+        let stage = Arc::new(Stage::new(crate::Lifecycle::Failed));
+        Self {
+            rows,
+            dropped: Arc::default(),
+            stage,
+            live: Arc::default(),
+            seen: Arc::default(),
+            feed: Some(feed),
+        }
+    }
+}
+
+impl QueryLog {
     /// Record one answered query, or count it as dropped.
     ///
     /// Never waits. This is the most important sentence in this file: the log
     /// exists to explain the server, not to stop it.
     pub fn record(&self, row: QueryRow) {
+        if let Some(feed) = &self.feed {
+            return feed.record(row);
+        }
         // The queue bounds rows, and the bounds of the texts that `QueryRow::new` cuts make it
         // bound memory as well.
         let at = row.at();

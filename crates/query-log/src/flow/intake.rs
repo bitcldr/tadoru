@@ -235,11 +235,11 @@ impl Intake {
             }
         };
         self.shared.in_hand.set(None);
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if handled {
             self.shared.handled.fetch_add(1, Ordering::AcqRel);
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
         let _ = handled;
     }
 
@@ -284,7 +284,7 @@ impl Intake {
             shared.lose(at, 1, loss);
             item.done(shared);
             lost += 1;
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             shared.handled.fetch_add(1, Ordering::AcqRel);
         }
         Self::warn_of_lost(lost);

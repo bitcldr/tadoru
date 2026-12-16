@@ -337,3 +337,278 @@ pub fn write_starts(state_root: &std::path::Path, now: i64) -> std::path::PathBu
     drop(segment);
     path
 }
+
+/// Make the state file of `state_root` with the part of the query log, as the step of the start
+/// of the server makes it, where none stands. A file that stands stays as it is.
+pub fn make_part(state_root: &std::path::Path) {
+    state_file(state_root);
+}
+
+/// The store of the log of segments on the disk of `state_root`, placed with `privacy`, once its
+/// run has its ids. For the tests of the routes and of the server.
+pub fn store_on_disk(state_root: &std::path::Path, privacy: Privacy) -> crate::Running {
+    placed_on_disk(crate::LogStore::start_unplaced(), state_root, privacy)
+}
+
+/// [`store_on_disk`] on the manual clock `clock`: the writer flushes, closes an hour and prunes
+/// only at a step of the test, as [`step_store`] gives.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn store_on_disk_at(
+    state_root: &std::path::Path,
+    privacy: Privacy,
+    clock: &std::sync::Arc<crate::flow::Manual>,
+) -> crate::Running {
+    placed_on_disk(
+        crate::LogStore::start_unplaced_on(std::sync::Arc::clone(clock)),
+        state_root,
+        privacy,
+    )
+}
+
+fn placed_on_disk(
+    mut running: crate::Running,
+    state_root: &std::path::Path,
+    privacy: Privacy,
+) -> crate::Running {
+    place_on_disk(&mut running.placer, state_root, privacy);
+    until_ready(&running.store);
+    running
+}
+
+/// Hand `placer` the place on the disk of `state_root`, with `privacy` and the default retention,
+/// as the binary places its store, and make the part of the log first. The start runs on its own
+/// thread, so this does not wait for it.
+pub fn place_on_disk(placer: &mut crate::Placer, state_root: &std::path::Path, privacy: Privacy) {
+    make_part(state_root);
+    placer.place(
+        crate::Asked::disk(state_root, Retention::default()),
+        privacy,
+        false,
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as crate::Hold))),
+    );
+}
+
+/// Step `clock`, the clock of a store of [`store_on_disk_at`], by `by`, then wait up to 30 seconds
+/// until its writer ended each turn that the clock asked for: the flush, the close of the hours,
+/// the view of the open hour and the prune.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn step_store(clock: &crate::flow::Manual, by: Duration) {
+    clock.step(by);
+    // A ticker of the test can step the clock meanwhile, so the wait is for this step alone.
+    let stepped = clock.mono();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while clock.writer_waits() < stepped {
+        assert!(
+            Instant::now() < deadline,
+            "the writer did not end its turns of {stepped:?} within 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Wait up to 30 seconds until the intake of the flow of `store` took every item that the queue
+/// took, and ended its work on each.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn until_taken(store: &crate::LogStore) {
+    let Ok(flow) = store.flow() else {
+        return;
+    };
+    let shared = std::sync::Arc::clone(flow.shared_of_tests());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while shared.queued.load(Ordering::Acquire) != 0
+        || shared.handled.load(Ordering::Acquire) != shared.sent.load(Ordering::Acquire)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the intake did not take its queue"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A thread that steps a manual clock by a second each 50 ms of real time, until it drops: so the
+/// intake shows the rows that a test sends within a moment, as on the clock of the system, and
+/// the writer flushes each 3 seconds. An hour of the clock takes 3 minutes.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub struct Ticking {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Start a [`Ticking`] of `clock`.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub fn tick(clock: &std::sync::Arc<crate::flow::Manual>) -> Ticking {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread = {
+        let (clock, stop) = (std::sync::Arc::clone(clock), std::sync::Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(50));
+                clock.step(Duration::from_secs(1));
+            }
+        })
+    };
+    Ticking {
+        stop,
+        thread: Some(thread),
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl Drop for Ticking {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Wait up to 30 seconds until the run of `store` has its ids.
+pub fn until_ready(store: &crate::LogStore) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while store.flow().is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "the store did not start: {:?}",
+            store.reports().0
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait up to 30 seconds until the reads of `store` see `rows` rows: those that wait in the
+/// snapshot of the flow and those of its synced frames.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn until_rows(store: &crate::LogStore, rows: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(flow) = store.flow() {
+            let snapshot = flow.published_snapshot();
+            let synced: u64 = snapshot
+                .frames()
+                .filter(|entry| entry.kind == crate::frame::Kind::Rows)
+                .map(|entry| u64::from(entry.rows))
+                .sum();
+            let seen = u64::try_from(snapshot.waiting().count())
+                .unwrap_or(u64::MAX)
+                .saturating_add(synced);
+            if seen >= u64::try_from(rows).unwrap_or(u64::MAX) {
+                return;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the store never held {rows} rows"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The jobs of the reads of a flow, held at their start until this drops: each job has its lease
+/// and owns the place of its caller, and has read nothing. For the tests of the routes that
+/// hold a place while a read runs.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub struct HeldReads {
+    flow: std::sync::Arc<crate::flow::Flow>,
+    gate: std::sync::Arc<JobGate>,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[derive(Default)]
+struct JobGate {
+    /// The jobs that reached the hold, and whether the hold let go.
+    state: std::sync::Mutex<(usize, bool)>,
+    moved: std::sync::Condvar,
+}
+
+/// The longest that a held job waits for its test: only a test that hangs meets it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+const HELD_AT_MOST: Duration = Duration::from_secs(60);
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl JobGate {
+    fn hold(&self) {
+        let deadline = Instant::now() + HELD_AT_MOST;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 += 1;
+        self.moved.notify_all();
+        while !state.1 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = self
+                .moved
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// Hold each job of the reads of the flow of `store` at its start, from now until the value
+/// drops. A job that is held for 60 seconds goes on.
+///
+/// # Panics
+///
+/// Where the store has no flow that runs.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn hold_reads(store: &crate::LogStore) -> HeldReads {
+    let flow = store.flow().expect("a store that runs");
+    let gate = std::sync::Arc::new(JobGate::default());
+    {
+        let gate = std::sync::Arc::clone(&gate);
+        flow.flow_reads().thread_hooks().set(move |point| {
+            if point == crate::reads::ThreadPoint::Start {
+                gate.hold();
+            }
+        });
+    }
+    HeldReads { flow, gate }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl HeldReads {
+    /// Wait up to `within` until `jobs` jobs reached the hold. Whether they did.
+    #[must_use]
+    pub fn until_held(&self, jobs: usize, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while state.0 < jobs {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .gate
+                .moved
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl Drop for HeldReads {
+    fn drop(&mut self) {
+        self.flow.flow_reads().thread_hooks().clear();
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.1 = true;
+        self.gate.moved.notify_all();
+    }
+}

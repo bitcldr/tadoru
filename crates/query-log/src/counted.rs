@@ -109,6 +109,9 @@ impl QueryLog {
     /// Count one question that is not kept as a row, or count it as dropped. Never waits, as
     /// [`QueryLog::record`] does not.
     pub fn count(&self, count: QueryCount) {
+        if let Some(feed) = &self.feed {
+            return feed.count(count);
+        }
         self.send_or_lose(crate::writer::Work::Count(count), count.at());
     }
 }

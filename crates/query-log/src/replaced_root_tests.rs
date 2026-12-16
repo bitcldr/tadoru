@@ -129,7 +129,7 @@ fn record_of(asked: &Asked) -> Told {
     let (guard, log) = captured();
     let prepared = placing::prepare(asked).unwrap();
     let placed = mount::settle(&prepared.asked).unwrap();
-    let record = placing::record(prepared.keeping.as_ref().unwrap(), &placed);
+    let record = placing::record(prepared.keeping.as_ref().unwrap(), placed.at());
     drop(guard);
     let lines = String::from_utf8(log.lock().unwrap().clone())
         .unwrap()

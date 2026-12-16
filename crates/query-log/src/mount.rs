@@ -156,6 +156,11 @@ pub enum Off {
     NoThread { problem: String },
     /// The writer panicked before the store opened.
     Panicked,
+    /// The room of a store in memory is under the least that the log needs, so it does not
+    /// start. Nothing was made.
+    BelowLeast { room: Room },
+    /// The tree is still held by an earlier run in this process that did not end its stop.
+    Busy { problem: String },
 }
 
 impl fmt::Display for Off {
@@ -233,6 +238,14 @@ impl fmt::Display for Off {
             ),
             Self::NoThread { problem } => write!(f, "its writer did not start: {problem}"),
             Self::Panicked => f.write_str("its writer stopped on a fault before the store opened"),
+            Self::BelowLeast { room } => write!(
+                f,
+                "a query log in memory needs telemetry_memory_mib of {least} MiB or more, and it \
+                 has {room} MiB. Raise telemetry_memory_mib, or set telemetry_storage to disk",
+                least = Room::LEAST_IN_MEMORY,
+                room = room.mib(),
+            ),
+            Self::Busy { problem } => write!(f, "the tree of the log did not start: {problem}"),
         }
     }
 }
@@ -524,24 +537,10 @@ fn settle_memory(asked: &Asked) -> Result<Placed, Off> {
 }
 
 /// The name of the tree of the segment log in the state root.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 pub(crate) const TREE: &str = "telemetry";
 
 /// What the files of a tree of the segment log may take: the files of the log, the size at which
 /// a segment seals, and in memory the half of the room for the month files of the rollups.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Budget {
     pub(crate) log_bytes: u64,
@@ -549,13 +548,6 @@ pub(crate) struct Budget {
     pub(crate) rollups_bytes: Option<u64>,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 impl Budget {
     fn of(log_bytes: u64, rollups_bytes: Option<u64>) -> Self {
         Self {
@@ -568,13 +560,6 @@ impl Budget {
 
 /// A tree of the segment log whose place passed its checks: the folder `name` in `parent`, which
 /// [`PlacedTree::make`] makes and opens, with its budget, and in memory the directory held for it.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 #[derive(Debug)]
 pub(crate) struct PlacedTree {
     pub(crate) parent: PathBuf,
@@ -585,14 +570,35 @@ pub(crate) struct PlacedTree {
     pub(crate) made: bool,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 impl PlacedTree {
+    /// The folder of the tree.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.parent.join(&self.name)
+    }
+
+    /// The view of the place for the record of `telemetry.place`: the state root on the disk, as
+    /// the store of before recorded it, and in memory the held directory of the tree.
+    pub(crate) fn at(&self) -> crate::placing::At<'_> {
+        crate::placing::At {
+            held: self.held.as_deref(),
+            directory: self.held.as_deref().map_or(&self.parent, Held::path),
+            made: self.made,
+        }
+    }
+
+    /// Where the store runs, for the health once it is ready: the folder of the tree, and in
+    /// memory its room.
+    pub(crate) fn effective(&self) -> crate::Effective {
+        let directory = self.path();
+        match &self.held {
+            Some(held) => crate::Effective::Memory {
+                directory,
+                room: held.room(),
+            },
+            None => crate::Effective::Disk { directory },
+        }
+    }
+
     /// Make and open the tree of this place. On the disk this is `durable::Tree::make`.
     ///
     /// In memory, the name must first still be the held directory, by `lstat`. So a name that is
@@ -643,13 +649,6 @@ impl PlacedTree {
 }
 
 /// Why a tree of the segment log does not start at its place.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TreeOff {
     /// The room of memory mode is under [`Room::LEAST_IN_MEMORY`], which the half of the log needs
@@ -686,13 +685,6 @@ impl fmt::Display for TreeOff {
 /// `retention_mib`. In memory, a room under [`Room::LEAST_IN_MEMORY`] refuses first. Then the checks
 /// of [`settle`] run in their order, and the room counts each file of the tree once. The log takes
 /// [`Room::log_bytes`], and the rollups [`Room::rollups_bytes`].
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 pub(crate) fn settle_tree(asked: &Asked) -> Result<PlacedTree, TreeOff> {
     match asked.storage {
         Storage::Disk => Ok(PlacedTree {
@@ -720,25 +712,11 @@ pub(crate) fn settle_tree(asked: &Asked) -> Result<PlacedTree, TreeOff> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 #[cfg(not(target_os = "linux"))]
 fn settle_tree_memory(_: &Asked) -> Result<(Arc<Held>, PathBuf, String, bool), Off> {
     Err(Off::NotLinux)
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only the tests settle a tree until the switch to the new store"
-    )
-)]
 #[cfg(target_os = "linux")]
 fn settle_tree_memory(asked: &Asked) -> Result<(Arc<Held>, PathBuf, String, bool), Off> {
     memory::settle_tree(asked)

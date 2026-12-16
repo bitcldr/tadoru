@@ -7249,7 +7249,7 @@ A client that meets a word that it does not know, from a later build, shows it a
 `store_file` also names a store in memory whose writer could not put the guard of its
 memory back after the measure of a redaction.
 
-One of `not_linux`, `no_store_id`, `place_unread`, `place_unwritten`, `place_unrecorded`, `unfit`, `unreachable`, `not_memory`, `ramfs`, `unbounded`, `one_directory`, `open_path`, `directory`, `store_file`, `no_room`, `moved`, `unopenable`, `unmeasured`, `no_thread`, `panicked`.
+One of `not_linux`, `no_store_id`, `place_unread`, `place_unwritten`, `place_unrecorded`, `unfit`, `unreachable`, `not_memory`, `ramfs`, `unbounded`, `one_directory`, `open_path`, `directory`, `store_file`, `no_room`, `moved`, `unopenable`, `unmeasured`, `no_thread`, `panicked`, `below_least`, `busy`.
 
 <a id="schema-oldcopyhealth"></a>
 

@@ -14,12 +14,9 @@ const MANUAL_TICK: Duration = Duration::from_millis(2);
 pub(crate) enum Clock {
     /// The clocks of the system. `began` is the zero of the monotonic clock of the flow.
     System { began: Instant },
-    /// A clock that only a test or the bench moves.
+    /// A clock that only a test or the bench moves: the tests of the crate, of the routes and the
+    /// benches.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "only the benches start a flow on a manual clock")
-    )]
     Manual(std::sync::Arc<Manual>),
 }
 
