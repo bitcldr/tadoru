@@ -1663,9 +1663,10 @@ refusals.
 
 A catalog zone lists your primary and secondary zones for the secondaries of this server, as RFC
 9432 says. A secondary that reads the catalog makes a copy of each zone that the catalog lists, and
-drops the copy of a zone that leaves the list. This server is the producer of the catalog: it
-builds the records of the catalog from the zones that name it. It does not read the catalogs of
-other servers.
+drops the copy of a zone that leaves the list. This server can be the producer of a catalog: it
+builds the records of the catalog from the zones that name it. It can also read the catalog of
+another server, as a secondary catalog zone, and make a member for each zone that it lists
+([A secondary catalog zone](#a-secondary-catalog-zone)).
 
 A catalog zone holds `zone.toml` alone, with `kind = "catalog"`.
 [A catalog zone](configuration.md#a-catalog-zone) has its keys and the records that the server
@@ -1735,6 +1736,96 @@ the setting `kind`, or the rule `kind` on a change of records and a merge. A con
 `catalog` or `catalog_leaving` is refused with `409 catalog-in-use`, and `zones` lists their ids.
 Take the key out of each zone first. [Troubleshooting](troubleshooting.md#a-catalog-zone-that-a-route-refuses)
 has the refusals.
+
+### A secondary catalog zone
+
+A secondary catalog zone copies a catalog zone from its primaries, as a secondary zone does. Its
+sync then makes a member, a secondary zone of its own, for each zone that the catalog lists inside
+`member_names`, and deletes the member of each zone that leaves the list. Each member copies its
+records from the primaries of the catalog, unless your files name others. The keys are in
+[A secondary catalog zone](configuration.md#a-secondary-catalog-zone).
+
+```bash
+curl -s --unix-socket $S -X POST http://localhost/api/zones \
+  -H 'content-type: application/json' \
+  -d '{"id": "partner-catalog", "name": "catalog.partner.example", "kind": "secondary_catalog",
+       "primaries": ["192.0.2.53"], "member_names": ["partner.example"], "max_members": 20}'
+```
+
+`POST /api/zones` with `"kind": "secondary_catalog"` takes `id`, `name`, `primaries`,
+`member_names`, `max_members` and `zonemd`. It refuses `member_of`, `member_label` and
+`member_groups` on every kind, with `422 invalid-zone`: only the sync writes them.
+
+**The settings of a member.** A member takes each setting from the first place that writes it: its
+own `zone.toml`, then the first `[[group]]` of the catalog whose `name` is a group of the member,
+then `[member]` of the catalog, then, for `primaries` alone, the `primaries` of the catalog, and
+last `[zones]` of `server.toml`. `PATCH /api/zones/{id}` of a member changes its own settings and
+`enabled`, and `null` takes a setting out of its file, so the member takes the one of its catalog
+again. `PATCH` of a catalog takes `member` and `group` whole, in the shape that the read of the
+catalog gives them, each table with its rules as `transfer`:
+
+```bash
+curl -s --unix-socket $S -X PATCH http://localhost/api/zones/partner-catalog \
+  -H 'content-type: application/json' \
+  -d '{"member": {"min_refresh": 600},
+       "group": [{"name": "fast", "min_refresh": 60,
+                  "transfer": {"allow": [{"from": ["192.0.2.80/32"]}]}},
+                 {"name": "skip", "take": false}]}'
+```
+
+The read of the catalog sent back unchanged changes nothing. A profile with `"transfer": {}` closes
+the transfers of its members, and a profile with no `transfer` leaves them to `[member]` and
+`[zones]`. Where you wrote the file by hand with another table between a profile and its rules,
+`PATCH` refuses it with `422 invalid-configuration`: edit the whole file.
+
+**What the read shows.** `GET /api/zones` gives a secondary catalog zone the `kind`
+`secondary_catalog`, and each member `made_by`, the id of its catalog. `member_of` stays the id of a
+catalog zone of this server that lists the zone. `GET /api/zones/{id}` of the catalog adds the
+object `catalog`:
+
+| Field          | What it holds                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------- |
+| `member_names`, `max_members` | The scope of the catalog, from its `zone.toml`                                    |
+| `member`, `group` | `[member]` and the profiles, in the shape that `PATCH` takes                                 |
+| `state`        | `valid`, `broken`, `expired`, `unloaded`, `stopped`, `off`, `over-limit`, `held`, `paced`, `failed`, or `pending` until the refresh task plans it |
+| `reason`       | Why, for every state but `valid`, `off` and `pending`                                            |
+| `serial`       | The serial of the copy that the last plan read                                                   |
+| `members`      | Each member, with its `label`, its `groups`, its `profile`, and `leaving_to` where the catalog moves it to another catalog |
+| `refused`      | The first 100 zones that the last plan refused, each with its reason, and `refused_more` for the rest |
+| `held`         | A plan that waits for you, with its `digest`, or `null`                                          |
+| `last_sync`    | The last sync: when, its outcome, its revision, and the counts                                    |
+| `frees_at`     | Where it is `paced`: when its daily bound frees                                                   |
+
+`GET /api/zones/{id}` of a member adds `member`: its label, its groups, its profile, and
+`set_here`, the settings that its own `zone.toml` writes. `GET /api/health` names each secondary
+catalog zone that is `broken`, `held`, `paced`, `over-limit` or `failed`, in fixed words. Read the
+zone for the reason.
+
+**What holds a sync back.** The sync never makes a zone outside `member_names`, a zone that you hold
+by other configuration, or a zone below one of yours or below a forward. It makes at most
+`max_members` members. It waits for you where a plan removes at least 3 members and more than half
+of them, or where the members changed by another way, such as a rollback or a hand edit. Read the
+plan in `catalog.held`, then release it with its digest:
+
+```bash
+curl -s --unix-socket $S -X POST http://localhost/api/zones/partner-catalog/catalog/release \
+  -H 'content-type: application/json' -d '{"digest": "<the digest of catalog.held>"}'
+```
+
+A release passes that plan alone: where the copy moved and the plan changed, it answers `409
+catalog-moved` with the new plan. At most one sync a minute runs for each catalog, 144 a day, and
+200 new names a day over every catalog. After a start with no time client, no sync runs until the
+server trusts its clock, which `clock_grace_minutes` of `node.toml` bounds. A catalog that is
+broken, expired, stopped or turned off makes no change, and its members serve as they are.
+
+**A member in the routes.** A member is a secondary, and every route of a secondary takes it.
+`PATCH` refuses `member_of`, `member_label` and `member_groups` with `422 zone-key`. `DELETE` of a
+member answers `409 catalog-member`: remove it at the producer, or delete the catalog. `DELETE` of
+a secondary catalog zone deletes each of its members in the same revision.
+
+The transfer of a catalog trusts the address of its primary, as the transfer of a secondary does:
+this build gives a catalog no TSIG key yet. No metric counts the syncs yet: the log line `a catalog
+zone changed its members` and the read of the zone show them.
 
 ## Changing the kind of a zone
 

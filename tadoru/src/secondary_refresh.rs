@@ -8,7 +8,7 @@ use resolver::UpstreamClient;
 use tasks::secondary;
 
 use super::{Reload, WRITERS_STOPPING, clients, wait_for};
-use crate::zone_handles::copy_handles;
+use crate::zone_handles::{catalog_handles, copy_handles};
 
 /// What the start of the refresh task takes, made before the start can no longer fail: the client
 /// of the walk, the task's end of the asks and of the report, and the wake of the slots of NOTIFY
@@ -29,13 +29,34 @@ impl Refresh {
     /// after the API is gone.
     /// The API's end carries the look of the slot of the local root, with the anchors and the
     /// clock gate that the task gets, so the read of the zone says what the walk does.
+    ///
+    /// The API's end carries the ends of the sync of the secondary catalog zones too: the report
+    /// that the routes read, and the queue of the releases. The task syncs the catalog zones with
+    /// the clock gate of the walk, the gate whose trust the validator reads. A `Walking` with no
+    /// clock gate, which only a test makes, syncs no catalog zone, and its queue of releases is
+    /// closed, so a release answers that no task runs.
     pub(super) fn of(reload: &Arc<Reload>, wake: pipeline::NotifyWake) -> (api::CopyRefresh, Self) {
         let (copies, asks) = copy_handles();
         let copies = match look_of(reload) {
             Some(look) => copies.with_local_root(Arc::new(look)),
             None => copies,
         };
-        (copies, Self::with_asks(reload, wake, asks))
+        let (catalogs, (reports, releases)) = catalog_handles();
+        let refresh = Self::with_asks(reload, wake, asks);
+        let clock = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clock
+            .clone();
+        let asks = match clock {
+            Some(clock) => refresh
+                .asks
+                .with_catalog_reports(reports, clock)
+                .with_catalog_releases(releases),
+            None => refresh.asks,
+        };
+        (copies.with_catalogs(catalogs), Self { asks, ..refresh })
     }
 
     /// The same, with the task's end of the asks and of the report from the caller, so a test

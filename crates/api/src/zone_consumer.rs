@@ -1,7 +1,8 @@
 //! The secondary catalog zones of this server in the zone routes (RFC 9432), the consumer side:
 //! the object `catalog` of the read of a secondary catalog zone, the object `member` of a member
 //! that one made, the entries of the health report, the members that a deletion of a catalog takes
-//! with it, and the refusal of a deletion of a member.
+//! with it, the refusal of a deletion of a member, and the release of a plan that waits
+//! (`release`).
 //!
 //! The configuration comes from the snapshot: each secondary catalog zone as its `zone.toml` says,
 //! and what each member is to its catalog. What the last plan of a catalog found comes from the
@@ -17,22 +18,33 @@ use zone::catalog::{CatalogReport, CatalogReports, CatalogState, Held, LastSync,
 use crate::Published;
 use crate::zones::TransferRow;
 
+pub mod release;
+
 /// The API's ends of the sync of the secondary catalog zones: the report that the refresh task
-/// publishes.
+/// publishes, and the queue of the releases that it answers.
 #[derive(Debug, Clone)]
 pub struct CatalogEnds {
     reports: Published<CatalogReports>,
+    releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
 }
 
 impl CatalogEnds {
-    /// The ends over `reports`, which the task stores.
-    pub fn new(reports: Published<CatalogReports>) -> Self {
-        Self { reports }
+    /// The ends over `reports`, which the task stores, and `releases`, whose receiver it holds.
+    pub fn new(
+        reports: Published<CatalogReports>,
+        releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
+    ) -> Self {
+        Self { reports, releases }
     }
 
     /// The report that the task published last.
     pub(crate) fn reports(&self) -> arc_swap::Guard<Arc<CatalogReports>> {
         self.reports.load()
+    }
+
+    /// The queue of the releases.
+    pub(crate) fn releases(&self) -> &tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease> {
+        &self.releases
     }
 }
 
@@ -662,6 +674,9 @@ mod patch_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod read_tests;
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod release_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod write_tests;

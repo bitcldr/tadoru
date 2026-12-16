@@ -26,6 +26,7 @@ use crate::list_upload::read::ListFileIsBinary;
 use crate::list_upload::route::RefusalsAreEither;
 use crate::problem::Problem;
 use crate::setting_rules::SettingRules;
+use crate::zone_consumer::release::ReleaseConflictsAreEither;
 use crate::zone_local_root::LocalRootFieldIsEither;
 use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
 
@@ -1349,6 +1350,7 @@ pub(crate) fn now_seconds() -> i64 {
         &HealthIsEither,
         &RefusalsAreEither,
         &LocalRootFieldIsEither,
+        &ReleaseConflictsAreEither,
         &ListFileIsBinary,
         &SettingRules
     ),

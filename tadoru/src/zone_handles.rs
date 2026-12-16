@@ -73,6 +73,26 @@ pub(crate) fn copy_handles() -> (api::CopyRefresh, secondary::Asks) {
     )
 }
 
+/// The task's ends of the sync of the secondary catalog zones: the report that it stores, and the
+/// queue of the releases that it reads.
+pub(crate) type CatalogTaskEnds = (
+    Arc<arc_swap::ArcSwap<zone::CatalogReports>>,
+    tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>,
+);
+
+/// The two ends of the sync of the secondary catalog zones: the API's, which reads the report and
+/// sends each release, and the refresh task's, which stores the report and answers each release.
+/// The queue holds as many releases as the task keeps waiting, so a release past it is `busy` at
+/// the route at once.
+pub(crate) fn catalog_handles() -> (api::CatalogEnds, CatalogTaskEnds) {
+    let reports: Arc<arc_swap::ArcSwap<zone::CatalogReports>> = Arc::default();
+    let (sender, receiver) = tokio::sync::mpsc::channel(learned::ASKS);
+    (
+        api::CatalogEnds::new(api::Published::new(Arc::clone(&reports)), sender),
+        (reports, receiver),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

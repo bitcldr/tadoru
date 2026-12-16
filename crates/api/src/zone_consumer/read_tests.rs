@@ -78,7 +78,8 @@ pub(crate) fn with_catalogs(role: Role) -> (Served, Arc<arc_swap::ArcSwap<Catalo
         ],
     );
     let reports = Arc::<arc_swap::ArcSwap<CatalogReports>>::default();
-    let ends = crate::CatalogEnds::new(crate::Published::new(Arc::clone(&reports)));
+    let (releases, _) = tokio::sync::mpsc::channel(1);
+    let ends = crate::CatalogEnds::new(crate::Published::new(Arc::clone(&reports)), releases);
     served.state.secondary_refresh = served
         .state
         .secondary_refresh
@@ -305,10 +306,10 @@ async fn a_member_shows_what_it_is_to_its_catalog() {
     assert!(plain.get("member").is_none(), "{plain}");
 }
 
-/// Whether `value` matches the schema `schema` of `document`: its type, its required keys, its
-/// closed keys and the type of each of its keys, through `$ref`. A small checker for the forms of
-/// `catalog`, with no crate of its own.
-fn matches(document: &Value, schema: &Value, value: &Value) -> bool {
+/// Whether `value` matches the schema `schema` of `document`: its type, its required keys and its
+/// closed keys, through `$ref`, `oneOf`, `anyOf` and `allOf`. A small checker for the forms of
+/// `catalog` and the answers of a release, with no crate of its own.
+pub(super) fn matches(document: &Value, schema: &Value, value: &Value) -> bool {
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
         let name = reference.trim_start_matches("#/components/schemas/");
         return matches(document, &document["components"]["schemas"][name], value);
@@ -319,6 +320,12 @@ fn matches(document: &Value, schema: &Value, value: &Value) -> bool {
             .filter(|form| matches(document, form, value))
             .count()
             == 1;
+    }
+    if let Some(any) = schema.get("anyOf").and_then(Value::as_array) {
+        return any.iter().any(|form| matches(document, form, value));
+    }
+    if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
+        return all.iter().all(|part| matches(document, part, value));
     }
     match schema.get("type").and_then(Value::as_str) {
         Some("string") => value.is_string(),

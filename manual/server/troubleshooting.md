@@ -813,7 +813,7 @@ the `setting` in the answer say why:
 
 | Status | `type`                  | Means                                                                                                   | Do                                                                                     |
 | ------ | ----------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 409    | `zone-kind`             | The records, the export, a change of records, an import, a merge, a freeze, a thaw or a checkpoint of the local root. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Nothing to do. The root zone is published by IANA |
+| 409    | `zone-kind`             | The records, the export, a change of records, an import, a merge, a freeze, a thaw or a checkpoint of the local root, or a release of a plan (`POST /api/zones/{id}/catalog/release`) on it. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Nothing to do. The root zone is published by IANA |
 | 409    | `zone-kind`             | A convert of the local root, or a convert into one, with `setting` `kind`                               | Delete the zone and make it again as the kind you want, or make the local root with `POST /api/zones` |
 | 409    | `zone-exists`           | `POST /api/zones`, an import or a convert at the id of the local root                                   | Use another id                                                                         |
 | 422    | `invalid-zone`          | `POST /api/zones` with `kind` `local_root` and a `name` that is not `.`, or the name `.` with another kind. `setting` is `name` | Send the name `.` with `kind` `local_root` alone. Any other zone is named for what it serves, such as `home.arpa` |
@@ -837,6 +837,23 @@ a route refuses:
 | 422    | `invalid-zone`   | `POST /api/zones` with `member_of`, `member_label` or `member_groups`, `null` too, on any kind. `setting` names the key | Leave the key out: only the sync makes a member                                            |
 | 422    | `invalid-zone`   | `POST /api/zones` of a secondary catalog zone with a key of a primary or a stub, with no `primaries` or `member_names`, an empty list, or `max_members` as `null`. Or `member_names` or `max_members` on another kind. `setting` names the key | Send `id`, `name`, `kind`, one to eight `primaries`, one to 64 `member_names`, and `max_members` and `zonemd` where you want them |
 | 422    | `invalid-zone`   | A convert to `kind` `secondary_catalog`, with `setting` `kind`                                          | Make the secondary catalog zone with `POST /api/zones`                                     |
+| 422    | `zone-key`       | `PATCH` of a key inside `member` or `group`, such as `member.query_from`. `setting` names the key     | Send `member` or `group` whole, as the read of the catalog gives it                       |
+| 422    | `invalid-configuration` | `PATCH` of `member` or `group` of a file whose layout was written by hand, such as another table between a profile and its rules | Edit the whole file with `tadoru config edit`                                    |
+
+The release of a plan that waits, `POST /api/zones/{id}/catalog/release`, answers:
+
+| Status | `type`                    | Means                                                                                  | Do                                                                              |
+| ------ | ------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 409    | `zone-kind`               | The zone is no secondary catalog zone. `setting` is `kind`                             | Name a secondary catalog zone                                                   |
+| 409    | `catalog-not-held`        | No plan of the catalog waits                                                           | Nothing to do: the sync runs on its own                                         |
+| 409    | `catalog-moved`           | The plan that waits has another digest now. `held` is the plan of now, or `null`. `setting` is `digest` | Read the new plan, and release it with its digest where you want it          |
+| 409    | `catalog-paced`           | A daily bound of the syncs holds the catalog, or the server does not trust its clock yet. `Retry-After` says when, where it is known | Send it again then                                       |
+| 409    | `zone-pending`            | The refresh task does not follow the catalog yet, as for a moment after a revision     | Send it again                                                                   |
+| 422    | `unreadable-body`         | The body holds another key, or `digest` is not 64 hex characters. `setting` is `digest` for a bad digest | Send `{"digest": "..."}` with the digest of `catalog.held`                |
+| 503    | `refresh-busy`            | Too many releases wait already                                                         | Send it again after `Retry-After`                                               |
+| 503    | `refresh-not-running`     | No refresh task runs                                                                   | Restart the server                                                              |
+| 503    | `catalog-release-failed`  | The release did not run, with why. Nothing changed                                     | Mend what `detail` says, read the zone, then release again                      |
+| 503    | `catalog-release-unknown` | The outcome is not known: the revision can run or not, or the release still waits in the queue | Read the zone. `catalog.last_sync` says what happened. Send it again only where a plan still waits |
 
 A `DELETE` of a secondary catalog zone deletes each zone whose `member_of` names it, in the same
 revision. It reads the members at each try, and is written against the revision that it read. So a

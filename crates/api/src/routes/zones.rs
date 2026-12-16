@@ -21,6 +21,7 @@ pub(super) const PATHS: &[&str] = &[
     "/api/zones/{id}/convert",
     "/api/zones/{id}/convert/check",
     "/api/zones/{id}/refresh",
+    "/api/zones/{id}/catalog/release",
 ];
 
 /// Mounts the routes of `/api/zones` on the router.
@@ -63,6 +64,10 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
             post(crate::zone_convert::check),
         )
         .route("/zones/{id}/refresh", post(crate::zone_refresh::refresh))
+        .route(
+            "/zones/{id}/catalog/release",
+            post(crate::zone_consumer::release::release),
+        )
 }
 
 /// What the document says about the routes of `/api/zones`, and about the types that only they
@@ -86,6 +91,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_convert::convert,
         crate::zone_convert::check,
         crate::zone_refresh::refresh,
+        crate::zone_consumer::release::release,
     ),
     components(schemas(
         crate::zones::ZoneRow,
@@ -153,6 +159,9 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_consumer::HeldRow,
         crate::zone_consumer::LastSyncRow,
         crate::zone_consumer::MemberRow,
+        crate::zone_consumer::release::ReleaseBody,
+        crate::zone_consumer::release::Released,
+        crate::zone_consumer::release::CatalogMoved,
     ))
 )]
 struct ZonesDoc;

@@ -127,6 +127,11 @@ impl CopyRefresh {
             .map(crate::CatalogEnds::reports)
     }
 
+    /// The ends of the sync of the secondary catalog zones, where the binary handed them in.
+    pub(crate) fn catalogs(&self) -> Option<&crate::CatalogEnds> {
+        self.catalogs.as_ref()
+    }
+
     /// The report of the tries that the task published last. Once the task no longer reads its
     /// queue of asks, its loop ended, and its last report no longer says where a copy stands. So
     /// a closed queue reads as an empty report, and each secondary reads `pending`.

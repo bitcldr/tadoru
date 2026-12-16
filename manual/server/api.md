@@ -2274,6 +2274,60 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/catalog/release
+
+Release the plan of a secondary catalog zone that waits for the operator, for the digest that
+the read of the zone gives in `catalog.held.digest`, and answer what the sync did.
+
+The refresh task submits the sync at its next round, past the gap between two syncs and the
+wait after a sync that failed, because the operator asked. The bound of the syncs of a day still
+holds. A release passes the plan of that digest alone: where the copy of the catalog moved and
+the plan changed, the release is refused, and the operator reads the new plan first. The report
+of the zone shows the outcome before the answer comes.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the secondary catalog zone, the name of its directory under `zones/` |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `digest` | string | yes | The `digest` of `catalog.held` of `GET /api/zones/{id}`: 64 hex characters, in either case. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Released`](#schema-released) as `application/json` | The plan applied as a revision |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or the body is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone with this id |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`CatalogMoved`](#schema-catalogmoved) or [`Problem`](#schema-problem) as `application/problem+json` | A `CatalogMoved` for `catalog-moved`, and a `Problem` for every other `type`. The zone is no secondary catalog zone (`zone-kind`, with `setting` `kind`). No plan of the catalog waits (`catalog-not-held`). The plan that waits has another digest now (`catalog-moved`, with `setting` `digest` and `held`, the plan of now or `null`): read the zone, and release the new plan. A bound of the syncs of a day holds the catalog, or the server does not trust its clock yet (`catalog-paced`, with `Retry-After` where the moment is known). The refresh task does not follow the catalog zone yet, as for a moment after a revision (`zone-pending`): send it again |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body without the JSON content type |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body holds a key other than `digest`, or `digest` is not 64 hex characters (`unreadable-body`, with `setting` `digest`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"digest":"ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12"}' \
+  http://localhost/api/zones/{id}/catalog/release
+```
+
+```json
+{
+  "last_sync": {
+    "added": 0,
+    "at": 1796032800,
+    "changed": 1,
+    "outcome": "applied",
+    "removed": 12,
+    "revision": 412
+  }
+}
+```
+
 ### POST /api/zones/{id}/checkpoint
 
 Checkpoint a zone: write the updates of its journal into `records.zone`, as a revision of its
@@ -5085,6 +5139,27 @@ One member of a catalog zone of this server.
 | `salt` | integer | yes | The salt of the label: 0, unless the label of the member at the salt 0 meets the label of a member whose name comes first in canonical order. A new member can then move the label, and each consumer resets the member. |
 | `zone` | string | yes | The id of the member zone, whose `zone.toml` names the catalog zone in `catalog` or in `catalog_leaving`. |
 
+<a id="schema-catalogmoved"></a>
+
+### CatalogMoved
+
+The `409 catalog-moved` of a release: the problem, with the plan that waits now, which has
+another digest, or `null` where none waits.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `current_revision` | integer | no | What is running now. Present on a conflict, and absent otherwise. |
+| `detail` | string | yes | What went wrong with this request, in the words a person needs. |
+| `file` | string | no | The file the failure is about. Absent for a failure about no file. |
+| `line` | integer | no | The line. Present for a failure that came from parsing a file. |
+| `setting` | string | no | The setting, as it is spelled in the file. This is the field a web interface puts the message next to. |
+| `sources` | array of [`GrantedSource`](#schema-grantedsource) | no | Each source of a `403 needs-admin`, with what its change gives that an admin alone gives. Absent on every other answer. |
+| `status` | integer | yes | The HTTP status, repeated here so a stored problem document still says what it was answered with. |
+| `title` | string | yes | The same sentence for every failure of this kind, for a client to match on. |
+| `type` | string | yes | A stable identifier for the kind of failure, as a relative reference. |
+| `zones` | array of string | no | The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted. Present on `409 catalog-in-use` alone. |
+| `held` | [`HeldRow`](#schema-heldrow) or `null` | yes | The plan that waits now. `null` where no plan waits. |
+
 <a id="schema-catalogrow"></a>
 
 ### CatalogRow
@@ -7688,6 +7763,26 @@ One member that the last plan of a secondary catalog zone refused.
 | `label` | string | yes | Its label in the catalog. |
 | `name` | string | yes | The name of the member, with its final dot. |
 | `reason` | string | yes | Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`, `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. |
+
+<a id="schema-releasebody"></a>
+
+### ReleaseBody
+
+The body of a release: the digest of the plan that waits.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `digest` | string | yes | The `digest` of `catalog.held` of `GET /api/zones/{id}`: 64 hex characters, in either case. |
+
+<a id="schema-released"></a>
+
+### Released
+
+What a release did: the sync that applied the plan.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `last_sync` | [`LastSyncRow`](#schema-lastsyncrow) | yes | The sync of the plan that waited, as `catalog.last_sync` of the read gives it. |
 
 <a id="schema-replaceitem"></a>
 
