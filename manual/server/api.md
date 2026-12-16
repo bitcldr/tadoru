@@ -5038,6 +5038,30 @@ The dialect that a source reads the list as, the key `format` of a `[[source]]`.
 
 One of `auto`, `abp`.
 
+<a id="schema-cataloghealth"></a>
+
+### CatalogHealth
+
+One secondary catalog zone of the health report: a state that asks for a look, with fixed
+words and its numbers. The words of the log and the names that the catalog lists stay in the
+read of the zone, which needs a credential.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `frees_at` | integer | no | Where it is `paced` and the moment is known: when its bound of the day frees, in seconds since 1970. |
+| `held` | [`HeldCounts`](#schema-heldcounts) | no | Where it is `held`: the counts of the plan that waits. |
+| `state` | [`CatalogHealthState`](#schema-cataloghealthstate) | yes | `broken`, `held`, `paced`, `over-limit` or `failed`. |
+| `words` | string | yes | What the state means, in fixed words for each state. |
+| `zone` | string | yes | The id of the secondary catalog zone. |
+
+<a id="schema-cataloghealthstate"></a>
+
+### CatalogHealthState
+
+The state of a secondary catalog zone that the health report names.
+
+One of `broken`, `held`, `paced`, `over-limit`, `failed`.
+
 <a id="schema-catalogmemberrow"></a>
 
 ### CatalogMemberRow
@@ -6194,6 +6218,7 @@ Whether the server is answering, and what it is answering with.
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no | What the lists are doing, where this build keeps them current. |
 | `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no | The switch and the setting `enabled` of `blocking.toml`, while blocking is not in force, and absent while it is. Blocking is not in force while the switch is off or the setting is false, and `state` and `enabled` say which. The same reason as `last_failure`: a dashboard alerts on this appearing rather than on reading its value, so the common case, blocking in force, says nothing about it at all. It does not depend on `blocking`, which is absent where no task keeps the lists current. |
+| `catalogs` | array of [`CatalogHealth`](#schema-cataloghealth) | no | Each secondary catalog zone whose last plan asks for a look: `broken`, `held`, `paced`, `over-limit` or `failed`, with fixed words for each state and the numbers of a plan that waits. The words of the reason and the names that a catalog lists are in `GET /api/zones/{id}`. Absent where no secondary catalog zone is in one of those states. |
 | `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that the encrypted listeners serve, or wait for. Absent where `node.toml` names no certificate files and no ACME names. |
 | `clock` | [`ClockHealth`](#schema-clockhealth) | no | How far the server trusts the wall clock for DNSSEC. Present on every running server, in every state, whether or not anything validates. |
 | `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no | The encrypted endpoints this node names to a client that asks plain DNS for `_dns.resolver.arpa`, and why it names none where it does not. Absent where `node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`. |
@@ -6213,6 +6238,20 @@ Whether the server is answering, and what it is answering with.
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
+
+<a id="schema-heldcounts"></a>
+
+### HeldCounts
+
+The counts of a plan that waits, for the health report.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `adds` | integer | yes | The members that the plan adds. |
+| `changes` | integer | yes | The members that it changes. |
+| `members` | integer | yes | The members in force. |
+| `reason` | string | yes | `removals` or `changed-elsewhere`. |
+| `removes` | integer | yes | The members that it removes. |
 
 <a id="schema-heldrow"></a>
 

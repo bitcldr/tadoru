@@ -1,6 +1,6 @@
 //! The secondary catalog zones of this server in the zone routes (RFC 9432), the consumer side:
-//! the object `catalog` of the read of a secondary catalog zone, and the object `member` of a
-//! member that one made.
+//! the object `catalog` of the read of a secondary catalog zone, the object `member` of a member
+//! that one made, and the entries of the health report.
 //!
 //! The configuration comes from the snapshot: each secondary catalog zone as its `zone.toml` says,
 //! and what each member is to its catalog. What the last plan of a catalog found comes from the
@@ -452,6 +452,141 @@ impl MemberRow {
                 .collect(),
         }
     }
+}
+
+/// One secondary catalog zone of the health report: a state that asks for a look, with fixed
+/// words and its numbers. The words of the log and the names that the catalog lists stay in the
+/// read of the zone, which needs a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CatalogHealth {
+    /// The id of the secondary catalog zone.
+    pub zone: String,
+    /// `broken`, `held`, `paced`, `over-limit` or `failed`.
+    pub state: CatalogHealthState,
+    /// What the state means, in fixed words for each state.
+    pub words: String,
+    /// Where it is `paced` and the moment is known: when its bound of the day frees, in seconds
+    /// since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<i64>)]
+    pub frees_at: Option<UnixSeconds>,
+    /// Where it is `held`: the counts of the plan that waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub held: Option<HeldCounts>,
+}
+
+/// The state of a secondary catalog zone that the health report names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum CatalogHealthState {
+    /// The copy is not a valid catalog.
+    Broken,
+    /// A plan waits for the operator.
+    Held,
+    /// A plan waits for a bound of the day, or for the server to trust its clock.
+    Paced,
+    /// The catalog lists more members than it can take.
+    OverLimit,
+    /// The checks of a revision refused the last sync.
+    Failed,
+}
+
+/// The counts of a plan that waits, for the health report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct HeldCounts {
+    /// `removals` or `changed-elsewhere`.
+    pub reason: String,
+    /// The members that the plan adds.
+    pub adds: usize,
+    /// The members that it removes.
+    pub removes: usize,
+    /// The members that it changes.
+    pub changes: usize,
+    /// The members in force.
+    pub members: usize,
+}
+
+/// The words of `paced`, where the moment that the bound frees is not known: the bound of the
+/// day, or a clock that the server does not trust yet.
+pub(crate) const PACED_UNKNOWN: &str = "the catalog zone waits for a daily bound of its syncs, or \
+                                        for the server to trust its clock";
+
+impl CatalogHealthState {
+    /// The fixed words of the state.
+    fn words(self, frees_at: Option<UnixSeconds>) -> &'static str {
+        match (self, frees_at) {
+            (Self::Broken, _) => {
+                "the copy of the catalog zone is not a valid catalog, so its members stay as \
+                 they are. Read the zone for the reason"
+            }
+            (Self::Held, _) => {
+                "a plan of the catalog zone waits for the operator. Read the zone, and release \
+                 the plan or change the catalog"
+            }
+            (Self::Paced, Some(_)) => "the catalog zone waits for a daily bound of its syncs",
+            (Self::Paced, None) => PACED_UNKNOWN,
+            (Self::OverLimit, _) => {
+                "the catalog zone lists more members than it can take, so its members stay as \
+                 they are"
+            }
+            (Self::Failed, _) => {
+                "the last sync of the catalog zone was refused. Read the zone for the reason"
+            }
+        }
+    }
+}
+
+/// The `catalogs` list of the health report: each secondary catalog zone of `snapshot` whose
+/// report, from `refresh`, asks for a look, in the order of the ids. No text of the report goes
+/// in it: the reason of a broken catalog can hold names that its producer wrote.
+pub(crate) fn health_of(
+    snapshot: &config::Snapshot,
+    refresh: Option<&crate::CopyRefresh>,
+) -> Vec<CatalogHealth> {
+    let Some(reports) = refresh.and_then(crate::CopyRefresh::catalog_reports) else {
+        return Vec::new();
+    };
+    snapshot
+        .secondary_catalogs
+        .keys()
+        .filter_map(|id| {
+            let report = reports.catalogs.get(id)?;
+            let state = match report.state {
+                CatalogState::Broken => CatalogHealthState::Broken,
+                CatalogState::Held => CatalogHealthState::Held,
+                CatalogState::Paced => CatalogHealthState::Paced,
+                CatalogState::OverLimit => CatalogHealthState::OverLimit,
+                CatalogState::Failed => CatalogHealthState::Failed,
+                CatalogState::Valid
+                | CatalogState::Expired
+                | CatalogState::Unloaded
+                | CatalogState::Stopped
+                | CatalogState::Off => return None,
+            };
+            let frees_at = report
+                .frees_at
+                .filter(|_| state == CatalogHealthState::Paced)
+                .map(UnixSeconds::of);
+            Some(CatalogHealth {
+                zone: id.as_str().to_owned(),
+                state,
+                words: state.words(frees_at).to_owned(),
+                frees_at,
+                held: report
+                    .held
+                    .as_ref()
+                    .filter(|_| state == CatalogHealthState::Held)
+                    .map(|held| HeldCounts {
+                        reason: held.reason().word().to_owned(),
+                        adds: held.adds(),
+                        removes: held.removes(),
+                        changes: held.changes(),
+                        members: held.members(),
+                    }),
+            })
+        })
+        .collect()
 }
 
 // The tests make a manager that takes a secondary, through the server of the tests of the

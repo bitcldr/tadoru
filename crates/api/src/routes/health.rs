@@ -93,6 +93,12 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub expiry: Option<crate::expiry::ExpiryHealth>,
+    /// Each secondary catalog zone whose last plan asks for a look: `broken`, `held`, `paced`,
+    /// `over-limit` or `failed`, with fixed words for each state and the numbers of a plan that
+    /// waits. The words of the reason and the names that a catalog lists are in
+    /// `GET /api/zones/{id}`. Absent where no secondary catalog zone is in one of those states.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub catalogs: Vec<crate::zone_consumer::CatalogHealth>,
     /// Each secret of the node that is unreadable, not absent, with the word of why. No setting reads
     /// a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where
     /// every secret is set or not set, and on the answer that needs no credential.
@@ -1124,6 +1130,7 @@ pub(super) async fn health(
                 .as_deref(),
             crate::expiry::timed_zones(snapshot.zones.iter()),
         ),
+        catalogs: crate::zone_consumer::health_of(&snapshot, state.secondary_refresh.as_ref()),
         secrets: state.secrets.as_ref().map_or_else(Vec::new, |published| {
             published
                 .load()

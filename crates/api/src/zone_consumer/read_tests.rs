@@ -1,11 +1,12 @@
 //! A secondary catalog zone and its members in the reads: the kind and `made_by` of the list, the
 //! object `catalog` of a secondary catalog zone from the report of the task, the object `member`,
-//! and the schema of the three forms of `catalog`.
+//! the schema of the three forms of `catalog`, and the entries of the health report.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use dns_proto::{Name, Serial};
 use serde_json::{Value, json};
 use tadoru_core::Role;
@@ -363,5 +364,95 @@ async fn each_form_of_catalog_matches_one_form_of_the_schema() {
             .filter(|form| matches(&document, form, &value))
             .count();
         assert_eq!(forms, 1, "{id}: {value}");
+    }
+}
+
+/// The health report names each secondary catalog zone whose last plan asks for a look, with the
+/// fixed words of its state and no text of the report, to an admin, a viewer and a caller with no
+/// credential on the socket. A catalog that is valid, off, unloaded, expired, stopped or pending
+/// has no entry, and neither has a report of a catalog that the snapshot does not hold. Breaks:
+/// the reason of the report copied into the entry; `valid` given an entry.
+#[tokio::test]
+async fn health_names_each_catalog_that_asks_for_a_look_in_fixed_words() {
+    let hostile =
+        "secret.example. at 192.0.2.7 lists refused.example. </script><b>x</b> zones/catalog";
+    let report = |state: CatalogState| {
+        let mut report = CatalogReport::new(state);
+        report.reason = Some(String::from(hostile));
+        report
+    };
+    for role in [Role::Admin, Role::Viewer] {
+        let (served, reports) = with_catalogs(role);
+        let mut held_report = report(CatalogState::Held);
+        held_report.held = Some(held());
+        store(
+            &reports,
+            vec![
+                ("catalog", held_report),
+                ("empty", report(CatalogState::Broken)),
+                ("gone", report(CatalogState::Failed)),
+            ],
+        );
+        let socket = Request::builder()
+            .uri("/api/health")
+            .body(Body::empty())
+            .unwrap();
+        for (caller, request) in [("credential", get("/api/health")), ("socket", socket)] {
+            let (status, _, body) = call(&served.router(), request).await;
+            assert_eq!(status, StatusCode::OK, "{role:?} {caller}: {body}");
+            for part in ["secret.example", "192.0.2.7", "refused.example", "script"] {
+                assert!(!body.contains(part), "{role:?} {caller}: {part} in {body}");
+            }
+            let health: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                health["catalogs"],
+                json!([
+                    {"zone": "catalog", "state": "held",
+                     "words": "a plan of the catalog zone waits for the operator. Read the zone, and release the plan or change the catalog",
+                     "held": {"reason": "removals", "adds": 1, "removes": 12, "changes": 2, "members": 20}},
+                    {"zone": "empty", "state": "broken",
+                     "words": "the copy of the catalog zone is not a valid catalog, so its members stay as they are. Read the zone for the reason"}
+                ]),
+                "{role:?} {caller}"
+            );
+        }
+    }
+    let (served, reports) = with_catalogs(Role::Viewer);
+    let mut paced = report(CatalogState::Paced);
+    paced.frees_at = Some(at(1_796_040_000));
+    store(
+        &reports,
+        vec![
+            ("catalog", paced),
+            ("empty", report(CatalogState::OverLimit)),
+        ],
+    );
+    let health = read(&served, "/api/health").await;
+    assert_eq!(
+        health["catalogs"],
+        json!([
+            {"zone": "catalog", "state": "paced",
+             "words": "the catalog zone waits for a daily bound of its syncs", "frees_at": 1_796_040_000},
+            {"zone": "empty", "state": "over-limit",
+             "words": "the catalog zone lists more members than it can take, so its members stay as they are"}
+        ])
+    );
+    store(&reports, vec![("catalog", report(CatalogState::Paced))]);
+    let health = read(&served, "/api/health").await;
+    assert_eq!(
+        health["catalogs"][0]["words"],
+        crate::zone_consumer::PACED_UNKNOWN
+    );
+    assert!(health["catalogs"][0].get("frees_at").is_none());
+    for state in [
+        CatalogState::Valid,
+        CatalogState::Off,
+        CatalogState::Unloaded,
+        CatalogState::Expired,
+        CatalogState::Stopped,
+    ] {
+        store(&reports, vec![("catalog", report(state))]);
+        let health = read(&served, "/api/health").await;
+        assert!(health.get("catalogs").is_none(), "{state:?}: {health}");
     }
 }

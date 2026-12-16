@@ -111,6 +111,7 @@ fn the_health_line_reads_the_states_the_route_writes() {
         ],
         local_root: None,
         expiry: None,
+        catalogs: Vec::new(),
         exposure: Vec::new(),
         guessed_accounts: Vec::new(),
     })
@@ -151,6 +152,7 @@ fn the_health_line_says_the_state_of_the_query_log() {
             zones: Vec::new(),
             local_root: None,
             expiry: None,
+            catalogs: Vec::new(),
             query_log: state,
             telemetry: None,
             exposure: Vec::new(),
