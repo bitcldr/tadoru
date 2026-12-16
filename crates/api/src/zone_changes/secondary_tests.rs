@@ -228,6 +228,7 @@ fn a_secondary_and_a_learned_stub_with_one_key_are_two_commands() {
             servers: None,
             serial: None,
             zonemd: None,
+            ..Default::default()
         });
         let config::Payload::CreateFile { content, .. } = identity else {
             panic!("{identity:?}");

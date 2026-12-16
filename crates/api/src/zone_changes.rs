@@ -37,7 +37,7 @@ use crate::{ApiState, auth};
 /// A new zone: a primary, whose `records.zone` comes from `[zones]` of `server.toml`, a stub zone,
 /// whose servers the request names or whose primaries it learns them from, a catalog zone, or a
 /// secondary zone, which copies its records from its primaries.
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewZone {
     /// The id of the zone, the name of its directory under `zones/`: lower-case letters, digits
@@ -48,9 +48,11 @@ pub struct NewZone {
     /// A-label, which starts with `xn--`.
     #[schema(example = "home.arpa")]
     pub name: String,
-    /// `primary`, the default, `stub`, `catalog`, `secondary` or `local_root`. A catalog zone takes
-    /// `id` and `name` alone, a secondary zone `id`, `name`, `primaries` and `zonemd` alone, and a
-    /// local root `id`, the name `.` and `primaries` alone.
+    /// `primary`, the default, `stub`, `catalog`, `secondary`, `local_root` or
+    /// `secondary_catalog`. A catalog zone takes `id` and `name` alone, a secondary zone `id`,
+    /// `name`, `primaries` and `zonemd` alone, a local root `id`, the name `.` and `primaries`
+    /// alone, and a secondary catalog zone those of a secondary with `member_names` and
+    /// `max_members`.
     #[serde(default)]
     pub kind: NewZoneKind,
     /// The name server of the NS set of a primary, an absolute name in ASCII. Left out,
@@ -87,6 +89,73 @@ pub struct NewZone {
     #[serde(default)]
     #[schema(value_type = Option<crate::zone_secondary::ZonemdPolicy>)]
     pub zonemd: Option<String>,
+    /// The names under which a secondary catalog zone makes its members, as `member_names` of
+    /// its `zone.toml`: 1 to 64 names, each once, and `"."` takes every name. Required on a
+    /// secondary catalog zone, and refused on every other kind, `null` too.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(value_type = Option<Vec<String>>, example = json!(["partner.example"]))]
+    pub member_names: Sent<Vec<String>>,
+    /// The most members that a secondary catalog zone makes, as `max_members` of its
+    /// `zone.toml`: 1 to 200. Left out, 50. Refused on every other kind, and `null` on any kind.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(value_type = Option<u32>, example = 50)]
+    pub max_members: Sent<u32>,
+    /// Refused on every kind, `null` too: only the sync of a secondary catalog zone writes it.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(ignore)]
+    pub member_of: Sent<serde_json::Value>,
+    /// Refused on every kind, `null` too: only the sync of a secondary catalog zone writes it.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(ignore)]
+    pub member_label: Sent<serde_json::Value>,
+    /// Refused on every kind, `null` too: only the sync of a secondary catalog zone writes it.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(ignore)]
+    pub member_groups: Sent<serde_json::Value>,
+}
+
+/// A key of a body that a request can send as a value or as `null`, apart from a key that it
+/// leaves out: each is an answer of its own.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Sent<T> {
+    /// The body leaves the key out.
+    #[default]
+    Absent,
+    /// The body sends the key as `null`.
+    Null,
+    /// The body sends the key with this value.
+    Value(T),
+}
+
+impl<T> Sent<T> {
+    /// Whether the body holds the key, as a value or as `null`.
+    pub(crate) fn is_sent(&self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+
+    /// The same key, with a reference to its value.
+    pub(crate) fn as_ref(&self) -> Sent<&T> {
+        match self {
+            Self::Absent => Sent::Absent,
+            Self::Null => Sent::Null,
+            Self::Value(value) => Sent::Value(value),
+        }
+    }
+}
+
+/// Read a key that the body holds into [`Sent`]: `null` is [`Sent::Null`]. A key that the body
+/// leaves out takes the default, [`Sent::Absent`], and never reaches this.
+fn sent<'de, D, T>(reader: D) -> Result<Sent<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Ok(
+        match <Option<T> as serde::Deserialize>::deserialize(reader)? {
+            Some(value) => Sent::Value(value),
+            None => Sent::Null,
+        },
+    )
 }
 
 /// How the server moves the serial of a zone.
@@ -132,6 +201,11 @@ pub enum NewZoneKind {
     /// built-in list. Only `POST /api/zones` makes one: a convert refuses it.
     #[serde(rename = "local_root")]
     LocalRoot,
+    /// A secondary catalog zone (RFC 9432): a secondary whose records are a catalog zone of another
+    /// server, from which this server makes its members. Only `POST /api/zones` makes one, with
+    /// `primaries` and `member_names`: a convert refuses it.
+    #[serde(rename = "secondary_catalog")]
+    SecondaryCatalog,
 }
 
 /// One server of a new static stub.
@@ -159,6 +233,9 @@ pub struct NewStubServer {
 /// its `zonemd` where the request names one, and holds no copy until the first transfer from them.
 /// The local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request
 /// names them, and the walk reads its copy once a transfer of the root loads.
+/// A secondary catalog zone gets its `zone.toml` alone, with its primaries, its `member_names`, and
+/// its `max_members` and `zonemd` where the request names them. Its sync makes its members once its
+/// first copy loads.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -182,7 +259,7 @@ pub struct NewStubServer {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -285,12 +362,33 @@ fn new_zone(
     // The kind first, from which keys are there, so each refusal speaks of the kind asked for. A
     // catalog and a secondary zone name the key in `setting`. The refusals of a primary and of a
     // stub keep their words alone, as they answered before the catalog came.
+    // The keys that the sync of a secondary catalog zone writes in each member first, on every
+    // kind and as `null` too: no request makes a member.
+    for (key, sent) in [
+        ("member_of", asked.member_of.is_sent()),
+        ("member_label", asked.member_label.is_sent()),
+        ("member_groups", asked.member_groups.is_sent()),
+    ] {
+        if sent {
+            return Err(Problem {
+                setting: Some(key.to_owned()),
+                ..unusable(format!(
+                    "{key} is a key that the sync of a secondary catalog zone writes in each member \
+                     that it makes, so no request makes a zone with it. Leave the key out"
+                ))
+            });
+        }
+    }
     let named = matches!(
         asked.kind,
-        NewZoneKind::Catalog | NewZoneKind::Secondary | NewZoneKind::LocalRoot
+        NewZoneKind::Catalog
+            | NewZoneKind::Secondary
+            | NewZoneKind::LocalRoot
+            | NewZoneKind::SecondaryCatalog
     );
     let made = KindKeys::of_new(asked).made().map_err(|refusal| Problem {
-        setting: named.then(|| refusal.key.to_owned()),
+        setting: (named || matches!(refusal.key, "member_names" | "max_members"))
+            .then(|| refusal.key.to_owned()),
         ..unusable(refusal.words)
     })?;
     // `zonemd` next, a key of a secondary alone, named in `setting` on every kind.
@@ -420,6 +518,25 @@ fn new_zone(
                 )),
             ),
         )],
+        // The applier checks each primary, each name and the bound as `zone.toml` takes them.
+        Made::SecondaryCatalog {
+            primaries,
+            member_names,
+            max_members,
+        } => vec![file(
+            config::zones::META,
+            format!(
+                "{}primaries = {}\nmember_names = {}\n{}{}",
+                meta_text(&asked.name, config::zones::SECONDARY_CATALOG, None),
+                toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter())),
+                toml_edit::Value::from(toml_edit::Array::from_iter(member_names.iter())),
+                max_members.map_or_else(String::new, |max| format!("max_members = {max}\n")),
+                zonemd.map_or_else(String::new, |policy| format!(
+                    "zonemd = \"{}\"\n",
+                    policy.as_str()
+                )),
+            ),
+        )],
     };
     Ok(config::Payload::Batch(files))
 }
@@ -435,7 +552,7 @@ fn zonemd_of(
         return Ok(None);
     };
     let kind = match made {
-        Made::Secondary(_) => {
+        Made::Secondary(_) | Made::SecondaryCatalog { .. } => {
             return config::zones::ZonemdPolicy::parse(word)
                 .map(Some)
                 .ok_or_else(|| {
@@ -516,6 +633,14 @@ pub(crate) enum Made<'a> {
     /// The local root, which copies the root zone from these sources, or from the built-in list
     /// where the request names none, and whose `zone.toml` alone the request writes.
     LocalRoot(Option<&'a [String]>),
+    /// A secondary catalog zone that copies its catalog from `primaries` and makes its members
+    /// under `member_names`, at most `max_members` where the request names it, whose `zone.toml`
+    /// alone the request writes.
+    SecondaryCatalog {
+        primaries: &'a [String],
+        member_names: &'a [String],
+        max_members: Option<u32>,
+    },
 }
 
 /// The keys of a body that say what kind of zone it makes, for `POST /api/zones` and for a
@@ -529,6 +654,9 @@ pub(crate) struct KindKeys<'a> {
     pub(crate) primaries: Option<&'a [String]>,
     pub(crate) servers: Option<&'a [NewStubServer]>,
     pub(crate) serial: Option<SerialScheme>,
+    /// The keys of a secondary catalog zone, which a convert never holds.
+    pub(crate) member_names: Sent<&'a Vec<String>>,
+    pub(crate) max_members: Sent<&'a u32>,
 }
 
 impl<'a> KindKeys<'a> {
@@ -541,6 +669,8 @@ impl<'a> KindKeys<'a> {
             primaries: asked.primaries.as_deref(),
             servers: asked.servers.as_deref(),
             serial: asked.serial,
+            member_names: asked.member_names.as_ref(),
+            max_members: asked.max_members.as_ref(),
         }
     }
 
@@ -573,6 +703,30 @@ impl<'a> KindKeys<'a> {
         let catalog_key = primary_key
             .or(stub_key)
             .or(self.serial.is_some().then_some("serial"));
+        // The keys of a secondary catalog zone on another kind, `null` too, named whatever the
+        // kind: they are new, so no refusal of before keeps its words.
+        let consumer_key = match (self.member_names.is_sent(), self.max_members.is_sent()) {
+            (true, _) => Some("member_names"),
+            (false, true) => Some("max_members"),
+            (false, false) => None,
+        };
+        if let Some(key) = consumer_key.filter(|_| self.kind != NewZoneKind::SecondaryCatalog) {
+            return refused(
+                key,
+                &format!(
+                    "{key} is a key of a secondary catalog zone, and this zone is {}. Leave the \
+                     key out, or set \"kind\": \"secondary_catalog\"",
+                    match self.kind {
+                        NewZoneKind::Primary => "a primary",
+                        NewZoneKind::Stub => "a stub",
+                        NewZoneKind::Catalog => "a catalog zone",
+                        NewZoneKind::Secondary | NewZoneKind::SecondaryCatalog =>
+                            "a secondary zone",
+                        NewZoneKind::LocalRoot => "the local root",
+                    }
+                ),
+            );
+        }
         match (self.kind, stub_key, primary_key) {
             (NewZoneKind::LocalRoot, ..) => {
                 let other = primary_key
@@ -592,6 +746,53 @@ impl<'a> KindKeys<'a> {
                          out to take the built-in list",
                     ),
                     (None, primaries) => Ok(Made::LocalRoot(primaries)),
+                }
+            }
+            (NewZoneKind::SecondaryCatalog, ..) => {
+                let other = primary_key
+                    .or(self.servers.is_some().then_some("servers"))
+                    .or(self.serial.is_some().then_some("serial"));
+                match (other, self.primaries, self.member_names, self.max_members) {
+                    (Some(key), ..) => refused(
+                        key,
+                        &format!(
+                            "{key} is a key of a primary or a stub, and a secondary catalog zone \
+                             takes id, name, primaries, member_names, max_members and zonemd \
+                             alone. Leave the key out"
+                        ),
+                    ),
+                    (None, None, ..) => refused(
+                        "primaries",
+                        "it names no primaries, and a secondary catalog zone needs one to eight: \
+                         the servers that it copies its catalog from",
+                    ),
+                    (None, Some([]), ..) => refused(
+                        "primaries",
+                        "its primaries hold no address, and a secondary catalog zone needs one",
+                    ),
+                    (None, Some(_), Sent::Absent | Sent::Null, _) => refused(
+                        "member_names",
+                        "it names no member_names, and a secondary catalog zone needs 1 to 64 \
+                         names: it makes a member only at or below one of them",
+                    ),
+                    (None, Some(_), Sent::Value(names), _) if names.is_empty() => refused(
+                        "member_names",
+                        "its member_names hold no name, and a secondary catalog zone needs one",
+                    ),
+                    (None, Some(_), _, Sent::Null) => refused(
+                        "max_members",
+                        "max_members is null. Leave it out for 50, or name 1 to 200",
+                    ),
+                    (None, Some(primaries), Sent::Value(names), max) => {
+                        Ok(Made::SecondaryCatalog {
+                            primaries,
+                            member_names: names,
+                            max_members: match max {
+                                Sent::Value(max) => Some(*max),
+                                Sent::Absent | Sent::Null => None,
+                            },
+                        })
+                    }
                 }
             }
             (NewZoneKind::Catalog, ..) => match catalog_key {
@@ -750,7 +951,9 @@ pub(crate) fn bound_of(made: Made<'_>) -> Option<Bound> {
                 secondary: false,
             })
         }
-        Made::Secondary(primaries) if primaries.len() > config::Server::MAX_DESTINATIONS => {
+        Made::Secondary(primaries) | Made::SecondaryCatalog { primaries, .. }
+            if primaries.len() > config::Server::MAX_DESTINATIONS =>
+        {
             Some(Bound::Primaries {
                 count: primaries.len(),
                 secondary: true,
@@ -773,7 +976,8 @@ pub(crate) fn bound_of(made: Made<'_>) -> Option<Bound> {
         | Made::Learned(_)
         | Made::Catalog
         | Made::Secondary(_)
-        | Made::LocalRoot(_) => None,
+        | Made::LocalRoot(_)
+        | Made::SecondaryCatalog { .. } => None,
     }
 }
 
@@ -804,12 +1008,15 @@ fn meta_text(name: &str, kind: &str, serial: Option<SerialScheme>) -> String {
 /// stubs, so a key sent before an upgrade names the same command after it. A request with
 /// `serial` takes form 4, which is form 3 with the scheme on a line of its own at the end. A
 /// request with `zonemd` takes form 5, which is form 3 with the scheme where there is one, then
-/// the word of `zonemd` on a line of its own at the end. Every other request takes form 3, which
+/// the word of `zonemd` on a line of its own at the end. A request with any of `member_names`,
+/// `max_members`, `member_of`, `member_label` and `member_groups`, as a value or `null`, on any
+/// kind, takes form 6, which is form 5 with a line for each of the five keys at the end, so a key
+/// sent as `null` and a key left out are two commands. Every other request takes form 3, which
 /// holds every key that is there, an empty list included, whatever the kind. So a valid and an
 /// invalid request under one key are never one command, and a request of the build before
 /// `serial` or `zonemd` keeps its command. Review found a primary with `primaries` named as the
 /// primary without them.
-fn new_zone_identity(asked: &NewZone) -> config::Payload {
+pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
     fn field(text: &mut String, key: &str, value: &str) {
         text.push_str(&format!("{key} {} {value}\n", value.len()));
     }
@@ -819,16 +1026,25 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
             None => text.push_str(&format!("no {key}\n")),
         }
     }
+    // Any key of a secondary catalog zone, `null` too, on any kind, takes form 6: form 5 with a
+    // line for each of the five keys at the end.
+    let consumer = asked.member_names.is_sent()
+        || asked.max_members.is_sent()
+        || asked.member_of.is_sent()
+        || asked.member_label.is_sent()
+        || asked.member_groups.is_sent();
     let legacy = asked.kind == NewZoneKind::Primary
         && asked.primaries.is_none()
         && asked.servers.is_none()
         && asked.serial.is_none()
-        && asked.zonemd.is_none();
-    let mut text = String::from(match (legacy, asked.serial, &asked.zonemd) {
+        && asked.zonemd.is_none()
+        && !consumer;
+    let mut text = String::from(match (legacy, consumer, asked.serial, &asked.zonemd) {
         (true, ..) => "tadoru new zone, form 2\n",
-        (false, _, Some(_)) => "tadoru new zone, form 5\n",
-        (false, None, None) => "tadoru new zone, form 3\n",
-        (false, Some(_), None) => "tadoru new zone, form 4\n",
+        (false, true, ..) => "tadoru new zone, form 6\n",
+        (false, false, _, Some(_)) => "tadoru new zone, form 5\n",
+        (false, false, None, None) => "tadoru new zone, form 3\n",
+        (false, false, Some(_), None) => "tadoru new zone, form 4\n",
     });
     if !legacy {
         text.push_str(match asked.kind {
@@ -837,6 +1053,7 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
             NewZoneKind::Catalog => "kind catalog\n",
             NewZoneKind::Secondary => "kind secondary\n",
             NewZoneKind::LocalRoot => "kind local_root\n",
+            NewZoneKind::SecondaryCatalog => "kind secondary_catalog\n",
         });
     }
     field(&mut text, "id", &asked.id);
@@ -882,6 +1099,34 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
     }
     if let Some(word) = asked.zonemd.as_deref() {
         field(&mut text, "zonemd", word);
+    }
+    if consumer {
+        match &asked.member_names {
+            Sent::Absent => text.push_str("no member_names\n"),
+            Sent::Null => text.push_str("member_names null\n"),
+            Sent::Value(names) => {
+                count(&mut text, "member_names", Some(names.len()));
+                for name in names {
+                    field(&mut text, "member_name", name);
+                }
+            }
+        }
+        match asked.max_members {
+            Sent::Absent => text.push_str("no max_members\n"),
+            Sent::Null => text.push_str("max_members null\n"),
+            Sent::Value(max) => field(&mut text, "max_members", &max.to_string()),
+        }
+        for (key, sent) in [
+            ("member_of", &asked.member_of),
+            ("member_label", &asked.member_label),
+            ("member_groups", &asked.member_groups),
+        ] {
+            match sent {
+                Sent::Absent => text.push_str(&format!("no {key}\n")),
+                Sent::Null => text.push_str(&format!("{key} null\n")),
+                Sent::Value(value) => field(&mut text, key, &value.to_string()),
+            }
+        }
     }
     config::Payload::CreateFile {
         path: PathBuf::from(zone_store::zones::DIR),
@@ -942,7 +1187,9 @@ pub(crate) async fn repeated(
 /// one revision. Deleting the local root takes its copy out of the walk, and the refresh task
 /// deletes the files of its copy. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
 /// is deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The
-/// `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.
+/// `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration. A secondary
+/// catalog zone goes with each member that it made, the zones whose `member_of` names it, in the
+/// same revision. A member of one is not deleted here: the next sync of its catalog makes it again.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -961,7 +1208,7 @@ pub(crate) async fn repeated(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted"),
@@ -1026,12 +1273,38 @@ pub async fn delete(
                 Step::Again => continue,
             }
         }
+        // A member of a secondary catalog zone stays: the next sync of its catalog makes it again.
+        if let Some(listed) = crate::zone_consumer::member_refusal(&view.snapshot, &id) {
+            let step = crate::routes::refuse_keyed(
+                &state, &headers, &identity, &caller, listed, base, deadline,
+            )
+            .await;
+            match step {
+                Step::Answer(answer) => return answer,
+                Step::Again => continue,
+            }
+        }
+        // A secondary catalog zone goes with its members, the zones of this view that name it in
+        // `member_of`. The change carries the base, so a sync or another change of its members
+        // after this view sends the route back to read them again.
+        let directories: Vec<PathBuf> = std::iter::once(directory.clone())
+            .chain(
+                crate::zone_consumer::made_by(&view.snapshot, &id)
+                    .into_iter()
+                    .map(|member| FilePath::new(zone_store::zones::DIR).join(member.as_str())),
+            )
+            .collect();
+        #[cfg(test)]
+        crate::zone_consumer::before_the_delete();
         // The files that the revision of the check holds, which the applier deletes only where
         // that revision still runs.
         let files: Vec<PathBuf> = match recorded_files(&state, base, deadline).await {
             Ok(Ok(Some(paths))) => paths
                 .into_iter()
-                .filter(|path| path.parent() == Some(directory.as_path()))
+                .filter(|path| {
+                    path.parent()
+                        .is_some_and(|parent| directories.iter().any(|dir| dir == parent))
+                })
                 .collect(),
             Ok(Ok(None)) => {
                 return unlisted(&format!("revision {base} has no record that reads"));
@@ -1135,7 +1408,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, `{\"key\": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`. A key that the file does not hold, sent as `null`, changes nothing",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, `{\"key\": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `member_names` and `max_members`. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
@@ -1146,7 +1419,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), or `member_of`, `member_label` or `member_groups`, which only the sync of a secondary catalog zone writes (`zone-key`, with the key in `setting`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -1200,7 +1473,7 @@ pub async fn patch(
         // A zone of an operator, a stub zone or the local root. The kind is the applier's to
         // judge, on the files that land under its lock, and the base sends the change back here
         // where another writer moved the revision.
-        let refusal = match keep_name_and_kind(&id, &payload) {
+        let refusal = match keep_owned_keys(&view.snapshot, &id, &payload) {
             Err(problem) => Some(problem),
             Ok(()) if !held_id(&view.snapshot, &id) => {
                 Some(crate::zones::no_zone(&view.snapshot, &id))
@@ -1244,9 +1517,16 @@ pub async fn patch(
 /// Refuse each `Set` and each `Unset` of `payload` whose key, read as the applier reads it, is
 /// `name` or `kind`, or a table under either, and each key that does not read. The applier reads a
 /// key as a TOML key path, so `"name"`, `'name'` and ` name` are all `name`. Review found the
-/// quoted spellings past a check of the text. Every variant is named, so a new one says here
-/// whether it can reach a key.
-fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<(), Problem> {
+/// quoted spellings past a check of the text. The keys that the sync of a secondary catalog zone
+/// writes, `member_of`, `member_label` and `member_groups`, are refused on every zone of
+/// `snapshot` the same way. The keys of a secondary catalog zone, `member_names`, `max_members`,
+/// `member` and `group`, are refused on the local root in every form, `null` and `[]` too. Every
+/// variant is named, so a new one says here whether it can reach a key.
+fn keep_owned_keys(
+    snapshot: &config::Snapshot,
+    id: &zone::ZoneId,
+    payload: &config::Payload,
+) -> Result<(), Problem> {
     fn settings<'p>(payload: &'p config::Payload, into: &mut Vec<&'p str>) {
         match payload {
             config::Payload::Set { setting, .. } | config::Payload::Unset { setting, .. } => {
@@ -1290,6 +1570,26 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
                 format!("{setting:?} does not read as a key of zone.toml: {error}"),
             )
         })?;
+        // The keys of a secondary catalog zone on the local root, in every form: `null` of a key
+        // that the file does not hold and `[]` of `group` would change nothing, so the check of
+        // the revision would not see them.
+        if let Some(key @ ("member_names" | "max_members" | "member" | "group")) =
+            path.first().map(toml_edit::Key::get)
+            && crate::zone_local_root::is_local_root(snapshot, id)
+        {
+            return Err(Problem {
+                setting: Some(key.to_owned()),
+                ..Problem::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid-configuration",
+                    "The configuration would not be valid",
+                    format!(
+                        "{key} is a key of a secondary catalog zone, and zone {id} is the local \
+                         root, which takes enabled and primaries alone. Leave the key out"
+                    ),
+                )
+            });
+        }
         // No route changes an apex, so `name` keeps the way out of a new zone. A convert changes
         // the kind.
         let detail = match path.first().map(toml_edit::Key::get) {
@@ -1301,6 +1601,33 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
                 "kind decides what zone {id} is, so PATCH does not change it. Change the kind \
                  with POST /api/zones/{id}/convert"
             ),
+            Some(key @ ("member_of" | "member_label" | "member_groups")) => {
+                let catalog = snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+                    .and_then(|zone| zone.overrides().consumer())
+                    .map(|consumer| consumer.catalog().clone());
+                let detail = match catalog {
+                    Some(catalog) => format!(
+                        "the catalog zone {catalog} writes this key, so PATCH does not change it. \
+                         Change the member at the producer of the catalog"
+                    ),
+                    None => format!(
+                        "only the sync of a secondary catalog zone writes {key}, in each member \
+                         that it makes, so PATCH does not change it"
+                    ),
+                };
+                return Err(Problem {
+                    setting: Some(key.to_owned()),
+                    ..Problem::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "zone-key",
+                        "PATCH does not change this setting",
+                        detail,
+                    )
+                });
+            }
             _ => continue,
         };
         return Err(Problem::new(

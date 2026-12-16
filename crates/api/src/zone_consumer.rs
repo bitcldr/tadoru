@@ -1,6 +1,7 @@
 //! The secondary catalog zones of this server in the zone routes (RFC 9432), the consumer side:
 //! the object `catalog` of the read of a secondary catalog zone, the object `member` of a member
-//! that one made, and the entries of the health report.
+//! that one made, the entries of the health report, the members that a deletion of a catalog takes
+//! with it, and the refusal of a deletion of a member.
 //!
 //! The configuration comes from the snapshot: each secondary catalog zone as its `zone.toml` says,
 //! and what each member is to its catalog. What the last plan of a catalog found comes from the
@@ -38,6 +39,70 @@ impl CatalogEnds {
 /// Whether `snapshot` holds `id` as a secondary catalog zone.
 pub(crate) fn is_secondary_catalog(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot.secondary_catalogs.contains_key(id)
+}
+
+/// The ids of the zones of `snapshot` that the secondary catalog zone `id` made: each zone whose
+/// `member_of` names it, sorted. The key that names a produced catalog zone plays no part.
+pub(crate) fn made_by(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Vec<zone::ZoneId> {
+    let mut ids: Vec<zone::ZoneId> = snapshot
+        .zones
+        .iter()
+        .filter(|zone| zone.origin() == zone::Origin::Operator)
+        .filter(|zone| {
+            zone.overrides()
+                .consumer()
+                .is_some_and(|consumer| consumer.catalog() == id)
+        })
+        .map(|zone| zone.id().clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The `409 catalog-member` of a deletion of the zone `id`, where `snapshot` holds it as a member
+/// of a secondary catalog zone, whatever the state of its catalog: the next sync would make it
+/// again.
+pub(crate) fn member_refusal(
+    snapshot: &config::Snapshot,
+    id: &zone::ZoneId,
+) -> Option<crate::problem::Problem> {
+    let catalog = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)?
+        .overrides()
+        .consumer()?
+        .catalog()
+        .clone();
+    Some(crate::problem::Problem::new(
+        axum::http::StatusCode::CONFLICT,
+        "catalog-member",
+        "A catalog zone lists this zone",
+        format!(
+            "the catalog zone {catalog} lists zone {id}, and its next sync would make the zone \
+             again. Remove it at the producer of the catalog, or remove the catalog"
+        ),
+    ))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs in a deletion of a zone, between the read of the view and the read of the
+    /// files: a change of another writer that lands in between.
+    pub(crate) static BEFORE_THE_DELETE: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
+/// Run the first step that a test put in [`BEFORE_THE_DELETE`], where it put one.
+#[cfg(test)]
+pub(crate) fn before_the_delete() {
+    let step = BEFORE_THE_DELETE.with(|steps| {
+        let mut steps = steps.borrow_mut();
+        (!steps.is_empty()).then(|| steps.remove(0))
+    });
+    if let Some(step) = step {
+        step();
+    }
 }
 
 /// The report of the secondary catalog zone `id` that the task published last, where it still
@@ -594,3 +659,6 @@ pub(crate) fn health_of(
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod read_tests;
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod write_tests;

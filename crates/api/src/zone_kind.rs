@@ -30,14 +30,25 @@ pub(crate) fn local_root_words(id: &zone::ZoneId) -> String {
     )
 }
 
-/// The words of the refusal of zone `id` where `snapshot` holds it as a catalog or a secondary
-/// zone or as the local root, and `None` for every other zone.
+/// The words of a refusal of a route that changes the records of the secondary catalog zone `id`.
+pub(crate) fn secondary_catalog_words(id: &zone::ZoneId) -> String {
+    format!(
+        "zone {id} is a secondary catalog zone, which holds the records that its primaries send, \
+         so no route changes them. Change them on its primary"
+    )
+}
+
+/// The words of the refusal of zone `id` where `snapshot` holds it as a catalog, a secondary
+/// catalog or a secondary zone or as the local root, and `None` for every other zone.
 fn words_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<String> {
     if crate::zone_local_root::is_local_root(snapshot, id) {
         return Some(local_root_words(id));
     }
     if crate::zone_catalog::is_catalog(snapshot, id) {
         return Some(crate::zone_catalog::kind_words(id));
+    }
+    if crate::zone_consumer::is_secondary_catalog(snapshot, id) {
+        return Some(secondary_catalog_words(id));
     }
     snapshot
         .secondaries
@@ -46,7 +57,8 @@ fn words_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<String> {
 }
 
 /// The `409 zone-kind` of a route that changes the records of zone `id`, where `snapshot` holds it
-/// as a catalog or a secondary zone or as the local root, with the setting `kind`.
+/// as a catalog, a secondary catalog or a secondary zone or as the local root, with the setting
+/// `kind`.
 pub(crate) fn refused(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<Problem> {
     words_of(snapshot, id).map(|words| Problem {
         setting: Some(String::from("kind")),

@@ -145,6 +145,23 @@ async fn each_refusal_of_a_new_local_root_names_its_setting() {
             "primaries",
             "it names 17 primaries, and a local root holds 16",
         ),
+        // The keys of a secondary catalog zone, and those that its sync writes in a member.
+        (
+            json!({"id": "root", "name": ".", "kind": "local_root",
+                   "member_names": ["example."]}),
+            "member_names",
+            "member_names is a key of a secondary catalog zone, and this zone is the local root",
+        ),
+        (
+            json!({"id": "root", "name": ".", "kind": "local_root", "max_members": null}),
+            "max_members",
+            "max_members is a key of a secondary catalog zone, and this zone is the local root",
+        ),
+        (
+            json!({"id": "root", "name": ".", "kind": "local_root", "member_of": "cat"}),
+            "member_of",
+            "member_of is a key that the sync of a secondary catalog zone writes",
+        ),
     ] {
         let (status, answer) = rooted.send("POST", "/api/zones", Some(&body)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
@@ -310,7 +327,8 @@ async fn patched(rooted: &Rooted, body: Value) -> Value {
 
 /// The refusals of a `PATCH` of the local root: `name` and `kind` are `422 zone-key`, and each key
 /// of another kind, an empty list and 17 sources are `422 invalid-configuration` with the key in
-/// `setting`.
+/// `setting`, the keys of a secondary catalog zone also as `null` and `[]`. Break: the
+/// refusal of the route of those keys on the local root.
 #[tokio::test]
 async fn a_patch_refuses_the_keys_that_a_local_root_does_not_take() {
     let rooted = rooted(Role::Operator, ROOT_META, RECURSE);
@@ -331,6 +349,14 @@ async fn a_patch_refuses_the_keys_that_a_local_root_does_not_take() {
         (json!({"dnssec": "insecure"}), "dnssec"),
         (json!({"primaries": []}), "primaries"),
         (json!({"primaries": seventeen}), "primaries"),
+        (json!({"member_names": ["example."]}), "member_names"),
+        (json!({"max_members": 10}), "max_members"),
+        // The empty forms, which change nothing in the file, so only the route sees them.
+        (json!({"member_names": null}), "member_names"),
+        (json!({"max_members": null}), "max_members"),
+        (json!({"member": null}), "member"),
+        (json!({"group": null}), "group"),
+        (json!({"group": []}), "group"),
     ] {
         let (status, answer) = rooted.send("PATCH", "/api/zones/root", Some(&body)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");

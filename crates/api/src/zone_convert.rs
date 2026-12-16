@@ -760,6 +760,8 @@ fn planned(
         primaries: asked.primaries.as_deref(),
         servers: asked.servers.as_deref(),
         serial: asked.serial,
+        member_names: crate::zone_changes::Sent::Absent,
+        max_members: crate::zone_changes::Sent::Absent,
     };
     // The server builds the records of a catalog zone, so no zone turns into one. Checked before
     // the keys, so a convert to a catalog with a key of another kind hears the same.
@@ -780,6 +782,20 @@ fn planned(
     // zone of an operator holds. Checked before the keys too.
     if asked.kind == NewZoneKind::LocalRoot {
         return Err(to_local_root());
+    }
+    // A secondary catalog zone is made whole with its scope, so no zone turns into one either.
+    let to_secondary_catalog = || {
+        unusable(
+            "kind",
+            String::from(
+                "a convert makes a primary, a stub or a secondary, and no zone turns into a \
+                 secondary catalog zone, which makes its members under its member_names. Make a \
+                 secondary catalog zone with POST /api/zones",
+            ),
+        )
+    };
+    if asked.kind == NewZoneKind::SecondaryCatalog {
+        return Err(to_secondary_catalog());
     }
     let made = keys
         .made()
@@ -808,6 +824,7 @@ fn planned(
     let (target, kind) = match made {
         Made::Catalog => return Err(to_catalog()),
         Made::LocalRoot(_) => return Err(to_local_root()),
+        Made::SecondaryCatalog { .. } => return Err(to_secondary_catalog()),
         Made::Secondary(primaries) => (
             config::Target::Secondary {
                 primaries: primaries.to_vec(),
@@ -916,7 +933,11 @@ fn planned(
         Made::Static(servers) => {
             Some(static_records(snapshot, apex, servers).map_err(|why| unusable("servers", why))?)
         }
-        Made::Learned(_) | Made::Catalog | Made::Secondary(_) | Made::LocalRoot(_) => None,
+        Made::Learned(_)
+        | Made::Catalog
+        | Made::Secondary(_)
+        | Made::LocalRoot(_)
+        | Made::SecondaryCatalog { .. } => None,
     };
     Ok(Planned {
         target,
@@ -1087,6 +1108,7 @@ pub(crate) fn summary(id: &zone::ZoneId, asked: &ConvertZone) -> String {
         (NewZoneKind::Catalog, ..) => "a catalog zone",
         (NewZoneKind::Secondary, ..) => "a secondary zone",
         (NewZoneKind::LocalRoot, ..) => "the local root",
+        (NewZoneKind::SecondaryCatalog, ..) => "a secondary catalog zone",
     };
     match asked.id.as_deref().filter(|to| *to != id.as_str()) {
         Some(to) => format!("convert zone {id} into {kind} at the id {to}"),
@@ -1117,6 +1139,7 @@ pub(crate) fn convert_identity(id: &zone::ZoneId, asked: &ConvertZone) -> config
         NewZoneKind::Catalog => "kind catalog\n",
         NewZoneKind::Secondary => "kind secondary\n",
         NewZoneKind::LocalRoot => "kind local_root\n",
+        NewZoneKind::SecondaryCatalog => "kind secondary_catalog\n",
     });
     match asked.name_server.as_deref() {
         Some(server) => field(&mut text, "name_server", server),

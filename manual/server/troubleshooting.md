@@ -817,10 +817,30 @@ the `setting` in the answer say why:
 | 409    | `zone-kind`             | A convert of the local root, or a convert into one, with `setting` `kind`                               | Delete the zone and make it again as the kind you want, or make the local root with `POST /api/zones` |
 | 409    | `zone-exists`           | `POST /api/zones`, an import or a convert at the id of the local root                                   | Use another id                                                                         |
 | 422    | `invalid-zone`          | `POST /api/zones` with `kind` `local_root` and a `name` that is not `.`, or the name `.` with another kind. `setting` is `name` | Send the name `.` with `kind` `local_root` alone. Any other zone is named for what it serves, such as `home.arpa` |
-| 422    | `invalid-zone`          | `POST /api/zones` of the local root with a key of another kind, such as `name_server`, `serial` or `zonemd`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `id`, `name`, `kind` and one to sixteen `primaries` alone, or no `primaries` for the built-in list |
+| 422    | `invalid-zone`          | `POST /api/zones` of the local root with a key of another kind, such as `name_server`, `serial`, `zonemd` or `member_names`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `id`, `name`, `kind` and one to sixteen `primaries` alone, or no `primaries` for the built-in list |
 | 422    | `invalid-configuration` | `POST /api/zones` of a second local root, with `setting` `kind`. The words name both ids                | Keep one local root. Delete the other first                                            |
 | 422    | `invalid-configuration` | `POST /api/zones` of a local root, with `setting` `kind`, and the words `does not serve yet`           | This build serves no local root yet                                                    |
 | 422    | `invalid-configuration` | `PATCH /api/zones/{id}` of the local root with a key other than `enabled` and `primaries`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `enabled` or `primaries`. `primaries` as `null` takes the built-in list |
+
+## A secondary catalog zone that a route refuses
+
+A secondary catalog zone copies a catalog zone from its primaries, and its sync makes and deletes
+its members ([Catalog zones](zones.md#catalog-zones)). The sync owns three keys of the `zone.toml`
+of each member: `member_of`, `member_label` and `member_groups`. The `type` in the answer says why
+a route refuses:
+
+| Status | `type`           | Means                                                                                                   | Do                                                                                         |
+| ------ | ---------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 409    | `zone-kind`      | A change of records, an import, a merge, a freeze, a thaw or a checkpoint of a secondary catalog zone. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Change the catalog on its primary. The next copy brings it                                 |
+| 409    | `catalog-member` | `DELETE` of a member of a secondary catalog zone, whatever the state of its catalog. The next sync would make the zone again | Remove the zone from the catalog at its producer, and the next sync deletes it. Or delete the secondary catalog zone, which deletes its members with it |
+| 422    | `zone-key`       | `PATCH /api/zones/{id}` of `member_of`, `member_label` or `member_groups`, `null` too, on any zone. `setting` names the key | Change the member at the producer of its catalog                                           |
+| 422    | `invalid-zone`   | `POST /api/zones` with `member_of`, `member_label` or `member_groups`, `null` too, on any kind. `setting` names the key | Leave the key out: only the sync makes a member                                            |
+| 422    | `invalid-zone`   | `POST /api/zones` of a secondary catalog zone with a key of a primary or a stub, with no `primaries` or `member_names`, an empty list, or `max_members` as `null`. Or `member_names` or `max_members` on another kind. `setting` names the key | Send `id`, `name`, `kind`, one to eight `primaries`, one to 64 `member_names`, and `max_members` and `zonemd` where you want them |
+| 422    | `invalid-zone`   | A convert to `kind` `secondary_catalog`, with `setting` `kind`                                          | Make the secondary catalog zone with `POST /api/zones`                                     |
+
+A `DELETE` of a secondary catalog zone deletes each zone whose `member_of` names it, in the same
+revision. It reads the members at each try, and is written against the revision that it read. So a
+sync that adds or moves a member in between sends the route back to read the members again.
 
 ## A copy fails its ZONEMD verification
 
