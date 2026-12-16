@@ -323,7 +323,7 @@ jobs:
 
       # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, the install
       # script of the commit, SHA256SUMS of the archives and the script, and the copy of the plan.
-      # As `just release-build` runs it.
+      # As `cargo xtask release-build` runs it.
       - name: Build the payload
         run: |
           set -euo pipefail

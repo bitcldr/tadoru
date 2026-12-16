@@ -1,4 +1,4 @@
-//! The parts of the build that touch the disk: the walk of the console that `just build-console` built
+//! The parts of the build that touch the disk: the walk of the console that `cargo xtask build-console` built
 //! and the writer of `files.rs`. `build.rs` takes this file with
 //! `#[path]`, as it takes `check.rs`, and the library compiles it only for its tests.
 //!
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "{:?} holds no console. Build it with `just build-console`, or name a built console in \
+                "{:?} holds no console. Build it with `cargo xtask build-console`, or name a built console in \
                  TADORU_CONSOLE_DIR",
                 missing.to_string_lossy()
             )

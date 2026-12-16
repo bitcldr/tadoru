@@ -1,3 +1,4 @@
 [alias]
-# The release tasks: `cargo xtask release plan`. The crate is `xtask/`.
+# The builds, checks and release tasks: `cargo xtask build-all`, `cargo xtask release plan`. The
+# crate is `xtask/`.
 xtask = "run --package xtask --"

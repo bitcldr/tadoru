@@ -5324,5 +5324,5 @@ fn each_tool_of_mise_toml_is_exact_and_locked_for_each_platform() {
             );
         }
     }
-    assert_eq!(tools, 5, "mise.toml names five tools");
+    assert_eq!(tools, 4, "mise.toml names four tools");
 }

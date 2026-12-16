@@ -1,10 +1,12 @@
-//! `cargo xtask`: the release tasks of the repository. The release workflow runs them, and a
-//! developer can run them by hand with the variables of a run set.
+//! `cargo xtask`: the builds and checks of a developer, and the release tasks of the repository.
+//! The release workflow runs the release tasks, and a developer can run them by hand with the
+//! variables of a run set.
 
 mod archive;
 mod binary;
 mod build;
 mod checkout;
+mod dev;
 mod error;
 mod event;
 mod gate;
@@ -24,7 +26,7 @@ mod tools;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::error::Error;
 
@@ -35,15 +37,48 @@ use crate::plan::{Kind, Plan};
 #[command(
     name = "xtask",
     bin_name = "cargo xtask",
-    about = "The release tasks of the repository"
+    about = "The builds, the checks and the release tasks of the repository"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
+/// The flags of the commands of a developer.
+#[derive(Args)]
+struct Local {
+    /// Print each step and run none.
+    #[arg(long)]
+    dry_run: bool,
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Build the web console into console/out/: install its packages as its lock file says, then
+    /// build.
+    BuildConsole(Local),
+    /// Build the server with no console in it: `cargo build --release`.
+    BuildServer(Local),
+    /// Build the console, then the server that embeds it.
+    BuildAll(Local),
+    /// The checks of the console: types, lint, format, tests and the build.
+    CheckConsole(Local),
+    /// The checks of the server: tests, clippy with warnings as errors, and the format.
+    CheckServer(Local),
+    /// Every check of the repository: the server, then the console.
+    CheckAll(Local),
+    /// Build a release payload from plan.json into a directory, at the top of a clean checkout of
+    /// its commit: install zig and cargo-zigbuild as mise.lock says, then `release build`. It
+    /// needs GNU binutils readelf on PATH, which reads each binary before the archives are
+    /// written.
+    ReleaseBuild {
+        /// The plan.json of the plan job.
+        plan: PathBuf,
+        /// Where the payload goes: a new or empty directory outside the checkout.
+        out: PathBuf,
+        #[command(flatten)]
+        local: Local,
+    },
     /// The steps of a release.
     #[command(subcommand)]
     Release(Release),
@@ -157,6 +192,23 @@ enum Release {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let done = match cli.command {
+        Command::BuildConsole(local) => {
+            return developer(Ok(dev::Task::BuildConsole.steps()), &local);
+        }
+        Command::BuildServer(local) => {
+            return developer(Ok(dev::Task::BuildServer.steps()), &local);
+        }
+        Command::BuildAll(local) => return developer(Ok(dev::Task::BuildAll.steps()), &local),
+        Command::CheckConsole(local) => {
+            return developer(Ok(dev::Task::CheckConsole.steps()), &local);
+        }
+        Command::CheckServer(local) => {
+            return developer(Ok(dev::Task::CheckServer.steps()), &local);
+        }
+        Command::CheckAll(local) => return developer(Ok(dev::Task::CheckAll.steps()), &local),
+        Command::ReleaseBuild { plan, out, local } => {
+            return developer(dev::release_build(&plan, &out), &local);
+        }
         Command::Release(Release::Plan { out }) => plan(&out),
         Command::Release(Release::CheckPlan {
             plan,
@@ -187,6 +239,22 @@ fn main() -> ExitCode {
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the steps of a command of a developer. A step that fails gives its own exit code.
+fn developer(steps: Result<Vec<dev::Step>, Error>, local: &Local) -> ExitCode {
+    match steps.and_then(|steps| dev::execute(&dev::top(), &steps, local.dry_run, None)) {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(failed)) => {
+            let code = failed.code;
+            eprintln!("error: {}", failed.into_error());
+            ExitCode::from(code)
+        }
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive::{self, Entry, Mode};
 use crate::checkout;
+use crate::dev;
 use crate::error::Error;
 use crate::plan::{self, PAYLOAD_COPY};
 use crate::run;
@@ -145,7 +146,8 @@ fn not_ahead(time: u64, now: u64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Deletes any `console/out/`, then builds the console once.
+/// Deletes any `console/out/`, then builds the console once, with the steps of `build-console`
+/// and the variables of `mise` alone.
 pub fn console(dir: &Path, mise: &Mise) -> Result<(), Error> {
     let out = dir.join("console/out");
     match std::fs::remove_dir_all(&out) {
@@ -154,7 +156,12 @@ pub fn console(dir: &Path, mise: &Mise) -> Result<(), Error> {
         }
         _ => {}
     }
-    run::inherit(dir, "just", &["build-console"], &mise.console_vars())
+    dev::run(
+        dir,
+        &dev::build_console(),
+        false,
+        Some(&mise.console_vars()),
+    )
 }
 
 /// One `cargo zigbuild` for both targets, with the tools and variables of `server`.

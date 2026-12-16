@@ -11,8 +11,9 @@
 //! `start` and `redact`. It is the door of the benches, and three checks here keep it shut
 //! everywhere else: each test first asserts that this build has it off, a read of the manifests,
 //! those of the fuzz targets too, and of `cargo metadata` finds no crate that turns it on, and a
-//! read of the workflows, the `justfile`, the aliases of cargo and `scripts/` finds no command that
-//! names it, apart from the three commands that build those benches, and no `--all-features`.
+//! read of the workflows, the commands of xtask, the aliases of cargo and `scripts/` finds no
+//! command that names it, apart from the three commands that build those benches, and no
+//! `--all-features`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -443,7 +444,7 @@ fn the_resolve_of_the_workspace_leaves_the_door_shut() {
     );
 }
 
-/// The files of the commands that the checks run: every workflow, the `justfile`, the
+/// The files of the commands that the checks run: every workflow, the commands of xtask, the
 /// configuration of cargo with its aliases, and each file under `scripts/` where there is one.
 fn command_files() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(root().join(".github/workflows"))
@@ -454,7 +455,7 @@ fn command_files() -> Vec<PathBuf> {
                 .is_some_and(|extension| extension == "yml" || extension == "yaml")
         })
         .collect();
-    found.push(root().join("justfile"));
+    found.push(root().join("xtask/src/dev.rs"));
     found.push(root().join(".cargo/config.toml"));
     found.push(root().join(".cargo/config"));
     let mut folders = vec![root().join("scripts")];
@@ -498,9 +499,9 @@ fn wrong_commands(text: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
-/// The commands: no workflow, recipe, alias of cargo or script runs with `--all-features`, or
-/// names the door in a command other than the three that build the benches. Each of the three
-/// runs in the gate. Breaks: a recipe with `--features bench-internals`, a step with
+/// The commands: no workflow, command of xtask, alias of cargo or script runs with
+/// `--all-features`, or names the door in a command other than the three that build the
+/// benches. Each of the three runs in the gate. Breaks: a command of xtask with `--features bench-internals`, a step with
 /// `--all-features`, an alias of cargo with `--all-features`.
 #[test]
 fn no_command_opens_the_door_but_the_bench_checks() {
@@ -1025,7 +1026,7 @@ fn cfg_files() -> Vec<PathBuf> {
     found
 }
 
-/// No workflow, recipe, alias of cargo, script, config of cargo or build script sets
+/// No workflow, command of xtask, alias of cargo, script, config of cargo or build script sets
 /// `cfg(fuzzing)`, which opens the frames of the log. Breaks: a match of the text `fuzzing`, the
 /// check dropped, and a `.cargo/config.toml` in `crates/query-log/` with the cfg in its flags.
 #[test]

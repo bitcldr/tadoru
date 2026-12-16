@@ -169,16 +169,16 @@ in a directory that only you can write, in a path that only you can change.
 There are two builds. The build of the server alone has no web console in it. The build with the
 console has it, as the binary of a release does.
 
-| Build                  | Command                                         | What it needs                                        |
-| ---------------------- | ----------------------------------------------- | ---------------------------------------------------- |
-| The server alone       | `cargo build --release`, or `just build-server` | Rust. `just` only for the second form                |
-| The server and console | `just build-all`                                | Rust, `just`, `mise`, Node and pnpm, and the network |
+| Build                  | Command                                                | What it needs                                |
+| ---------------------- | ------------------------------------------------------ | -------------------------------------------- |
+| The server alone       | `cargo build --release`, or `cargo xtask build-server` | Rust                                         |
+| The server and console | `cargo xtask build-all`                                | Rust, `mise`, Node and pnpm, and the network |
 
-`just build-server` runs `cargo build --release`, so the plain command gives the same build. For
+`cargo xtask build-server` runs `cargo build --release`, so the plain command gives the same build. For
 the server alone, Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of
 the repository. `rustup` installs that version and `cargo` uses it, so you do not pick one. The
 binary is static apart from the system C library, and SQLite is built in. For the console, you
-also need `just`, `mise`, and Node and pnpm at the versions of `mise.toml`. You also need the
+also need `mise`, and Node and pnpm at the versions of `mise.toml`. You also need the
 network, because the build downloads the packages of the console.
 [Build and test from source](building.md) says how to get the tools. A server built without the console refuses a [revision](glossary.md#revision)
 that sets `console_listen`.
@@ -189,7 +189,7 @@ of GitHub:
 ```bash
 git clone https://github.com/bitcldr/tadoru.git
 cd tadoru
-just build-server
+cargo xtask build-server
 ```
 
 The binary lands in `target/release/tadoru`. This manual calls it `tadoru`. From a
@@ -328,7 +328,7 @@ sudo cat data/state/setup-token
 the service, because the first start writes files and mints a token you have to read.
 
 This build has no web console, as [What you need to build](#what-you-need-to-build) says. To get the console, build with
-`just build-all` in place of `cargo build --release`. The binary of a release has it already.
+`cargo xtask build-all` in place of `cargo build --release`. The binary of a release has it already.
 
 ```bash
 cargo build --release

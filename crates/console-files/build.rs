@@ -1,4 +1,4 @@
-//! With the feature `embed`, checks the console that `just build-console` built and writes `files.rs`
+//! With the feature `embed`, checks the console that `cargo xtask build-console` built and writes `files.rs`
 //! into `OUT_DIR`. Without it, it prints
 //! one line and reads nothing, so a plain build never depends on the console. It runs
 //! `src/check.rs` and `src/walk.rs`, the files that the tests of the crate test. It starts no

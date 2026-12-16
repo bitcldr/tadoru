@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "The release tasks of the repository, run as `cargo xtask release <command>`, which decide which commit and version to release. They ship in no archive or image, reach GitHub only through `git` and `gh api`, and read no token."
+description = "The builds and checks of the repository, run as `cargo xtask <command>`, and the release tasks, run as `cargo xtask release <command>`, which decide which commit and version to release. They ship in no archive or image, reach GitHub only through `git` and `gh api`, and read no token."
 
 # Rule: no server crate of the workspace but `tadoru-core`, for the version rules.
 [dependencies]

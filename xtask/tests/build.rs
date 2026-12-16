@@ -1,6 +1,6 @@
 //! `cargo xtask release build` in a git checkout in a temporary directory. Fakes stand in for the
-//! tools: `just` logs its call and environment and rewrites a tracked file, as a build step can;
-//! `mise which` names the fake zig and cargo-zigbuild, which report the pinned versions; the fake
+//! tools: `mise exec` logs its call and environment and rewrites a tracked file, as a build step
+//! can; `mise which` names the fake zig and cargo-zigbuild, which report the pinned versions; the fake
 //! cargo-zigbuild logs its call and environment and writes a small script as the binary of each
 //! target. The fake cargo and rustc report the channel, and cargo passes any other command to the
 //! real cargo, for the `cargo metadata` of check-plan. The fake readelf logs its call and prints
@@ -22,14 +22,10 @@ const HELPER: &str = env!("CARGO_BIN_EXE_xtask");
 
 /// The fakes, with `@ROOT@` for the temporary directory. `bin/` is on PATH, `tools/` is where
 /// the fake mise finds the pinned tools. `bin/zig` is a zig of another version, earlier on PATH.
-const FAKES: [(&str, &str); 8] = [
-    (
-        "bin/just",
-        "#!/bin/sh\necho \"just $*\" >> @ROOT@/log\nenv > @ROOT@/console-env\necho changed > LICENSE\necho changed > packaging/tadoru-install.sh\n",
-    ),
+const FAKES: [(&str, &str); 7] = [
     (
         "bin/mise",
-        "#!/bin/sh\n[ \"$1\" = which ] || exit 2\nenv > @ROOT@/mise-env\necho @ROOT@/tools/$2\n",
+        "#!/bin/sh\ncase \"$1\" in\nwhich) env > @ROOT@/mise-env; echo @ROOT@/tools/$2 ;;\nexec) echo \"${PWD##*/} mise $*\" >> @ROOT@/log; env > @ROOT@/console-env; echo changed > ../LICENSE; echo changed > ../packaging/tadoru-install.sh ;;\n*) exit 2 ;;\nesac\n",
     ),
     (
         "bin/cargo",
@@ -179,10 +175,11 @@ fn setup() -> Setup {
     );
     write(
         &work.join("mise.toml"),
-        "[tools]\njust = \"1.59.0\"\n\nzig = \"0.17.0\"\n\"aqua:rust-cross/cargo-zigbuild\" = \"0.24.0\"\n",
+        "[tools]\nzig = \"0.17.0\"\n\"aqua:rust-cross/cargo-zigbuild\" = \"0.24.0\"\n",
     );
     write(&work.join(".gitignore"), "/target\n/console/out\n");
     write(&work.join("LICENSE"), "the license\n");
+    write(&work.join("console/package.json"), "{}\n");
     write(&work.join("packaging/install.sh"), "#!/bin/sh\n");
     write(&work.join("packaging/tadoru-install.sh"), SCRIPT);
     write(&work.join("packaging/tadoru.service"), UNIT);
@@ -459,7 +456,8 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
     let time = TIME;
     assert_eq!(
         log(&setup),
-        "just build-console\ncargo-zigbuild zigbuild --release --locked -p tadoru --bin tadoru \
+        "console mise exec -- pnpm install --frozen-lockfile\nconsole mise exec -- pnpm build\n\
+         cargo-zigbuild zigbuild --release --locked -p tadoru --bin tadoru \
          --features console --target x86_64-unknown-linux-gnu.2.31 \
          --target aarch64-unknown-linux-gnu.2.31 --target-dir target\n\
          readelf --file-header --program-headers --dynamic --version-info --wide \

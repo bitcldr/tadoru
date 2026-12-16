@@ -94,7 +94,7 @@ fn is_source(name: &str) -> bool {
         ".rs", ".toml", ".yml", ".yaml", ".sh", ".py", ".c", ".service", ".zone", ".txt",
     ];
     kinds.iter().any(|kind| name.ends_with(kind))
-        || ["justfile", "Dockerfile", ".gitignore", ".dockerignore"].contains(&name)
+        || ["Dockerfile", ".gitignore", ".dockerignore"].contains(&name)
         || name.ends_with(".Dockerfile")
 }
 
@@ -929,7 +929,7 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
     for path in [
         "Cargo.toml",
         "clippy.toml",
-        "justfile",
+        "xtask/src/dev.rs",
         ".dockerignore",
         ".github/workflows/ci.yml",
         ".github/release.yml",
@@ -1300,7 +1300,7 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         ".github/workflows/ci.yml",
         "packaging/release/Release.Dockerfile",
         "bench/queries.py",
-        "justfile",
+        "xtask/src/dev.rs",
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
         "crates/cert-files/testdata/pkcs12/write.c",

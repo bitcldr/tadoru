@@ -59,20 +59,20 @@ A plain build holds no web console. The feature `console` puts the pages of the 
 so `console_listen` can serve them. Build the console first, then the server with the feature:
 
 ```bash
-just build-all
+cargo xtask build-all
 ```
 
-`just build-all` runs `just build-console`, which installs the packages of the console and builds it into `console/out/`, and then
+`cargo xtask build-all` runs `cargo xtask build-console`, which installs the packages of the console and builds it into `console/out/`, and then
 `cargo build --release -p tadoru --features console`. The console needs Node and pnpm, at the versions of `mise.toml` at
 the root of the repository. Run `mise install` there first. You can run the two steps yourself:
 
 ```bash
-just build-console
+cargo xtask build-console
 cargo build --release -p tadoru --features console
 ```
 
 `cargo build` never builds the console, and a build without the feature never reads it. A build with the feature
-embeds what `console/out/` holds at that moment. After a `git pull`, run `just build-console` again, or `just build-all`, or the
+embeds what `console/out/` holds at that moment. After a `git pull`, run `cargo xtask build-console` again, or `cargo xtask build-all`, or the
 server embeds the console of the old checkout.
 
 The build prints one line for the console it embeds: the directory, the count and the size of its files, the first
@@ -90,33 +90,35 @@ TADORU_CONSOLE_DIR=/srv/tadoru-console/out cargo build --release -p tadoru --fea
 The build checks each file before it embeds it, and it stops with one line that names the cause. Each line but the
 first and the third starts with `the console in "<directory>":`, so it says which console it is about:
 
-| The build says                                                         | What to do                                                                            |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `"…/console/out" holds no console`                                     | Run `just build-console`, or name a built console in `TADORU_CONSOLE_DIR`                   |
-| `the console lacks "csp-hashes.json", which each console build writes` | The build of the console stopped half way. Run `just build-console` again                   |
-| `TADORU_CONSOLE_DIR is "out", and it takes an absolute directory`      | Name the directory with its full path                                                 |
-| `"…" is a link, and the build follows no link`                         | Name the real directory, or remove the link inside it                                 |
-| `"…" changed while the build read it`                                  | A build of the console ran at the same time. Wait for it, then build again            |
-| `"…" is an empty directory, and no console build writes one`           | A directory was emptied, or removed while the build read it. Run `just build-console` again |
-| `csp-hashes.json: "script-src" is not empty, …`                        | A page holds an inline script, which the policy of the server refuses                 |
+| The build says                                                         | What to do                                                                                         |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `"…/console/out" holds no console`                                     | Run `cargo xtask build-console`, or name a built console in `TADORU_CONSOLE_DIR`                   |
+| `the console lacks "csp-hashes.json", which each console build writes` | The build of the console stopped half way. Run `cargo xtask build-console` again                   |
+| `TADORU_CONSOLE_DIR is "out", and it takes an absolute directory`      | Name the directory with its full path                                                              |
+| `"…" is a link, and the build follows no link`                         | Name the real directory, or remove the link inside it                                              |
+| `"…" changed while the build read it`                                  | A build of the console ran at the same time. Wait for it, then build again                         |
+| `"…" is an empty directory, and no console build writes one`           | A directory was emptied, or removed while the build read it. Run `cargo xtask build-console` again |
+| `csp-hashes.json: "script-src" is not empty, …`                        | A page holds an inline script, which the policy of the server refuses                              |
 
 `cargo test -p tadoru --features console` and `cargo test -p front --features console` add the tests that need the
 console: each style inside a page must have its hash in the policy, the binary must hold the files of the console, and
 the door of the console must serve them.
 
-## With just
+## The commands of `cargo xtask`
 
-The file `justfile` at the root of the repository holds the commands of the server and of the console. Install
-[just](https://just.systems), Node and pnpm with `mise install` at the root, then run `just` for the list:
+The crate `xtask` holds the commands of the server and of the console. Install Node and pnpm with `mise install` at the
+root of the repository, then run `cargo xtask --help` for the list. Each command runs its steps at the root of the
+repository, one after the other, and stops at the first step that fails. `--dry-run` prints the steps and runs none.
 
-| Recipe               | What it does                                                                     |
-| -------------------- | -------------------------------------------------------------------------------- |
-| `just build-console` | Installs the packages of the console and builds it into `console/out/`           |
-| `just build-server`  | `cargo build --release`: the server, with no console in it                       |
-| `just build-all`     | Builds the console, then the server with it                                      |
-| `just check-server`  | The three checks of the server, as below                                         |
-| `just check-console` | The five checks of the console                                                   |
-| `just check-all`     | Both                                                                             |
+| Command                     | What it does                                                           |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `cargo xtask build-console` | Installs the packages of the console and builds it into `console/out/` |
+| `cargo xtask build-server`  | `cargo build --release`: the server, with no console in it             |
+| `cargo xtask build-all`     | Builds the console, then the server with it                            |
+| `cargo xtask check-server`  | The three checks of the server, as below                               |
+| `cargo xtask check-console` | The five checks of the console                                         |
+| `cargo xtask check-all`     | Both                                                                   |
+| `cargo xtask release-build` | The release build: `release-build <plan.json> <out>`                   |
 
 ## Test
 
