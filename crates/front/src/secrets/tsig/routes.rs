@@ -235,16 +235,24 @@ fn may_be_gone(answer: &KeyAnswer) -> bool {
 /// keeps one order of its loads and stores under its default strategy, so of a revision that lands
 /// while the key goes, either this read sees the revision or the revision sees the set without the
 /// key, and a revision that names a removed key always warns.
+///
+/// A file warns once for its rules and once for the key of its NOTIFY, each in the words of the
+/// warning of a revision, so the words of a NOTIFY say that it stops.
 fn named_after_remove(live: &config::Live, name: &Name<'static>) {
     let uses = config::tsig_uses::KeyUses::of(&live.snapshot());
-    let mut files: Vec<Option<&zone::ZoneId>> = Vec::new();
+    let mut files: Vec<(Option<&zone::ZoneId>, bool)> = Vec::new();
     for place in uses.of_key(name) {
-        if !files.contains(&place.zone.as_ref()) {
-            files.push(place.zone.as_ref());
+        let file = (place.zone.as_ref(), place.signs_notify());
+        if !files.contains(&file) {
+            files.push(file);
         }
     }
-    for zone in files {
-        tracing::warn!(target: TARGET, key = %shown(name), "{}", config::transfer::unheld(zone, name));
+    for (zone, notify) in files {
+        let words = match notify {
+            true => config::transfer::unheld_notify(zone, name),
+            false => config::transfer::unheld(zone, name),
+        };
+        tracing::warn!(target: TARGET, key = %shown(name), "{words}");
     }
 }
 

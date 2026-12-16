@@ -193,6 +193,7 @@ pub(super) fn local_root_of(
         serial: _,
         query_from,
         notify,
+        notify_key,
         notify_from,
         // The clamps of a secondary, refused through `written_bounds`.
         min_refresh: _,
@@ -267,6 +268,7 @@ pub(super) fn local_root_of(
     for (key, set) in [
         ("query_from", query_from.is_some()),
         ("notify", notify.is_some()),
+        ("notify_key", notify_key.is_some()),
         ("transfer", transfer.is_some()),
     ] {
         if set {

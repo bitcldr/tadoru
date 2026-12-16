@@ -1356,6 +1356,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # notify = []
 
+#: The TSIG key that signs the NOTIFY of every zone whose zone.toml names no
+#: notify_key of its own, such as notify_key = "notify.example.com": a key that
+#: tadoru tsig list shows. No default: a NOTIFY goes unsigned. A zone whose key
+#: the server does not hold sends no NOTIFY, and the log warns.
+
 #: The networks whose hosts can notify a secondary zone, beside its primaries,
 #: for every secondary whose zone.toml names no list of its own. Up to 64
 #: entries, each an address or a subnet, such as 10.0.0.0/24. None by default:
@@ -2098,8 +2103,8 @@ mod tests {
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 55, a table, and its own
-        // keys are counted next: sixteen, without `name_server` and `ns_ttl`, which have no
-        // default either.
+        // keys are counted next: sixteen, without `name_server`, `ns_ttl` and `notify_key`, which
+        // have no default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             55

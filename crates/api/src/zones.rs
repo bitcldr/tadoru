@@ -280,6 +280,12 @@ pub struct ReplicationRow {
     /// changes nothing.
     #[schema(required = true)]
     pub notify: Option<Vec<String>>,
+    /// The TSIG key that signs the NOTIFY of the zone: the `notify_key` of `zone.toml`, in lower
+    /// case and without its last dot, such as `notify.example.com`. `null` where the file names
+    /// none, so the zone takes `zones.notify_key` of `server.toml`, and its NOTIFY goes unsigned
+    /// where that names none either. A zone whose key the server does not hold sends no NOTIFY.
+    #[schema(required = true)]
+    pub notify_key: Option<String>,
 }
 
 /// The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules
@@ -945,6 +951,7 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
         notify: overrides
             .notify_written()
             .map(|list| list.targets().iter().map(ToString::to_string).collect()),
+        notify_key: overrides.notify_key().map(config::transfer::shown_key),
     }
 }
 

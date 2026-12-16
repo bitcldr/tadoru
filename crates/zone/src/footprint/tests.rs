@@ -209,6 +209,14 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
         more(&notifying, &opened) >= 16 * size_of::<std::net::SocketAddr>(),
         "the notify list"
     );
+    // The key of the NOTIFY, a name of 128 octets in wire format on the heap.
+    let long = format!("{}.{}.", "k".repeat(63), "l".repeat(62));
+    let signing = zone("").with_overrides(
+        overrides
+            .clone()
+            .with_notify_key(Some(dns_proto::Name::from_text(&long).unwrap())),
+    );
+    assert!(more(&signing, &opened) >= 128, "the key of the NOTIFY");
     // The primaries and the networks of a secondary, each on their own, so a charge that dropped
     // either list falls below its bound.
     let addresses = 8 * size_of::<std::net::SocketAddr>();

@@ -161,3 +161,55 @@ fn a_generation_whose_rules_of_updates_do_not_read_is_an_error() {
     let read = super::super::tsig_uses::update_keys_for_tests(table.get("update")).unwrap();
     assert_eq!(read, [vec![named("a.test")], Vec::new()]);
 }
+
+/// The key of a NOTIFY is named at `zones.notify_key` of `server.toml`, after its rules, and at
+/// `notify_key` of a `zone.toml`, after the rules of transfers and of updates of the same file, a
+/// zone turned off too. The snapshot in force and the files of its generation give the same places,
+/// and each place of a NOTIFY says so. Breaks: the read of the snapshot, and the read of the
+/// generation, each without the key of a NOTIFY.
+#[test]
+fn the_key_of_a_notify_is_named_in_both_reads() {
+    let (_dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager.with_live(Arc::clone(&live));
+    let batch = Payload::Batch(vec![
+        created(
+            "zones/zeta/zone.toml",
+            "name = \"zeta.test\"\nnotify_key = \"Notify.Example.\"\n\n[[transfer.allow]]\n\
+             key = [\"notify.example\"]\n",
+        ),
+        created("zones/zeta/records.zone", &records()),
+        created(
+            "zones/alpha/zone.toml",
+            "name = \"alpha.test\"\nenabled = false\nnotify_key = \"own.example\"\n",
+        ),
+        created("zones/alpha/records.zone", &records()),
+        super::tests::replace(
+            "server.toml",
+            "[zones]\nnotify_key = \"notify.example\"\n\n[[zones.transfer.allow]]\n\
+             key = [\"notify.example\"]\n",
+        ),
+    ]);
+    let applied = manager.submit(command("notify", batch), 100).unwrap();
+    let of_snapshot = KeyUses::of(&live.snapshot());
+    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    assert_eq!(of_snapshot, of_files);
+    let places = of_files.of_key(&named("notify.example"));
+    assert_eq!(
+        places,
+        [
+            at(None, "zones.transfer.allow[0].key"),
+            at(None, "zones.notify_key"),
+            at(Some("zeta"), "transfer.allow[0].key"),
+            at(Some("zeta"), "notify_key"),
+        ]
+    );
+    assert_eq!(
+        places.iter().map(KeyUse::signs_notify).collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    assert_eq!(
+        of_files.of_key(&named("own.example")),
+        [at(Some("alpha"), "notify_key")]
+    );
+}

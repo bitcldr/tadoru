@@ -19,6 +19,8 @@ use pipeline::telemetry::{
     NOTIFY_MESSAGES as MESSAGES, NOTIFY_ROUNDS as ROUNDS, NOTIFY_WAITING as WAITING,
 };
 use resolver::{NotifyExchange, NotifyOutcome, UpstreamClient};
+use tadoru_core::tsig::ReplyFault;
+use tadoru_core::{TsigKey, TsigKeys};
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
@@ -93,6 +95,29 @@ fn soa_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<Record<'static>> {
     }
 }
 
+/// The name of the TSIG key that signs the NOTIFY of `aim`: the `notify_key` of its zone in
+/// `snapshot`, or that of `[zones]`.
+fn key_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<dns_proto::Name<'static>> {
+    let zone = snapshot.zones.iter().find(|zone| *zone.id() == aim.zone)?;
+    config::notify::key_of(zone, snapshot.server.zone_defaults()).cloned()
+}
+
+/// How a round signs: with no key, with the key of its zone, or not at all, because its zone names
+/// a key that the key set does not hold, or no key set is served. The key is fixed at the start
+/// of the round, and a round keeps it to its end.
+type Signing = Result<Option<Arc<TsigKey>>, dns_proto::Name<'static>>;
+
+/// The [`Signing`] of a round whose zone names `name`, against the key set `keys` of its start.
+fn signing(name: Option<dns_proto::Name<'static>>, keys: Option<&TsigKeys>) -> Signing {
+    match name {
+        None => Ok(None),
+        Some(name) => match keys.and_then(|keys| keys.get(&name)) {
+            Some(key) => Ok(Some(Arc::clone(key))),
+            None => Err(name),
+        },
+    }
+}
+
 /// A random wait from 0 to [`NOTIFY_JITTER`]. Where the system gives no random octets, the round
 /// waits nothing.
 fn jitter() -> Duration {
@@ -110,6 +135,9 @@ enum Ran {
     /// The sleep before the first send woke past the deadline, so nothing went out.
     Late,
     Sent(NotifyExchange),
+    /// The zone names a TSIG key that the key set does not hold, so nothing went out: no unsigned
+    /// NOTIFY goes in place of a signed one.
+    NoKey(dns_proto::Name<'static>),
     /// The work stopped with no outcome, which a panic would be.
     Lost,
 }
@@ -120,15 +148,21 @@ enum Ran {
 /// `send_at` is its deadline, such as one of a REFRESH of 0, started at that deadline, and sends
 /// at once with no read of the clock: the time that passed since the plan started it is no wait
 /// of the round. Each datagram counts in [`MESSAGES`] as it goes out, so a round that a revision
-/// cancels keeps the count of what it sent.
+/// cancels keeps the count of what it sent. A round whose zone names a key that the set does not
+/// hold ends at once, and sends nothing.
 async fn round(
     client: UpstreamClient,
     apex: dns_proto::Name<'static>,
     soa: Option<Record<'static>>,
+    signing: Signing,
     target: SocketAddr,
     send_at: Instant,
     deadline: Instant,
 ) -> Ran {
+    let key = match signing {
+        Ok(key) => key,
+        Err(name) => return Ran::NoKey(name),
+    };
     if send_at < deadline {
         tokio::time::sleep_until(send_at).await;
         if Instant::now() > deadline {
@@ -138,7 +172,7 @@ async fn round(
     let sent = || counter!(MESSAGES).increment(1);
     Ran::Sent(
         client
-            .exchange_notify(&apex, soa.as_ref(), None, target, &NOTIFY_WAITS, sent)
+            .exchange_notify(&apex, soa.as_ref(), key, target, &NOTIFY_WAITS, sent)
             .await,
     )
 }
@@ -150,6 +184,8 @@ enum Heard {
     Refused,
     NoNotify,
     Failed,
+    /// The round heard only replies that the check of their TSIG record dropped.
+    BadSignature,
 }
 
 /// A round in flight.
@@ -158,6 +194,8 @@ struct Flying {
     handle: AbortHandle,
     aim: Aim,
     serial: Serial,
+    /// The name of the key that the round signs with, where its zone names one.
+    key: Option<dns_proto::Name<'static>>,
     /// Why the plan let the round go, because its zone or its target left. The task aborts the
     /// work and keeps the round until its join, which decides what it was: work that ended first
     /// reports its own outcome, and work that the abort stopped is a cancel.
@@ -177,11 +215,12 @@ struct Task {
 
 impl Task {
     /// Read the zones of `snapshot` into the plan, cancel the rounds whose zone or target left,
-    /// drop what waited past REFRESH, and start what is due with `client`. Gives the wake of the
-    /// plan.
+    /// drop what waited past REFRESH, and start what is due with `client`, each signed by the key
+    /// of its zone in `keys`, the key set of this moment. Gives the wake of the plan.
     fn turn(
         &mut self,
         snapshot: &config::Snapshot,
+        keys: Option<&TsigKeys>,
         service: &pipeline::DnsService,
         client: &UpstreamClient,
     ) -> Option<Instant> {
@@ -205,10 +244,12 @@ impl Task {
         }
         for start in due.starts {
             let soa = soa_for(snapshot, &start.aim);
+            let key = key_for(snapshot, &start.aim);
             let work = round(
                 client.clone(),
                 start.aim.apex.clone(),
                 soa,
+                signing(key.clone(), keys),
                 start.aim.target,
                 start.send_at(now, jitter()),
                 start.deadline,
@@ -222,6 +263,7 @@ impl Task {
                     handle,
                     aim,
                     serial,
+                    key,
                     gone: None,
                 },
             );
@@ -266,33 +308,33 @@ impl Task {
             _ => End::Other,
         };
         if self.rounds.end(round, end, Instant::now()) || flying.gone.is_some() {
-            self.report(&flying.aim, flying.serial, ran);
+            self.report(&flying, ran);
         }
     }
 
-    /// The log line and the counts of a round that ended.
-    fn report(&mut self, aim: &Aim, serial: Serial, ran: Ran) {
-        let (sends, outcome) = match ran {
+    /// The log line and the counts of the round `flying` that ended.
+    fn report(&mut self, flying: &Flying, ran: Ran) {
+        let (aim, serial) = (&flying.aim, flying.serial);
+        let (sends, outcome, dropped) = match ran {
             Ran::Late => {
                 dropped_line(aim, serial);
                 return;
             }
-            Ran::Sent(exchange) => (exchange.sends, Some(exchange.outcome)),
-            Ran::Lost => (0, None),
-        };
-        let (heard, label) = match &outcome {
-            Some(NotifyOutcome::Replied(Rcode::NOERROR)) => (Heard::Answered, "answered"),
-            Some(NotifyOutcome::Replied(Rcode::NOTIMP)) => (Heard::NoNotify, "notimp"),
-            Some(NotifyOutcome::Replied(_)) => (Heard::Refused, "refused"),
-            Some(NotifyOutcome::Unanswered) => (Heard::Failed, "unanswered"),
-            Some(NotifyOutcome::Unreachable) => (Heard::Failed, "unreachable"),
-            Some(NotifyOutcome::Failed(_) | NotifyOutcome::NotSigned(_)) | None => {
-                (Heard::Failed, "failed")
+            Ran::NoKey(key) => {
+                // What the target said last stays, so the line of its next answer keeps its
+                // level.
+                counter!(ROUNDS, "outcome" => "failed").increment(1);
+                tracing::debug!(target: TARGET, zone = %aim.zone, serial = serial.value(),
+                    target = %aim.target, key = %config::transfer::shown_key(&key),
+                    "sent no NOTIFY: the zone names a TSIG key that this server does not hold");
+                return;
             }
+            Ran::Sent(exchange) => (exchange.sends, Some(exchange.outcome), exchange.dropped),
+            Ran::Lost => (0, None, None),
         };
-        let rcode = match &outcome {
-            Some(NotifyOutcome::Replied(code)) => code.to_string(),
-            _ => String::new(),
+        let (heard, label) = match (&outcome, &dropped) {
+            (Some(NotifyOutcome::Unanswered), Some(_)) => (Heard::BadSignature, "unanswered"),
+            _ => heard_of(outcome.as_ref()),
         };
         counter!(ROUNDS, "outcome" => label).increment(1);
         let first = match heard {
@@ -302,7 +344,18 @@ impl Task {
         self.heard.insert(aim.target, heard);
         let (zone, apex, target) = (&aim.zone, &aim.apex, aim.target);
         let serial = serial.value();
+        if let (Heard::BadSignature, Some(fault)) = (heard, &dropped) {
+            let key = flying.key.as_ref().map(config::transfer::shown_key);
+            bad_signature_line(first, aim, serial, key.as_deref(), fault);
+            return;
+        }
+        let rcode = match &outcome {
+            Some(NotifyOutcome::Replied(code)) => code.to_string(),
+            _ => String::new(),
+        };
         match (heard, first) {
+            // Its line went out above.
+            (Heard::BadSignature, _) => {}
             (Heard::Answered, true) => {
                 tracing::info!(target: TARGET, %zone, %apex, serial, %target, sends,
                 "notified a secondary")
@@ -332,6 +385,39 @@ impl Task {
                 "a secondary did not answer a NOTIFY")
             }
         }
+    }
+}
+
+/// What a target said, and the word of the round in [`ROUNDS`], by the outcome of its round.
+fn heard_of(outcome: Option<&NotifyOutcome>) -> (Heard, &'static str) {
+    match outcome {
+        Some(NotifyOutcome::Replied(Rcode::NOERROR)) => (Heard::Answered, "answered"),
+        Some(NotifyOutcome::Replied(Rcode::NOTIMP)) => (Heard::NoNotify, "notimp"),
+        Some(NotifyOutcome::Replied(_)) => (Heard::Refused, "refused"),
+        Some(NotifyOutcome::Unanswered) => (Heard::Failed, "unanswered"),
+        Some(NotifyOutcome::Unreachable) => (Heard::Failed, "unreachable"),
+        Some(NotifyOutcome::Failed(_) | NotifyOutcome::NotSigned(_)) | None => {
+            (Heard::Failed, "failed")
+        }
+    }
+}
+
+/// The line of a signed round that heard only replies whose TSIG record failed its check, at warn
+/// where the target said something else last, and at debug while it says the same (RFC 8945
+/// section 5.4 asks a client to log them). `fault` is the first such reply, and a BADTIME of the
+/// peer gives its time, unchecked.
+fn bad_signature_line(first: bool, aim: &Aim, serial: u32, key: Option<&str>, fault: &ReplyFault) {
+    let (zone, peer) = (&aim.zone, aim.target);
+    let reason = fault.reason();
+    let peer_time = match fault {
+        ReplyFault::Refused { server_time, .. } => *server_time,
+        _ => None,
+    };
+    match first {
+        true => tracing::warn!(target: TARGET, %zone, serial, %peer, key, reason, error = %fault,
+            peer_time, "a peer answered without a valid signature"),
+        false => tracing::debug!(target: TARGET, %zone, serial, %peer, key, reason, error = %fault,
+            peer_time, "a peer answered without a valid signature"),
     }
 }
 
@@ -465,7 +551,12 @@ fn spawned(
             }
             // Marked seen before the read, so a publish after the read wakes the select below.
             changes.borrow_and_update();
-            let Some(snapshot) = live.upgrade().map(|live| live.snapshot()) else {
+            // The key set of this moment, beside the snapshot: each round that the turn starts
+            // keeps the key that it reads here to its end.
+            let Some((snapshot, keys)) = live
+                .upgrade()
+                .map(|live| (live.snapshot(), live.tsig_keys()))
+            else {
                 tracing::info!(target: TARGET, "the task of NOTIFY stopped: the zones are gone");
                 return;
             };
@@ -473,7 +564,7 @@ fn spawned(
                 Some((revision, built)) if revision == snapshot.revision => built,
                 _ => client_of(&snapshot),
             };
-            let wake = task.turn(&snapshot, &service, &current);
+            let wake = task.turn(&snapshot, keys.as_deref(), &service, &current);
             client = Some((snapshot.revision, current));
             let sleep = async move {
                 match wake {

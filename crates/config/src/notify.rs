@@ -25,6 +25,28 @@ pub fn targets_of<'z>(zone: &'z zone::Zone, defaults: &'z ZoneDefaults) -> &'z N
     zone.overrides().notify().unwrap_or(defaults.notify())
 }
 
+/// The key that signs the NOTIFY of `zone`: its own `notify_key`, where its `zone.toml` names one,
+/// and else that of `[zones]`. The key and the list are read apart, so a zone that names its own
+/// list and no key takes the key of `[zones]`, and the reverse.
+pub fn key_of<'z>(
+    zone: &'z zone::Zone,
+    defaults: &'z ZoneDefaults,
+) -> Option<&'z dns_proto::Name<'static>> {
+    zone.overrides()
+        .notify_key()
+        .or_else(|| defaults.notify_key())
+}
+
+/// The name of a `notify_key` of `file`, read by the rules of a key of the set, in lower case, at
+/// `setting`: `zones.notify_key` in `server.toml` and `notify_key` in `zone.toml`.
+pub(crate) fn key_of_text(
+    file: &Path,
+    setting: &str,
+    text: &str,
+) -> Result<dns_proto::Name<'static>, ConfigError> {
+    crate::transfer::key_name(text).map_err(|why| ConfigError::invalid(file, setting, why))
+}
+
 /// The list of `entries` of `file`, checked. `setting` is the dotted name of the list:
 /// `zones.notify` in `server.toml`, and `notify` in `zone.toml`. A refusal of one entry names it by its place, such as
 /// `zones.notify[1]`, counted from 0.
@@ -85,6 +107,8 @@ pub(crate) fn list_of(
 /// from `text`. For a notify list, `zones.notify` of `server.toml` and `notify` of `zone.toml`, the
 /// text stays as it was where both texts check to the same list: `GET /api/server` answers
 /// `192.0.2.53:53` for an entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing.
+/// So for the key of a NOTIFY, `zones.notify_key` and `notify_key`: the answer names the key in
+/// lower case without its last dot, which reads as the key that the file writes in another form.
 /// Any other setting, and a text that the check refuses, gets `changed`.
 pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed: String) -> String {
     let named = |name: &str, keys: &[&str]| {
@@ -118,7 +142,27 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
         }
         None
     };
+    // The key of a NOTIFY of each text after the check, `None` where it does not check.
+    let key = |text: &str| -> Option<Option<dns_proto::Name<'static>>> {
+        if named(crate::server::FILE, &["zones", "notify_key"]) {
+            let raw = toml::from_str::<crate::raw::Server>(text).ok()?;
+            let server =
+                crate::Server::validate_deferred(raw, file, crate::cross_file::Judged::New).ok()?;
+            return Some(server.zone_defaults().notify_key().cloned());
+        }
+        if named(crate::zones::META, &["notify_key"]) {
+            let raw = toml::from_str::<crate::raw::Zone>(text).ok()?;
+            let meta = crate::zones::validate_meta(&raw, file).ok()?;
+            let overrides = crate::zones::overrides_of(&raw, &meta, file).ok()?;
+            return Some(overrides.notify_key().cloned());
+        }
+        None
+    };
     match (list(text), list(&changed)) {
+        (Some(old), Some(new)) if old == new => return text.to_string(),
+        _ => {}
+    }
+    match (key(text), key(&changed)) {
         (Some(old), Some(new)) if old == new => text.to_string(),
         _ => changed,
     }
@@ -456,3 +500,7 @@ fn reaches(zone: &Zone, defaults: &ZoneDefaults, address: IpAddr) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_tests;

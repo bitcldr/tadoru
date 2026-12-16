@@ -1890,6 +1890,39 @@ async fn a_remove_of_a_key_of_a_rule_of_updates_answers_its_place() {
     assert_eq!(json(&body)["keys"][0]["used_by"], place);
 }
 
+/// Through the real router, a `DELETE` of a key that only the `notify_key` of a zone and of
+/// `[zones]` name answers 409 `tsig-key-in-use` with both places, and the list names them in
+/// `used_by`. It reaches no task. Break: `KeyUses::of` that skips the key of a NOTIFY.
+#[tokio::test]
+async fn a_remove_of_the_key_of_a_notify_answers_its_places() {
+    let (_dir, state, manager, token, script) = served_listing(&["notify.example"]);
+    let mut payloads = zone_with("home", "home.arpa", "notify_key = \"Notify.Example\"\n");
+    payloads.push(replaced(
+        "server.toml",
+        "[zones]\nnotify_key = \"notify.example\"\n",
+    ));
+    applied(&manager, "notify", payloads);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (status, _, body) = call(
+        &router,
+        request("DELETE", "/api/tsig-keys/notify.example", proof, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body = json(&body);
+    assert_eq!(body["type"], "/problems/tsig-key-in-use");
+    let places = serde_json::json!([
+        {"setting": "zones.notify_key"},
+        {"zone": "home", "setting": "notify_key"},
+    ]);
+    assert_eq!(body["used_by"], places);
+    assert!(script.seen().is_empty(), "no task met the refused remove");
+    let (status, _, body) = call(&router, request("GET", "/api/tsig-keys", proof, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["keys"][0]["used_by"], places);
+}
+
 /// An update of `home.arpa` that adds `a.home.arpa` A 192.0.2.9, signed by `key` over TCP.
 fn update_of_key(key: &str) -> config::Command {
     let apex = b"\x04home\x04arpa\x00";

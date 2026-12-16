@@ -1508,6 +1508,8 @@ pub struct Overrides {
     query_from: Option<Vec<dns_proto::IpNet>>,
     transfer: Option<TransferRules>,
     notify: Option<NotifyTargets>,
+    /// The name of the TSIG key that signs the NOTIFY of the zone, in lower case.
+    notify_key: Option<Name<'static>>,
     /// Who can notify the zone, on a secondary alone.
     notifiers: Option<Notifiers>,
     member: Option<Member>,
@@ -1536,6 +1538,7 @@ impl Overrides {
             query_from,
             transfer: None,
             notify: None,
+            notify_key: None,
             notifiers: None,
             member: None,
             query_from_default: false,
@@ -1564,6 +1567,13 @@ impl Overrides {
     #[must_use]
     pub fn with_notify(self, notify: Option<NotifyTargets>) -> Self {
         Self { notify, ..self }
+    }
+
+    /// These values with the `notify_key` of the zone's `zone.toml`, or with `None` where it names
+    /// none, so the key of `[zones]` decides.
+    #[must_use]
+    pub fn with_notify_key(self, notify_key: Option<Name<'static>>) -> Self {
+        Self { notify_key, ..self }
     }
 
     /// These values with the primaries and the `notify_from` of a secondary, which mark it as one.
@@ -1600,6 +1610,11 @@ impl Overrides {
     /// Whom the zone notifies when its serial changes. `Some` with no target notifies nobody.
     pub fn notify(&self) -> Option<&NotifyTargets> {
         self.notify.as_ref()
+    }
+
+    /// The key that signs the NOTIFY of the zone, where its `zone.toml` names one.
+    pub fn notify_key(&self) -> Option<&Name<'static>> {
+        self.notify_key.as_ref()
     }
 
     /// Who can notify the zone: `Some` on a secondary alone.

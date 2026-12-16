@@ -17,6 +17,7 @@ use crate::aname::testing::Kept;
 
 mod catalogs;
 mod transfers;
+mod tsig;
 
 /// One NOTIFY that a secondary got: its apex, and the serial of its SOA, where it carries one.
 #[derive(Debug)]
@@ -571,6 +572,7 @@ async fn a_round_that_starts_at_its_deadline_sends_at_once() {
             UpstreamClient::new(),
             Name::from_text("example.test.").unwrap(),
             None,
+            Ok(None),
             secondary.address,
             now + Duration::from_millis(send_at),
             now + Duration::from_millis(deadline),
@@ -775,7 +777,7 @@ async fn a_round_that_ended_before_its_cancel_reports_its_own_end() {
     };
     for ended_first in [true, false] {
         let mut task = Task::default();
-        task.turn(&with(&[secondary.address]), &service, &client);
+        task.turn(&with(&[secondary.address]), None, &service, &client);
         if ended_first {
             pass(3).await;
             assert!(
@@ -784,7 +786,7 @@ async fn a_round_that_ended_before_its_cancel_reports_its_own_end() {
                     .all(|flying| flying.handle.is_finished())
             );
         }
-        task.turn(&with(&[]), &service, &client);
+        task.turn(&with(&[]), None, &service, &client);
         let joined = task.running.join_next_with_id().await.unwrap();
         task.ended(joined);
         assert!(task.flying.is_empty());
@@ -1098,7 +1100,15 @@ async fn a_round_that_could_not_sign_counts_failed() {
         sends: 0,
         dropped: None,
     });
-    Task::default().report(&aim, Serial::new(1), ran);
+    let mut running = JoinSet::new();
+    let flying = Flying {
+        handle: running.spawn(async {}),
+        aim,
+        serial: Serial::new(1),
+        key: None,
+        gone: None,
+    };
+    Task::default().report(&flying, ran);
     let rendered = metrics.render();
     assert!(
         rendered.contains("dns_notify_rounds_total{outcome=\"failed\"} 1"),

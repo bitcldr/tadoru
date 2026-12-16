@@ -48,6 +48,7 @@ const KEYS: &[&str] = &[
     "primaries",
     "query_from",
     "notify",
+    "notify_key",
     "notify_from",
     "min_refresh",
     "max_refresh",

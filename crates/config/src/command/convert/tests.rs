@@ -176,6 +176,7 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
         "query_from = [\n  # the home network\n  \"192.168.0.0/16\",\n]",
     );
     let notify = ("notify", "notify = [\"192.0.2.53\"]");
+    let notify_key = ("notify_key", "notify_key = \"notify.example\"");
     // The keys of a member of a catalog zone of this server, which a primary and a secondary take.
     let member = [
         ("catalog", "catalog = \"cat-test\""),
@@ -192,6 +193,7 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
             ("serial", "serial = \"date\""),
             query_from,
             notify,
+            notify_key,
         ]
         .into_iter()
         .chain(member)
@@ -205,6 +207,7 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
             ("enabled", "enabled = false"),
             query_from,
             notify,
+            notify_key,
             ("notify_from", "notify_from = [\"192.0.2.9\"]"),
             ("min_refresh", "min_refresh = \"5m\""),
             ("max_refresh", "max_refresh = \"1d\""),
@@ -304,8 +307,9 @@ fn target_of(random: &mut Random, from: Source) -> Target {
 }
 
 /// The keys that go over, by the tables of the pairs of a convert, written again here: `enabled`
-/// always; `dnssec` and `rebind_protection` between two stubs; `query_from`, `notify`, `transfer`
-/// and the four keys of a member of a catalog between a primary and a secondary; `primaries`
+/// always; `dnssec` and `rebind_protection` between two stubs; `query_from`, `notify`,
+/// `notify_key`, `transfer` and the four keys of a member of a catalog between a primary and a
+/// secondary; `primaries`
 /// between a learned stub and a secondary. No other key.
 fn goes_over(from: Source, target: &Target, key: &str) -> bool {
     let pair = (from, target);
@@ -318,8 +322,8 @@ fn goes_over(from: Source, target: &Target, key: &str) -> bool {
                 Target::StaticStub | Target::LearnedStub { .. }
             )
         ),
-        "query_from" | "notify" | "transfer" | "catalog" | "catalog_groups" | "catalog_leaving"
-        | "catalog_epoch" => matches!(
+        "query_from" | "notify" | "notify_key" | "transfer" | "catalog" | "catalog_groups"
+        | "catalog_leaving" | "catalog_epoch" => matches!(
             pair,
             (Source::Primary, Target::Secondary { .. })
                 | (Source::Secondary, Target::Primary { .. })

@@ -2182,6 +2182,7 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 | `minimum`        | `300`                                                                                                                | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
 | `query_from`     | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
 | `notify`         | `[]`                                                                                                                 | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
+| `notify_key`     |                                                                                                                      | The name of a TSIG key                    | The key that signs the NOTIFY of a zone                  |
 | `notify_from`    | `[]`                                                                                                                 | Up to 64 entries                          | Who, beside the primaries, can notify a secondary        |
 | `min_refresh`    | `300`                                                                                                                | 60 to 2147483647 seconds                  | The least time between two checks of a secondary         |
 | `max_refresh`    | `86400`                                                                                                              | `min_refresh` to 2147483647 seconds       | The most time between two checks of a secondary          |
@@ -2308,6 +2309,32 @@ notify = ["192.0.2.53", "[2001:db8::53]:5300"]
 - Write `notify` above the first `[[zones.transfer.allow]]` block, as every other key of `[zones]`.
 - A zone whose `zone.toml` names `notify` takes that list in place of this one
   ([NOTIFY: `notify`](#notify-notify)).
+
+`notify_key` names the TSIG key that signs the NOTIFY of every zone whose `zone.toml` names no
+`notify_key` of its own. It is the name of a key of this server, which `tadoru tsig list` and
+`GET /api/tsig-keys` show. No key by default, so a NOTIFY goes unsigned.
+
+```toml
+[zones]
+notify_key = "notify.example.com"
+```
+
+- The name is a domain name of at most 128 octets, not the root, with or without its last dot, and
+  in any case. A name that does not read is refused at `zones.notify_key`.
+- A zone that names its own `notify` list and no `notify_key` takes this key. The key and the list
+  are read apart.
+- The server signs each NOTIFY of such a zone, and takes a reply only where it carries a valid
+  signature of the key. A reply with no signature, or with a TSIG error such as BADKEY, is dropped,
+  and the NOTIFY goes again until its six copies are spent. Give the secondary the same key, and
+  have it take a NOTIFY signed by it.
+- A key that this server does not hold stops the NOTIFY of the zones that take it, and none goes
+  unsigned in its place. The server warns as each revision starts to run: "[zones] names the key
+  `<name>` for the NOTIFY of its zones, which this server does not hold, so they send no NOTIFY".
+  `DELETE /api/tsig-keys/{name}` refuses a key that it names, with 409 `tsig-key-in-use`.
+- A NOTIFY that a missing key held back is not sent when the key comes back. The next NOTIFY of
+  the zone goes at the next change of its serial, or at the next start of the server.
+- Each round of a NOTIFY reads the key as it starts, and keeps it to its end. A change of the key or
+  of the key set reaches the next round.
 
 `notify_from` names the senders, beside its primaries, whose NOTIFY a secondary zone takes. A
 NOTIFY tells a secondary that the zone changed on its primary, so that it checks the serial at once
@@ -3810,9 +3837,10 @@ name = "lab.example.com"
 notify = []
 ```
 
-| Key      | Default        | Range              | What it does                                                   |
-| -------- | -------------- | ------------------ | -------------------------------------------------------------- |
-| `notify` | From `[zones]` | Up to 16 addresses | The secondaries that this zone notifies, in place of `[zones]` |
+| Key          | Default        | Range                  | What it does                                                   |
+| ------------ | -------------- | ---------------------- | -------------------------------------------------------------- |
+| `notify`     | From `[zones]` | Up to 16 addresses     | The secondaries that this zone notifies, in place of `[zones]` |
+| `notify_key` | From `[zones]` | The name of a TSIG key | The key that signs the NOTIFY of this zone                     |
 
 - The list here replaces `notify` of `[zones]` whole. A zone that writes no `notify` takes the list
   of `[zones]`.
@@ -3832,6 +3860,31 @@ as the one in the file changes nothing, such as `["192.0.2.53:53"]` for `notify 
 port, such as `192.0.2.53:53`. `null` means that the zone writes no `notify`, so it takes the list
 of `[zones]`, which `GET /api/server` answers. `[]` means that the zone notifies nobody. The list,
 sent back as `notify` of a `PATCH`, changes nothing.
+
+`notify_key` names the TSIG key that signs the NOTIFY of this zone, in place of `notify_key` of
+`[zones]`, with its rules ([Defaults of a zone](#defaults-of-a-zone)).
+
+```toml
+# zones/example-com/zone.toml: the NOTIFY of this zone is signed by its own key
+name = "example.com"
+notify = ["192.0.2.53"]
+notify_key = "notify.example.com"
+```
+
+- A primary, a secondary, a catalog zone and a secondary catalog zone take it. A secondary signs
+  the NOTIFY that it sends downstream after a load. A stub zone and a local root refuse it.
+  `[member]` and `[[group]]` of a secondary catalog zone refuse it in this build: a member names
+  its key in its own `zone.toml`, or takes that of `[zones]`.
+- A zone with no `notify_key` takes that of `[zones]`. A file has no way to name no key where
+  `[zones]` names one.
+- A key that this server does not hold stops the NOTIFY of the zone, and the server warns as each
+  revision starts to run: "zone `<id>` names the key `<name>` for its NOTIFY, which this server does
+  not hold, so it sends no NOTIFY". A NOTIFY held back so is not sent when the key comes back: the
+  next one goes at the next change of the serial, or at the next start.
+- `PATCH /api/zones/{id}` takes `{"notify_key": "notify.example.com"}`, and `{"notify_key": null}`
+  takes the key out. `GET /api/zones/{id}` answers it in `replication.notify_key`, in lower case and
+  without its last dot, or `null` where the zone names none. `PATCH /api/server` changes
+  `zones.notify_key` the same way.
 
 ### Aging: `[update.aging]`
 

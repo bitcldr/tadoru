@@ -1853,21 +1853,23 @@ body. These keys go over:
 
 - `name` and `enabled`, for every change.
 - `dnssec` and `rebind_protection`, where a stub changes its source.
-- `query_from`, `notify` and `transfer`, between a primary and a secondary.
+- `query_from`, `notify`, `notify_key` and `transfer`, between a primary and a secondary.
 - `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, between a primary and a
   secondary. So a member of a catalog zone of this server stays in its catalog with its label.
 - `primaries`, between a stub that learns its servers and a secondary. It takes the value of the
   body in its old place, and `carried` names it.
 
 Each key that the new kind does not take is dropped. A primary that becomes a stub loses `update`,
-`default_ttl`, `ns_ttl`, `record_expiry`, `serial`, `query_from`, `notify` and `transfer`. It
+`default_ttl`, `ns_ttl`, `record_expiry`, `serial`, `query_from`, `notify`, `notify_key` and
+`transfer`. It
 also loses `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, so it leaves its
 catalog. A stub
 that becomes a primary loses `primaries`, `dnssec` and `rebind_protection`. A primary that becomes a
 secondary loses `update`, `default_ttl`, `ns_ttl`, `record_expiry` and `serial`. A secondary that
 becomes a primary or a stub loses `notify_from`, `min_refresh`, `max_refresh`, `min_retry`,
 `max_retry` and `zonemd`, and `primaries` too, except where it becomes a stub that learns its
-servers. A secondary that becomes a stub also loses `query_from`, `notify` and `transfer`. A stub
+servers. A secondary that becomes a stub also loses `query_from`, `notify`, `notify_key` and
+`transfer`. A stub
 that becomes a secondary loses `dnssec` and `rebind_protection`. A stub made of a primary takes the
 defaults of `dnssec` and `rebind_protection`, and a `PATCH` sets them after. A new secondary takes
 `zonemd` from `[zones]`, and a `PATCH` sets its own. Every other line of the file stays as it was,

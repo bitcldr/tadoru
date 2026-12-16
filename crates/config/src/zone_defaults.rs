@@ -76,6 +76,7 @@ pub const RULES: &[Rule] = &[
         "zones.notify",
         &[Limit::MostItems(zone::NotifyTargets::MAX_TARGETS)],
     ),
+    Rule::of("zones.notify_key", &[]),
     Rule::of(
         "zones.notify_from",
         &[Limit::MostItems(zone::Notifiers::MAX_FROM)],
@@ -147,6 +148,7 @@ pub struct ZoneDefaults {
     minimum: u32,
     query_from: QueryFrom,
     notify: zone::NotifyTargets,
+    notify_key: Option<dns_proto::Name<'static>>,
     notify_from: Vec<dns_proto::IpNet>,
     copy_bounds: zone::copy::CopyBounds,
     zonemd: crate::zones::ZonemdPolicy,
@@ -168,6 +170,7 @@ impl Default for ZoneDefaults {
             minimum: 300,
             query_from: QueryFrom::default(),
             notify: zone::NotifyTargets::default(),
+            notify_key: None,
             notify_from: Vec::new(),
             copy_bounds: zone::copy::CopyBounds::DEFAULT,
             zonemd: crate::zones::ZonemdPolicy::Verify,
@@ -243,6 +246,12 @@ impl ZoneDefaults {
     /// default.
     pub fn notify(&self) -> &zone::NotifyTargets {
         &self.notify
+    }
+
+    /// The key that signs the NOTIFY of a zone whose `zone.toml` names no `notify_key`, in lower
+    /// case. None by default, so such a NOTIFY goes unsigned.
+    pub fn notify_key(&self) -> Option<&dns_proto::Name<'static>> {
+        self.notify_key.as_ref()
     }
 
     /// The networks whose hosts can notify a secondary whose `zone.toml` names no `notify_from`,
@@ -344,6 +353,11 @@ impl ZoneDefaults {
             None => defaults.notify,
             Some(entries) => crate::notify::list_of(file, "zones.notify", &entries)?,
         };
+        let notify_key = raw
+            .notify_key
+            .as_deref()
+            .map(|text| crate::notify::key_of_text(file, "zones.notify_key", text))
+            .transpose()?;
         let notify_from = match raw.notify_from {
             None => defaults.notify_from,
             Some(entries) => crate::notify::networks_of(file, "zones.notify_from", &entries)?,
@@ -388,6 +402,7 @@ impl ZoneDefaults {
             minimum: lifetime("minimum", raw.minimum, defaults.minimum, LIFETIME)?,
             query_from,
             notify,
+            notify_key,
             notify_from,
             copy_bounds,
             zonemd,
@@ -839,6 +854,8 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            // No default, so the default file names it in prose and writes no key.
+            notify_key: zones.notify_key.as_ref().map(crate::transfer::shown_key),
             // `[]` where no network is written, as the default file writes it.
             notify_from: Some(zones.notify_from.iter().map(ToString::to_string).collect()),
             min_refresh: Some(secs(zones.copy_bounds.min_refresh())),

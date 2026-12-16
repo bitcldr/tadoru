@@ -1509,6 +1509,17 @@ fn overrides_with(
             ));
         }
     }
+    // A stub sends no NOTIFY. The key signs the NOTIFY of a primary and of a secondary alike.
+    if stub && raw.notify_key.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "notify_key",
+            format!(
+                "is a key of a primary or a secondary zone, and this zone is {STUB:?}. Delete it, \
+                 or set kind = {KIND:?}"
+            ),
+        ));
+    }
     let lifetime = |setting: &str, ttl: Option<u32>| {
         ttl.map(|ttl| {
             crate::check::in_range(
@@ -1550,10 +1561,17 @@ fn overrides_with(
         .or_else(|| taken.and_then(|taken| taken.notify()).cloned());
     let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?
         .or_else(|| taken.and_then(|taken| taken.transfer()).cloned());
+    // A member takes no key from its catalog: `[member]` and `[[group]]` refuse `notify_key`.
+    let notify_key = raw
+        .notify_key
+        .as_deref()
+        .map(|text| crate::notify::key_of_text(meta, "notify_key", text))
+        .transpose()?;
     let overrides = zone::Overrides::new(default_ttl, serial, query_from)
         .with_ns_ttl(ns_ttl)
         .with_transfer(transfer)
-        .with_notify(notify);
+        .with_notify(notify)
+        .with_notify_key(notify_key);
     Ok(match default_query_from {
         true => overrides.with_default_query_from(),
         false => overrides,

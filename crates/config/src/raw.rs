@@ -759,6 +759,11 @@ pub struct ZoneDefaults {
     /// 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to
     /// each entry at a change of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
+    /// The TSIG key that signs the NOTIFY of every zone whose `zone.toml` names no `notify_key`:
+    /// the name of a key of the server, such as `notify.example.com`, which `GET /api/tsig-keys`
+    /// lists. No key by default, so a NOTIFY goes unsigned. A zone whose key the server does not
+    /// hold sends no NOTIFY, and the log warns at each revision.
+    pub notify_key: Option<String>,
     /// The networks whose hosts can notify a secondary zone, beside its primaries, for each
     /// secondary whose `zone.toml` names none. Up to 64 entries, each an address or a subnet, such
     /// as `10.0.0.0/24`. None by default: the primaries of a zone can always notify it. A NOTIFY
@@ -1343,6 +1348,12 @@ pub struct Zone {
     /// nobody. On a primary, a secondary, a catalog zone or a secondary catalog zone. A NOTIFY goes
     /// to each entry at a change of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
+    /// The TSIG key that signs the NOTIFY of this zone, in place of `notify_key` of `[zones]`: the
+    /// name of a key of the server, such as `notify.example.com`. Without it, the zone takes the
+    /// key of `[zones]`, and without either its NOTIFY goes unsigned. Where the server does not
+    /// hold the key, the zone sends no NOTIFY, and the log warns at each revision. On a primary, a
+    /// secondary, a catalog zone or a secondary catalog zone.
+    pub notify_key: Option<String>,
     /// The networks whose hosts can notify this secondary, beside its primaries, in place of
     /// `notify_from` of `[zones]` whole. Up to 64 entries, each an address or a subnet. `[]` lets
     /// the primaries alone notify it. On a secondary or a secondary catalog zone alone.
@@ -1435,6 +1446,9 @@ pub struct MemberSettings {
     pub query_from: Option<Vec<String>>,
     /// The secondaries that a member notifies, as `notify` of `zone.toml`.
     pub notify: Option<Vec<String>>,
+    /// Refused in this build: a member names its key in its own `zone.toml`, or takes
+    /// `notify_key` of `[zones]`.
+    pub notify_key: Option<String>,
     /// Who, beside its primaries, can notify a member, as `notify_from` of `zone.toml`.
     pub notify_from: Option<Vec<String>>,
     /// As `min_refresh` of `zone.toml`, for a member.
@@ -1749,6 +1763,7 @@ mod tests {
             minimum: Some(300),
             query_from: Some(vec![String::from("0.0.0.0/0")]),
             notify: Some(vec![String::from("192.0.2.53")]),
+            notify_key: Some(String::from("notify.example.com")),
             notify_from: Some(vec![String::from("10.0.0.0/24")]),
             min_refresh: Some(300),
             max_refresh: Some(86400),
@@ -1832,6 +1847,7 @@ mod tests {
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
             notify: Some(vec![String::from("192.0.2.53")]),
+            notify_key: Some(String::from("notify.example.com")),
             notify_from: Some(vec![String::from("10.0.0.0/24")]),
             min_refresh: Some(300),
             max_refresh: Some(86400),

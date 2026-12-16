@@ -732,8 +732,8 @@ fn goes_over(from: Source, target: &Target, key: &str) -> bool {
     match key {
         "enabled" => true,
         "dnssec" | "rebind_protection" => stub(from) && to_stub,
-        "query_from" | "notify" | "transfer" | "catalog" | "catalog_groups" | "catalog_leaving"
-        | "catalog_epoch" => {
+        "query_from" | "notify" | "notify_key" | "transfer" | "catalog" | "catalog_groups"
+        | "catalog_leaving" | "catalog_epoch" => {
             (from == Source::Primary && to_secondary) || (from == Source::Secondary && to_primary)
         }
         "primaries" => {

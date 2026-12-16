@@ -1185,6 +1185,81 @@ fn a_remove_reads_the_revision_however_its_route_ends() {
     });
 }
 
+/// A snapshot of revision `revision` whose `[zones]` and zone `home` name the key `key` for their
+/// NOTIFY, and no rule names it.
+fn notifying(revision: u64, key: &str) -> config::Snapshot {
+    let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.example.\n";
+    let zone = zone::Zone::read(
+        zone::ZoneId::new("home").unwrap(),
+        Name::from_text("home.example").unwrap(),
+        records,
+    )
+    .unwrap()
+    .with_overrides(
+        zone::Overrides::new(None, None, None).with_notify_key(Some(Name::from_text(key).unwrap())),
+    );
+    let raw: config::raw::Server =
+        toml::from_str(&format!("[zones]\nnotify_key = {key:?}\n")).unwrap();
+    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    config::Snapshot::new(
+        revision,
+        config::Node::default(),
+        server,
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
+    )
+}
+
+/// A remove held at its rename, and a revision landed meanwhile whose `[zones]` and zone name the
+/// key for their NOTIFY: after the remove, each file warns in the words of a NOTIFY that stops, and
+/// neither in the words of a rule. Break: the words of a rule for every place.
+#[test]
+fn a_remove_of_the_key_of_a_notify_warns_that_the_notify_stops() {
+    let text = traced(false, |kept| async move {
+        let rig = Arc::new(rig().await);
+        let key = "notify.example";
+        let (status, body) = rig.add(serde_json::json!({"name": key})).await;
+        assert_eq!(status, 201, "{body}");
+        let (reached, release) = rig.files.faults.hold(Step::Rename);
+        let removing = tokio::spawn({
+            let rig = Arc::clone(&rig);
+            async move { rig.remove(key).await }
+        });
+        tokio::time::timeout(DEADLINE, reached)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.live.publish(notifying(2, key));
+        release.send(()).unwrap();
+        logged_within(
+            &kept,
+            "zone home names the key notify.example for its NOTIFY, which this server does not \
+             hold, so it sends no NOTIFY",
+        )
+        .await;
+        logged_within(
+            &kept,
+            "[zones] names the key notify.example for the NOTIFY of its zones, which this server \
+             does not hold, so they send no NOTIFY",
+        )
+        .await;
+        let (status, body) = tokio::time::timeout(DEADLINE, removing)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 200, "{body}");
+        Arc::into_inner(rig).unwrap().stop().await;
+    });
+    assert!(!text.contains(&unheld("notify.example")), "{text}");
+    assert!(
+        !text.contains("[[zones.transfer.allow]] names the key"),
+        "{text}"
+    );
+}
+
 /// A remove of a key that the revision in force does not name logs no warning of a missing key.
 /// Break: the line written for each remove.
 #[test]

@@ -23,8 +23,15 @@ pub struct KeyUse {
     pub zone: Option<ZoneId>,
     /// The setting, as it is spelled in its file: the rule that names the key, such as
     /// `transfer.allow[0].key` or `update.allow[0].key`, or `zones.transfer.allow[0].key` in
-    /// `server.toml`.
+    /// `server.toml`, or the key of a NOTIFY, `notify_key` or `zones.notify_key`.
     pub setting: String,
+}
+
+impl KeyUse {
+    /// Whether the setting is the key of a NOTIFY, `notify_key` or `zones.notify_key`.
+    pub fn signs_notify(&self) -> bool {
+        self.setting == ZONE_NOTIFY || self.setting == SERVER_NOTIFY
+    }
 }
 
 /// Every place of one revision that names a key, by the lower case wire octets of the key name.
@@ -38,18 +45,19 @@ const SERVER_RULES: &str = "zones.transfer.allow";
 const ZONE_RULES: &str = "transfer.allow";
 /// The setting of the rules of updates of a `zone.toml`.
 const UPDATE_RULES: &str = "update.allow";
+/// The setting of the key of the NOTIFY of `server.toml`, and of a `zone.toml`.
+const SERVER_NOTIFY: &str = "zones.notify_key";
+const ZONE_NOTIFY: &str = "notify_key";
 
 impl KeyUses {
     /// The places of `snapshot`: `server.toml` first, then the zones of an operator in the order of
     /// their ids, a zone turned off too. Inside a file come the rules of transfers in their order,
-    /// then the rules of updates in theirs.
+    /// then the rules of updates in theirs, then the key of the NOTIFY.
     pub fn of(snapshot: &crate::Snapshot) -> Self {
         let mut uses = Self::default();
-        uses.add(
-            None,
-            SERVER_RULES,
-            snapshot.server.zone_defaults().transfer(),
-        );
+        let defaults = snapshot.server.zone_defaults();
+        uses.add(None, SERVER_RULES, defaults.transfer());
+        uses.add_notify(None, SERVER_NOTIFY, defaults.notify_key());
         let mut zones: Vec<&zone::Zone> = snapshot
             .zones
             .iter()
@@ -64,6 +72,7 @@ impl KeyUses {
                 let keys = policy.rules().iter().map(zone::UpdateRule::keys);
                 uses.add_keys(Some(zone.id()), UPDATE_RULES, keys);
             }
+            uses.add_notify(Some(zone.id()), ZONE_NOTIFY, zone.overrides().notify_key());
         }
         uses
     }
@@ -82,6 +91,12 @@ impl KeyUses {
             if let Some(rules) = rules_in(server, SERVER_RULES, transfer)? {
                 uses.add(None, SERVER_RULES, &rules);
             }
+            let key = notify_key_in(
+                server,
+                SERVER_NOTIFY,
+                zones.and_then(|zones| zones.get("notify_key")),
+            )?;
+            uses.add_notify(None, SERVER_NOTIFY, key.as_ref());
         }
         let mut metas: Vec<(ZoneId, PathBuf)> = manager
             .recorded_digests(revision)?
@@ -99,6 +114,8 @@ impl KeyUses {
             }
             let keys = update_keys_in(&path, table.get("update"))?;
             uses.add_keys(Some(&id), UPDATE_RULES, keys.iter().map(Vec::as_slice));
+            let key = notify_key_in(&path, ZONE_NOTIFY, table.get("notify_key"))?;
+            uses.add_notify(Some(&id), ZONE_NOTIFY, key.as_ref());
         }
         Ok(uses)
     }
@@ -113,6 +130,16 @@ impl KeyUses {
     /// Each place of `rules`, the rules of `setting` in the file of `zone`.
     fn add(&mut self, zone: Option<&ZoneId>, setting: &str, rules: &TransferRules) {
         self.add_keys(zone, setting, rules.rules().iter().map(TransferRule::keys));
+    }
+
+    /// The place of the key of the NOTIFY `key`, the setting `setting` of the file of `zone`.
+    fn add_notify(&mut self, zone: Option<&ZoneId>, setting: &str, key: Option<&Name<'static>>) {
+        if let Some(key) = key {
+            self.by_key.entry(folded(key)).or_default().push(KeyUse {
+                zone: zone.cloned(),
+                setting: String::from(setting),
+            });
+        }
     }
 
     /// Each place of the keys of each rule of `setting` in the file of `zone`, in order.
@@ -163,6 +190,26 @@ fn table_of(path: &Path, bytes: &[u8]) -> Result<toml::Table, ConfigError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ConfigError::invalid(path, "content", "is not UTF-8"))?;
     toml::from_str(text).map_err(|error| ConfigError::invalid(path, "content", error.to_string()))
+}
+
+/// The key of the NOTIFY `value` of the file at `path`, the setting `setting`, read by the reader of
+/// the file, or `None` where the file writes none.
+fn notify_key_in(
+    path: &Path,
+    setting: &str,
+    value: Option<&toml::Value>,
+) -> Result<Option<Name<'static>>, ConfigError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let text = value.as_str().ok_or_else(|| {
+        ConfigError::invalid(
+            path,
+            setting,
+            "is not a string. Write the name of a TSIG key",
+        )
+    })?;
+    crate::notify::key_of_text(path, setting, text).map(Some)
 }
 
 /// The checked rules of the `[transfer]` table `transfer` of the file at `path`, whose rules are

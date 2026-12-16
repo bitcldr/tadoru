@@ -350,6 +350,12 @@ fn settings_of(
             "is a key of a secondary zone, and a member takes zonemd from its own zone.toml or \
              from [zones] of server.toml. Delete it",
         ),
+        (
+            "notify_key",
+            table.notify_key.is_some(),
+            "names a TSIG key, and a member names no key from its catalog in this build. Write \
+             notify_key in the zone.toml of the member, or in [zones] of server.toml",
+        ),
         ("name", !profile && table.name.is_some(), group),
         ("take", !profile && table.take.is_some(), group),
     ];
