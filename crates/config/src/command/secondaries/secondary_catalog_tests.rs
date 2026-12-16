@@ -1,5 +1,5 @@
-//! A secondary catalog zone through the manager: the switch that keeps the kind out of a revision,
-//! a hand edit, a restore, a change of records onto it, and the commands of the witness with the
+//! A secondary catalog zone through the manager: a revision of the API and a hand edit that make
+//! one, a restore, a change of records onto it, and the commands of the witness with the
 //! server stopped, which see its copy as the copy of a secondary. Its members: a hand edit that
 //! deletes the catalog and keeps them, and the reader of one secondary, which reads the catalog.
 
@@ -24,10 +24,6 @@ const NOW: i64 = 1_791_374_400;
 /// A secondary catalog zone of `example.test`, the name of the zone of the tests of the journal.
 const CATALOG: &str = "name = \"example.test\"\nkind = \"secondary_catalog\"\n\
                        primaries = [\"192.0.2.53\"]\nmember_names = [\"partner.example\"]\n";
-
-/// The words of the refusal of the kind, with the way out of a secondary.
-const UNSERVED: &str = "\"secondary_catalog\", a kind of zone that this build reads and does not \
-                        serve yet. Delete the zone, or make it again as a secondary";
 
 /// A change through the API.
 fn api() -> ChangeOrigin {
@@ -64,27 +60,16 @@ fn refusal(answer: Result<u64, CommandError>) -> crate::error::ConfigError {
     }
 }
 
-/// Test 14 and test 15. A manager that keeps the kind refused refuses a revision with a secondary
-/// catalog zone, by a command of the API and by a hand edit, naming `kind` of its `zone.toml`, and
-/// writes nothing. With its switch on, the same revision lands, and the set of the revision holds
-/// the zone unloaded, as a secondary. Break: the refusal of the kind dropped from the judge of a
-/// revision.
+/// Test 14 and test 15. A manager takes a revision with a secondary catalog zone, by a command of
+/// the API and by a hand edit, and the set of the revision holds the zone unloaded, as a
+/// secondary. A manager has no switch of the kind any more. Break: the refusal of the kind back in
+/// the judge of a revision.
 #[test]
-fn the_switch_keeps_a_secondary_catalog_out_of_a_revision() {
+fn a_revision_takes_a_secondary_catalog() {
     for origin in [api(), ChangeOrigin::Filesystem] {
         let (_dir, manager) = manager();
         let before = manager.generations.current().unwrap();
-        let refused = refusal(write(&manager, "add", origin.clone(), CATALOG));
-        assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-        assert!(
-            refused.to_string().contains("zones/example-test/zone.toml")
-                && refused.to_string().contains(UNSERVED),
-            "{origin:?}: {refused}"
-        );
-        assert_eq!(manager.generations.current().unwrap(), before);
-
-        let manager = manager.with_secondary_catalogs();
-        let revision = write(&manager, "add-on", origin.clone(), CATALOG).expect("the kind is on");
+        let revision = write(&manager, "add", origin.clone(), CATALOG).expect("the kind is taken");
         assert_ne!(Some(revision), before);
         let snapshot = manager.snapshot_of(revision).unwrap();
         let zones = snapshot.zones.clone().check().unwrap();
@@ -96,36 +81,30 @@ fn the_switch_keeps_a_secondary_catalog_out_of_a_revision() {
     }
 }
 
-/// Test 16. The check of the set that a restore makes active refuses a secondary catalog zone,
-/// naming `kind` of its `zone.toml`, before anything is replaced. A generation of the history
-/// keeps it, which the judge of a rollback refuses. Break: the refusal of the kind taken out of
-/// the check of a set.
+/// Test 16. The check of the set that a restore makes active takes a secondary catalog zone, and so
+/// does the check of a generation of the history. Break: the refusal of the kind back in the check
+/// of a set.
 #[test]
-fn a_restore_refuses_a_secondary_catalog() {
+fn a_restore_takes_a_secondary_catalog() {
     let meta = "zones/example-test/zone.toml";
     let files = [("node.toml", ""), ("server.toml", ""), (meta, CATALOG)];
     let root = std::path::Path::new("/staged");
-    let refused = crate::check_set_of_running(root, &files).expect_err("a secondary catalog");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert_eq!(refused.file, root.join(meta));
-    assert!(refused.to_string().contains(UNSERVED), "{refused}");
+    crate::check_set_of_running(root, &files).expect("a secondary catalog that a restore runs");
     crate::check_set_of_history(root, &files).expect("a secondary catalog in the history");
 }
 
-/// A manager with the kind on that serves to a live pointer, with the secondary catalog zone
+/// A manager that serves to a live pointer, with the secondary catalog zone
 /// `example-test`.
 #[cfg(debug_assertions)]
 fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
-    let manager = manager
-        .with_live(Arc::clone(&live))
-        .with_secondary_catalogs();
+    let manager = manager.with_live(Arc::clone(&live));
     write(&manager, "made", api(), CATALOG).expect("a secondary catalog zone");
     (dir, manager, live)
 }
 
-/// Test 17. With the switch on, a change of records onto a secondary catalog zone is the stored
+/// Test 17. A change of records onto a secondary catalog zone is the stored
 /// `422` `kind` of a secondary, also at a repeat of its key, and no journal file appears under
 /// its id. Break: the word of the kind taken out of `says_secondary`, so the barrier of a writer of
 /// a journal takes the zone for a primary.
@@ -166,7 +145,6 @@ fn a_record_change_onto_a_secondary_catalog_is_refused() {
 #[test]
 fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
     let (dir, manager) = manager();
-    let manager = manager.with_secondary_catalogs();
     let primary = Payload::Batch(vec![
         Payload::CreateFile {
             path: std::path::PathBuf::from("zones/home-arpa/zone.toml"),
@@ -292,14 +270,13 @@ fn with_members(manager: &ConfigManager) -> u64 {
         .revision
 }
 
-/// Test 30. With the switch on, a hand edit that deletes the `zone.toml` of a catalog and keeps its
+/// Test 30. A hand edit that deletes the `zone.toml` of a catalog and keeps its
 /// members is refused at the first member, at `member_of`, and the revision in force stays. The
 /// control: the same edit that deletes the members too lands. Break: the check of `member_of`
 /// dropped, so the members read with their own files alone.
 #[test]
 fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
     let (_dir, manager) = manager();
-    let manager = manager.with_secondary_catalogs();
     let before = with_members(&manager);
     let edit = Payload::Batch(vec![gone("zones/catalog/zone.toml")]);
     let answer = manager
@@ -335,9 +312,7 @@ fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
 fn the_reader_of_one_secondary_reads_its_catalog() {
     let (_dir, manager) = manager();
     let live = std::sync::Arc::new(crate::live::Live::starting());
-    let manager = manager
-        .with_live(std::sync::Arc::clone(&live))
-        .with_secondary_catalogs();
+    let manager = manager.with_live(std::sync::Arc::clone(&live));
     with_members(&manager);
     let snapshot = live.snapshot();
     let shop = zone::ZoneId::new("shop-a").unwrap();
@@ -386,7 +361,7 @@ fn the_reader_of_one_secondary_reads_its_catalog() {
     );
 }
 
-/// Test 27. With the switch on, a change of `[member]` in the catalog's `zone.toml` alone, and of
+/// Test 27. A change of `[member]` in the catalog's `zone.toml` alone, and of
 /// no file of a member, changes the member in force: the zone that the revision serves takes the
 /// new `query_from`, and the reader of one secondary the new `min_refresh`. Break: the reader of
 /// one secondary reads the catalog's file of the revision before.
@@ -394,9 +369,7 @@ fn the_reader_of_one_secondary_reads_its_catalog() {
 fn a_change_of_member_in_the_catalog_changes_its_members() {
     let (_dir, manager) = manager();
     let live = std::sync::Arc::new(crate::live::Live::starting());
-    let manager = manager
-        .with_live(std::sync::Arc::clone(&live))
-        .with_secondary_catalogs();
+    let manager = manager.with_live(std::sync::Arc::clone(&live));
     with_members(&manager);
     let changed = PARENT.replace(
         "[member]\nmin_refresh = 900\n",

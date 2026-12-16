@@ -1,6 +1,5 @@
 //! A member of a secondary catalog zone that the sync of the catalog resets at its id: the task
-//! drops its follow and follows it again as a new zone, with a whole transfer. A manager takes a
-//! secondary catalog zone through a switch that a build with debug assertions alone holds.
+//! drops its follow and follows it again as a new zone, with a whole transfer.
 
 use super::*;
 
@@ -16,14 +15,13 @@ fn catalog() -> ZoneId {
 }
 
 /// A server whose first revision holds the secondary catalog zone `catalog.test` from `primary`,
-/// started with its witness and the refresh task, as [`boot`] starts it, with the switch of the
-/// kind on.
+/// started with its witness and the refresh task, as [`boot`] starts it.
 fn started_catalog(primary: SocketAddr) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let writer = config::secondary_catalogs_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let meta = format!(
         "name = \"catalog.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"{primary}\"]\n\
          member_names = [\"{APEX}\"]\n"
@@ -37,11 +35,9 @@ fn started_catalog(primary: SocketAddr) -> Running {
 
     let now = NOW + 10;
     let live = Arc::new(Live::starting());
-    let manager = config::secondary_catalogs_for_tests(
-        ConfigManager::open(&roots)
-            .unwrap()
-            .with_live(Arc::clone(&live)),
-    );
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
+        .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();

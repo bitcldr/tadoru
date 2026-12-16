@@ -27,14 +27,13 @@ pub(super) fn catalog_meta(apex: &str, primary: SocketAddr, more: &str) -> Strin
 }
 
 /// A server over a new directory whose first revision holds `zones`, each its apex and its
-/// `zone.toml`, started with its witness and the refresh task, with the switch of the secondary
-/// catalog zones on.
+/// `zone.toml`, started with its witness and the refresh task.
 pub(super) fn started(zones: &[(&str, String)]) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let writer = config::secondary_catalogs_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = zones
         .iter()
         .map(|(apex, text)| Payload::CreateFile {
@@ -66,8 +65,7 @@ pub(super) fn gate(trusted: bool) -> Arc<ClockGate> {
     ))
 }
 
-/// A start over `dir` at `now`, as [`super::super::boot`] starts, with the switch of the
-/// secondary catalog zones on, a wall clock that starts at `wall`, and the sync of the catalog
+/// A start over `dir` at `now`, as [`super::super::boot`] starts, with a wall clock that starts at `wall`, and the sync of the catalog
 /// zones where `sync` gives it.
 pub(super) fn boot(
     dir: tempfile::TempDir,
@@ -99,12 +97,10 @@ pub(super) fn boot_delayed(
             clock.shift(10);
         }
     };
-    let manager = config::secondary_catalogs_for_tests(
-        ConfigManager::open(&roots)
-            .unwrap()
-            .with_live(Arc::clone(&live))
-            .with_commit(Box::new(commit)),
-    );
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
+        .with_live(Arc::clone(&live))
+        .with_commit(Box::new(commit));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
@@ -211,7 +207,7 @@ pub(super) fn syncing(zones: &[(&str, String)], trusted: bool) -> Synced {
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let writer = config::secondary_catalogs_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = zones
         .iter()
         .map(|(apex, text)| Payload::CreateFile {

@@ -22,6 +22,9 @@ use crate::command::copies::root::LocalRootState;
 use crate::node::Node;
 use crate::server::Server;
 
+/// The secondary catalog zones of a revision, by their ids.
+pub type SecondaryCatalogs = BTreeMap<zone::ZoneId, crate::zones::SecondaryCatalog>;
+
 /// Everything the running server reads, from one generation.
 ///
 /// `node` is here beside `server` because the listener reconciler reads it, and a
@@ -86,6 +89,10 @@ pub struct Snapshot {
     /// stop. A stopped zone keeps its name alone, so a reader of the members of a stopped catalog
     /// zone reads them here. Empty unless [`Snapshot::with_catalog_members`] gives them.
     pub catalog_members: Arc<std::collections::HashMap<zone::ZoneId, zone::catalog::Catalog>>,
+    /// Each secondary catalog zone of the revision, by its id, as its `zone.toml` says: its scope,
+    /// `[member]` and its profiles. Each is in `secondaries` too. Empty unless
+    /// [`Snapshot::with_secondary_catalogs`] gives them.
+    pub secondary_catalogs: Arc<SecondaryCatalogs>,
     /// For each operator zone of `zones`, the publish at which it came to serve last, where it
     /// serves now. [`Live`] writes it at each publish, in place of what the caller gave, because
     /// only `Live` sees every publish. A snapshot that no `Live` published has none.
@@ -177,6 +184,7 @@ impl Snapshot {
             catalogs: Arc::default(),
             salted: Arc::default(),
             catalog_members: Arc::default(),
+            secondary_catalogs: Arc::default(),
             serving: Serving::default(),
             local_root: None,
         }
@@ -224,6 +232,15 @@ impl Snapshot {
         }
     }
 
+    /// The same snapshot with `secondary_catalogs`, each secondary catalog zone of the revision.
+    #[must_use]
+    pub fn with_secondary_catalogs(self, secondary_catalogs: Arc<SecondaryCatalogs>) -> Self {
+        Self {
+            secondary_catalogs,
+            ..self
+        }
+    }
+
     /// The same snapshot with the stub zones `stubs` and the rules of their routes.
     #[must_use]
     pub fn with_stubs(
@@ -262,6 +279,8 @@ pub struct Unserved {
     pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
     /// The ids of the catalog zones of the revision, by the `kind` of each `zone.toml`.
     pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// Each secondary catalog zone of the revision, by the `kind` of each `zone.toml`.
+    pub secondary_catalogs: SecondaryCatalogs,
     /// Each member that the build of a catalog zone gave a salt. The save of a change logs them
     /// once its generation is active, and the snapshot keeps them for its readers.
     pub salted: Vec<crate::zones::SaltedMember>,
@@ -310,6 +329,7 @@ impl Unserved {
         .with_catalogs(self.catalogs)
         .with_salted(Arc::new(self.salted))
         .with_catalog_members(Arc::new(catalog_members))
+        .with_secondary_catalogs(Arc::new(self.secondary_catalogs))
         .with_local_root(self.local_root)
     }
 }

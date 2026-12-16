@@ -582,7 +582,7 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the local root, and the walk asks the root servers. The server serves no local root yet. For a secondary catalog zone, delete the zone, or make it again as a secondary. The server serves no secondary catalog zone yet |
+| `that this build reads and does not serve yet`      | Delete the local root, and the walk asks the root servers. The server serves no local root yet |
 | `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog`, `local_root` or `secondary_catalog` |
 | `is a key of a secondary catalog zone`              | Delete the key, or set `kind = "secondary_catalog"` (on a local root: delete the key) |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"` (on a local root: delete the key) |
@@ -686,9 +686,8 @@ of the entry. A change that adds such a stub or forward is refused, and the conf
 stays. Remove the member at its producer: the next sync of the catalog removes it. Or delete the
 catalog. Then add the stub or the forward.
 
-This build makes no member and runs no sync yet, and it refuses a secondary catalog zone. So the
-case below applies once a build makes members. An older build took such a set where the member had
-no copy yet, was turned off, or held a delegation at that name. After the upgrade, the start stops
+An older build took such a set where the member had no copy yet, was turned off, or held a
+delegation at that name. After the upgrade, the start stops
 with the message above. Stop the service, for example with `systemctl stop tadoru`. Delete the `[[forward]]` with
 `tadoru config edit server.toml`, or delete the folder of the stub, such as
 `./data/config/zones/lab`. Then start the service again. Remove the member at its producer, and add

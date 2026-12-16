@@ -160,6 +160,30 @@ fn no_page_cites_a_decision() {
     }
 }
 
+/// No page says that the server refuses a secondary catalog zone or makes no member of one. The
+/// kind is served, and its sync makes and deletes the members. The text of each page is read with
+/// its lines joined, so a claim that a line break splits is still found.
+#[test]
+fn no_page_says_that_the_server_makes_no_member() {
+    const CLAIMS: [&str; 6] = [
+        "serves no secondary catalog zone",
+        "refuses a secondary catalog zone",
+        "a change that writes a secondary catalog zone is refused",
+        "makes no member",
+        "runs no sync yet",
+        "does not make members",
+    ];
+    for (name, page) in pages() {
+        let text = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        for claim in CLAIMS {
+            assert!(
+                !text.contains(claim),
+                "manual/{name} still says that the server {claim:?}"
+            );
+        }
+    }
+}
+
 /// Every metric name that the scanned files of the workspace declare, sorted.
 ///
 /// A metric is a `pub const` whose value starts with `dns_`, which is how each crate names the

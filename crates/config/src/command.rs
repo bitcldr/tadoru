@@ -428,8 +428,6 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use builders::secondary_catalogs_for_tests;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
@@ -3925,6 +3923,7 @@ fn validate(
     let (stubs, stub_rules) =
         crate::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
     let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
+    let secondary_catalogs = crate::zones::secondary_catalogs_in(&roots.config.path, &zone_parts)?;
     let local_root = copies::root::root_part(&zone_parts);
     let catalogs =
         std::sync::Arc::new(crate::zones::catalog_ids(&zone_parts).into_iter().collect());
@@ -3955,6 +3954,7 @@ fn validate(
         stub_rules,
         secondaries,
         catalogs,
+        secondary_catalogs,
         salted,
         local_root,
     };

@@ -521,12 +521,9 @@ fn the_check_of_a_set_refuses_a_stub_or_a_forward_in_a_member_and_the_history_ke
     for files in [&with_stub, &with_forward] {
         crate::check_set_of_history(root, &as_pairs(files)).expect("a generation of the history");
     }
-    // The control: a forward beside the member is no refusal of the forward. The check of a set
-    // that a restore makes active then refuses the kind of the catalog, which this build does not
-    // serve yet.
+    // The control: a forward beside the member is no refusal, and the set passes.
     let beside = set_of(&forward_at("partner2.example"), &off, &[]);
-    let refused = crate::check_set(root, &as_pairs(&beside)).expect_err("the kind of the catalog");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    crate::check_set(root, &as_pairs(&beside)).expect("a forward beside the member");
 }
 
 /// A command submitted at `now` that writes `payload`, from the API.
@@ -562,9 +559,7 @@ fn a_revision_with_a_forward_in_a_member_is_refused() {
         runtime: decided("run"),
     };
     crate::prepare(&roots).unwrap();
-    let manager = crate::ConfigManager::open(&roots)
-        .unwrap()
-        .with_secondary_catalogs();
+    let manager = crate::ConfigManager::open(&roots).unwrap();
     let create = |id: &str, content: &str| crate::Payload::CreateFile {
         path: Path::new(DIR).join(id).join(META),
         content: String::from(content),

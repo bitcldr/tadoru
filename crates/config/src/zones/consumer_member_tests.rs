@@ -313,8 +313,7 @@ fn member_of_names_a_secondary_catalog_of_the_set() {
 /// Test 20a. The check of the set that a restore makes active refuses a member whose catalog the
 /// set does not hold, at the member's `member_of`, with the words of an id of no zone. The set
 /// reaches the read of its secondaries before the read of its zones, so this runs the check of
-/// that read. The control: the same set with its catalog passes the check of the member, and is
-/// refused by the switch alone, at the `kind` of the catalog. Break: the check of `member_of` kept
+/// that read. The control: the same set with its catalog passes. Break: the check of `member_of` kept
 /// in the read of the zones alone, so the refusal names another place.
 #[test]
 fn a_restore_refuses_a_member_whose_catalog_is_gone() {
@@ -341,9 +340,7 @@ fn a_restore_refuses_a_member_whose_catalog_is_gone() {
         (catalog, CATALOG_TEXT),
         (member, MEMBER_TEXT),
     ];
-    let refused = crate::check_set_of_running(root, &files).expect_err("the switch");
-    assert_eq!(refused.file, root.join(catalog));
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    crate::check_set_of_running(root, &files).expect("the member with its catalog");
 }
 
 /// The eight ways that a member's own file, its profile and `[member]` of its catalog write a

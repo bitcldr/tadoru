@@ -94,7 +94,7 @@ pub use learned_stub::{
 #[cfg(fuzzing)]
 pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
-pub use member::Member;
+pub use member::{Consumer, Member};
 pub use notes::{Expiry, Notes, RecordComment};
 pub use notify::{Notifiers, NotifySender, NotifyTargets};
 pub use policy::{
@@ -1513,6 +1513,12 @@ pub struct Overrides {
     member: Option<Member>,
     /// Whether `query_from` is the default of a catalog zone, which its `zone.toml` does not write.
     query_from_default: bool,
+    /// What a member of a secondary catalog zone is to its catalog.
+    consumer: Option<Consumer>,
+    /// Whether `notify` comes from the catalog of a member, which its `zone.toml` does not write.
+    notify_taken: bool,
+    /// Whether `transfer` comes from the catalog of a member, which its `zone.toml` does not write.
+    transfer_taken: bool,
 }
 
 impl Overrides {
@@ -1533,6 +1539,9 @@ impl Overrides {
             notifiers: None,
             member: None,
             query_from_default: false,
+            consumer: None,
+            notify_taken: false,
+            transfer_taken: false,
         }
     }
 

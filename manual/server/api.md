@@ -7517,8 +7517,8 @@ an empty value: a table with no rule, or an empty list, names nobody, whatever `
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `notify` | array of string or `null` | yes | The secondaries that the zone notifies when its serial changes: the `notify` list of `zone.toml`, in the order of the file, each an address with its port, such as `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the zone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list changes nothing. |
-| `transfer` | [`TransferRow`](#schema-transferrow) or `null` | yes | Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`. |
+| `notify` | array of string or `null` | yes | The secondaries that the zone notifies when its serial changes: the `notify` list of `zone.toml`, in the order of the file, each an address with its port, such as `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the zone notifies the list of `[zones]`, or a member of a secondary catalog zone the list of its catalog first. An empty list where the file names `notify = []`, so the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list changes nothing. |
+| `transfer` | [`TransferRow`](#schema-transferrow) or `null` | yes | Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`, or, for a member of a secondary catalog zone, the rules of its catalog first. |
 
 <a id="schema-requestedplace"></a>
 

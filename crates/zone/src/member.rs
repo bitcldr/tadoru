@@ -1,5 +1,6 @@
 //! The member keys of the `zone.toml` of a primary zone and the `query_from` that its file
-//! writes, which a read of the zone shows.
+//! writes, which a read of the zone shows, and what a member of a secondary catalog zone takes
+//! from its catalog.
 
 use dns_proto::heap_block;
 
@@ -68,6 +69,80 @@ impl Member {
     }
 }
 
+/// What a member of a secondary catalog zone is to its catalog, as `config` read it: the keys that
+/// the sync writes in its `zone.toml`, the profile of the catalog that it takes its settings from,
+/// and the settings that its own file writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Consumer {
+    catalog: ZoneId,
+    label: String,
+    groups: Vec<String>,
+    profile: Option<String>,
+    set_here: Vec<&'static str>,
+}
+
+impl Consumer {
+    /// The member of the secondary catalog zone `catalog` at the label `label`, in the text form
+    /// of `member_label`, with its stored `groups`, the `name` of the first profile of its catalog
+    /// that names one of them, and `set_here`, the member settings that its own `zone.toml` writes.
+    #[must_use]
+    pub fn new(
+        catalog: ZoneId,
+        label: String,
+        groups: Vec<String>,
+        profile: Option<String>,
+        set_here: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            catalog,
+            label,
+            groups,
+            profile,
+            set_here,
+        }
+    }
+
+    /// The heap that the member holds, for the footprint of the zone.
+    pub(crate) fn heap_bound(&self) -> usize {
+        sum([
+            heap_block(self.catalog.0.capacity()),
+            heap_block(self.label.capacity()),
+            items::<String>(self.groups.capacity()),
+            sum(self.groups.iter().map(|group| heap_block(group.capacity()))),
+            self.profile
+                .as_ref()
+                .map_or(0, |profile| heap_block(profile.capacity())),
+            items::<&'static str>(self.set_here.capacity()),
+        ])
+    }
+
+    /// `member_of`: the id of the secondary catalog zone that made the zone.
+    pub fn catalog(&self) -> &ZoneId {
+        &self.catalog
+    }
+
+    /// `member_label`, in its text form.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// `member_groups`: the groups of the member that name a profile of its catalog.
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+
+    /// The `name` of the profile that the member takes its settings from, or `None`.
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
+    /// The member settings that the member's own `zone.toml` writes, in the order of the keys of a
+    /// profile.
+    pub fn set_here(&self) -> &[&'static str] {
+        &self.set_here
+    }
+}
+
 impl Overrides {
     /// These values with `query_from` marked as the default of a catalog zone, which its
     /// `zone.toml` does not write.
@@ -97,5 +172,104 @@ impl Overrides {
     /// The member keys of the zone, where its `zone.toml` names a catalog zone of this server.
     pub fn member(&self) -> Option<&Member> {
         self.member.as_ref()
+    }
+
+    /// These values with `consumer`, where the zone is a member of a secondary catalog zone, and
+    /// with `notify` and `transfer` marked where they come from the catalog and not from the
+    /// member's own `zone.toml`.
+    #[must_use]
+    pub fn with_consumer(
+        self,
+        consumer: Option<Consumer>,
+        notify_taken: bool,
+        transfer_taken: bool,
+    ) -> Self {
+        Self {
+            consumer,
+            notify_taken,
+            transfer_taken,
+            ..self
+        }
+    }
+
+    /// What the zone is to the secondary catalog zone that made it, or `None`.
+    pub fn consumer(&self) -> Option<&Consumer> {
+        self.consumer.as_ref()
+    }
+
+    /// The notify list that the `zone.toml` of the zone writes, `None` where it writes none. A
+    /// member that takes the list of its catalog writes none.
+    pub fn notify_written(&self) -> Option<&crate::NotifyTargets> {
+        self.notify.as_ref().filter(|_| !self.notify_taken)
+    }
+
+    /// The rules of zone transfers that the `zone.toml` of the zone writes, `None` where it writes
+    /// none. A member that takes the rules of its catalog writes none.
+    pub fn transfer_written(&self) -> Option<&crate::TransferRules> {
+        self.transfer.as_ref().filter(|_| !self.transfer_taken)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use dns_proto::Name;
+
+    use super::*;
+    use crate::{NotifyTargets, TransferRules, Zone};
+
+    /// The member `shop` of the secondary catalog zone `partner`.
+    fn consumer() -> Consumer {
+        Consumer::new(
+            ZoneId::new("partner").unwrap(),
+            String::from("xcagvnti"),
+            vec![String::from("fast"), String::from("operator-x-foo")],
+            Some(String::from("fast")),
+            vec!["query_from", "min_refresh"],
+        )
+    }
+
+    /// The footprint of a zone counts what a member is to its catalog, as it counts the member keys
+    /// of a primary. Break: the consumer left out of the footprint of the overrides.
+    #[test]
+    fn the_footprint_counts_the_consumer() {
+        let zone = || {
+            Zone::unloaded(
+                ZoneId::new("shop").unwrap(),
+                Name::from_text("shop.example").unwrap(),
+            )
+        };
+        let plain = zone();
+        let member = zone().with_overrides(Overrides::default().with_consumer(
+            Some(consumer()),
+            false,
+            false,
+        ));
+        assert!(
+            member.footprint() >= plain.footprint() + "xcagvnti".len() + "operator-x-foo".len(),
+            "{} against {}",
+            member.footprint(),
+            plain.footprint()
+        );
+    }
+
+    /// `notify` and `transfer` that a member takes from its catalog are not the member's own, and
+    /// the same values written in its own file are. Break: a mark that hides its own value too.
+    #[test]
+    fn taken_values_are_not_written() {
+        let notify = NotifyTargets::default();
+        let transfer = TransferRules::default();
+        let values = Overrides::default()
+            .with_notify(Some(notify.clone()))
+            .with_transfer(Some(transfer.clone()));
+        let taken = values.clone().with_consumer(Some(consumer()), true, true);
+        assert_eq!(taken.notify(), Some(&notify), "in force");
+        assert_eq!(taken.notify_written(), None);
+        assert_eq!(taken.transfer(), Some(&transfer), "in force");
+        assert_eq!(taken.transfer_written(), None);
+        let own = values.with_consumer(Some(consumer()), false, false);
+        assert_eq!(own.notify_written(), Some(&notify));
+        assert_eq!(own.transfer_written(), Some(&transfer));
+        assert_eq!(own.consumer().map(Consumer::profile), Some(Some("fast")));
     }
 }

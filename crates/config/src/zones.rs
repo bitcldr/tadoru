@@ -75,16 +75,17 @@ mod zonemd_tests;
 pub use catalog_member::{CatalogMember, SaltedMember};
 pub use catalog_standing::{CatalogStanding, catalog_standing_in, catalog_standing_in_set};
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
+pub(crate) use consumer_member::secondary_catalogs_in;
 use consumer_member::{ConsumerMember, Consumers};
 pub(crate) use local_root::local_roots_in_set;
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };
+pub(crate) use secondary_catalog::secondary_catalogs_in_set;
 pub use secondary_catalog::{
     DEFAULT_MAX_MEMBERS, MAX_MEMBER_NAMES, MAX_MEMBERS, MAX_PROFILES, MemberSettings, Profile,
     SecondaryCatalog,
 };
-pub(crate) use secondary_catalog::{secondary_catalog_ids, secondary_catalogs_in_set};
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
 
@@ -899,6 +900,16 @@ fn read_entry_with(
     let taken = consumers.taken(root, &meta_path, checked.kind())?;
     let policy = policy_of(&raw, &meta_path, checked.apex())?;
     let overrides = overrides_with(&raw, &checked, &meta_path, taken.as_ref())?;
+    // A member keeps what it is to its catalog, and which of `notify` and `transfer` its own file
+    // writes, so a read of the zone shows the keys of the file alone as its own.
+    let overrides = match &taken {
+        Some(taken) => overrides.with_consumer(
+            Some(taken.consumer(&raw)),
+            raw.notify.is_none() && taken.notify().is_some(),
+            raw.transfer.is_none() && taken.transfer().is_some(),
+        ),
+        None => overrides,
+    };
     // The kind decides the pair. A stub that learns its servers holds no records, because the
     // server reads only one of the two.
     let records = match (checked.has_records(), parts.records.as_deref()) {
@@ -1400,7 +1411,7 @@ pub(crate) fn catalogs_in_set(
 
 /// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
 /// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
-/// under `root`: a local root or a secondary catalog zone. A manager that keeps the kind refused,
+/// under `root`: a local root. A manager that keeps the kind refused,
 /// a restore before it replaces anything, and `tadoru config validate` of a zone each refuse with
 /// it. A start does not judge the kind: a start that refused would take every answer down.
 ///
@@ -1414,7 +1425,6 @@ pub fn refuse_unserved_kind(root: &Path, kind: &str, ids: &[&ZoneId]) -> Result<
     // A primary at the root is refused, so a local root has one way out.
     let way_out = match kind {
         LOCAL_ROOT => "Delete the zone, and the walk asks the root servers",
-        SECONDARY_CATALOG => "Delete the zone, or make it again as a secondary",
         _ => "Delete the zone, or make it again as a primary",
     };
     Err(ConfigError::invalid(
@@ -2394,15 +2404,6 @@ pub(crate) fn check_without_set(
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
     let entry = read_entry(root, id, parts, false, Logging::Warn, Key::Written)?;
-    // A secondary catalog zone that reads is still refused, as the write path of this build
-    // refuses it.
-    if parts
-        .meta
-        .as_deref()
-        .is_some_and(|meta| says_kind(meta, SECONDARY_CATALOG))
-    {
-        return refuse_unserved_kind(root, SECONDARY_CATALOG, &[id]);
-    }
     let read = match entry {
         Entry::Zone(read, _) => read,
         // A stub zone, read and checked with its servers. It holds no records to check.

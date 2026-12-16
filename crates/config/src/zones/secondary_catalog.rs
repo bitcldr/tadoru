@@ -5,7 +5,8 @@
 //! `max_members`, `[member]` and `[[group]]`. Its copy is the copy of a secondary: the read of a
 //! set compiles it and lists it as one ([`ZoneKind::copies`], [`ZoneKind::copy`]), and each barrier
 //! of a journal refuses a write onto it by its word (`says_secondary`). Each of the four keys is
-//! refused on every other kind. This build reads the kind and does not serve it yet.
+//! refused on every other kind. The refresh task copies it as a secondary, and its sync makes and
+//! deletes the members that its copy lists.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -450,8 +451,8 @@ pub(super) fn refuse_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<()
 }
 
 /// The ids of the secondary catalog zones of the files of a set, as the applier holds them, by the
-/// `kind` of each `zone.toml`, in the order of the ids, with no other check: what the switch of
-/// the manager refuses. A file of a zone that is not text is refused, as the write path refuses it.
+/// `kind` of each `zone.toml`, in the order of the ids, with no other check: the catalogs whose
+/// syncs the record of a revision keeps. A file of a zone that is not text is refused, as the write path refuses it.
 pub(crate) fn secondary_catalogs_in_set(
     root: &Path,
     files: &crate::generation::FileSet,
@@ -461,7 +462,7 @@ pub(crate) fn secondary_catalogs_in_set(
 
 /// The ids of the secondary catalog zones of `parts`, by the `kind` of each `zone.toml`, in the
 /// order of the ids, with no other check. A text that does not read says no kind.
-pub(crate) fn secondary_catalog_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<ZoneId> {
+pub(super) fn secondary_catalog_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<ZoneId> {
     parts
         .iter()
         .filter(|(_, parts)| {

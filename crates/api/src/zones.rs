@@ -253,13 +253,15 @@ pub struct NsTtlRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ReplicationRow {
     /// Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file
-    /// holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`.
+    /// holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`, or, for a
+    /// member of a secondary catalog zone, the rules of its catalog first.
     #[schema(required = true)]
     pub transfer: Option<TransferRow>,
     /// The secondaries that the zone notifies when its serial changes: the `notify` list of
     /// `zone.toml`, in the order of the file, each an address with its port, such as
     /// `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the
-    /// zone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so
+    /// zone notifies the list of `[zones]`, or a member of a secondary catalog zone the list of its
+    /// catalog first. An empty list where the file names `notify = []`, so
     /// the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list
     /// changes nothing.
     #[schema(required = true)]
@@ -897,31 +899,38 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
     }
 }
 
-/// What `overrides`, the values of the `zone.toml` of a primary zone, name for zone transfers and
-/// NOTIFY. Each is `None` where the file names none, and the value of the file where it names one,
-/// a table with no rule and an empty list included: the value of `zone.toml` alone, never what
-/// `[zones]` gives the zone.
+/// What `overrides`, the values of the `zone.toml` of a zone, name for zone transfers and NOTIFY.
+/// Each is `None` where the file names none, and the value of the file where it names one, a table
+/// with no rule and an empty list included: the value of `zone.toml` alone, never what `[zones]`
+/// gives the zone. A member of a secondary catalog zone shows only what its own file writes, not
+/// what it takes from its catalog, so the row sent back as a `PATCH` writes nothing into the file
+/// of the member.
 fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
     ReplicationRow {
-        transfer: overrides.transfer().map(|rules| TransferRow {
-            allow: rules
-                .rules()
-                .iter()
-                .map(|rule| TransferRuleRow {
-                    from: (!rule.networks().is_empty())
-                        .then(|| rule.networks().iter().map(ToString::to_string).collect()),
-                    key: (!rule.keys().is_empty()).then(|| {
-                        rule.keys()
-                            .iter()
-                            .map(|key| config::transfer::shown_key(key))
-                            .collect()
-                    }),
-                })
-                .collect(),
-        }),
+        transfer: overrides.transfer_written().map(transfer_row),
         notify: overrides
-            .notify()
+            .notify_written()
             .map(|list| list.targets().iter().map(ToString::to_string).collect()),
+    }
+}
+
+/// The `[transfer]` table of `rules`, each rule with its networks and the names of its keys.
+pub(crate) fn transfer_row(rules: &zone::TransferRules) -> TransferRow {
+    TransferRow {
+        allow: rules
+            .rules()
+            .iter()
+            .map(|rule| TransferRuleRow {
+                from: (!rule.networks().is_empty())
+                    .then(|| rule.networks().iter().map(ToString::to_string).collect()),
+                key: (!rule.keys().is_empty()).then(|| {
+                    rule.keys()
+                        .iter()
+                        .map(|key| config::transfer::shown_key(key))
+                        .collect()
+                }),
+            })
+            .collect(),
     }
 }
 
@@ -1646,3 +1655,9 @@ mod stub_settings_tests;
 
 #[cfg(test)]
 mod journal_tests;
+
+// The tests make a manager that takes a secondary, through the server of the tests of the
+// secondary zones, which a build with debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod member_tests;

@@ -165,6 +165,18 @@ pub(super) enum Consumers {
     },
 }
 
+/// Each secondary catalog zone of `parts`, read and checked, by its id: what a snapshot keeps of
+/// them for its readers.
+pub(crate) fn secondary_catalogs_in(
+    root: &Path,
+    parts: &BTreeMap<ZoneId, Parts<'_>>,
+) -> Result<BTreeMap<ZoneId, SecondaryCatalog>, ConfigError> {
+    match Consumers::of(root, parts)? {
+        Consumers::Set { catalogs, .. } => Ok(catalogs),
+        Consumers::Alone => Ok(BTreeMap::new()),
+    }
+}
+
 impl Consumers {
     /// The secondary catalog zones of `parts`, each read and checked, so a mistake in one is
     /// refused in its own words before a member of it is read.
@@ -235,7 +247,7 @@ impl Consumers {
             .iter()
             .enumerate()
             .find(|(_, profile)| member.groups().contains(profile.name()))
-            .map(|(at, profile)| (at, profile.settings()));
+            .map(|(at, profile)| (at, profile.name(), profile.settings()));
         Ok(Some(Taken {
             own,
             catalog: id,
@@ -254,7 +266,7 @@ pub(super) struct Taken<'a> {
     own: &'a Secondary,
     catalog: &'a ZoneId,
     catalog_meta: PathBuf,
-    profile: Option<(usize, &'a MemberSettings)>,
+    profile: Option<(usize, &'a GroupValue, &'a MemberSettings)>,
     member: &'a MemberSettings,
     primaries: &'a Primaries,
 }
@@ -275,7 +287,7 @@ impl<'a> Taken<'a> {
     /// its place in the catalog's `zone.toml`.
     fn tables(&self) -> impl Iterator<Item = (String, &'a MemberSettings)> {
         self.profile
-            .map(|(at, settings)| (format!("group[{at}]"), settings))
+            .map(|(at, _, settings)| (format!("group[{at}]"), settings))
             .into_iter()
             .chain([(String::from("member"), self.member)])
     }
@@ -283,6 +295,43 @@ impl<'a> Taken<'a> {
     /// The first value of the tables of the catalog that `pick` finds.
     fn first<T>(&self, pick: impl Fn(&'a MemberSettings) -> Option<T>) -> Option<T> {
         self.tables().find_map(|(_, settings)| pick(settings))
+    }
+
+    /// What the member is to its catalog, for the read of the zone: the keys that the sync writes,
+    /// the `name` of its profile, and the member settings that `raw`, its own `zone.toml`, writes.
+    pub(super) fn consumer(&self, raw: &raw::Zone) -> zone::Consumer {
+        let member = self.own.member.as_ref();
+        let set_here = [
+            ("primaries", raw.primaries.is_some()),
+            ("query_from", raw.query_from.is_some()),
+            ("notify", raw.notify.is_some()),
+            ("transfer", raw.transfer.is_some()),
+            ("notify_from", raw.notify_from.is_some()),
+            ("min_refresh", raw.min_refresh.is_some()),
+            ("max_refresh", raw.max_refresh.is_some()),
+            ("min_retry", raw.min_retry.is_some()),
+            ("max_retry", raw.max_retry.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect();
+        zone::Consumer::new(
+            self.catalog.clone(),
+            member
+                .map(|member| member.label().to_string())
+                .unwrap_or_default(),
+            member
+                .map(|member| {
+                    member
+                        .groups()
+                        .iter()
+                        .map(|group| group.as_str().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            self.profile.map(|(_, name, _)| name.as_str().to_owned()),
+            set_here,
+        )
     }
 
     /// The `query_from` of the catalog for a member whose own file writes none.

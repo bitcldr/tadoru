@@ -672,7 +672,7 @@ fn a_secondary_catalog_is_a_secondary_of_the_set() {
     assert!(!ids.contains(&ZoneId::new("home-arpa").unwrap()), "{ids:?}");
     assert!(says_secondary(&text));
     assert_eq!(
-        secondary_catalog_ids(&parts),
+        secondary_catalog::secondary_catalog_ids(&parts),
         vec![ZoneId::new("partner").unwrap()]
     );
 }

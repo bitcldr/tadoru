@@ -134,7 +134,6 @@ impl Server {
     /// [`NOW`] with the witness seeded.
     pub(super) fn new(lines: &str) -> Self {
         let (dir, writer) = manager();
-        let writer = writer.with_secondary_catalogs();
         writer
             .submit(
                 Command {
@@ -450,7 +449,6 @@ pub(super) fn start(
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_secondary_catalogs()
         .with_preflight(Box::new(preflight))
         .with_commit(Box::new(commit));
     WALL.with(|clock| clock.set(now));

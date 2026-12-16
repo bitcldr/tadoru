@@ -3235,9 +3235,8 @@ and a `[[forward]]` for one name are refused, and so is a stub at the name of a 
 A stub or a `[[forward]]` at or below the name of a member of a secondary catalog zone is refused
 too, because the member answers those names itself. A delegation in the member makes no exception,
 and neither does a member that is turned off, stopped or has no copy yet. Remove the member at its
-producer, or delete its catalog, then add the stub. This build makes no member and runs no sync
-yet, so the rule waits for a build that makes members. From that build on, a set that an older build
-took can stop the start ([A stub or a forward inside a member of a catalog](troubleshooting.md#a-stub-or-a-forward-inside-a-member-of-a-catalog)).
+producer, or delete its catalog, then add the stub. A set that an older build took can stop the
+start ([A stub or a forward inside a member of a catalog](troubleshooting.md#a-stub-or-a-forward-inside-a-member-of-a-catalog)).
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
 read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,
@@ -3539,10 +3538,9 @@ move that label, and each consumer resets the zone.
 
 A `secondary_catalog` zone is a secondary whose records are a catalog zone of another server, as
 RFC 9432 says. The server copies the catalog from its `primaries` and makes a member, a secondary
-zone of its own, for each zone that the catalog lists. This build reads and checks the kind, and
-the server does not serve one yet: a change that writes one is refused, a hand edit and the first
-start that adopts the configuration root too. `tadoru config validate` of its directory refuses it
-in the same words. This build makes no member yet.
+zone of its own, for each zone that the catalog lists, inside the names of `member_names`. Where
+the catalog drops a zone, the server deletes that member. [Catalog zones](zones.md#catalog-zones)
+says when the sync runs and what holds it back.
 
 ```toml
 # zones/partner-catalog/zone.toml: the catalog of a partner, and the members that it lists
@@ -3671,8 +3669,7 @@ the catalog's `zone.toml`, at the table of the upper key, or else of the lower k
 `member.max_refresh`. A table that writes both keys of a pair reversed is refused at that table.
 
 `tadoru config validate` of the directory of a member checks its own file alone, so a member with
-no `primaries` passes there. This build reads the three keys and makes no member yet, because a
-change that writes a secondary catalog zone is refused.
+no `primaries` passes there.
 
 ### Updates: `[[update.allow]]`
 
