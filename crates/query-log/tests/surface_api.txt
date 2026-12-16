@@ -352,6 +352,7 @@ rollup/count.rs Counting end_try
 rollup/count.rs Counting forget_late_days
 rollup/count.rs Counting late_days
 rollup/count.rs Counting late_dropped
+rollup/count.rs Counting mark_days
 rollup/count.rs Counting mark_range
 rollup/count.rs Counting new
 rollup/count.rs Counting next

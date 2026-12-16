@@ -49,8 +49,13 @@ fn keep_segment_1(run: &mut Run) {
 /// Put `rows` rows of [`NOW`] into the open segment of `run`, stop it, and add a frame of a later
 /// version to the newest segment of the day. The path of that segment below the root of the run.
 fn later_with(run: &mut Run, rows: u64) -> String {
+    later_at(run, rows, NOW)
+}
+
+/// [`later_with`], with the rows at `at`.
+fn later_at(run: &mut Run, rows: u64, at: i64) -> String {
     if rows > 0 {
-        send(run, 0, rows, NOW);
+        send(run, 0, rows, at);
         taken(run);
         synced(run);
     }
@@ -78,7 +83,7 @@ fn later_with(run: &mut Run, rows: u64) -> String {
     };
     drop(tree);
     let mut bytes = std::fs::read(&newest).unwrap();
-    bytes.extend_from_slice(&later_frame(9, NOW));
+    bytes.extend_from_slice(&later_frame(9, at));
     std::fs::write(&newest, &bytes).unwrap();
     attach_again(run);
     let leaf = newest.file_name().unwrap().to_string_lossy().into_owned();
@@ -293,6 +298,8 @@ fn step_5_writes_the_record_of_a_segment_that_it_deletes() {
         }
     });
     open_gate(&run);
+    // Step 6 waits for a seal past the hour of the rows of the deleted segment.
+    run.step(Duration::from_secs(3 * 3_600));
     until_done(&run, ticket);
     assert!(!run.root.path().join(&path).exists());
     let gone = seen.lock().unwrap().clone().unwrap();
@@ -468,6 +475,150 @@ fn the_parts_of_a_split_whose_segment_is_damaged_go_with_their_entries() {
     }
 }
 
+/// Step 1 deletes a later segment with 5 rows of the hour of NOW, and the owed
+/// start of the rollups takes the record. The hours through the hour of NOW are dark, with
+/// `Deleted`, no seal holds the hour of NOW, and the hour after it takes its seal once the clock
+/// passes it. Break: `start_rollups` takes no record.
+#[test]
+fn the_owed_start_darkens_the_hours_of_a_deleted_segment() {
+    use super::fault_tests::seal_of;
+    use crate::flow::testing::HOUR;
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    until_deleted(&run, &path);
+    run.until("the rollups run again", |flow| {
+        flow.health().rollups_stopped.is_none()
+    });
+    let dark = run.flow().health().uncounted.expect("a dark range");
+    assert_eq!(
+        (dark.through, dark.bound),
+        (hour_of(NOW), crate::segment::DarkBound::Deleted)
+    );
+    run.step(Duration::from_secs(3_600));
+    send(&run, 10, 3, NOW + HOUR + 1_000);
+    taken(&run);
+    run.step(Duration::from_secs(3_600));
+    run.step_until("a seal of the hour", Duration::from_secs(600), |_| {
+        seal_of(&run.telemetry(), hour_of(NOW) + HOUR)
+    });
+    assert!(!seal_of(&run.telemetry(), hour_of(NOW)));
+}
+
+/// The owed start fails, and the run stops after the delete. The next start reads the
+/// record from the job file, and gives the same dark range. Break: the first start of a run takes
+/// no record.
+#[test]
+fn a_start_after_the_delete_darkens_from_the_job_file() {
+    use super::damaged_tests::FAILED_STARTS;
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    FAILED_STARTS.lock().unwrap().push(run.telemetry());
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    until_deleted(&run, &path);
+    assert_eq!(run.flow().health().uncounted, None);
+    FAILED_STARTS
+        .lock()
+        .unwrap()
+        .retain(|root| *root != run.telemetry());
+    assert!(run.stop());
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    let dark = run.flow().health().uncounted.expect("a dark range");
+    assert_eq!(
+        (dark.through, dark.bound),
+        (hour_of(NOW), crate::segment::DarkBound::Deleted)
+    );
+}
+
+/// A stopped run whose last segment holds rows three hours past the clock, then a frame of a
+/// later version: a start whose closes wait replays the rows before it and waits before that
+/// segment. The path of the segment below the root of the run, and the time of its rows.
+fn ahead_of_the_replay() -> (Run, String, i64) {
+    use crate::flow::testing::HOUR;
+    let mut run = Run::started();
+    send(&run, 0, 3, NOW);
+    taken(&run);
+    synced(&run);
+    assert!(run.stop());
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    // Rows three hours ahead of the clock, which no close of this run passes.
+    let later = NOW + 3 * HOUR;
+    send(&run, 10, 3, later);
+    taken(&run);
+    synced(&run);
+    assert!(run.stop());
+    run.clock.step(Duration::from_secs(3 * 3_600 + 600));
+    // The segment that holds the rows of the later hour takes a frame of a later version.
+    let log = run.telemetry().join(DAY_FOLDER);
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(&log)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".seg"))
+        .collect();
+    files.sort();
+    let leaf = files
+        .into_iter()
+        .rev()
+        .find(|leaf| {
+            crate::rollup::question_hours(&tree, &format!("{DAY_FOLDER}/{leaf}"))
+                .hours
+                .is_some_and(|(_, latest)| latest == hour_of(later))
+        })
+        .unwrap();
+    drop(tree);
+    let path = format!("telemetry/{DAY_FOLDER}/{leaf}");
+    let mut bytes = std::fs::read(run.root.path().join(&path)).unwrap();
+    bytes.extend_from_slice(&later_frame(9, later));
+    std::fs::write(run.root.path().join(&path), &bytes).unwrap();
+    (run, path, later)
+}
+
+/// The rollups run and still replay: a close of the replay waits for the lock of the
+/// month files, before a frame of rows three hours later in a segment of a later version. Step 1
+/// writes the entry of that segment, and its delete fails once. The next try deletes it with the
+/// record as it was, ahead of the replay. The rollups start again from the disk, and that start
+/// darkens the hours through the hour of the rows. Breaks: the delete only forgets the segment, and
+/// the rollups act only where the record grows.
+#[test]
+fn a_delete_ahead_of_the_replay_starts_the_rollups_again_with_the_record() {
+    let (mut run, path, later) = ahead_of_the_replay();
+    attach_again(&mut run);
+    let held = crate::backup::testing::hold_months(run.root.path());
+    run.recorder.fail(Step::Unlink, &path, Errno::IO);
+    run.start(free());
+    run.until_started();
+    assert!(
+        run.flow().health().rollups_stopped.is_none(),
+        "the rollups run"
+    );
+    assert_eq!(run.flow().health().uncounted, None);
+    redact(&run);
+    run.step_until("the failed delete", Duration::from_secs(10), |_| {
+        fired(&run, Step::Unlink, &path)
+    });
+    until_deleted(&run, &path);
+    run.step_until("the dark range", Duration::from_secs(30), |flow| {
+        flow.health().uncounted.is_some()
+    });
+    // The dark range ends at the hour of the rows of the deleted segment. The owed start also
+    // meets a hole, so the word can be that of its head or of the clock.
+    let dark = run.flow().health().uncounted.unwrap();
+    assert_eq!(dark.through, hour_of(later), "{dark:?}");
+    drop(held);
+}
+
 /// Each crash image from the write of the job file of step 1 to the end of its deletes: where
 /// the file of the later segment is gone, the job file holds its entry. Break: write the record
 /// after the deletes.
@@ -506,6 +657,180 @@ fn each_crash_image_of_step_1_that_lacks_the_segment_holds_its_entry() {
         );
     });
     assert!(lacking > 0);
+}
+
+/// The unlink of a later segment goes, and the sync of its folder fails, which stops
+/// the tree. The job file holds the entry, and the next start darkens the hours of the rows of the
+/// segment. Break: no handling of a delete whose file is gone after an error.
+#[test]
+fn a_failed_sync_after_the_unlink_keeps_the_loss_for_the_next_start() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    let folder = format!("telemetry/{DAY_FOLDER}");
+    run.start(free());
+    run.until_started();
+    run.recorder.fail(Step::Sync, &folder, Errno::IO);
+    redact(&run);
+    until_deleted(&run, &path);
+    run.step_until("the failed sync", Duration::from_secs(10), |_| {
+        fired(&run, Step::Sync, &folder)
+    });
+    assert!(gone_now(&run).iter().any(|entry| entry.hours.is_some()));
+    run.stop();
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    let dark = run.flow().health().uncounted.expect("a dark range");
+    assert_eq!(dark.through, hour_of(NOW));
+}
+
+/// The first head of a start after the delete takes the record into its bound. The deleted segment
+/// held rows three hours past the clock, which no seal and no frame left holds. A cut after the
+/// delete, then the newest segment sealed by a start of the segment layer, so the next start opens
+/// a head of its own: that head bounds the hour before the hour of those rows. Break: the bound of
+/// the start takes no record.
+#[test]
+fn the_first_head_of_a_start_takes_the_record_into_its_bound() {
+    use super::damaged_tests::FAILED_STARTS;
+    use crate::flow::testing::HOUR;
+    use crate::frame::HeadBound;
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let later = NOW + 3 * HOUR;
+    let path = later_at(&mut run, 5, later);
+    FAILED_STARTS.lock().unwrap().push(run.telemetry());
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    until_deleted(&run, &path);
+    FAILED_STARTS
+        .lock()
+        .unwrap()
+        .retain(|root| *root != run.telemetry());
+    assert!(!gone_now(&run).is_empty());
+    keep_segment_1(&mut run);
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let newest = crate::segment::survey(&tree)
+        .unwrap()
+        .into_iter()
+        .filter_map(|known| known.number.zip(known.bound))
+        .max_by_key(|(number, _)| *number)
+        .unwrap();
+    match newest.1 {
+        HeadBound::Open { hour, .. } => assert!(
+            hour >= hour_of(later) - HOUR,
+            "{newest:?} below the hour before {}",
+            hour_of(later)
+        ),
+        bound => panic!("the head of the start holds {bound:?}"),
+    }
+}
+
+/// Plant into the stopped `run` a job of one request with the gone files `gone`, before its step
+/// 1, as a job that a cut left after it deleted them.
+fn plant_job(run: &Run, gone: Vec<Gone>) {
+    let job = crate::frame::Job {
+        id: 11,
+        started_at: NOW,
+        requests: vec![crate::frame::Request {
+            who: "admin".to_owned(),
+            at: NOW,
+            number: 0,
+            column: Column::Name,
+            purge: false,
+        }],
+        deleted: Vec::new(),
+        boundary: None,
+        cursor: None,
+        in_work: None,
+        starts: 0,
+        next: None,
+        room: None,
+        split: Vec::new(),
+        gone,
+    };
+    super::finish_tests::plant(run, super::JOB_FILE, &super::job_bytes(&job).unwrap());
+}
+
+/// A job of 64 entries whose first is a range around the number of the later segment, with the
+/// hours of NOW alone. The start takes the range live, and the replay waits before the segment.
+/// Step 1 deletes the segment, whose rows are three hours later: its entry grows the range, which
+/// the rollups did not account for, so they start again from the disk with the record. Breaks: an
+/// entry that the rollups took live covers each delete of its numbers, and a cover by the numbers
+/// alone.
+#[test]
+fn a_delete_that_grows_a_range_starts_the_rollups_again() {
+    let (mut run, path, later) = ahead_of_the_replay();
+    let number = number_of(&run, &path);
+    let hour = hour_of(NOW);
+    let mut gone = vec![Gone {
+        first: number,
+        last: number + 40,
+        hours: Some((hour, hour)),
+        unknown: false,
+    }];
+    gone.extend((1_000..1_063).map(|n| Gone::of(n, Some((hour, hour)), false)));
+    assert_eq!(gone.len(), crate::frame::GONE_KEPT);
+    plant_job(&run, gone);
+    attach_again(&mut run);
+    let held = crate::backup::testing::hold_months(run.root.path());
+    run.start(free());
+    run.until_started();
+    until_deleted(&run, &path);
+    run.step_until(
+        "the dark range of the rows",
+        Duration::from_secs(30),
+        |flow| {
+            flow.health()
+                .uncounted
+                .is_some_and(|dark| dark.through == hour_of(later))
+        },
+    );
+    let job = job_file(&run).unwrap();
+    assert_eq!(job.gone.len(), crate::frame::GONE_KEPT);
+    assert_eq!(job.gone[0].hours, Some((hour, hour_of(later))));
+    drop(held);
+}
+
+/// A job of 64 entries past the number of the later segment. Step 1 deletes the segment, so the
+/// 65th entry merges the two of the largest numbers into a range. The rollups start again, take
+/// each entry live, and step 6 ends once a seal passes the dark hours. A pin of the merge with the
+/// rollups that run: their replay waits, so each delete starts them again.
+#[test]
+fn a_merge_past_64_entries_settles_with_the_rollups_that_start_again() {
+    let (mut run, path, later) = ahead_of_the_replay();
+    let hour = hour_of(NOW) - 30 * crate::flow::testing::HOUR;
+    let gone: Vec<Gone> = (1_000..1_064)
+        .map(|n| Gone::of(n, Some((hour, hour)), false))
+        .collect();
+    plant_job(&run, gone);
+    attach_again(&mut run);
+    let held = crate::backup::testing::hold_months(run.root.path());
+    run.start(free());
+    run.until_started();
+    until_deleted(&run, &path);
+    let job = step_until_job(&run, "the merge", |job| {
+        job.gone
+            .last()
+            .is_some_and(|entry| entry.first == 1_062 && entry.last == 1_063)
+    });
+    assert_eq!(job.gone.len(), crate::frame::GONE_KEPT);
+    run.step_until(
+        "the dark range of the rows",
+        Duration::from_secs(30),
+        |flow| {
+            flow.health()
+                .uncounted
+                .is_some_and(|dark| dark.through == hour_of(later))
+        },
+    );
+    drop(held);
+    super::finish_tests::open_gate(&run);
+    run.step(Duration::from_secs(3 * 3_600));
+    run.step_until("the end of the job", Duration::from_secs(600), |_| {
+        job_file(&run).is_none()
+    });
 }
 
 /// The first part of a split takes a frame of a later version after a cut, so step 4 deletes the

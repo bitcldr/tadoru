@@ -70,6 +70,114 @@ pub(crate) fn question_hours(tree: &Tree, path: &str) -> Hours {
     found
 }
 
+/// An entry of the record that the rollups hold: they took it live at their start, or they had
+/// counted its files in full before their delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldEntry {
+    /// The entry as the rollups took it: its numbers, its hours and its flag.
+    pub entry: Gone,
+    /// The hour that a seal must pass: the end of the dark range of the entry, or its latest hour.
+    pub hour: i64,
+    /// The entry came from the record at the start, so its dark hours and its marks are in the
+    /// counting.
+    pub live: bool,
+    /// A seal that the rollups committed after they took the entry passed `hour`.
+    pub passed: bool,
+}
+
+/// Whether `held` accounts for `entry`: it holds each of its numbers and each of its hours, and
+/// `unknown` where `entry` has it. An entry of the record that a merge or a later delete grew is
+/// not one that the rollups accounted for.
+fn covers(held: &Gone, entry: &Gone) -> bool {
+    let numbers = held.first <= entry.first && entry.last <= held.last;
+    let hours = match (held.hours, entry.hours) {
+        (_, None) => true,
+        (Some((least, latest)), Some((first, last))) => least <= first && last <= latest,
+        (None, Some(_)) => false,
+    };
+    numbers && hours && (held.unknown || !entry.unknown)
+}
+
+/// The entries of the record of the job that the rollups of a run hold.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Held {
+    entries: Vec<HeldEntry>,
+    /// The entries whose numbers were below the floor of the start: no start reads near them, so
+    /// their loss needs nothing more.
+    below: Vec<(u64, u64)>,
+}
+
+impl Held {
+    /// The rollups took `entry` live at their start, with the hour `hour` that a seal must pass.
+    pub(super) fn take_live(&mut self, entry: &Gone, hour: i64) {
+        self.hold(entry, hour, true);
+    }
+
+    /// The entry `entry` was below the floor of the start.
+    pub(super) fn below_floor(&mut self, entry: &Gone) {
+        self.below.push((entry.first, entry.last));
+    }
+
+    /// The rollups hold `entry` with the hour `hour`, in place of each entry that they hold of
+    /// its numbers. A seal must pass that hour after now, so each mark that the counting holds for
+    /// the entry is on the disk before it settles.
+    pub(super) fn hold(&mut self, entry: &Gone, hour: i64, live: bool) {
+        let hour = self
+            .entries
+            .iter()
+            .filter(|held| entry.first <= held.entry.first && held.entry.last <= entry.last)
+            .map(|held| held.hour)
+            .fold(hour, i64::max);
+        self.entries
+            .retain(|held| !(entry.first <= held.entry.first && held.entry.last <= entry.last));
+        self.entries.push(HeldEntry {
+            entry: *entry,
+            hour,
+            live,
+            passed: false,
+        });
+    }
+
+    /// Whether these rollups account for `entry`: it was below the floor of their start, or an
+    /// entry that they hold covers it.
+    #[must_use]
+    pub(super) fn accounts(&self, entry: &Gone) -> bool {
+        self.below_covers(entry) || self.entries.iter().any(|held| covers(&held.entry, entry))
+    }
+
+    fn below_covers(&self, entry: &Gone) -> bool {
+        self.below
+            .iter()
+            .any(|&(first, last)| first <= entry.first && entry.last <= last)
+    }
+
+    /// The rollups committed a seal whose open hour after it is `end`.
+    pub(super) fn sealed(&mut self, end: i64) {
+        for held in &mut self.entries {
+            held.passed |= end > held.hour;
+        }
+    }
+
+    /// Whether the loss of `entry` is durable for these rollups: it was below the floor of their
+    /// start, or an entry that they hold covers it and a seal that they committed since passed
+    /// its hour.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "step 6 of a redaction reads it in the next commit"
+        )
+    )]
+    pub(super) fn settled(&self, entry: &Gone) -> bool {
+        self.below_covers(entry)
+            || self
+                .entries
+                .iter()
+                .any(|held| held.passed && covers(&held.entry, entry))
+    }
+}
+
 /// A test hook: the read of the hours of a file fails.
 #[cfg(test)]
 pub(crate) mod hooks {

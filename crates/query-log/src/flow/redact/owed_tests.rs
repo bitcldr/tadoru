@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 
-use super::fault_tests::{after_step_2, fired, job_file, name_keys_past, step_until_job, synced};
+use super::fault_tests::{
+    after_step_2, fired, hour_of, job_file, name_keys_past, step_until_job, synced,
+};
 use super::step_one_tests::{as_root, later_segment, redact, unreadable_month};
 use crate::durable::Step;
 use crate::flow::testing::{PATIENCE, Run, free, taken};
@@ -142,7 +144,9 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
         fired(&run, Step::Write, JOB_NEW)
     });
     assert!(job_file(&run).unwrap().boundary.is_none());
-    let at = shared.clock.wall_ms();
+    // The record of the job darkens the hours through the hour of the rows of the deleted
+    // segment, so the rows past the line take the hour after it.
+    let at = hour_of(shared.clock.wall_ms()) + crate::flow::testing::HOUR + 60_000;
     let feed = run.flow().feed();
     for n in 0..3 {
         feed.record(after_row(at, n));
@@ -159,7 +163,7 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
         flow.health().rollups_stopped.is_none()
     });
     let boundary = job.boundary.unwrap().segment;
-    run.step(Duration::from_secs(3_600));
+    run.step(Duration::from_secs(2 * 3_600));
     run.step_until("the lists past the line", Duration::from_secs(600), |_| {
         let keys = name_keys_past(&run.telemetry(), boundary);
         (0..3).all(|n| {

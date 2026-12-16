@@ -421,6 +421,12 @@ impl Counting {
         self.late_days.clear();
     }
 
+    /// The days `days` take a mark at the next close, before its seal, as the days of a late
+    /// question do: the days of the corrections that a deleted file can have held.
+    pub fn mark_days(&mut self, days: impl IntoIterator<Item = i64>) {
+        self.late_days.extend(days);
+    }
+
     /// Forget the marks of the late questions of the days from `from` up to `to`: the month file
     /// of those days went, and the next one of that month says what it holds.
     pub fn forget_late_days(&mut self, from: i64, to: i64) {

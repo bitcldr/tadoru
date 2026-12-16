@@ -124,7 +124,7 @@ pub fn health_named(health: &query_log::flow::Health) -> usize {
         Stayed::Full | Stayed::Bytes | Stayed::Names | Stayed::Unfinished | Stayed::Failed(_) => 1,
     };
     let dark = |bound: DarkBound| match bound {
-        DarkBound::Head | DarkBound::Clock | DarkBound::ClockBefore => 1,
+        DarkBound::Head | DarkBound::Clock | DarkBound::ClockBefore | DarkBound::Deleted => 1,
     };
     let bound = |bound: Bound| match bound {
         Bound::Days | Bound::Size | Bound::Count => 1,

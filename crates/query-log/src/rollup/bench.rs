@@ -268,13 +268,43 @@ impl Bench {
     /// The start of a run, as [`Self::try_start_into`], in memory mode where `half` is some.
     pub(crate) fn try_start_in(
         root: &Path,
+        at: (i64, Bounds, u32),
+        keep_out: Arc<dyn KeepBackupsOut>,
+        purge: (Purge<'_>, &Damaged),
+        half: Option<u64>,
+    ) -> Result<(Self, Closed), StartError> {
+        Self::try_start_gone(root, at, keep_out, purge, (half, Vec::new()))
+    }
+
+    /// The start of a run at `now`, as [`Self::start`], with the record `gone` of a job of a
+    /// redaction.
+    pub(crate) fn start_gone(
+        root: &Path,
+        now: i64,
+        gone: Vec<crate::frame::Gone>,
+    ) -> (Self, Closed) {
+        Self::try_start_gone(
+            root,
+            (now, OPEN_HOUR, 400),
+            free(),
+            (None, &Damaged::new()),
+            (None, gone),
+        )
+        .unwrap()
+    }
+
+    /// The start of a run, as [`Self::try_start_in`], with the record `gone` of a job of a
+    /// redaction.
+    pub(crate) fn try_start_gone(
+        root: &Path,
         (now, bounds, stats_days): (i64, Bounds, u32),
         keep_out: Arc<dyn KeepBackupsOut>,
         (purge, sink): (Purge<'_>, &Damaged),
-        half: Option<u64>,
+        (half, gone): (Option<u64>, Vec<crate::frame::Gone>),
     ) -> Result<(Self, Closed), StartError> {
         let tree = Tree::make(root, "telemetry", keep_out).unwrap();
-        let found = Found::read(&tree).unwrap();
+        let mut found = Found::read(&tree).unwrap();
+        found.gone = gone;
         assert_eq!(
             found.kept(),
             None,

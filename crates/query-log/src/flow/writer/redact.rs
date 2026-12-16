@@ -496,6 +496,14 @@ impl Redaction {
         (!columns.is_empty()).then(|| (columns, file.boundary.map(|boundary| boundary.segment)))
     }
 
+    /// The record of the files that the job in work deleted, for a start of the rollups.
+    pub(crate) fn start_gone(&self) -> Vec<Gone> {
+        self.work
+            .as_ref()
+            .map(|work| work.file.gone.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether a job is in work. Its purge can still grow, and only its step 1 empties
     /// `set-aside/`, so a start of the rollups while it is in work keeps no copy there.
     pub(crate) const fn in_work(&self) -> bool {
@@ -1427,6 +1435,12 @@ impl Writer {
     /// they start again once step 1 ends.
     fn segment_gone(&mut self, path: &str, number: Option<u64>) {
         self.retain.deleted(path);
+        // Before the rollups forget it: whether they read the file in full.
+        let counted = number.is_some_and(|number| {
+            self.rollups
+                .as_ref()
+                .is_some_and(|rollups| !rollups.replaying() && rollups.reads_segment(number))
+        });
         #[cfg(test)]
         let before = self
             .rollups
@@ -1437,6 +1451,9 @@ impl Writer {
             (Some(rollups), Some(number)) => rollups.forget_segment(number),
             (None, Some(number)) if self.closing => self.forgotten.push(number),
             _ => {}
+        }
+        if let Some(number) = number {
+            self.gone_counted(number, counted);
         }
         #[cfg(test)]
         if let (Some(before), Some(rollups)) = (before, self.rollups.as_ref()) {
@@ -1452,6 +1469,43 @@ impl Writer {
             && let Some(work) = self.redaction.work.as_mut()
         {
             work.rollups_owed = true;
+        }
+    }
+
+    /// A job deleted the file `number`: the rollups that run account for each entry of the record
+    /// at each delete, also where the record did not grow. An entry counts as accounted for where
+    /// the rollups took it live at their start, hold it, or found it below their floor, with each
+    /// of its numbers and hours. Where the one entry that they do not account for is that of this
+    /// file, and they read it in full, as `counted` says, they hold it with no dark hour: their
+    /// replay is done and the file is one of theirs, and a replay that cannot read a file in full
+    /// stops them. Where any other entry is new to them, as one that a merge past 64 entries made
+    /// or that a delete grew, they start again from the disk, and that start takes the record.
+    /// With the rollups off, the job owes their start, as [`Self::segment_gone`] says.
+    fn gone_counted(&mut self, number: u64, counted: bool) {
+        let (Some(work), Some(rollups)) = (self.redaction.work.as_ref(), self.rollups.as_ref())
+        else {
+            return;
+        };
+        // Each entry that a delete made, grew or merged, as past 64 entries, and that the rollups
+        // do not account for. An entry whose files all stand waits for their delete.
+        let open: Vec<Gone> = work
+            .file
+            .gone
+            .iter()
+            .filter(|entry| !rollups.accounts_gone(entry))
+            .filter(|entry| {
+                !(entry.first..=entry.last).all(|number| self.retain.place_of(number).is_some())
+            })
+            .copied()
+            .collect();
+        match open.as_slice() {
+            [] => {}
+            [one] if counted && one.first == number && one.last == number => {
+                if let Some(rollups) = self.rollups.as_mut() {
+                    rollups.hold_gone(one);
+                }
+            }
+            _ => self.rollups_from_disk("a file whose input no seal holds"),
         }
     }
 

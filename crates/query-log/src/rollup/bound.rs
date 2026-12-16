@@ -30,7 +30,7 @@
 use std::ops::ControlFlow;
 
 use crate::durable::Tree;
-use crate::frame::{HeadBound, Position};
+use crate::frame::{Gone, HeadBound, Position};
 use crate::segment::{Frames, Heads, SegmentError};
 
 use super::HOUR_MS;
@@ -196,6 +196,10 @@ pub fn start_bound(tree: &Tree, found: &Found, heads: &Heads) -> StartBound {
             return StartBound::UNKNOWN;
         }
     };
+    // The files that a job of a redaction deleted: their questions are in no frame on the disk,
+    // so the record of the job raises L by the latest hour of each entry past the floor. An entry
+    // whose hours are not known in full leaves L unknown.
+    let latest = with_gone(latest, &found.gone, skip);
     let head = match base {
         None => HeadBound::Unknown,
         Some(base) => latest.bound(base.hour, base.policy).unwrap_or_else(|| {
@@ -206,6 +210,19 @@ pub fn start_bound(tree: &Tree, found: &Found, heads: &Heads) -> StartBound {
         }),
     };
     StartBound { head, base, latest }
+}
+
+/// `latest` raised by the latest hour of each entry of `gone`, the record of a job of a redaction,
+/// whose numbers are not all below the floor `skip`. `Unknown` where such an entry has a question
+/// past its hours.
+#[must_use]
+pub fn with_gone(latest: Latest, gone: &[Gone], skip: Option<Position>) -> Latest {
+    gone.iter()
+        .filter(|entry| skip.is_none_or(|floor| floor.segment <= entry.last))
+        .fold(latest, |latest, entry| match entry.unknown {
+            true => Latest::Unknown,
+            false => latest.with(entry.hours.map(|(_, latest)| latest)),
+        })
 }
 
 /// Whether `numbers`, the numbers of the heads of the log in their order, run from 1 with no gap.

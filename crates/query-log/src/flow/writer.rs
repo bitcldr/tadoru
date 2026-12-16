@@ -326,7 +326,7 @@ fn serve(
     bounds: (u64, u32, Found, Retain, Option<Arc<MonthRoom>>),
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
-    let (size_bound, stats_days, found, mut retain, room) = bounds;
+    let (size_bound, stats_days, mut found, mut retain, room) = bounds;
     // The splits of a job of a redaction whose places are named, from a read of its file before
     // the start of the log, so the prunes of the start take no source and no part of them. The read
     // tries again where it failed for a while, and stops the start where no try clears it. A file
@@ -336,6 +336,9 @@ fn serve(
     };
     if let super::redact::Found::Job(job) = &peek {
         retain.hold_named(job);
+        // The record of the files that the job deleted bounds the heads of the start too, before
+        // the start of the log writes the first of them.
+        found.gone.clone_from(&job.gone);
     }
     // The bound of the heads of the start, read by each try of the start of the log after its
     // prunes and before it writes anything.
@@ -550,6 +553,11 @@ impl Writer {
         if let Some(why) = found.kept() {
             return off(&self.shared, why);
         }
+        // The record of the job in work: each file that it deleted, with the hours of its questions.
+        // It raises the latest hour of a question that the heads of each later roll bound.
+        let mut found = found;
+        found.gone = self.redaction.start_gone();
+        self.latest = crate::rollup::with_gone(self.latest, &found.gone, None);
         let now = self.shared.clock.wall_ms();
         self.closing = true;
         // The frames of the start wait for their count, so a roll in its closes takes the bound

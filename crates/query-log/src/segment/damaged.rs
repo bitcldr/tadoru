@@ -118,13 +118,16 @@ pub enum DarkBound {
     Clock,
     /// A head past the gap, of a run whose own bound came from the clock, as [`Self::Clock`] says.
     ClockBefore,
+    /// The latest hour of a question of the files that a job of a redaction deleted, from the
+    /// record of the job file.
+    Deleted,
 }
 
 impl DarkBound {
     /// Whether the log holds the bound, so no question of the frames that went can be past it.
     #[must_use]
     pub const fn known(self) -> bool {
-        matches!(self, Self::Head)
+        matches!(self, Self::Head | Self::Deleted)
     }
 }
 

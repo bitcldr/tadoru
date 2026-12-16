@@ -44,6 +44,8 @@ mod fields_tests;
 #[cfg(test)]
 pub(crate) mod frames_tests;
 #[cfg(test)]
+mod gone_start_tests;
+#[cfg(test)]
 mod gone_tests;
 #[cfg(test)]
 mod hole_clock_tests;
@@ -78,7 +80,7 @@ mod start_tests;
 
 #[cfg(test)]
 pub(crate) use bound::hooks as bound_hooks;
-pub(crate) use bound::{Base, Latest, StartBound, latest_of, start_bound};
+pub(crate) use bound::{Base, Latest, StartBound, latest_of, start_bound, with_gone};
 #[cfg(any(test, feature = "bench-internals"))]
 pub use close::HOURLY_KEPT;
 #[cfg(feature = "bench-internals")]

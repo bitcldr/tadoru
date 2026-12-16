@@ -164,3 +164,78 @@ fn no_question_gives_no_hours_and_a_failed_read_its_error() {
     );
     assert_eq!(question_hours(&tree, PATH).entry(2), None);
 }
+
+/// The rollups settle an entry only where they hold it and a seal that they
+/// committed since passed its hour, or where it was below the floor of their start. An entry that
+/// they do not hold is not settled, whatever the floor did. Break: settle an entry that the
+/// rollups do not hold.
+#[test]
+fn only_rollups_that_hold_an_entry_settle_it() {
+    use super::gone::Held;
+    let entry = Gone::of(4, Some((DAY, DAY)), false);
+    let mut held = Held::default();
+    assert!(!held.settled(&entry));
+    held.sealed(DAY + 5 * HOUR_MS);
+    assert!(
+        !held.settled(&entry),
+        "a seal of rollups that do not hold it"
+    );
+    held.hold(&entry, DAY, false);
+    held.sealed(DAY);
+    assert!(!held.settled(&entry), "a seal at its hour");
+    held.sealed(DAY + HOUR_MS);
+    assert!(held.settled(&entry));
+    let below = Gone::of(1, None, true);
+    held.below_floor(&below);
+    assert!(held.settled(&below));
+}
+
+/// An entry that the rollups hold covers an entry of the record only with each of its numbers,
+/// each of its hours and its flag. An entry of the same numbers whose hours grew, or that took
+/// `unknown`, is neither accounted for nor settled. A merge of two held entries is held as one,
+/// at the later hour, and settles with the next seal past it. Break: a cover by the numbers alone.
+#[test]
+fn a_held_entry_covers_only_what_it_took() {
+    use super::gone::Held;
+    let taken = Gone {
+        first: 4,
+        last: 9,
+        hours: Some((DAY, DAY)),
+        unknown: false,
+    };
+    let mut held = Held::default();
+    held.hold(&taken, DAY, true);
+    held.sealed(DAY + HOUR_MS);
+    assert!(held.accounts(&taken) && held.settled(&taken));
+    let later = Gone {
+        hours: Some((DAY, DAY + 3 * HOUR_MS)),
+        ..taken
+    };
+    assert!(
+        !held.accounts(&later) && !held.settled(&later),
+        "hours that grew"
+    );
+    let unknown = Gone {
+        unknown: true,
+        ..taken
+    };
+    assert!(
+        !held.accounts(&unknown) && !held.settled(&unknown),
+        "unknown"
+    );
+    let other = Gone::of(12, Some((DAY, DAY + HOUR_MS)), false);
+    held.hold(&other, DAY + HOUR_MS, false);
+    let merged = Gone {
+        first: 4,
+        last: 12,
+        hours: Some((DAY, DAY + HOUR_MS)),
+        unknown: false,
+    };
+    assert!(!held.accounts(&merged), "a merge of two held entries");
+    held.hold(&merged, DAY, false);
+    assert!(held.accounts(&merged) && !held.settled(&merged));
+    held.sealed(DAY + HOUR_MS);
+    assert!(!held.settled(&merged), "the later hour of its parts");
+    held.sealed(DAY + 2 * HOUR_MS);
+    assert!(held.settled(&merged));
+}

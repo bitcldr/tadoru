@@ -34,8 +34,8 @@ use std::time::Duration;
 use crate::backup::{BUSY_AGAIN, BUSY_MOST, MonthsHold, Took};
 use crate::durable::{BackupsOut, DurableError, NEW, Tree};
 use crate::frame::{
-    self, Body, Correction, HeadBound, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling,
-    Seal, UNKNOWN_PARTS,
+    self, Body, Correction, Gone, HeadBound, HourlyLists, MAX_EARLY_PARTS, Mark, Position,
+    Sampling, Seal, UNKNOWN_PARTS,
 };
 
 use super::bound::Latest;
@@ -234,6 +234,8 @@ pub struct Rollups {
     /// Each seal that this run committed and that the writer did not take yet: the hour after its
     /// hours, and the position that it covers.
     pub(super) committed: Vec<(i64, Option<Position>)>,
+    /// The entries of the record of a job of a redaction that these rollups hold.
+    pub(super) gone: super::gone::Held,
     /// The position that the last early seal of the open hour covers, where one is on the disk.
     pub(super) early_covers: Option<Position>,
     /// The early seals of each UTC day that the month files and this run hold, by the day of the
@@ -649,6 +651,44 @@ impl Rollups {
         self.hourly.retain(|at, _| at.segment != number);
     }
 
+    /// Whether the segment `number` is one that these rollups read.
+    #[must_use]
+    pub fn reads_segment(&self, number: u64) -> bool {
+        self.segments.iter().any(|segment| segment.number == number)
+    }
+
+    /// Whether these rollups account for `entry` of the record of a redaction: they took it live at
+    /// their start, hold it, or found it below their floor. An entry that grew since does not count.
+    #[must_use]
+    pub fn accounts_gone(&self, entry: &Gone) -> bool {
+        self.gone.accounts(entry)
+    }
+
+    /// A job deleted a file of `entry` that these rollups counted in full, as their replay is
+    /// done: they hold its entry with no dark hour. A seal past its latest hour, or past the hour
+    /// after the open hour where a question of it can be past its hours, makes the loss durable.
+    pub fn hold_gone(&mut self, entry: &Gone) {
+        let after_open = self.counting.open().start().saturating_add(HOUR_MS);
+        let hour = match (entry.unknown, entry.hours) {
+            (false, Some((_, latest))) => latest,
+            (_, hours) => hours.map_or(after_open, |(_, latest)| latest.max(after_open)),
+        };
+        self.gone.hold(entry, hour, false);
+    }
+
+    /// Whether the loss of `entry` of the record of a redaction is durable for these rollups.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "step 6 of a redaction reads it in the next commit"
+        )
+    )]
+    pub fn gone_settled(&self, entry: &Gone) -> bool {
+        self.gone.settled(entry)
+    }
+
     /// The numbers of the segments that the rollups read hourly lists from, for the tests.
     #[cfg(test)]
     pub(crate) fn segment_numbers(&self) -> Vec<u64> {
@@ -884,6 +924,7 @@ impl Rollups {
         self.last_sealed = Some(SealKey::of(&seal));
         self.last_sealed_file = Some(month);
         self.committed.push((seal_end(&seal), seal.covers));
+        self.gone.sealed(seal_end(&seal));
         let day = day_of(seal.hour);
         self.share = match self.share.0 == day {
             true => (day, self.share.1 + bytes),

@@ -64,14 +64,14 @@ pub use counts::{
 #[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub use header::crc_for;
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header};
-#[cfg(test)]
-pub(crate) use job::GONE_HOUR_BOUND;
 #[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub use job::JOB_FORM;
 pub use job::{
     Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, Gone, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
     JobRoom, NAME_BYTES, Next, Phase, Request, Split, WHO_BYTES,
 };
+#[cfg(test)]
+pub(crate) use job::{GONE_HOUR_BOUND, GONE_KEPT};
 pub(crate) use job::{JOB_SPLITS, SPLIT_PARTS};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
