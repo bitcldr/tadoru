@@ -638,6 +638,14 @@ impl Refused {
 }
 
 impl Moving {
+    /// The member `id` at `name`, which its catalog gives a `coo` to the catalog zone at `to`. A
+    /// plan makes each one, and a test of a reader of a report, such as one of the API, makes one
+    /// too.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn new(id: ZoneId, name: Name<'static>, to: Name<'static>) -> Self {
+        Self { id, name, to }
+    }
+
     pub fn id(&self) -> &ZoneId {
         &self.id
     }
@@ -680,6 +688,25 @@ impl Arrived {
 }
 
 impl Held {
+    /// A plan that waits for `reason`, read at `serial`, with its `digest`, the counts of what it
+    /// adds, removes and changes, and the members in force. A plan makes each one, and a test of a
+    /// reader of a report, such as one of the API, makes one too.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn new(
+        (reason, serial, digest): (HoldReason, Serial, PlanDigest),
+        (adds, removes, changes, members): (usize, usize, usize, usize),
+    ) -> Self {
+        Self {
+            reason,
+            serial,
+            adds,
+            removes,
+            changes,
+            members,
+            digest,
+        }
+    }
+
     pub fn reason(&self) -> HoldReason {
         self.reason
     }

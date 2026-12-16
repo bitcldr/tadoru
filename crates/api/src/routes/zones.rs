@@ -144,6 +144,15 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_refresh::RefreshBody,
         crate::zones::LastTryRow,
         crate::zones::TryOutcome,
+        crate::zone_consumer::ConsumerRow,
+        crate::zone_consumer::ConsumerState,
+        crate::zone_consumer::MemberSettingsRow,
+        crate::zone_consumer::ProfileRow,
+        crate::zone_consumer::ConsumerMemberRow,
+        crate::zone_consumer::RefusedRow,
+        crate::zone_consumer::HeldRow,
+        crate::zone_consumer::LastSyncRow,
+        crate::zone_consumer::MemberRow,
     ))
 )]
 struct ZonesDoc;

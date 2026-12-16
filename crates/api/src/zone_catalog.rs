@@ -12,8 +12,10 @@ use serde::Serialize;
 
 use crate::problem::Problem;
 
-/// The members of a catalog zone of this server, as its build lists them.
+/// The members of a catalog zone of this server, as its build lists them. The object holds
+/// `members` alone, so it never reads as the object of a secondary catalog zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CatalogRow {
     /// Each member, in the order of the labels. A member zone that is off is still listed:
     /// turning a zone off does not delete it at each consumer, and taking it out of the catalog
@@ -22,13 +24,17 @@ pub struct CatalogRow {
 }
 
 /// The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
-/// `members` for a catalog zone, or a string, the id of the catalog zone that lists a primary or
-/// a secondary zone. The two have no tag, so a reader tells them by their type.
+/// `members` alone for a catalog zone, an object that holds `member_names` and `state` for a
+/// secondary catalog zone, or a string, the id of the catalog zone that lists a primary or a
+/// secondary zone. The three have no tag, so a reader tells them by their type and their keys:
+/// each object refuses the keys of the other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(untagged)]
 pub enum CatalogField {
     /// On a catalog zone: each member that it lists.
     Members(CatalogRow),
+    /// On a secondary catalog zone: its scope, its settings, its members and its last plan.
+    Consumer(Box<crate::zone_consumer::ConsumerRow>),
     /// On a primary or a secondary zone: the id of the catalog zone that lists it, the `catalog`
     /// of its `zone.toml`.
     Of(String),

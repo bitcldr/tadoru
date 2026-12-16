@@ -1,0 +1,461 @@
+//! The secondary catalog zones of this server in the zone routes (RFC 9432), the consumer side:
+//! the object `catalog` of the read of a secondary catalog zone, and the object `member` of a
+//! member that one made.
+//!
+//! The configuration comes from the snapshot: each secondary catalog zone as its `zone.toml` says,
+//! and what each member is to its catalog. What the last plan of a catalog found comes from the
+//! report that the refresh task publishes, read with no lock. A catalog that no report names yet
+//! reads `pending`.
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use tadoru_core::UnixSeconds;
+use zone::catalog::{CatalogReport, CatalogReports, CatalogState, Held, LastSync, SyncOutcome};
+
+use crate::Published;
+use crate::zones::TransferRow;
+
+/// The API's ends of the sync of the secondary catalog zones: the report that the refresh task
+/// publishes.
+#[derive(Debug, Clone)]
+pub struct CatalogEnds {
+    reports: Published<CatalogReports>,
+}
+
+impl CatalogEnds {
+    /// The ends over `reports`, which the task stores.
+    pub fn new(reports: Published<CatalogReports>) -> Self {
+        Self { reports }
+    }
+
+    /// The report that the task published last.
+    pub(crate) fn reports(&self) -> arc_swap::Guard<Arc<CatalogReports>> {
+        self.reports.load()
+    }
+}
+
+/// Whether `snapshot` holds `id` as a secondary catalog zone.
+pub(crate) fn is_secondary_catalog(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+    snapshot.secondary_catalogs.contains_key(id)
+}
+
+/// The report of the secondary catalog zone `id` that the task published last, where it still
+/// reads its asks.
+fn report_of(refresh: Option<&crate::CopyRefresh>, id: &zone::ZoneId) -> Option<CatalogReport> {
+    let reports = refresh?.catalog_reports()?;
+    reports.catalogs.get(id).cloned()
+}
+
+/// The object `catalog` of a secondary catalog zone of this server: its scope, the settings that
+/// it gives its members in the shape that `PATCH /api/zones/{id}` takes, its members, and what
+/// the last plan of it found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerRow {
+    /// `member_names`: the names under which the catalog makes its members, each absolute.
+    pub member_names: Vec<String>,
+    /// `max_members`: the most members that the catalog makes.
+    pub max_members: u32,
+    /// `[member]`: the settings that each member takes where its own `zone.toml` and its profile
+    /// write none, in the shape that `member` of `PATCH /api/zones/{id}` takes. An empty object
+    /// where the catalog writes none. Sent back unchanged, it changes nothing.
+    pub member: MemberSettingsRow,
+    /// `[[group]]`: the profiles of the catalog in the order of the file, in the shape that
+    /// `group` of `PATCH /api/zones/{id}` takes. A member takes the first profile that names one
+    /// of its groups. Sent back unchanged, the list changes nothing.
+    pub group: Vec<ProfileRow>,
+    /// Where the catalog stands: what its last plan found. `pending` where the refresh task has
+    /// not planned it yet, as for a moment after a revision, or where no task reports.
+    pub state: ConsumerState,
+    /// Why, in the words of the log, for every state but `valid`, `off` and `pending`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+    /// The serial of the copy of the catalog that the last plan read. Absent where no copy read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub serial: Option<u32>,
+    /// Each member that the catalog made, in the order of the labels: the zones whose
+    /// `member_of` names it.
+    pub members: Vec<ConsumerMemberRow>,
+    /// The first 100 members that the last plan refused, in its order.
+    pub refused: Vec<RefusedRow>,
+    /// How many more members the last plan refused. Absent where it refused no more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub refused_more: Option<usize>,
+    /// The plan that waits for the operator, which `POST /api/zones/{id}/catalog/release`
+    /// releases. `null` where no plan waits.
+    #[schema(required = true)]
+    pub held: Option<HeldRow>,
+    /// The last sync of the catalog. Absent before the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub last_sync: Option<LastSyncRow>,
+    /// Where the catalog is `paced`: when its bound of the day frees, in seconds since 1970.
+    /// Absent in every other state, and where the moment is not known yet, as before the server
+    /// trusts its clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<i64>)]
+    pub frees_at: Option<UnixSeconds>,
+}
+
+/// Where a secondary catalog zone stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConsumerState {
+    /// The copy reads as a catalog, and its plan applied or changes nothing.
+    Valid,
+    /// The copy is not a valid catalog (RFC 9432 section 5.1), so its members stay as they are.
+    Broken,
+    /// The copy passed its deadline, so its members stay as they are.
+    Expired,
+    /// No copy yet.
+    Unloaded,
+    /// A start or the serial witness stopped the catalog. `reason` names the way out.
+    Stopped,
+    /// `zone.toml` turns the catalog off, so no plan runs.
+    Off,
+    /// The plan passes `max_members` or the bound of the zones of a server, so nothing changes.
+    OverLimit,
+    /// The plan waits for the operator.
+    Held,
+    /// The plan waits for a bound of the day, or for the server to trust its clock.
+    Paced,
+    /// The checks of a revision refused the last sync.
+    Failed,
+    /// The refresh task has not planned the catalog yet, or no task reports.
+    Pending,
+}
+
+impl ConsumerState {
+    fn of(state: CatalogState) -> Self {
+        match state {
+            CatalogState::Valid => Self::Valid,
+            CatalogState::Broken => Self::Broken,
+            CatalogState::Expired => Self::Expired,
+            CatalogState::Unloaded => Self::Unloaded,
+            CatalogState::Stopped => Self::Stopped,
+            CatalogState::Off => Self::Off,
+            CatalogState::OverLimit => Self::OverLimit,
+            CatalogState::Held => Self::Held,
+            CatalogState::Paced => Self::Paced,
+            CatalogState::Failed => Self::Failed,
+        }
+    }
+}
+
+/// The settings of `[member]` or of one `[[group]]` of a secondary catalog zone, each absent where
+/// the table writes none, in the shape that `PATCH /api/zones/{id}` takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct MemberSettingsRow {
+    /// The primaries of a member, each an address with its port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub primaries: Option<Vec<String>>,
+    /// The networks whose clients get answers from a member.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub query_from: Option<Vec<String>>,
+    /// The secondaries that a member notifies, each an address with its port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub notify: Option<Vec<String>>,
+    /// Who can transfer a member, as `replication.transfer` shows rules: each with its networks
+    /// and the names of its keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub transfer: Option<TransferRow>,
+    /// Who, beside its primaries, can notify a member.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub notify_from: Option<Vec<String>>,
+    /// `min_refresh` of a member, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub min_refresh: Option<u32>,
+    /// `max_refresh` of a member, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub max_refresh: Option<u32>,
+    /// `min_retry` of a member, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub min_retry: Option<u32>,
+    /// `max_retry` of a member, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub max_retry: Option<u32>,
+}
+
+impl MemberSettingsRow {
+    fn of(settings: &config::zones::MemberSettings) -> Self {
+        let strings = |nets: &[dns_proto::IpNet]| nets.iter().map(ToString::to_string).collect();
+        let [min_refresh, max_refresh, min_retry, max_retry] = settings.bounds();
+        Self {
+            primaries: settings
+                .primaries()
+                .map(|primaries| primaries.iter().map(ToString::to_string).collect()),
+            query_from: settings.query_from().map(strings),
+            notify: settings
+                .notify()
+                .map(|list| list.targets().iter().map(ToString::to_string).collect()),
+            transfer: settings.transfer().map(crate::zones::transfer_row),
+            notify_from: settings.notify_from().map(strings),
+            min_refresh,
+            max_refresh,
+            min_retry,
+            max_retry,
+        }
+    }
+}
+
+/// One `[[group]]` profile of a secondary catalog zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ProfileRow {
+    /// The value of `group` that the profile is for.
+    pub name: String,
+    /// Whether a member of the group is made.
+    pub take: bool,
+    /// The settings that a member of the group takes.
+    #[serde(flatten)]
+    pub settings: MemberSettingsRow,
+}
+
+/// One member that a secondary catalog zone made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ConsumerMemberRow {
+    /// The id of the member zone.
+    pub zone: String,
+    /// The name of the member zone, with its final dot.
+    pub name: String,
+    /// The label of the member in the catalog, its `member_label`.
+    pub label: String,
+    /// The groups of the member that name a profile of the catalog, its `member_groups`.
+    pub groups: Vec<String>,
+    /// The profile that the member takes its settings from, or `null`.
+    #[schema(required = true)]
+    pub profile: Option<String>,
+    /// The catalog zone that the member moves to, where this catalog gives it a `coo`, and `null`
+    /// elsewhere.
+    #[schema(required = true)]
+    pub leaving_to: Option<String>,
+}
+
+/// One member that the last plan of a secondary catalog zone refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RefusedRow {
+    /// The name of the member, with its final dot.
+    pub name: String,
+    /// Its label in the catalog.
+    pub label: String,
+    /// Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,
+    /// `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`.
+    pub reason: String,
+}
+
+/// A plan of a secondary catalog zone that waits for the operator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct HeldRow {
+    /// `removals`: it removes at least 3 members and more than half of them. `changed-elsewhere`:
+    /// the members in force differ from those that the last sync wrote.
+    pub reason: String,
+    /// The serial of the copy that the plan read.
+    pub serial: u32,
+    /// The digest of the plan, 64 hex characters, which a release names.
+    pub digest: String,
+    /// The members that the plan adds.
+    pub adds: usize,
+    /// The members that it removes.
+    pub removes: usize,
+    /// The members that it changes.
+    pub changes: usize,
+    /// The members in force.
+    pub members: usize,
+}
+
+impl HeldRow {
+    pub(crate) fn of(held: &Held) -> Self {
+        Self {
+            reason: held.reason().word().to_owned(),
+            serial: held.serial().value(),
+            digest: held.digest().to_string(),
+            adds: held.adds(),
+            removes: held.removes(),
+            changes: held.changes(),
+            members: held.members(),
+        }
+    }
+}
+
+/// The last sync of a secondary catalog zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct LastSyncRow {
+    /// When it ended, in seconds since 1970.
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
+    /// `applied`, `unchanged`, `held`, `paced`, `failed` or `unknown`. `unknown` is a sync whose
+    /// outcome is not known: its revision can run or not.
+    pub outcome: String,
+    /// The revision that an applied sync made, and `null` for any other outcome.
+    #[schema(required = true)]
+    pub revision: Option<u64>,
+    /// The members that it added.
+    pub added: usize,
+    /// The members that it removed.
+    pub removed: usize,
+    /// The members that it changed.
+    pub changed: usize,
+}
+
+impl LastSyncRow {
+    pub(crate) fn of(last: &LastSync) -> Self {
+        Self {
+            at: UnixSeconds::of(last.at),
+            outcome: last.outcome.word().to_owned(),
+            revision: last
+                .revision
+                .filter(|_| last.outcome == SyncOutcome::Applied),
+            added: last.added,
+            removed: last.removed,
+            changed: last.changed,
+        }
+    }
+}
+
+/// The object `catalog` of the secondary catalog zone `id` of `snapshot`, with the report of
+/// `refresh`. `None` where `id` is no secondary catalog zone.
+pub(crate) fn consumer_row(
+    snapshot: &config::Snapshot,
+    id: &zone::ZoneId,
+    refresh: Option<&crate::CopyRefresh>,
+) -> Option<ConsumerRow> {
+    let catalog = snapshot.secondary_catalogs.get(id)?;
+    let report = report_of(refresh, id);
+    let leaving_to = |member: &zone::ZoneId| {
+        report.as_ref().and_then(|report| {
+            report
+                .leaving
+                .iter()
+                .find(|moving| moving.id() == member)
+                .map(|moving| moving.to().to_string())
+        })
+    };
+    let mut members: Vec<ConsumerMemberRow> = snapshot
+        .zones
+        .iter()
+        .filter(|zone| zone.origin() == zone::Origin::Operator)
+        .filter_map(|zone| {
+            let consumer = zone
+                .overrides()
+                .consumer()
+                .filter(|consumer| consumer.catalog() == id)?;
+            Some(ConsumerMemberRow {
+                zone: zone.id().as_str().to_owned(),
+                name: zone.apex().to_string(),
+                label: consumer.label().to_owned(),
+                groups: consumer.groups().to_vec(),
+                profile: consumer.profile().map(str::to_owned),
+                leaving_to: leaving_to(zone.id()),
+            })
+        })
+        .collect();
+    members.sort_by(|a, b| (&a.label, &a.zone).cmp(&(&b.label, &b.zone)));
+    let state = report.as_ref().map_or(ConsumerState::Pending, |report| {
+        ConsumerState::of(report.state)
+    });
+    Some(ConsumerRow {
+        member_names: catalog
+            .member_names()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        max_members: catalog.max_members(),
+        member: MemberSettingsRow::of(catalog.member()),
+        group: catalog
+            .groups()
+            .iter()
+            .map(|profile| ProfileRow {
+                name: profile.name().as_str().to_owned(),
+                take: profile.take(),
+                settings: MemberSettingsRow::of(profile.settings()),
+            })
+            .collect(),
+        state,
+        reason: report
+            .as_ref()
+            .and_then(|report| report.reason.clone())
+            .filter(|_| !matches!(state, ConsumerState::Valid | ConsumerState::Off)),
+        serial: report
+            .as_ref()
+            .and_then(|report| report.serial)
+            .map(dns_proto::Serial::value),
+        members,
+        refused: report.as_ref().map_or_else(Vec::new, |report| {
+            report
+                .refused
+                .iter()
+                .map(|refused| RefusedRow {
+                    name: refused.name().to_string(),
+                    label: refused.label().to_string(),
+                    reason: refused.reason().word().to_owned(),
+                })
+                .collect()
+        }),
+        refused_more: report
+            .as_ref()
+            .map(|report| report.refused_more)
+            .filter(|more| *more > 0),
+        held: report
+            .as_ref()
+            .and_then(|report| report.held.as_ref())
+            .map(HeldRow::of),
+        last_sync: report
+            .as_ref()
+            .and_then(|report| report.last_sync.as_ref())
+            .map(LastSyncRow::of),
+        frees_at: report
+            .as_ref()
+            .filter(|_| state == ConsumerState::Paced)
+            .and_then(|report| report.frees_at)
+            .map(UnixSeconds::of),
+    })
+}
+
+/// The object `member` of a member of a secondary catalog zone: its keys in its catalog, its
+/// profile, and the member settings that its own `zone.toml` writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct MemberRow {
+    /// `member_label`: the label of the member in its catalog.
+    pub label: String,
+    /// `member_groups`: its groups that name a profile of its catalog.
+    pub groups: Vec<String>,
+    /// The profile of its catalog that it takes its settings from, or `null`.
+    #[schema(required = true)]
+    pub profile: Option<String>,
+    /// The member settings that its own `zone.toml` writes, such as `query_from`. Each other one
+    /// comes from its profile, then `[member]` of its catalog, then `[zones]`.
+    pub set_here: Vec<String>,
+}
+
+impl MemberRow {
+    pub(crate) fn of(consumer: &zone::Consumer) -> Self {
+        Self {
+            label: consumer.label().to_owned(),
+            groups: consumer.groups().to_vec(),
+            profile: consumer.profile().map(str::to_owned),
+            set_here: consumer
+                .set_here()
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+        }
+    }
+}
+
+// The tests make a manager that takes a secondary, through the server of the tests of the
+// secondary zones, which a build with debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod read_tests;

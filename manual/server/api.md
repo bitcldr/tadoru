@@ -2178,7 +2178,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no local root with this id |
@@ -5023,10 +5023,12 @@ One known list.
 ### CatalogField
 
 The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
-`members` for a catalog zone, or a string, the id of the catalog zone that lists a primary or
-a secondary zone. The two have no tag, so a reader tells them by their type.
+`members` alone for a catalog zone, an object that holds `member_names` and `state` for a
+secondary catalog zone, or a string, the id of the catalog zone that lists a primary or a
+secondary zone. The three have no tag, so a reader tells them by their type and their keys:
+each object refuses the keys of the other.
 
-No fields.
+One of [`CatalogRow`](#schema-catalogrow) or [`ConsumerRow`](#schema-consumerrow) or string.
 
 <a id="schema-catalogformat"></a>
 
@@ -5056,7 +5058,8 @@ One member of a catalog zone of this server.
 
 ### CatalogRow
 
-The members of a catalog zone of this server, as its build lists them.
+The members of a catalog zone of this server, as its build lists them. The object holds
+`members` alone, so it never reads as the object of a secondary catalog zone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -5324,7 +5327,7 @@ Two shapes for one key, because "every enabled source, including one added tomor
 thing a file says rather than a thing a missing key implies. Untagged, so TOML reads the
 word and the list without a wrapper an operator would have to write.
 
-No fields.
+One of string or array of string.
 
 <a id="schema-clockhealth"></a>
 
@@ -5354,6 +5357,53 @@ the other signed names can fail on their times. This object says which of those 
 How far the server trusts the wall clock.
 
 One of `wrong`, `unconfirmed`, `synchronized`, `assumed`.
+
+<a id="schema-consumermemberrow"></a>
+
+### ConsumerMemberRow
+
+One member that a secondary catalog zone made.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `groups` | array of string | yes | The groups of the member that name a profile of the catalog, its `member_groups`. |
+| `label` | string | yes | The label of the member in the catalog, its `member_label`. |
+| `leaving_to` | string or `null` | yes | The catalog zone that the member moves to, where this catalog gives it a `coo`, and `null` elsewhere. |
+| `name` | string | yes | The name of the member zone, with its final dot. |
+| `profile` | string or `null` | yes | The profile that the member takes its settings from, or `null`. |
+| `zone` | string | yes | The id of the member zone. |
+
+<a id="schema-consumerrow"></a>
+
+### ConsumerRow
+
+The object `catalog` of a secondary catalog zone of this server: its scope, the settings that
+it gives its members in the shape that `PATCH /api/zones/{id}` takes, its members, and what
+the last plan of it found.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `frees_at` | integer | no | Where the catalog is `paced`: when its bound of the day frees, in seconds since 1970. Absent in every other state, and where the moment is not known yet, as before the server trusts its clock. |
+| `group` | array of [`ProfileRow`](#schema-profilerow) | yes | `[[group]]`: the profiles of the catalog in the order of the file, in the shape that `group` of `PATCH /api/zones/{id}` takes. A member takes the first profile that names one of its groups. Sent back unchanged, the list changes nothing. |
+| `held` | [`HeldRow`](#schema-heldrow) or `null` | yes | The plan that waits for the operator, which `POST /api/zones/{id}/catalog/release` releases. `null` where no plan waits. |
+| `last_sync` | [`LastSyncRow`](#schema-lastsyncrow) | no | The last sync of the catalog. Absent before the first one. |
+| `max_members` | integer | yes | `max_members`: the most members that the catalog makes. |
+| `member` | [`MemberSettingsRow`](#schema-membersettingsrow) | yes | `[member]`: the settings that each member takes where its own `zone.toml` and its profile write none, in the shape that `member` of `PATCH /api/zones/{id}` takes. An empty object where the catalog writes none. Sent back unchanged, it changes nothing. |
+| `member_names` | array of string | yes | `member_names`: the names under which the catalog makes its members, each absolute. |
+| `members` | array of [`ConsumerMemberRow`](#schema-consumermemberrow) | yes | Each member that the catalog made, in the order of the labels: the zones whose `member_of` names it. |
+| `reason` | string | no | Why, in the words of the log, for every state but `valid`, `off` and `pending`. |
+| `refused` | array of [`RefusedRow`](#schema-refusedrow) | yes | The first 100 members that the last plan refused, in its order. |
+| `refused_more` | integer | no | How many more members the last plan refused. Absent where it refused no more. |
+| `serial` | integer | no | The serial of the copy of the catalog that the last plan read. Absent where no copy read. |
+| `state` | [`ConsumerState`](#schema-consumerstate) | yes | Where the catalog stands: what its last plan found. `pending` where the refresh task has not planned it yet, as for a moment after a revision, or where no task reports. |
+
+<a id="schema-consumerstate"></a>
+
+### ConsumerState
+
+Where a secondary catalog zone stands.
+
+One of `valid`, `broken`, `expired`, `unloaded`, `stopped`, `off`, `over-limit`, `held`, `paced`, `failed`, `pending`.
 
 <a id="schema-convertchecked"></a>
 
@@ -6164,6 +6214,22 @@ Whether the server is answering, and what it is answering with.
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
+<a id="schema-heldrow"></a>
+
+### HeldRow
+
+A plan of a secondary catalog zone that waits for the operator.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `adds` | integer | yes | The members that the plan adds. |
+| `changes` | integer | yes | The members that it changes. |
+| `digest` | string | yes | The digest of the plan, 64 hex characters, which a release names. |
+| `members` | integer | yes | The members in force. |
+| `reason` | string | yes | `removals`: it removes at least 3 members and more than half of them. `changed-elsewhere`: the members in force differ from those that the last sync wrote. |
+| `removes` | integer | yes | The members that it removes. |
+| `serial` | integer | yes | The serial of the copy that the plan read. |
+
 <a id="schema-holdendword"></a>
 
 ### HoldEndWord
@@ -6303,6 +6369,21 @@ What the last pass over one source did.
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
 | `unreached` | [`UnreachedKind`](#schema-unreachedkind) | no | Why that pass reached no body, by kind, for every role: `inside` (an address inside this network, which a source reaches only with `private = true`), `redirected_inside`, `forbidden` (an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`, `answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and for a record of a build before the kinds. The set of words is closed. |
+
+<a id="schema-lastsyncrow"></a>
+
+### LastSyncRow
+
+The last sync of a secondary catalog zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `added` | integer | yes | The members that it added. |
+| `at` | integer | yes | When it ended, in seconds since 1970. |
+| `changed` | integer | yes | The members that it changed. |
+| `outcome` | string | yes | `applied`, `unchanged`, `held`, `paced`, `failed` or `unknown`. `unknown` is a sync whose outcome is not known: its revision can run or not. |
+| `removed` | integer | yes | The members that it removed. |
+| `revision` | integer or `null` | yes | The revision that an applied sync made, and `null` for any other outcome. |
 
 <a id="schema-lasttryrow"></a>
 
@@ -6542,7 +6623,7 @@ The local root in a row of `GET /api/zones`: whether the walk reads the copy, an
 
 The key `local_root` of a zone row: `LocalRootBrief` in the list, and `LocalRootRow`, which holds `sources`, in the read of one zone
 
-No fields.
+One of [`LocalRootBrief`](#schema-localrootbrief) or [`LocalRootRow`](#schema-localrootrow).
 
 <a id="schema-localroothealth"></a>
 
@@ -6646,6 +6727,39 @@ What a login is asked for.
 | --- | --- | --- | --- |
 | `password` | string | yes | The password. A wrong one costs the same time as a name that does not exist. |
 | `user` | string | yes | The name the account logs in with. |
+
+<a id="schema-memberrow"></a>
+
+### MemberRow
+
+The object `member` of a member of a secondary catalog zone: its keys in its catalog, its
+profile, and the member settings that its own `zone.toml` writes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `groups` | array of string | yes | `member_groups`: its groups that name a profile of its catalog. |
+| `label` | string | yes | `member_label`: the label of the member in its catalog. |
+| `profile` | string or `null` | yes | The profile of its catalog that it takes its settings from, or `null`. |
+| `set_here` | array of string | yes | The member settings that its own `zone.toml` writes, such as `query_from`. Each other one comes from its profile, then `[member]` of its catalog, then `[zones]`. |
+
+<a id="schema-membersettingsrow"></a>
+
+### MemberSettingsRow
+
+The settings of `[member]` or of one `[[group]]` of a secondary catalog zone, each absent where
+the table writes none, in the shape that `PATCH /api/zones/{id}` takes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `max_refresh` | integer | no | `max_refresh` of a member, in seconds. |
+| `max_retry` | integer | no | `max_retry` of a member, in seconds. |
+| `min_refresh` | integer | no | `min_refresh` of a member, in seconds. |
+| `min_retry` | integer | no | `min_retry` of a member, in seconds. |
+| `notify` | array of string | no | The secondaries that a member notifies, each an address with its port. |
+| `notify_from` | array of string | no | Who, beside its primaries, can notify a member. |
+| `primaries` | array of string | no | The primaries of a member, each an address with its port. |
+| `query_from` | array of string | no | The networks whose clients get answers from a member. |
+| `transfer` | [`TransferRow`](#schema-transferrow) | no | Who can transfer a member, as `replication.transfer` shows rules: each with its networks and the names of its keys. |
 
 <a id="schema-namedenied"></a>
 
@@ -7074,7 +7188,7 @@ One new root key that waits out its 30 days.
 
 One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
 
-No fields.
+One of integer or string.
 
 <a id="schema-privaterelay"></a>
 
@@ -7105,6 +7219,26 @@ client matches on the first and shows the second.
 | `title` | string | yes | The same sentence for every failure of this kind, for a client to match on. |
 | `type` | string | yes | A stable identifier for the kind of failure, as a relative reference. |
 | `zones` | array of string | no | The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted. Present on `409 catalog-in-use` alone. |
+
+<a id="schema-profilerow"></a>
+
+### ProfileRow
+
+One `[[group]]` profile of a secondary catalog zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `max_refresh` | integer | no | `max_refresh` of a member, in seconds. |
+| `max_retry` | integer | no | `max_retry` of a member, in seconds. |
+| `min_refresh` | integer | no | `min_refresh` of a member, in seconds. |
+| `min_retry` | integer | no | `min_retry` of a member, in seconds. |
+| `notify` | array of string | no | The secondaries that a member notifies, each an address with its port. |
+| `notify_from` | array of string | no | Who, beside its primaries, can notify a member. |
+| `primaries` | array of string | no | The primaries of a member, each an address with its port. |
+| `query_from` | array of string | no | The networks whose clients get answers from a member. |
+| `transfer` | [`TransferRow`](#schema-transferrow) | no | Who can transfer a member, as `replication.transfer` shows rules: each with its networks and the names of its keys. |
+| `name` | string | yes | The value of `group` that the profile is for. |
+| `take` | boolean | yes | Whether a member of the group is made. |
 
 <a id="schema-queries"></a>
 
@@ -7495,6 +7629,18 @@ object, so another JSON value, such as `[]`, is refused as a key that it does no
 | --- | --- | --- | --- |
 | `full` | boolean | no | For a secondary zone and the local root: ask for a whole transfer (AXFR), with no check of the serial first. Absent or `false` asks as the timers do. A stub zone refuses `true`. |
 
+<a id="schema-refusedrow"></a>
+
+### RefusedRow
+
+One member that the last plan of a secondary catalog zone refused.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `label` | string | yes | Its label in the catalog. |
+| `name` | string | yes | The name of the member, with its final dot. |
+| `reason` | string | yes | Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`, `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. |
+
 <a id="schema-replaceitem"></a>
 
 ### ReplaceItem
@@ -7648,13 +7794,13 @@ Where a secondary zone copies its records from, and where its copy and its tries
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `bounds` | [`CopyBoundsRow`](#schema-copyboundsrow) | no | The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end within 2 seconds, and where the server already reads as many files at once as it lets itself, so that the read does not start. |
+| `bounds` | [`CopyBoundsRow`](#schema-copyboundsrow) | no | The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end within 2 seconds, and where the server already reads as many files at once as it lets itself, so that the read does not start. A member of a secondary catalog zone takes each bound that its own file leaves out from its profile or `[member]` first. |
 | `copy` | [`CopyRow`](#schema-copyrow) | no | The copy that the zone holds. Absent before the first copy. A copy that stopped, as one that expired, keeps its `serial`, `from`, `transferred` and `checked`. |
 | `last_try` | [`CopyLastTryRow`](#schema-copylasttryrow) | no | The last try that ended. Absent before the first try of this run of the server. |
 | `next_check_at` | integer | no | When the timers start the next try, in seconds since 1970. A time that passed means that the try waits for a place. Absent while a try runs, and where the task does not follow the zone. |
 | `next_refresh_at` | integer | no | The first time, in seconds since 1970, from which an ask can start a try: a minute after the start of the last try, whatever started it. After the wall clock moved back past that start, it reads the time of this read. Absent before the first try starts, and where the task does not follow the zone. |
-| `notify_from` | array of string or `null` | yes | The `notify_from` of `zone.toml`: the networks that can notify the zone beside its primaries. `null` where the file names none, so the zone takes `zones.notify_from` of `server.toml`. The primaries can always notify it. |
-| `primaries` | array of string | yes | The primaries, in the order of `zone.toml`, each an address with its port, such as `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4 address. |
+| `notify_from` | array of string or `null` | yes | The `notify_from` of `zone.toml`: the networks that can notify the zone beside its primaries. `null` where the file names none, so the zone takes `zones.notify_from` of `server.toml`. The primaries can always notify it. A member of a secondary catalog zone shows the list in force: its own, else that of its profile or of `[member]`. |
+| `primaries` | array of string | yes | The primaries, in the order of `zone.toml`, each an address with its port, such as `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4 address. A member of a secondary catalog zone shows the primaries in force: its own, else those of its profile, of `[member]` or of its catalog. |
 | `running` | boolean | no | Whether a try of the zone runs. Absent where the task does not follow the zone. |
 | `state` | [`SecondaryState`](#schema-secondarystate) | no | Where the copy stands, from the report of the refresh task. `pending` where the task does not follow the zone yet, as for a moment after a revision, or where no task reports. Absent for a zone that `zone.toml` turns off: the task does not follow it. `idle` for a local root while the resolver forwards or does not check its answers by DNSSEC. |
 | `timers` | [`CopyTimersRow`](#schema-copytimersrow) | no | The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is. |
@@ -8711,7 +8857,7 @@ One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen
 
 What kind of zone it is.
 
-One of `primary`, `stub`, `catalog`, `secondary`, `local_root`.
+One of `primary`, `stub`, `catalog`, `secondary`, `local_root`, `secondary_catalog`.
 
 <a id="schema-zonerow"></a>
 
@@ -8734,6 +8880,8 @@ One zone of an operator, as the server runs it.
 | `journal` | boolean | no | Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger, a statement of a freeze state, or history of a journal tied to it. A convert that keeps the id, or that moves another zone to it, is refused while it holds one, so a client asks for a new id first. `true` also where the look failed, did not end within 2 seconds, or found no free place, so it errs on the side of a new id. A change can land after the read, and the convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read yet, takes no convert at any id, whatever this says. History of a journal that no zone is tied to counts under every id, so then every id reads `true`. Present on `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out, because each look reads the ledger and the state root. |
 | `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
 | `local_root` | [`LocalRootField`](#schema-localrootfield) | no | For the local root: whether the walk reads its copy now, and why not. The list gives `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its serial, and the withdraw of the walk. |
+| `made_by` | string | no | The id of the secondary catalog zone of this server that made the zone, the `member_of` of its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names the catalog zone that lists the zone, a key apart: a member can be in both. |
+| `member` | [`MemberRow`](#schema-memberrow) | no | What a member of a secondary catalog zone is to its catalog: its label, its groups, its profile, and the member settings that its own `zone.toml` writes. Present on `GET /api/zones/{id}` of a member alone. |
 | `member_of` | string | no | The id of the catalog zone of this server that lists the zone, the `catalog` of its `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and it still lists the zone. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |

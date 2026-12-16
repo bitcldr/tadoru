@@ -54,6 +54,8 @@ pub struct CopyRefresh {
     /// The look of the slot of the local root, which the binary hands in with the slot that the
     /// task installs into. `None` where nothing looks, and the local root then reads `pending`.
     local_root: Option<Arc<dyn crate::zone_local_root::LocalRootLook>>,
+    /// The ends of the sync of the secondary catalog zones, where the binary hands them in.
+    catalogs: Option<crate::CatalogEnds>,
 }
 
 impl std::fmt::Debug for CopyRefresh {
@@ -62,6 +64,7 @@ impl std::fmt::Debug for CopyRefresh {
             .field("asks", &self.asks)
             .field("tries", &self.tries)
             .field("local_root", &self.local_root.is_some())
+            .field("catalogs", &self.catalogs.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -76,6 +79,7 @@ impl CopyRefresh {
             asks,
             tries,
             local_root: None,
+            catalogs: None,
         }
     }
 
@@ -100,6 +104,27 @@ impl CopyRefresh {
     pub(crate) fn sample(&self) -> (Arc<CopyTries>, bool) {
         let open = !self.asks.is_closed();
         (arc_swap::Guard::into_inner(self.tries.load()), open)
+    }
+
+    /// The same ends, with `catalogs`, the ends of the sync of the secondary catalog zones that
+    /// the same task runs.
+    #[must_use]
+    pub fn with_catalogs(self, catalogs: crate::CatalogEnds) -> Self {
+        Self {
+            catalogs: Some(catalogs),
+            ..self
+        }
+    }
+
+    /// The report of the secondary catalog zones that the task published last, while it reads its
+    /// queue of asks, and `None` once it no longer does, or where the binary handed in no ends.
+    pub(crate) fn catalog_reports(
+        &self,
+    ) -> Option<arc_swap::Guard<Arc<zone::catalog::CatalogReports>>> {
+        self.catalogs
+            .as_ref()
+            .filter(|_| !self.asks.is_closed())
+            .map(crate::CatalogEnds::reports)
     }
 
     /// The report of the tries that the task published last. Once the task no longer reads its
@@ -160,17 +185,20 @@ pub struct SecondaryRow {
     /// The primaries, in the order of `zone.toml`, each an address with its port, such as
     /// `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not
     /// read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4
-    /// address.
+    /// address. A member of a secondary catalog zone shows the primaries in force: its own, else
+    /// those of its profile, of `[member]` or of its catalog.
     pub primaries: Vec<String>,
     /// The `notify_from` of `zone.toml`: the networks that can notify the zone beside its
     /// primaries. `null` where the file names none, so the zone takes `zones.notify_from` of
-    /// `server.toml`. The primaries can always notify it.
+    /// `server.toml`. The primaries can always notify it. A member of a secondary catalog zone
+    /// shows the list in force: its own, else that of its profile or of `[member]`.
     #[schema(required = true)]
     pub notify_from: Option<Vec<String>>,
     /// The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of
     /// `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end
     /// within 2 seconds, and where the server already reads as many files at once as it lets
-    /// itself, so that the read does not start.
+    /// itself, so that the read does not start. A member of a secondary catalog zone takes each
+    /// bound that its own file leaves out from its profile or `[member]` first.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub bounds: Option<CopyBoundsRow>,

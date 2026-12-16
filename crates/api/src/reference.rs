@@ -145,9 +145,16 @@ fn schemas(document: &Value) -> String {
             out.push_str(&format!("One of {}.\n", named.join(", ")));
             continue;
         }
-        let rows = field_rows(schema);
+        let rows = field_rows(schema, document);
         if rows.is_empty() {
-            out.push_str("No fields.\n");
+            // A union of shapes, such as the answers of one status, names each shape.
+            match ["anyOf", "oneOf"]
+                .iter()
+                .any(|key| schema.get(*key).is_some())
+            {
+                true => out.push_str(&format!("One of {}.\n", kind_of(Some(schema)))),
+                false => out.push_str("No fields.\n"),
+            }
             continue;
         }
         out.push_str("| Field | Type | Required | Description |\n| --- | --- | --- | --- |\n");
@@ -250,7 +257,7 @@ fn parameters(operation: &Value, document: &Value) -> String {
                     .and_then(|schema| schema.get("$ref"))
                     .and_then(Value::as_str)
                     .and_then(|reference| resolved(reference, document))
-                    .map(field_rows)
+                    .map(|schema| field_rows(schema, document))
                     .unwrap_or_default();
                 if fields.is_empty() {
                     rows.push([
@@ -501,18 +508,59 @@ fn shown(path: &str, operation: &Value) -> String {
     filled
 }
 
-/// One row per property of a schema, for a request body.
-fn field_rows(schema: &Value) -> Vec<[String; 5]> {
-    let needed: Vec<&str> = schema
-        .get("required")
+/// The properties of `schema` and the names that it requires, with those of each part of an
+/// `allOf` and of each schema of `document` that a part names by reference, as a flattened field
+/// of serde writes them. A reference into nothing gives nothing.
+fn properties_of<'a>(
+    schema: &'a Value,
+    document: &'a Value,
+    depth: usize,
+) -> (Vec<(&'a String, &'a Value)>, Vec<&'a str>) {
+    let mut properties = Vec::new();
+    let mut needed = Vec::new();
+    if depth > 8 {
+        return (properties, needed);
+    }
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        let named = reference.rsplit('/').next().unwrap_or(reference);
+        if let Some(target) = document
+            .get("components")
+            .and_then(|components| components.get("schemas"))
+            .and_then(|schemas| schemas.get(named))
+        {
+            return properties_of(target, document, depth + 1);
+        }
+        return (properties, needed);
+    }
+    for part in schema
+        .get("allOf")
         .and_then(Value::as_array)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
-        return Vec::new();
-    };
+        .into_iter()
+        .flatten()
+    {
+        let (more, more_needed) = properties_of(part, document, depth + 1);
+        properties.extend(more);
+        needed.extend(more_needed);
+    }
+    if let Some(own) = schema.get("properties").and_then(Value::as_object) {
+        properties.extend(own.iter());
+    }
+    needed.extend(
+        schema
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    (properties, needed)
+}
+
+/// One row per property of a schema, for a request body, through its `allOf` parts.
+fn field_rows(schema: &Value, document: &Value) -> Vec<[String; 5]> {
+    let (properties, needed) = properties_of(schema, document, 0);
     properties
-        .iter()
+        .into_iter()
         .map(|(name, property)| {
             let required = needed.contains(&name.as_str());
             [
@@ -921,6 +969,49 @@ mod tests {
         anchors.dedup();
         assert_eq!(written, anchors.len(), "two schemas share an anchor");
         assert!(written > 1, "the appendix wrote no anchors");
+    }
+
+    /// No schema of the document that holds fields, its own or through an `allOf` part, reads as
+    /// "No fields." in the page: a field that serde flattens, such as the problem of
+    /// `CatalogMoved` and the settings of `ProfileRow`, is listed with the others. Break: the parts
+    /// of an `allOf` left out of the rows.
+    #[test]
+    fn no_schema_with_fields_reads_as_no_fields() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let page = schemas(&document);
+        let schemas = document["components"]["schemas"].as_object().unwrap();
+        for (name, schema) in schemas {
+            let held = schema.get("properties").is_some() || schema.get("allOf").is_some();
+            if !held {
+                continue;
+            }
+            let start = page
+                .find(&format!("\n### {name}\n"))
+                .unwrap_or_else(|| panic!("no section {name}"));
+            let section = &page[start + 1..];
+            let section = &section[..section[4..]
+                .find("\n### ")
+                .map_or(section.len(), |at| at + 4)];
+            assert!(!section.contains("No fields."), "{name}:\n{section}");
+        }
+        for (name, field) in [
+            ("CatalogMoved", "`held`"),
+            ("CatalogMoved", "`detail`"),
+            ("ProfileRow", "`take`"),
+            ("ProfileRow", "`min_refresh`"),
+        ] {
+            // A schema that a later commit adds is checked from that commit on.
+            if !schemas.contains_key(name) {
+                continue;
+            }
+            let start = page.find(&format!("\n### {name}\n")).unwrap();
+            let section = &page[start + 1..];
+            let section = &section[..section[4..]
+                .find("\n### ")
+                .map_or(section.len(), |at| at + 4)];
+            assert!(section.contains(field), "{name} lacks {field}:\n{section}");
+        }
     }
 
     /// The call of each route holds each header that the route requires, so a call runs as the page

@@ -192,6 +192,18 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub local_root: Option<crate::zone_local_root::LocalRootField>,
+    /// The id of the secondary catalog zone of this server that made the zone, the `member_of` of
+    /// its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names
+    /// the catalog zone that lists the zone, a key apart: a member can be in both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub made_by: Option<String>,
+    /// What a member of a secondary catalog zone is to its catalog: its label, its groups, its
+    /// profile, and the member settings that its own `zone.toml` writes. Present on
+    /// `GET /api/zones/{id}` of a member alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub member: Option<crate::zone_consumer::MemberRow>,
 }
 
 impl ZoneRow {
@@ -227,6 +239,8 @@ impl ZoneRow {
             catalog_epoch: None,
             query_from: None,
             local_root: None,
+            made_by: None,
+            member: None,
         }
     }
 }
@@ -357,6 +371,10 @@ pub enum ZoneKind {
     /// root servers. It answers no client, takes no update and no change of records, and no route
     /// reads its records, so its `state` is `static`.
     LocalRoot,
+    /// A secondary catalog zone (RFC 9432): a secondary whose records are a catalog zone of
+    /// another server, from which this server makes a member, a secondary zone, for each zone that
+    /// it lists. It takes no update and no change of records, so its `state` is `static`.
+    SecondaryCatalog,
 }
 
 /// The servers of a stub zone, and where its last refresh stands.
@@ -568,7 +586,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -682,15 +700,27 @@ pub async fn one(
                 // primary below.
                 let catalog =
                     zone.filter(|zone| crate::zone_catalog::is_catalog(&view.snapshot, zone.id()));
-                row.catalog = match catalog {
-                    Some(catalog) => crate::zone_catalog::catalog_row(&view.snapshot, catalog)
-                        .map(crate::zone_catalog::CatalogField::Members),
-                    None => row
-                        .member_of
-                        .clone()
-                        .map(crate::zone_catalog::CatalogField::Of),
-                };
+                // A secondary catalog zone gives its scope, its settings and its last plan. A zone
+                // that names a catalog zone of this server gives its id, from its own key.
                 let member = zone.and_then(|zone| zone.overrides().member());
+                let consumer = crate::zone_consumer::consumer_row(
+                    &view.snapshot,
+                    &id,
+                    state.secondary_refresh.as_ref(),
+                );
+                row.catalog = match (catalog, consumer) {
+                    (Some(catalog), _) => crate::zone_catalog::catalog_row(&view.snapshot, catalog)
+                        .map(crate::zone_catalog::CatalogField::Members),
+                    (None, Some(consumer)) => Some(crate::zone_catalog::CatalogField::Consumer(
+                        Box::new(consumer),
+                    )),
+                    (None, None) => member.map(|member| {
+                        crate::zone_catalog::CatalogField::Of(member.catalog().as_str().to_owned())
+                    }),
+                };
+                row.member = zone
+                    .and_then(|zone| zone.overrides().consumer())
+                    .map(crate::zone_consumer::MemberRow::of);
                 row.catalog_groups =
                     member.and_then(|member| member.groups().map(<[String]>::to_vec));
                 row.catalog_leaving = member
@@ -824,11 +854,13 @@ fn rows_in(
                 .and_then(|status| status.serving.as_ref());
             let kind = match (
                 crate::zone_catalog::is_catalog(&view.snapshot, zone.id()),
+                crate::zone_consumer::is_secondary_catalog(&view.snapshot, zone.id()),
                 view.snapshot.secondaries.contains(zone.id()),
             ) {
-                (true, _) => ZoneKind::Catalog,
-                (false, true) => ZoneKind::Secondary,
-                (false, false) => ZoneKind::Primary,
+                (true, ..) => ZoneKind::Catalog,
+                (false, true, _) => ZoneKind::SecondaryCatalog,
+                (false, false, true) => ZoneKind::Secondary,
+                (false, false, false) => ZoneKind::Primary,
             };
             row_of(
                 zone,
@@ -896,6 +928,8 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         catalog_epoch: None,
         query_from: None,
         local_root: None,
+        made_by: None,
+        member: None,
     }
 }
 
@@ -1153,6 +1187,11 @@ fn row_of(
         catalog_epoch: None,
         query_from: None,
         local_root: None,
+        made_by: zone
+            .overrides()
+            .consumer()
+            .map(|consumer| consumer.catalog().as_str().to_owned()),
+        member: None,
     }
 }
 

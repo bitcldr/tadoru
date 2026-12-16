@@ -886,7 +886,14 @@ fn the_values_of_a_secondary_are_named_by_literal() {
     for (schema, values) in [
         (
             "ZoneKind",
-            json!(["primary", "stub", "catalog", "secondary", "local_root"]),
+            json!([
+                "primary",
+                "stub",
+                "catalog",
+                "secondary",
+                "local_root",
+                "secondary_catalog"
+            ]),
         ),
         (
             "ZoneState",

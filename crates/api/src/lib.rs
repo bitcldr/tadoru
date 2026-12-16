@@ -57,6 +57,7 @@ pub mod zone_catalog;
 pub mod zone_changes;
 pub mod zone_checkpoint;
 pub mod zone_clock_resume;
+pub mod zone_consumer;
 pub mod zone_convert;
 pub mod zone_freeze;
 pub mod zone_import;
@@ -77,6 +78,7 @@ use config::{ConfigManager, Live};
 
 pub use guard::{Door, FromDoor};
 pub use problem::Problem;
+pub use zone_consumer::CatalogEnds;
 pub use zone_local_root::{LocalRootLook, LocalRootReason, LocalRootSeen, OutOfUse, SlotWithdrawn};
 pub use zone_refresh::StubRefresh;
 pub use zone_secondary::CopyRefresh;
