@@ -150,7 +150,7 @@ impl Writer {
         }
         let done = match place {
             Some(place) => self.rewrite_segment(&file, place, number, boundary.line),
-            None => self.drop_parts(&file, number).map(|()| Done::Gone),
+            None => self.drop_parts(&file, number, true).map(|()| Done::Gone),
         };
         let done = match done {
             Ok(Done::Waits) => {
@@ -274,13 +274,16 @@ impl Writer {
         let cleared = match clear_segment(&path, &bytes, of, line, &columns, &purge) {
             Ok(cleared) => cleared,
             Err(Refused::Other) => {
-                self.drop_parts(file, number)?;
+                self.drop_parts(file, number, true)?;
                 return Ok(Done::Gone);
             }
+            // The parts go first, each with its entry, then the source with its own: the job file
+            // as the record of the parts left it.
             Err(Refused::Later) => {
                 drop(bytes);
-                self.drop_parts(file, number)?;
-                self.name_in_work(file, number, (0, 0), Some(&path))?;
+                self.drop_parts(file, number, true)?;
+                let file = self.job_now()?;
+                self.name_in_work(&file, number, (0, 0), Some(&path))?;
                 return self.remove_passed(
                     old,
                     &path,
@@ -290,8 +293,9 @@ impl Writer {
             }
             Err(Refused::Damaged(why)) => {
                 drop(bytes);
-                self.drop_parts(file, number)?;
-                self.name_in_work(file, number, (0, 0), Some(&path))?;
+                self.drop_parts(file, number, true)?;
+                let file = self.job_now()?;
+                self.name_in_work(&file, number, (0, 0), Some(&path))?;
                 return self.remove_passed(old, &path, number, &why);
             }
             // No try changes the bytes of the file.
@@ -351,7 +355,7 @@ impl Writer {
                 .remove(out, &format!("{path}{NEW}"))
                 .map_err(|error| Failed::durable(Write::Delete, &error))?;
             tracing::warn!(target: TARGET, segment = %path, number, "step 4 of a redaction found another file at the path of a segment, and counts the segment as gone");
-            self.drop_parts(file, number)?;
+            self.drop_parts(file, number, true)?;
             return Ok(Done::Gone);
         }
         rewrite
@@ -634,7 +638,7 @@ impl Writer {
                 .map_err(|error| Failed::durable(Write::Delete, &error))?;
             tracing::warn!(target: TARGET, segment = %path, number, "step 4 of a redaction found another file at the path of a segment that it writes as parts, and counts the segment as gone");
             let file = self.job_now()?;
-            self.drop_parts(&file, number)?;
+            self.drop_parts(&file, number, true)?;
             return Ok(Done::Gone);
         }
         rewrite
@@ -882,7 +886,8 @@ impl Writer {
             });
         }
         let file = self.job_now()?;
-        self.drop_parts(&file, number)?;
+        // The source stands, read whole for its reserve: its parts hold copies of its rows.
+        self.drop_parts(&file, number, false)?;
         let first = self.roll_reserve(needed as u64)?;
         let mut job = self.job_now()?;
         if let Some(entry) = job.split.iter_mut().find(|entry| entry.segment == number) {
@@ -974,8 +979,10 @@ impl Writer {
 
     /// Delete by form 5 each part of the split of the segment `number` that `file` names, where
     /// one stands: at its place, a file whose head names the store and the number of the part. A
-    /// file of another head at that place stays.
-    fn drop_parts(&mut self, file: &Job, number: u64) -> Result<(), Failed> {
+    /// file of another head at that place stays. Where `record`, the segment goes or is gone, so a
+    /// part can hold rows that no other file holds: the entry of each part that stands goes into
+    /// the record of the job, in one write of the job file before the first delete.
+    fn drop_parts(&mut self, file: &Job, number: u64, record: bool) -> Result<(), Failed> {
         let Some(split) = file
             .split
             .iter()
@@ -984,6 +991,7 @@ impl Writer {
         else {
             return Ok(());
         };
+        let mut standing = Vec::new();
         for i in 0..u64::from(split.count) {
             let part = split.first + i;
             let at = self.retain.staged_place(part).or_else(|| {
@@ -997,16 +1005,50 @@ impl Writer {
                 self.retain.unstage(part);
                 continue;
             }
+            standing.push((part, at));
+        }
+        if record {
+            self.record_parts(number, &standing)?;
+        }
+        for (part, at) in standing {
             let Some(out) = self.redaction.held.as_ref() else {
                 return Err(no_hold());
             };
-            self.tree
-                .remove(out, &at.path())
-                .map_err(|error| Failed::durable(Write::Unstage, &error))?;
+            let removed = self.tree.remove(out, &at.path());
+            // A part that goes as its source goes or is gone is a loss of its own, also where its
+            // unlink went and the sync of its folder failed.
+            match (record, removed.is_ok()) {
+                (true, true) => self.segment_gone(&at.path(), Some(part)),
+                (true, false) => self.gone_at(&at.path(), Some(part)),
+                (false, _) => {}
+            }
+            removed.map_err(|error| Failed::durable(Write::Unstage, &error))?;
             self.retain.unstage(part);
             tracing::info!(target: TARGET, segment = %at.path(), part, number, "step 4 of a redaction deleted a part of a split that goes again");
         }
         self.try_done(Operation::Segment(number, Write::Unstage));
+        Ok(())
+    }
+
+    /// The entries of the parts `standing` of the split of the segment `number`, each by its own
+    /// number, into the record of the job, by one write of the job file where they change it.
+    fn record_parts(&mut self, number: u64, standing: &[(u64, Place)]) -> Result<(), Failed> {
+        let mut job = self.job_now()?;
+        let before = job.gone.clone();
+        for (part, at) in standing {
+            if let Some(entry) = self.gone_one(&at.path(), *part) {
+                crate::frame::Gone::add(&mut job.gone, entry);
+            }
+        }
+        if job.gone == before {
+            return Ok(());
+        }
+        self.write_job(job).map_err(|error| Failed {
+            write: Write::InWork,
+            why: error.to_string(),
+            lasting: error.lasting(),
+        })?;
+        self.try_done(Operation::Segment(number, Write::InWork));
         Ok(())
     }
 
@@ -1026,7 +1068,8 @@ impl Writer {
     /// Write the job file `file` with the segment `number` as the file in work, with its `counts`
     /// of the name and of the client, where it does not name it yet. A segment that step 4 deletes
     /// goes into the list of the deleted names too, as `deleted` says. The list is only a record:
-    /// the file in work brings the turn back after a cut.
+    /// the file in work brings the turn back after a cut. Such a segment also joins the record of
+    /// the gone segments, before its delete, also where the file names it in work already.
     fn name_in_work(
         &mut self,
         file: &Job,
@@ -1034,25 +1077,32 @@ impl Writer {
         counts: (u64, u64),
         deleted: Option<&str>,
     ) -> Result<(), Failed> {
-        if file
+        let mut gone = file.gone.clone();
+        if let Some(entry) = deleted.and_then(|path| self.gone_one(path, number)) {
+            crate::frame::Gone::add(&mut gone, entry);
+        }
+        let named = file
             .in_work
-            .is_some_and(|work| (work.phase, work.number) == (Phase::Segments, number))
-        {
+            .is_some_and(|work| (work.phase, work.number) == (Phase::Segments, number));
+        if named && gone == file.gone {
             return Ok(());
         }
         let mut job = file.clone();
-        job.in_work = Some(Cursor {
-            phase: Phase::Segments,
-            number,
-            name_rows: counts.0,
-            client_rows: counts.1,
-        });
-        if let Some(path) = deleted {
-            list_batch(
-                &mut job.deleted,
-                &[path.to_owned()],
-                Batch::Four('s', number),
-            );
+        job.gone = gone;
+        if !named {
+            job.in_work = Some(Cursor {
+                phase: Phase::Segments,
+                number,
+                name_rows: counts.0,
+                client_rows: counts.1,
+            });
+            if let Some(path) = deleted {
+                list_batch(
+                    &mut job.deleted,
+                    &[path.to_owned()],
+                    Batch::Four('s', number),
+                );
+            }
         }
         self.write_job(job).map_err(|error| Failed {
             write: Write::InWork,
@@ -1091,9 +1141,10 @@ impl Writer {
                 lasting: false,
             });
         };
-        self.tree
-            .remove(out, path)
-            .map_err(|error| Failed::durable(Write::Remove, &error))?;
+        if let Err(error) = self.tree.remove(out, path) {
+            self.gone_at(path, Some(number));
+            return Err(Failed::durable(Write::Remove, &error));
+        }
         self.try_done(Operation::Segment(number, Write::Remove));
         self.segment_gone(path, Some(number));
         tracing::warn!(target: TARGET, segment = %path, number, why, "step 4 of a redaction deleted a segment that this build cannot clear");

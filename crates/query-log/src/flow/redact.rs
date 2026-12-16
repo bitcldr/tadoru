@@ -33,6 +33,8 @@ mod finish_tests;
 #[cfg(test)]
 mod forget_tests;
 #[cfg(test)]
+mod gone_tests;
+#[cfg(test)]
 mod head_tests;
 #[cfg(test)]
 mod held_tests;

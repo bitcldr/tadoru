@@ -20,6 +20,7 @@ mod close;
 mod count;
 mod fit;
 mod frames;
+mod gone;
 mod hour;
 mod lists;
 mod month;
@@ -42,6 +43,8 @@ mod delete_month_tests;
 mod fields_tests;
 #[cfg(test)]
 pub(crate) mod frames_tests;
+#[cfg(test)]
+mod gone_tests;
 #[cfg(test)]
 mod hole_clock_tests;
 #[cfg(test)]
@@ -96,6 +99,9 @@ pub(crate) use frames::frames_read;
 pub use frames::{Checked, frames_checked, frames_of, hourly_lists};
 #[cfg(any(test, feature = "bench-internals"))]
 pub use frames::{Scan, each_frame};
+#[cfg(test)]
+pub(crate) use gone::hooks as gone_hooks;
+pub(crate) use gone::question_hours;
 #[cfg(any(test, feature = "bench-internals"))]
 pub use hour::{Bounds, Hour, TOP_KEYS};
 #[cfg(feature = "bench-internals")]

@@ -40,8 +40,8 @@ use crate::durable::{BackupsOut, DurableError, Tree};
 use crate::flow::redact::{Ask, Asked, Found, JOB_FILE, Pending, RedactError, Ticket, job_bytes};
 use crate::flow::{Item, What};
 use crate::frame::{
-    Boundary, DELETED_BYTES, DELETED_NAMES, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue, NAME_BYTES,
-    Next, Request,
+    Boundary, DELETED_BYTES, DELETED_NAMES, Gone, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
+    NAME_BYTES, Next, Request,
 };
 use crate::rollup::{Closed, Due, hour_of};
 use crate::segment::Rule;
@@ -867,6 +867,7 @@ impl Writer {
                     next: None,
                     room: None,
                     split: Vec::new(),
+                    gone: Vec::new(),
                 }
             }
         };
@@ -1107,6 +1108,7 @@ impl Writer {
                     next: None,
                     room: None,
                     split: Vec::new(),
+                    gone: Vec::new(),
                 };
                 Ok(Choice::Write(Box::new(file), ticket))
             }
@@ -1308,6 +1310,11 @@ impl Writer {
         }
         let listed: Vec<String> = strays.iter().map(|stray| stray.listed.clone()).collect();
         list_batch(&mut file.deleted, &listed, Batch::One);
+        // The record of the segments that go comes in the same write as their names, before any
+        // delete, and joins the record that a try before a cut wrote.
+        for entry in self.gone_of(&strays) {
+            Gone::add(&mut file.gone, entry);
+        }
         if let Err(error) = self.write_job(file) {
             let lasting = error.lasting();
             return self.step_one_failed("the write of the job file", &error.to_string(), lasting);
@@ -1323,6 +1330,7 @@ impl Writer {
                 return self.step_one_failed("a retire", &error.to_string(), lasting(&error));
             }
             if let Err(error) = self.tree.remove_raw(out, &stray.parts, &stray.found) {
+                self.gone_anyway(stray);
                 let lasting = matches!(error, DurableError::Untrusted { .. });
                 return self.step_one_failed("a delete", &error.to_string(), lasting);
             }
@@ -1368,6 +1376,50 @@ impl Writer {
             work.step = Step::Stopped;
         }
         self.held_at_end();
+    }
+
+    /// The entries of the segments with a number among `strays`, which a step deletes next: the
+    /// hours of the questions of each, read now.
+    fn gone_of(&self, strays: &[Stray]) -> Vec<Gone> {
+        strays
+            .iter()
+            .filter_map(|stray| Some((stray.found.as_str(), stray.segment??)))
+            .filter_map(|(path, number)| self.gone_one(path, number))
+            .collect()
+    }
+
+    /// The entry of the file `number` at `path`, which a step deletes next. A file whose frames
+    /// hold no question that this build reads gives none. A read that fails, or a question of an
+    /// hour that no entry can hold, gives an entry with `unknown`, with a warning, and the delete
+    /// goes on: a job never stops on a bound of the stats.
+    fn gone_one(&self, path: &str, number: u64) -> Option<Gone> {
+        let read = crate::rollup::question_hours(&self.tree, path);
+        if let Some(error) = &read.error {
+            tracing::warn!(target: TARGET, segment = %path, number, %error, "the hours of a file that a redaction deletes did not read in full, so a start darkens by the rule of a hole");
+        } else if read.past_bound {
+            tracing::warn!(target: TARGET, segment = %path, number, "a file that a redaction deletes holds a question of an hour past the bound of the record, so a start darkens by the rule of a hole");
+        }
+        read.entry(number)
+    }
+
+    /// A delete of the segment `stray` failed: where its file is gone all the same, as where the
+    /// unlink went and the sync of its folder failed, retention and the rollups hear of it now. So
+    /// no close and no move of a cursor passes the segment before they do.
+    fn gone_anyway(&mut self, stray: &Stray) {
+        if let Some(number) = stray.segment {
+            self.gone_at(&stray.found, number);
+        }
+    }
+
+    /// [`Self::segment_gone`] for the file at `path` of the tree, where it is not there now. A
+    /// file whose look fails counts as there, so the next try of its delete decides.
+    fn gone_at(&mut self, path: &str, number: Option<u64>) {
+        let full = self.tree.path().join(path);
+        let gone = std::fs::symlink_metadata(&full)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            self.segment_gone(path, number);
+        }
     }
 
     /// Step 1 or step 4 deleted the segment at `path`, with its number where it has one:
@@ -2093,6 +2145,7 @@ mod tests {
                 next: None,
                 room: None,
                 split: Vec::new(),
+                gone: Vec::new(),
             };
             let bytes = job_bytes(&job).unwrap();
             assert!(matches!(job_of(&bytes), Found::Job(read) if *read == job));
@@ -2123,6 +2176,7 @@ mod tests {
             next: None,
             room: None,
             split: Vec::new(),
+            gone: Vec::new(),
         };
         let mut redaction = Redaction {
             work: Some(Work::new(job, Step::Strays, false)),

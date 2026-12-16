@@ -127,6 +127,9 @@ impl Writer {
         };
         let listed: Vec<String> = strays.iter().map(|stray| stray.listed.clone()).collect();
         list_batch(&mut file.deleted, &listed, Batch::Five);
+        for entry in self.gone_of(&strays) {
+            crate::frame::Gone::add(&mut file.gone, entry);
+        }
         if let Err(error) = self.write_job(file) {
             let operation = Operation::Strays(Write::List);
             return self.failed_try(operation, &error.to_string(), error.lasting());
@@ -142,6 +145,7 @@ impl Writer {
                 return self.failed_try(operation, &why, lasting(&error));
             }
             if let Err(error) = self.tree.remove_raw(out, &stray.parts, &stray.found) {
+                self.gone_anyway(stray);
                 let why = format!("{}: {error}", stray.listed);
                 return self.failed_try(operation, &why, lasting(&error));
             }
@@ -281,6 +285,8 @@ impl Writer {
             next: None,
             room: None,
             split: Vec::new(),
+            // The gone files of the job stay until the rollups make their loss durable.
+            gone: work.file.gone.clone(),
         };
         let bytes = job_bytes(&job).map_err(|error| JobError::Frame(error.to_string()))?;
         self.tree.replace(out, JOB_FILE, &bytes)?;

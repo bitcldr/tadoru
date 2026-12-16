@@ -1,6 +1,7 @@
 //! The body of the job file of a redaction, `telemetry/redaction.pending`: one frame of its own
 //! magic, so that no reader of a segment or of a month file takes it.
 
+use super::small::HOUR_MS;
 use super::wire::{In, Out};
 use super::{Fault, Position, Refusal};
 use crate::Column;
@@ -64,6 +65,89 @@ pub struct Job {
     /// of the writer reserved for its parts past the first. A job with none ends after `room`, as
     /// before.
     pub split: Vec<Split>,
+    /// The files with a number that the job deleted, or deletes next, whose input no seal can hold
+    /// in full, until the rollups make each loss durable: at most [`GONE_KEPT`] entries, in the
+    /// order of their numbers. A job with none ends after `split`, as before.
+    pub gone: Vec<Gone>,
+}
+
+/// The entries of the gone files that a job holds at most. Past them, the two entries of the
+/// largest numbers merge into one range.
+pub const GONE_KEPT: usize = 64;
+
+/// The largest size of an hour of an entry, past or before the epoch: so the hours past it, the
+/// day of it and the start of the counting after it never overflow.
+pub const GONE_HOUR_BOUND: i64 = (i64::MAX / 4) - (i64::MAX / 4) % HOUR_MS;
+
+/// The files with a number that a job deleted: one file, or past [`GONE_KEPT`] entries a range of
+/// numbers. A start of the rollups that meets an entry darkens the hours of its questions, and
+/// marks the days of their corrections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone {
+    pub first: u64,
+    pub last: u64,
+    /// The least and the latest hour of a question of its frames that this build reads, each at
+    /// the start of its hour, where a read found one.
+    pub hours: Option<(i64, i64)>,
+    /// A read of one of its files failed, or found an hour past [`GONE_HOUR_BOUND`], so a question
+    /// can be past `hours`.
+    pub unknown: bool,
+}
+
+impl Gone {
+    /// The entry of the one file `number`.
+    #[must_use]
+    pub const fn of(number: u64, hours: Option<(i64, i64)>, unknown: bool) -> Self {
+        Self {
+            first: number,
+            last: number,
+            hours,
+            unknown,
+        }
+    }
+
+    /// The merge of `self` and `other`: the least first, the largest last, the least and the latest
+    /// hours, and `unknown` where either has it.
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            first: self.first.min(other.first),
+            last: self.last.max(other.last),
+            hours: match (self.hours, other.hours) {
+                (Some((one, two)), Some((three, four))) => Some((one.min(three), two.max(four))),
+                (one, two) => one.or(two),
+            },
+            unknown: self.unknown || other.unknown,
+        }
+    }
+
+    /// Add `entry` to `list`: it merges with each entry whose numbers meet its own, and takes its
+    /// place in the order. Past [`GONE_KEPT`] entries, the two of the largest numbers merge.
+    pub fn add(list: &mut Vec<Self>, entry: Self) {
+        let mut merged = entry;
+        list.retain(|one| {
+            let meets = one.first <= merged.last && merged.first <= one.last;
+            if meets {
+                merged = merged.merge(*one);
+            }
+            !meets
+        });
+        let at = list.partition_point(|one| one.last < merged.first);
+        list.insert(at, merged);
+        while list.len() > GONE_KEPT {
+            let (Some(last), Some(before)) = (list.pop(), list.pop()) else {
+                break;
+            };
+            list.push(before.merge(last));
+        }
+    }
+
+    /// Whether `hour` is an hour that an entry can hold: at the start of an hour, and within
+    /// [`GONE_HOUR_BOUND`].
+    #[must_use]
+    pub const fn hour_fits(hour: i64) -> bool {
+        hour.rem_euclid(HOUR_MS) == 0 && -GONE_HOUR_BOUND <= hour && hour <= GONE_HOUR_BOUND
+    }
 }
 
 /// A segment of step 4 that one trailer cannot hold, which step 4 writes as parts: the first part
@@ -227,8 +311,8 @@ pub(super) fn encode_job(job: &Job) -> Out {
             encode_requests(&mut out, &next.requests);
         }
     }
-    // The room and the splits come last, each only where it is there and each with its tag: a
-    // job file of the disk with neither keeps its bytes.
+    // The room, the splits and the gone segments come last, each only where it is there and each
+    // with its tag: a job file of the disk with none of them keeps its bytes.
     if let Some(room) = &job.room {
         out.byte(1);
         out.some(room.before);
@@ -248,6 +332,19 @@ pub(super) fn encode_job(job: &Job) -> Out {
             out.signed(split.day);
             for slot in &split.slots {
                 out.some(slot.map(u64::from));
+            }
+        }
+    }
+    if !job.gone.is_empty() {
+        out.byte(3);
+        out.varint(job.gone.len() as u64);
+        for gone in &job.gone {
+            out.varint(gone.first);
+            out.varint(gone.last);
+            out.byte(u8::from(gone.hours.is_some()) | u8::from(gone.unknown) << 1);
+            if let Some((least, latest)) = gone.hours {
+                out.signed(least);
+                out.signed(latest);
             }
         }
     }
@@ -345,6 +442,7 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
     // The tags of the fields at the end rise, and each comes once at most.
     let mut room = None;
     let mut split = Vec::new();
+    let mut gone = Vec::new();
     let mut last_tag = 0;
     while stream.left() != 0 {
         let tag = stream.byte()?;
@@ -367,6 +465,7 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
                 });
             }
             2 => split = decode_splits(&mut stream)?,
+            3 => gone = decode_gone(&mut stream)?,
             _ => return Err(stream.fault(Fault::Bound)),
         }
     }
@@ -383,7 +482,50 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
         next,
         room,
         split,
+        gone,
     })
+}
+
+/// The gone files of a job: 1 to [`GONE_KEPT`] entries, in the order of their numbers with no two
+/// that meet, each with its hours or `unknown`, and each hour in order and one that fits.
+fn decode_gone(stream: &mut In<'_>) -> Result<Vec<Gone>, Refusal> {
+    let count = stream.count(GONE_KEPT)?;
+    if count == 0 {
+        return Err(stream.fault(Fault::Bound));
+    }
+    let mut list: Vec<Gone> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let first = stream.varint()?;
+        let last = stream.varint()?;
+        if last < first || list.last().is_some_and(|before| before.last >= first) {
+            return Err(stream.fault(Fault::Order));
+        }
+        let flags = stream.byte()?;
+        if flags == 0 || flags > 3 {
+            return Err(stream.fault(Fault::Bound));
+        }
+        let hours = match flags & 1 {
+            0 => None,
+            _ => {
+                let least = stream.signed()?;
+                let latest = stream.signed()?;
+                if latest < least {
+                    return Err(stream.fault(Fault::Order));
+                }
+                if !Gone::hour_fits(least) || !Gone::hour_fits(latest) {
+                    return Err(stream.fault(Fault::Align));
+                }
+                Some((least, latest))
+            }
+        };
+        list.push(Gone {
+            first,
+            last,
+            hours,
+            unknown: flags & 2 != 0,
+        });
+    }
+    Ok(list)
 }
 
 /// The splits of a job: 1 to [`JOB_SPLITS`], each of 1 to [`SPLIT_PARTS`] numbers past its

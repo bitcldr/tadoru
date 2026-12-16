@@ -440,6 +440,20 @@ fn random_job(rng: &mut StdRng) -> Job {
                 }
             })
             .collect(),
+        gone: (0..rng.random_range(0..4u64))
+            .map(|n| {
+                let first = n * 1_000 + rng.random_range(1..500);
+                let one = rng.random_range(-1_000_000i64..1_000_000) * HOUR_MS;
+                let two = rng.random_range(-1_000_000i64..1_000_000) * HOUR_MS;
+                let hours = rng.random_bool(0.8).then_some((one.min(two), one.max(two)));
+                crate::frame::Gone {
+                    first,
+                    last: first + rng.random_range(0..100),
+                    hours,
+                    unknown: hours.is_none() || rng.random_bool(0.3),
+                }
+            })
+            .collect(),
     }
 }
 
@@ -517,6 +531,7 @@ fn a_job_keeps_its_room_and_a_job_of_the_disk_its_bytes() {
     let mut job = random_job(&mut rng);
     job.room = None;
     job.split = Vec::new();
+    job.gone = Vec::new();
     let plain = job::encode_job(&job).0;
     for room in [
         JobRoom::default(),

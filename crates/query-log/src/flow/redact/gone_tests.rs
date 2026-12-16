@@ -1,0 +1,606 @@
+//! The record of the gone segments of a job of a redaction: each step that deletes a segment with
+//! a number writes the hours of its questions into the job file before the delete, and the
+//! change-over to a next job carries the record.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustix::io::Errno;
+
+use super::fault_tests::{
+    attach_again, fired, hour_of, job_file, later_frame, step_until_job, synced,
+};
+use super::finish_tests::{ask, open_gate, until_done};
+use super::rewrite_tests::{cleared, sealed};
+use super::step_one_tests::redact;
+use crate::Column;
+use crate::durable::{Step, Tree};
+use crate::flow::testing::{NOW, PATIENCE, Run, free, send, taken};
+use crate::frame::{self, Before, Gone};
+
+/// The folder of the segments of the day of [`NOW`], below the root of the tree.
+const DAY_FOLDER: &str = "log/2026/12/03";
+
+/// Seal the newest segment of the stopped `run` and start it again, so a later segment takes the
+/// frame of a later version and segment 1 stays.
+fn keep_segment_1(run: &mut Run) {
+    use crate::segment::{self, Rule, Start};
+    assert!(run.stop());
+    let tree = crate::durable::Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let begin = Start {
+        store: [7; 16],
+        now: NOW,
+        covered: None,
+        size_bound: run.size_bound,
+        bound: crate::frame::HeadBound::Unknown,
+    };
+    segment::start(&tree, &begin)
+        .unwrap()
+        .open
+        .seal(Rule::Size)
+        .unwrap();
+    run.start(free());
+    run.until_started();
+}
+
+/// Put `rows` rows of [`NOW`] into the open segment of `run`, stop it, and add a frame of a later
+/// version to the newest segment of the day. The path of that segment below the root of the run.
+fn later_with(run: &mut Run, rows: u64) -> String {
+    if rows > 0 {
+        send(run, 0, rows, NOW);
+        taken(run);
+        synced(run);
+    }
+    assert!(run.stop());
+    let log = run.telemetry().join(DAY_FOLDER);
+    let mut files: Vec<_> = std::fs::read_dir(&log)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "seg"))
+        .collect();
+    files.sort();
+    // The newest file whose frames hold a question, where the rows went there: a stop can seal
+    // the segment of the rows and open the next one.
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let holds = |file: &Path| {
+        let leaf = file.file_name().unwrap().to_string_lossy();
+        crate::rollup::question_hours(&tree, &format!("{DAY_FOLDER}/{leaf}"))
+            .hours
+            .is_some()
+    };
+    let newest = match rows {
+        0 => files.pop().unwrap(),
+        _ => files.into_iter().rev().find(|file| holds(file)).unwrap(),
+    };
+    drop(tree);
+    let mut bytes = std::fs::read(&newest).unwrap();
+    bytes.extend_from_slice(&later_frame(9, NOW));
+    std::fs::write(&newest, &bytes).unwrap();
+    attach_again(run);
+    let leaf = newest.file_name().unwrap().to_string_lossy().into_owned();
+    format!("telemetry/{DAY_FOLDER}/{leaf}")
+}
+
+/// The record of the job file of `run` as it is now.
+fn gone_now(run: &Run) -> Vec<Gone> {
+    job_file(run).map(|job| job.gone).unwrap_or_default()
+}
+
+/// The number of the head of the segment at `path` below the root of `run`.
+fn number_of(run: &Run, path: &str) -> u64 {
+    let bytes = std::fs::read(run.root.path().join(path)).unwrap();
+    let mut unpacked = Vec::new();
+    let Ok(frame::Read::Valid {
+        body: frame::Body::Head(head),
+        ..
+    }) = frame::read(&bytes, 0, Before::default(), &mut unpacked)
+    else {
+        panic!("no head in {path}");
+    };
+    head.segment
+}
+
+/// Step until the file at `path` below the root of `run` is gone.
+fn until_deleted(run: &Run, path: &str) {
+    let file = run.root.path().join(path);
+    run.step_until("the delete", Duration::from_secs(30), |_| !file.exists());
+}
+
+/// Step 1 deletes a segment of a later version past segment 1, with 5 rows of the hour of NOW.
+/// Its delete fails once: the job file holds the entry of the segment and its hours before the
+/// delete, and still after it. Break: write the record after the deletes.
+#[test]
+fn step_1_writes_the_hours_of_a_later_segment_before_its_delete() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    let number = number_of(&run, &path);
+    run.recorder.fail(Step::Unlink, &path, Errno::IO);
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    run.step_until("the failed delete", Duration::from_secs(10), |_| {
+        fired(&run, Step::Unlink, &path)
+    });
+    assert!(run.root.path().join(&path).exists());
+    let hour = hour_of(NOW);
+    let want = vec![Gone::of(number, Some((hour, hour)), false)];
+    assert_eq!(gone_now(&run), want);
+    until_deleted(&run, &path);
+    step_until_job(&run, "the end of step 4", cleared);
+    assert_eq!(gone_now(&run), want);
+}
+
+/// A segment of a later version whose frames hold no question that this build reads gives no
+/// entry: step 1 deletes it, and the job file holds none. Break: a segment with no question gives
+/// an entry with `unknown`.
+#[test]
+fn a_later_segment_with_no_question_gives_no_entry() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 0);
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    until_deleted(&run, &path);
+    let job = step_until_job(&run, "the end of step 4", cleared);
+    assert!(job.deleted.iter().any(|name| path.ends_with(name.as_str())));
+    assert_eq!(job.gone, Vec::new());
+}
+
+/// The read of the hours of the segment fails: its entry has `unknown` and no hours, and step 1
+/// deletes it all the same. Break: the failed read fails the try of step 1.
+#[test]
+fn a_failed_read_of_the_hours_gives_an_entry_with_unknown() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    let number = number_of(&run, &path);
+    crate::rollup::gone_hooks::fail_once(&run.root.path().join(&path));
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    until_deleted(&run, &path);
+    let job = step_until_job(&run, "the end of step 4", cleared);
+    assert_eq!(job.gone, vec![Gone::of(number, None, true)]);
+}
+
+/// Two segments of a later version. The first goes, then the delete of the second fails once. The
+/// next try finds the second alone, and the record holds both entries. Break: the record of a try
+/// takes the place of the record of the file.
+#[test]
+fn a_try_of_step_1_again_keeps_the_entries_of_the_try_before() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let second = later_with(&mut run, 5);
+    run.start(free());
+    run.until_started();
+    let third = later_with(&mut run, 3);
+    assert_ne!(second, third);
+    let (one, two) = (number_of(&run, &second), number_of(&run, &third));
+    run.recorder.fail(Step::Unlink, &third, Errno::IO);
+    run.start(free());
+    run.until_started();
+    redact(&run);
+    run.step_until("the failed delete", Duration::from_secs(10), |_| {
+        fired(&run, Step::Unlink, &third)
+    });
+    assert!(!run.root.path().join(&second).exists());
+    until_deleted(&run, &third);
+    let job = step_until_job(&run, "the end of step 4", cleared);
+    let hour = hour_of(NOW);
+    let want = vec![
+        Gone::of(one, Some((hour, hour)), false),
+        Gone::of(two, Some((hour, hour)), false),
+    ];
+    assert_eq!(job.gone, want);
+}
+
+/// Make the last rows frame of the segment at `path` a frame of a later version, with its CRC
+/// written again: the head, the trailer and the footer stay, so a start reads it as sealed.
+fn later_last_rows(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let mut at = 0;
+    let mut last = None;
+    loop {
+        let mut unpacked = Vec::new();
+        let Ok(frame::Read::Valid { header, .. }) =
+            frame::read(&bytes, at, Before::default(), &mut unpacked)
+        else {
+            break;
+        };
+        if header.kind == frame::Kind::Rows {
+            last = Some((at, header.frame_len()));
+        }
+        at += header.frame_len();
+    }
+    let (at, len) = last.unwrap();
+    bytes[at + 6] = 2;
+    let crc = frame::crc_for(&bytes[at..at + len]).unwrap();
+    bytes[at + frame::CRC_AT..at + frame::CRC_AT + 4].copy_from_slice(&crc.to_le_bytes());
+    std::fs::write(path, &bytes).unwrap();
+}
+
+/// A sealed segment with rows up to the boundary whose last rows frame is of a later version:
+/// step 4 deletes it, and the job file names it in the record with the hours of the rows before
+/// that frame. Break: no record in the delete of step 4.
+#[test]
+fn step_4_writes_the_record_of_a_segment_that_it_deletes() {
+    let mut run = Run::new();
+    run.size_bound = 64 << 10;
+    run.start(free());
+    run.until_started();
+    super::rewrite_tests::flushes(&run, 4, NOW);
+    keep_segment_1(&mut run);
+    assert!(run.stop());
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    let (number, (path, _, _)) = sealed(&run)
+        .into_iter()
+        .find(|(_, known)| known.1 > 0)
+        .unwrap();
+    assert!(run.stop());
+    let file = run.telemetry().join(&path);
+    later_last_rows(&file);
+    let tree = crate::durable::Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let hours = crate::rollup::question_hours(&tree, &path).hours;
+    assert!(hours.is_some());
+    drop(tree);
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    assert!(
+        sealed(&run).contains_key(&number),
+        "the start reads it as sealed"
+    );
+    run.flow()
+        .redact(Column::Name, false, "admin", NOW, PATIENCE)
+        .unwrap();
+    let job = step_until_job(&run, "the end of step 4", cleared);
+    assert!(!file.exists());
+    assert_eq!(job.gone, vec![Gone::of(number, hours, false)]);
+}
+
+/// A segment of a later version past the boundary, which a start after step 4 finds: the job
+/// resumes, and step 5 deletes it with its record, which the job file holds at step 6. Break: no
+/// record in the delete of step 5.
+#[test]
+fn step_5_writes_the_record_of_a_segment_that_it_deletes() {
+    let mut run = Run::started();
+    send(&run, 0, 10, NOW);
+    taken(&run);
+    synced(&run);
+    let ticket = ask(&run, "admin");
+    let job = step_until_job(&run, "the end of step 4", cleared);
+    let boundary = job.boundary.unwrap().segment;
+    let path = later_with(&mut run, 4);
+    run.start(free());
+    run.until_started();
+    let seen = Arc::new(Mutex::new(None));
+    run.flow().shared().redaction_hooks.before_finish.set({
+        let (seen, file) = (Arc::clone(&seen), run.telemetry().join(super::JOB_FILE));
+        move || {
+            if let Ok(bytes) = std::fs::read(&file)
+                && let super::Found::Job(job) = super::job_of(&bytes)
+            {
+                *seen.lock().unwrap() = Some(job.gone.clone());
+            }
+        }
+    });
+    open_gate(&run);
+    until_done(&run, ticket);
+    assert!(!run.root.path().join(&path).exists());
+    let gone = seen.lock().unwrap().clone().unwrap();
+    let number = gone.iter().find(|entry| entry.first > boundary);
+    let hour = hour_of(NOW);
+    assert_eq!(
+        number.map(|entry| entry.hours),
+        Some(Some((hour, hour))),
+        "{gone:?} past {boundary}"
+    );
+}
+
+/// A job with a record and a next job: the change-over writes the next job with the record.
+/// Break: the next job takes no record.
+#[test]
+fn the_change_over_carries_the_record_into_the_next_job() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    run.start(free());
+    run.until_started();
+    let first = ask(&run, "admin");
+    until_deleted(&run, &path);
+    step_until_job(&run, "the end of step 4", cleared);
+    let want = gone_now(&run);
+    assert!(!want.is_empty());
+    let next = run
+        .flow()
+        .redact(Column::Client, false, "admin", NOW, PATIENCE)
+        .unwrap();
+    assert_ne!(next.job, first.job);
+    let seen = Arc::new(Mutex::new(None));
+    run.flow().shared().redaction_hooks.after_publish.set({
+        let (seen, file) = (Arc::clone(&seen), run.telemetry().join(super::JOB_FILE));
+        move || {
+            if let Ok(bytes) = std::fs::read(&file)
+                && let super::Found::Job(job) = super::job_of(&bytes)
+            {
+                seen.lock()
+                    .unwrap()
+                    .get_or_insert((job.id, job.gone.clone()));
+            }
+        }
+    });
+    open_gate(&run);
+    until_done(&run, first);
+    let (id, gone) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(id, next.job);
+    assert_eq!(gone, want);
+}
+
+/// A job file with gone files reads as its job. The same bytes with a tag 4 in place of tag 3, and
+/// the CRC written again, read as a file that does not read: the path of a build that does not
+/// know the tag. Break: pass an unknown tag over.
+#[test]
+fn a_job_file_with_gone_files_reads_and_an_unknown_tag_does_not() {
+    use super::{Found, job_bytes, job_of};
+    let job = crate::frame::Job {
+        id: 7,
+        started_at: NOW,
+        requests: vec![crate::frame::Request {
+            who: "admin".to_owned(),
+            at: NOW,
+            number: 1,
+            column: Column::Name,
+            purge: false,
+        }],
+        deleted: Vec::new(),
+        boundary: None,
+        cursor: None,
+        in_work: None,
+        starts: 0,
+        next: None,
+        room: None,
+        split: Vec::new(),
+        gone: Vec::new(),
+    };
+    let before = crate::frame::job_body(&job);
+    let hour = hour_of(NOW);
+    let mut with = job.clone();
+    with.gone = vec![Gone::of(2, Some((hour, hour)), false)];
+    let tail = crate::frame::job_body(&with)[before.len()..].to_vec();
+    assert_eq!(tail[0], 3);
+    let file = crate::frame::job_frame_with_tail(&job, &tail);
+    assert_eq!(file, job_bytes(&with).unwrap());
+    assert!(matches!(job_of(&file), Found::Job(read) if *read == with));
+    let mut unknown = tail;
+    unknown[0] = 4;
+    let later = crate::frame::job_frame_with_tail(&job, &unknown);
+    assert!(matches!(job_of(&later), Found::Unreadable));
+}
+
+/// A split of two parts, a cut after the rename of the first part, and the run stopped: the run,
+/// each part that stands with its number and its path, and the entry of each.
+fn split_cut() -> (Run, Vec<(u64, String)>, Vec<Gone>) {
+    use super::split_tests::{reserved, single_rows, started, until_parts_or_stop};
+    use crate::segment::Place;
+    let run = started(&single_rows(2 * crate::frame::MAX_ENTRIES + 10));
+    let (_, job) = reserved(&run, Column::Name, false);
+    let split = job.split[0].clone();
+    assert_eq!(split.count, 2);
+    run.flow()
+        .shared()
+        .redaction_hooks
+        .after_first
+        .set(|| panic!("a cut after the rename of the first part"));
+    until_parts_or_stop(&run, split.segment);
+    let mut run = run;
+    assert!(run.stop());
+    let job = job_file(&run).unwrap();
+    let split = job
+        .split
+        .iter()
+        .find(|one| one.segment == split.segment)
+        .unwrap()
+        .clone();
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let parts: Vec<(u64, String)> = (0..u64::from(split.count))
+        .filter_map(|i| {
+            let slot = split.slots[usize::try_from(i).unwrap()]?;
+            Some((split.first + i, Place::of_day(split.day, slot)?.path()))
+        })
+        .filter(|(_, path)| run.telemetry().join(path).exists())
+        .collect();
+    assert!(!parts.is_empty(), "no part stands");
+    let want: Vec<Gone> = parts
+        .iter()
+        .filter_map(|(number, path)| crate::rollup::question_hours(&tree, path).entry(*number))
+        .collect();
+    assert_eq!(want.len(), parts.len());
+    drop(tree);
+    (run, parts, want)
+}
+
+/// A split of two parts, a cut after the rename of the first part, then the head of the first
+/// part overwritten. Step 4 finds no segment 2, and deletes the parts that stand: each has its
+/// own entry, with the hours of its rows, before its delete. Break: no record in `drop_parts`.
+#[test]
+fn the_parts_of_a_split_whose_segment_is_damaged_go_with_their_entries() {
+    let (mut run, parts, want) = split_cut();
+    // The head of the first part, overwritten: the segment has no number now, so step 4 finds
+    // no segment 2 and the parts go as those of a segment that is gone.
+    let source = run.telemetry().join(
+        crate::segment::Place::of_day(super::split_tests::DAY, 2)
+            .unwrap()
+            .path(),
+    );
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes[..frame::HEADER_BYTES].fill(0);
+    std::fs::write(&source, &bytes).unwrap();
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    for _ in 0..600 {
+        if job_file(&run).is_some_and(|job| cleared(&job)) {
+            break;
+        }
+        run.step(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let job = job_file(&run).unwrap();
+    assert!(
+        cleared(&job),
+        "{job:?} {:?} {:?}",
+        run.flow().health().redaction_stopped,
+        run.flow().health().redaction_waits
+    );
+    for (_, path) in &parts {
+        assert!(!run.telemetry().join(path).exists(), "{path} stands");
+    }
+    for entry in &want {
+        assert!(job.gone.contains(entry), "{entry:?} in {:?}", job.gone);
+    }
+}
+
+/// Each crash image from the write of the job file of step 1 to the end of its deletes: where
+/// the file of the later segment is gone, the job file holds its entry. Break: write the record
+/// after the deletes.
+#[test]
+fn each_crash_image_of_step_1_that_lacks_the_segment_holds_its_entry() {
+    let mut run = Run::started();
+    keep_segment_1(&mut run);
+    let path = later_with(&mut run, 5);
+    let number = number_of(&run, &path);
+    run.start(free());
+    run.until_started();
+    let from = run.recorder.mark();
+    redact(&run);
+    until_deleted(&run, &path);
+    let job = format!("telemetry/{}", super::JOB_FILE);
+    let mut lacking = 0;
+    run.recorder.each_image(from, &mut |image| {
+        if image.file(&path).is_some() {
+            return;
+        }
+        lacking += 1;
+        let entry = image
+            .file(&job)
+            .and_then(|bytes| match super::job_of(bytes) {
+                super::Found::Job(job) => job
+                    .gone
+                    .iter()
+                    .find(|entry| entry.first <= number && number <= entry.last)
+                    .copied(),
+                _ => None,
+            });
+        assert!(
+            entry.is_some(),
+            "{}: no entry of {number}",
+            image.describe()
+        );
+    });
+    assert!(lacking > 0);
+}
+
+/// The first part of a split takes a frame of a later version after a cut, so step 4 deletes the
+/// parts, each with its entry, and then the segment. A cut comes between those deletes. The job
+/// file of the next start holds the entry of each part, and the job then deletes the segment and
+/// ends its step 4. Break: no record in `drop_parts`.
+#[test]
+fn a_cut_between_the_deletes_of_the_parts_and_of_the_segment_keeps_their_entries() {
+    let (mut run, parts, want) = split_cut();
+    let place = crate::segment::Place::of_day(super::split_tests::DAY, 2)
+        .unwrap()
+        .path();
+    let source = run.telemetry().join(&place);
+    later_last_rows(&source);
+    attach_again(&mut run);
+    // The delete of the segment never runs, as where a cut came before it. The fault stands
+    // before the start, so the writer cannot pass it.
+    let unlink = format!("telemetry/{place}");
+    run.recorder.stop(Step::Unlink, &unlink);
+    run.start(free());
+    run.until_started();
+    let not_run = format!("{} {unlink} not run", Step::Unlink);
+    run.step_until("the cut", Duration::from_secs(60), |_| {
+        run.recorder.lines(0).contains(&not_run)
+    });
+    run.stop();
+    for (_, path) in &parts {
+        assert!(!run.telemetry().join(path).exists(), "{path} stands");
+    }
+    assert!(source.exists(), "the segment stands at the cut");
+    let job = job_file(&run).unwrap();
+    for entry in &want {
+        assert!(job.gone.contains(entry), "{entry:?} in {:?}", job.gone);
+    }
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    let job = step_until_job(&run, "the end of step 4", cleared);
+    assert!(!source.exists());
+    for entry in &want {
+        assert!(job.gone.contains(entry), "{entry:?} in {:?}", job.gone);
+    }
+}
+
+/// A job file that this build does not read, as one with a tag of a later build: the start runs
+/// a job that clears the names and the clients from every file with purge, from step 1. This is
+/// the path of a build before the gone files that meets a job file with tag 3. Break: pass an
+/// unknown tag over.
+#[test]
+fn a_job_file_with_an_unknown_tag_purges_both_columns_from_step_1() {
+    let mut run = Run::started();
+    send(&run, 0, 3, NOW);
+    taken(&run);
+    synced(&run);
+    assert!(run.stop());
+    let job = crate::frame::Job {
+        id: 7,
+        started_at: NOW,
+        requests: vec![crate::frame::Request {
+            who: "admin".to_owned(),
+            at: NOW,
+            number: 1,
+            column: Column::Name,
+            purge: false,
+        }],
+        deleted: Vec::new(),
+        boundary: None,
+        cursor: None,
+        in_work: None,
+        starts: 0,
+        next: None,
+        room: None,
+        split: Vec::new(),
+        gone: Vec::new(),
+    };
+    let hour = hour_of(NOW);
+    let mut with = job.clone();
+    with.gone = vec![Gone::of(2, Some((hour, hour)), false)];
+    let mut tail = crate::frame::job_body(&with)[crate::frame::job_body(&job).len()..].to_vec();
+    tail[0] = 4;
+    super::finish_tests::plant(
+        &run,
+        super::JOB_FILE,
+        &crate::frame::job_frame_with_tail(&job, &tail),
+    );
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    let job = step_until_job(&run, "the job of the start", |job| job.id != 7);
+    let mut columns: Vec<(Column, bool)> = job
+        .requests
+        .iter()
+        .map(|request| (request.column, request.purge))
+        .collect();
+    columns.sort_by_key(|(column, _)| *column as u8);
+    assert_eq!(columns, [(Column::Name, true), (Column::Client, true)]);
+    assert!(job.gone.is_empty());
+}

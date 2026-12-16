@@ -64,10 +64,12 @@ pub use counts::{
 #[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub use header::crc_for;
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header};
+#[cfg(test)]
+pub(crate) use job::GONE_HOUR_BOUND;
 #[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub use job::JOB_FORM;
 pub use job::{
-    Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
+    Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, Gone, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue,
     JobRoom, NAME_BYTES, Next, Phase, Request, Split, WHO_BYTES,
 };
 pub(crate) use job::{JOB_SPLITS, SPLIT_PARTS};
@@ -704,6 +706,26 @@ pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
         Ok(Read::Unsupported(_)) => Err(Unwritable::Refused(Refusal::Version(VERSION))),
         Err(refusal) => Err(Unwritable::Refused(refusal)),
     }
+}
+
+/// The frame of the job file of `job` with `tail` added to the end of its body, with no read back:
+/// a file that a later build could write, for the tests of the tags of the job file.
+#[cfg(test)]
+pub(crate) fn job_frame_with_tail(job: &Job, tail: &[u8]) -> Vec<u8> {
+    let mut body = job::encode_job(job);
+    body.0.extend_from_slice(tail);
+    let unpacked = wire::join(&[body]);
+    let packed = wire::pack(&unpacked).unwrap_or_default();
+    let mut header = Header::empty(Kind::Job);
+    header.unpacked_len = u32::try_from(unpacked.len()).unwrap_or(u32::MAX);
+    header.body_len = u32::try_from(packed.len()).unwrap_or(u32::MAX);
+    header.frame(&packed)
+}
+
+/// The body of `job` as its frame holds it unpacked, for the tests of the tags of the job file.
+#[cfg(test)]
+pub(crate) fn job_body(job: &Job) -> Vec<u8> {
+    job::encode_job(job).0
 }
 
 impl Header {

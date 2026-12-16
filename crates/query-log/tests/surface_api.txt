@@ -151,6 +151,10 @@ frame/codes.rs impl Word for BlockOrigin
 frame/codes.rs impl Word for Kind
 frame/codes.rs impl Word for PolicyState
 frame/codes.rs impl Word for Source
+frame/job.rs Gone add
+frame/job.rs Gone hour_fits
+frame/job.rs Gone merge
+frame/job.rs Gone of
 guard.rs impl Drop for Place
 index/cache.rs impl Drop for Pending
 index/catalog.rs Copied place_of
