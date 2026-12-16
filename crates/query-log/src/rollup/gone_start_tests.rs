@@ -287,3 +287,132 @@ fn rollups_that_counted_a_file_hold_its_entry_until_a_seal_passes_it() {
     assert_eq!(bench.flush(hour(6) + MINUTE), super::close::Closed::Done);
     assert!(bench.rollups.gone_settled(&unknown));
 }
+
+/// In memory mode, an entry with `unknown` whose open hour is 26 November: its marks run from
+/// the first day of the stats to 3 December, so the settling close writes them into the files of
+/// October, November and December before its seal. The room then refuses that seal unless the
+/// files of October and of December go. A prune by room takes October and keeps the file of the
+/// marks of December, so the seal waits and the entry does not settle. With room again, the seal
+/// lands and the entry settles, with the marks of December on the disk. Break: no file of the
+/// marks of the record among the protected files.
+#[test]
+fn a_prune_by_room_keeps_the_file_of_the_marks_of_an_entry() {
+    use std::sync::Arc;
+
+    use rustix::io::Errno;
+
+    use super::HOUR_MS;
+    use super::hour::OPEN_HOUR;
+    use super::month::{month_days, month_path, read_month};
+    use super::room::{MonthRoom, months_held};
+    use crate::durable::Step;
+    use crate::durable::hooks::Recorder;
+    use crate::flow::testing::free;
+    use crate::segment::Damaged;
+
+    const GIB: u64 = 1 << 30;
+    const PAGE: u64 = 4096;
+    const OCTOBER: (i32, u8) = (2026, 10);
+    const NOVEMBER: (i32, u8) = (2026, 11);
+    const DECEMBER: (i32, u8) = (2026, 12);
+    let set_half = |bench: &mut Bench, half: u64| {
+        let room = Arc::new(MonthRoom::new(half, bench.log.tree.block_size().unwrap()));
+        bench.rollups.room = Some(Arc::clone(&room));
+        bench.log.room = Some(room);
+    };
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    // 10:00 on 26 November, and three hours of questions, one segment each.
+    let base = month_days(2026, 12).0 - 5 * DAY_MS + 10 * HOUR_MS;
+    {
+        let (mut bench, _) = Bench::in_memory(root.path(), base + MINUTE, 30, GIB);
+        for n in 0..3 {
+            bench.rows(asked(base + n * HOUR_MS + 5 * MINUTE, 2), OneIn::EVERY);
+            assert_eq!(
+                bench.flush(base + (n + 1) * HOUR_MS + MINUTE),
+                super::close::Closed::Done
+            );
+            roll_bound(&mut bench, Rule::Size);
+        }
+    }
+    delete(root.path(), &segment_path(root.path(), 2));
+    let entry = Gone::of(2, None, true);
+    let (mut bench, _) = Bench::try_start_gone(
+        root.path(),
+        (base + 3 * HOUR_MS + 2 * MINUTE, OPEN_HOUR, 30),
+        free(),
+        (None, &Damaged::new()),
+        (Some(GIB), vec![entry]),
+    )
+    .unwrap();
+    let days = bench.rollups.counting.late_days().clone();
+    let december = month_days(2026, 12).0;
+    assert!(days.contains(&(december + 2 * DAY_MS)), "{days:?}");
+    assert!(!bench.rollups.gone_settled(&entry));
+    // The settling close writes the marks of each day, then its seal: the seal does not land
+    // this time.
+    let november = format!("telemetry/{}", month_path(2026, 11));
+    let of_november = days
+        .iter()
+        .filter(|day| super::month_of(**day) == NOVEMBER)
+        .count();
+    for _ in 0..of_november {
+        recorder.pass(Step::Write, &november);
+    }
+    recorder.fail(Step::Write, &november, Errno::NOSPC);
+    let settling = base + 5 * HOUR_MS + MINUTE;
+    let closed = bench.flush(settling);
+    assert!(
+        matches!(closed, super::close::Closed::Waits(_)),
+        "{closed:?}"
+    );
+    let marked = |bench: &Bench| {
+        read_month(&bench.log.tree, 2026, 12)
+            .unwrap()
+            .map(|read| read.marked_days)
+            .unwrap_or_default()
+    };
+    assert_eq!(marked(&bench).len(), 3, "the marks of December");
+    // The room: the seal fits only once the files of October and of December go.
+    let room = bench.rollups.room.clone().unwrap();
+    bench.rollups.set_hold(bench.log.hold, settling);
+    let measure = room.measure(&bench.log.tree).unwrap();
+    assert_eq!(
+        months_held(&bench.log.tree).unwrap(),
+        [OCTOBER, NOVEMBER, DECEMBER]
+    );
+    let blocks = measure.files[&OCTOBER].blocks + measure.files[&DECEMBER].blocks;
+    let lens: Vec<u64> = measure
+        .files
+        .iter()
+        .filter(|(month, _)| **month == NOVEMBER)
+        .map(|(month, sizes)| match *month == NOVEMBER {
+            true => sizes.len + PAGE,
+            false => sizes.len,
+        })
+        .collect();
+    let reserve = room.reserve(&lens, true);
+    let protected = bench.rollups.protected(Some(NOVEMBER));
+    let held = bench
+        .rollups
+        .held(&room, &measure, &protected, reserve, true);
+    set_half(&mut bench, measure.used - blocks + reserve + PAGE + held);
+    let closed = bench.close(settling + MINUTE);
+    assert!(
+        matches!(closed, super::close::Closed::Waits(_)),
+        "{closed:?}"
+    );
+    assert_eq!(
+        months_held(&bench.log.tree).unwrap(),
+        [NOVEMBER, DECEMBER],
+        "the file of the marks stays"
+    );
+    assert!(!bench.rollups.gone_settled(&entry));
+    set_half(&mut bench, GIB);
+    assert_eq!(
+        bench.close(settling + 2 * MINUTE),
+        super::close::Closed::Done
+    );
+    assert!(bench.rollups.gone_settled(&entry));
+    assert_eq!(marked(&bench).len(), 3, "the marks of December");
+}

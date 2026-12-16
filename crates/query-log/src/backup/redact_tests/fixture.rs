@@ -428,7 +428,9 @@ pub(super) fn waits_on_prune(root: &Path) -> Option<bool> {
     }))
 }
 
-/// Step the clock of `run` by a tick of a job until `done`.
+/// Step the clock of `run` by a tick of a job until `done`. While step 6 waits for a seal past the
+/// hours of a segment that the job deleted, the step is a minute, the time of a look of the job:
+/// that wait ends with the clock alone.
 pub(super) fn tick_until(run: &Run, what: &str, done: impl Fn() -> bool) {
     let began = Instant::now();
     while !done() {
@@ -436,7 +438,15 @@ pub(super) fn tick_until(run: &Run, what: &str, done: impl Fn() -> bool) {
             began.elapsed() < PATIENCE,
             "{what}: not within {PATIENCE:?}"
         );
-        run.step(Duration::from_millis(100));
+        let waits = run
+            .flow()
+            .health()
+            .redaction_waits
+            .is_some_and(|why| why.starts_with("step 6 waits"));
+        run.step(match waits {
+            true => Duration::from_secs(60),
+            false => Duration::from_millis(100),
+        });
         std::thread::sleep(Duration::from_millis(2));
     }
 }

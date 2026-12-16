@@ -580,6 +580,7 @@ impl Writer {
         let forgotten = std::mem::take(&mut self.forgotten);
         match started {
             Ok(mut rollups) => {
+                rollups.carry_gone(self.redaction.gone_hours());
                 for number in forgotten {
                     rollups.forget_segment(number);
                 }
@@ -659,6 +660,7 @@ impl Writer {
         let (busy, barrier) = (rollups.busy(), rollups.stalled_barrier());
         self.last_sealed_file = rollups.last_sealed_file();
         self.rollups = Some(rollups);
+        self.redaction.wake_finish();
         // Before the return of a close that gave nothing, as an early seal with no share left.
         self.closed_view(shown, closed.is_none());
         let waits = match closed.clone()? {

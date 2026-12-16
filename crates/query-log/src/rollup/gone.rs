@@ -6,6 +6,7 @@
 //! start that meets it leaves the hours of their questions dark and marks the days of their
 //! corrections.
 
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use crate::durable::Tree;
@@ -83,6 +84,10 @@ pub(crate) struct HeldEntry {
     pub live: bool,
     /// A seal that the rollups committed after they took the entry passed `hour`.
     pub passed: bool,
+    /// The months of the first and the last day that its marks took at the start, where they took
+    /// any. A prune by room keeps their files: a later month that it deleted and a close made
+    /// again would read as exact, and the mark is all that says what the loss took.
+    pub marks: Option<((i32, u8), (i32, u8))>,
 }
 
 /// Whether `held` accounts for `entry`: it holds each of its numbers and each of its hours, and
@@ -108,9 +113,22 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// The rollups took `entry` live at their start, with the hour `hour` that a seal must pass.
-    pub(super) fn take_live(&mut self, entry: &Gone, hour: i64) {
+    /// The rollups took `entry` live at their start, with the hour `hour` that a seal must pass,
+    /// and the months `marks` of the days that it marks. Where `passed`, the loss needs no seal of
+    /// this run: a valid seal on the disk passed that hour, and the entry adds no mark of a day
+    /// that the counting must write.
+    pub(super) fn take_live(
+        &mut self,
+        entry: &Gone,
+        hour: i64,
+        passed: bool,
+        marks: Option<((i32, u8), (i32, u8))>,
+    ) {
         self.hold(entry, hour, true);
+        if let Some(held) = self.entries.last_mut() {
+            held.passed = passed;
+            held.marks = join_marks(held.marks, marks);
+        }
     }
 
     /// The entry `entry` was below the floor of the start.
@@ -122,20 +140,64 @@ impl Held {
     /// its numbers. A seal must pass that hour after now, so each mark that the counting holds for
     /// the entry is on the disk before it settles.
     pub(super) fn hold(&mut self, entry: &Gone, hour: i64, live: bool) {
+        let within =
+            |held: &HeldEntry| entry.first <= held.entry.first && held.entry.last <= entry.last;
         let hour = self
             .entries
             .iter()
-            .filter(|held| entry.first <= held.entry.first && held.entry.last <= entry.last)
+            .filter(|held| within(held))
             .map(|held| held.hour)
             .fold(hour, i64::max);
-        self.entries
-            .retain(|held| !(entry.first <= held.entry.first && held.entry.last <= entry.last));
+        let marks = self
+            .entries
+            .iter()
+            .filter(|held| within(held))
+            .fold(None, |marks, held| join_marks(marks, held.marks));
+        self.entries.retain(|held| !within(held));
         self.entries.push(HeldEntry {
             entry: *entry,
             hour,
             live,
             passed: false,
+            marks,
         });
+    }
+
+    /// The months of the files that hold the marks of the entries, from `from` on.
+    pub(super) fn mark_months(&self, from: (i32, u8)) -> BTreeSet<(i32, u8)> {
+        self.entries
+            .iter()
+            .filter_map(|held| held.marks)
+            .flat_map(|(first, last)| [first, last])
+            .filter(|month| *month >= from)
+            .collect()
+    }
+
+    /// Each entry that the rollups hold, with the hour that a seal must pass.
+    pub(super) fn hours(&self) -> Vec<(Gone, i64)> {
+        self.entries
+            .iter()
+            .map(|held| (held.entry, held.hour))
+            .collect()
+    }
+
+    /// The rollups of a start again take the hours `old` that the rollups before them held: an
+    /// entry that holds the numbers of one of them takes the later hour, and a seal of this run
+    /// must pass it.
+    pub(super) fn carry(&mut self, old: &[(Gone, i64)]) {
+        for held in &mut self.entries {
+            let hour = old
+                .iter()
+                .filter(|(entry, _)| {
+                    held.entry.first <= entry.first && entry.last <= held.entry.last
+                })
+                .map(|(_, hour)| *hour)
+                .fold(held.hour, i64::max);
+            if hour > held.hour {
+                held.hour = hour;
+                held.passed = false;
+            }
+        }
     }
 
     /// Whether these rollups account for `entry`: it was below the floor of their start, or an
@@ -162,19 +224,24 @@ impl Held {
     /// start, or an entry that they hold covers it and a seal that they committed since passed
     /// its hour.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "step 6 of a redaction reads it in the next commit"
-        )
-    )]
     pub(super) fn settled(&self, entry: &Gone) -> bool {
         self.below_covers(entry)
             || self
                 .entries
                 .iter()
                 .any(|held| held.passed && covers(&held.entry, entry))
+    }
+}
+
+/// The months of the marks of two entries as one: the first of the first months and the last of
+/// the last ones.
+fn join_marks(
+    one: Option<((i32, u8), (i32, u8))>,
+    two: Option<((i32, u8), (i32, u8))>,
+) -> Option<((i32, u8), (i32, u8))> {
+    match (one, two) {
+        (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+        (one, two) => one.or(two),
     }
 }
 

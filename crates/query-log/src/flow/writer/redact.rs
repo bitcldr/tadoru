@@ -154,6 +154,16 @@ struct Work {
     split_warned: Vec<u64>,
     /// The segments whose parts wait for room in this run, and warned of once.
     room_warned: Vec<u64>,
+    /// The first look of the wait of step 6 for the rollups in this run, by the monotonic clock.
+    gone_since: Option<Duration>,
+    /// The hours that the rollups held for the record before each start again in this run: the
+    /// rollups of the next start wait for them too.
+    gone_hours: Vec<(Gone, i64)>,
+    /// The wait of step 6 ended in this run, as the rollups are off or its bound passed: the
+    /// record goes with the job.
+    gone_done: bool,
+    /// The wait of step 6 set its reason in the health.
+    gone_waiting: bool,
     /// The segment whose parts wait for room, and the room that they need: bytes, and slots of
     /// the count. Each look checks it against the account before a hold or a read.
     room_need: Option<(u64, (u64, u64))>,
@@ -184,6 +194,10 @@ impl Work {
             recorded: None,
             record_tries: 0,
             split_deadlines: Vec::new(),
+            gone_since: None,
+            gone_hours: Vec::new(),
+            gone_done: false,
+            gone_waiting: false,
             split_warned: Vec::new(),
             room_warned: Vec::new(),
             room_need: None,
@@ -494,6 +508,27 @@ impl Redaction {
         let file = &self.work.as_ref()?.file;
         let columns = purge_columns(file);
         (!columns.is_empty()).then(|| (columns, file.boundary.map(|boundary| boundary.segment)))
+    }
+
+    /// A close of the rollups ended, or a request joined the job: where step 6 waits for the
+    /// rollups, it looks again at once, so a seal that settles the record or a next job to change
+    /// over to is taken in the same turn.
+    pub(crate) fn wake_finish(&mut self) {
+        if self
+            .work
+            .as_ref()
+            .is_some_and(|work| work.step == Step::Finish && work.gone_waiting)
+        {
+            self.next_look = Duration::ZERO;
+        }
+    }
+
+    /// The hours that the rollups held for the record before each start again of the job in
+    /// this run.
+    pub(crate) fn gone_hours(&self) -> &[(Gone, i64)] {
+        self.work
+            .as_ref()
+            .map_or(&[], |work| work.gone_hours.as_slice())
     }
 
     /// The record of the files that the job in work deleted, for a start of the rollups.
@@ -1025,6 +1060,7 @@ impl Writer {
             self.shared.redaction_hooks.after_failed_replace.run();
             return self.answer(ask.token, Asked::Refused(refusal_of(&error)));
         }
+        self.redaction.wake_finish();
         match self.redaction.work.as_mut() {
             Some(work) => work.file = file,
             None => {

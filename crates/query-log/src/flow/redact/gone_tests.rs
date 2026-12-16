@@ -26,7 +26,7 @@ const DAY_FOLDER: &str = "log/2026/12/03";
 
 /// Seal the newest segment of the stopped `run` and start it again, so a later segment takes the
 /// frame of a later version and segment 1 stays.
-fn keep_segment_1(run: &mut Run) {
+pub(super) fn keep_segment_1(run: &mut Run) {
     use crate::segment::{self, Rule, Start};
     assert!(run.stop());
     let tree = crate::durable::Tree::make(run.root.path(), "telemetry", free()).unwrap();
@@ -48,12 +48,12 @@ fn keep_segment_1(run: &mut Run) {
 
 /// Put `rows` rows of [`NOW`] into the open segment of `run`, stop it, and add a frame of a later
 /// version to the newest segment of the day. The path of that segment below the root of the run.
-fn later_with(run: &mut Run, rows: u64) -> String {
+pub(super) fn later_with(run: &mut Run, rows: u64) -> String {
     later_at(run, rows, NOW)
 }
 
 /// [`later_with`], with the rows at `at`.
-fn later_at(run: &mut Run, rows: u64, at: i64) -> String {
+pub(super) fn later_at(run: &mut Run, rows: u64, at: i64) -> String {
     if rows > 0 {
         send(run, 0, rows, at);
         taken(run);
@@ -91,7 +91,7 @@ fn later_at(run: &mut Run, rows: u64, at: i64) -> String {
 }
 
 /// The record of the job file of `run` as it is now.
-fn gone_now(run: &Run) -> Vec<Gone> {
+pub(super) fn gone_now(run: &Run) -> Vec<Gone> {
     job_file(run).map(|job| job.gone).unwrap_or_default()
 }
 
@@ -110,7 +110,7 @@ fn number_of(run: &Run, path: &str) -> u64 {
 }
 
 /// Step until the file at `path` below the root of `run` is gone.
-fn until_deleted(run: &Run, path: &str) {
+pub(super) fn until_deleted(run: &Run, path: &str) {
     let file = run.root.path().join(path);
     run.step_until("the delete", Duration::from_secs(30), |_| !file.exists());
 }
@@ -928,4 +928,122 @@ fn a_job_file_with_an_unknown_tag_purges_both_columns_from_step_1() {
     columns.sort_by_key(|(column, _)| *column as u8);
     assert_eq!(columns, [(Column::Name, true), (Column::Client, true)]);
     assert!(job.gone.is_empty());
+}
+
+/// A run of small segments whose log starts at the number 100, with an empty sealed segment
+/// there: a job file can name 63 files below it.
+fn numbered_from_100() -> Run {
+    use crate::segment::{OpenSegment, Place, Rule, segment_bytes};
+    let mut run = Run::new();
+    run.size_bound = 4 << 10;
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let place = Place::of_day(NOW, 1).unwrap();
+    tree.make_folders(&place.folder()).unwrap();
+    OpenSegment::open(
+        &tree,
+        place,
+        100,
+        super::split_tests::STORE,
+        NOW,
+        segment_bytes(1024),
+    )
+    .unwrap()
+    .seal(Rule::Size)
+    .unwrap();
+    drop(tree);
+    run.start(free());
+    run.until_started();
+    run
+}
+
+/// Two sealed segments with questions of NOW past a job of 63 entries below them, then a sealed
+/// segment past both, and three hours of the clock. After the boundary, each of the two takes a
+/// frame of a later version, under the running rollups, which counted them in full. Step 4
+/// deletes the first, whose read of the hours fails: the rollups hold it with the hour after their
+/// open hour. The delete of the second makes the 65th entry, so the two merge, and the rollups
+/// start again from the disk. That start bounds the merged entry by the head past it, three hours
+/// earlier, but it takes the hour that the rollups before it held: the seal of the open hour does
+/// not end step 6, and the seal of the hour after it does. Break: the start again takes no hour of
+/// the rollups before it.
+#[test]
+fn a_merge_of_a_held_entry_keeps_its_hour_through_the_start_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut run = numbered_from_100();
+    super::rewrite_tests::flushes(&run, 4, NOW);
+    let sealed = super::rewrite_tests::sealed(&run);
+    let with_questions: Vec<(u64, String)> = sealed
+        .iter()
+        .filter(|(_, (_, rows, _))| *rows > 0)
+        .map(|(number, (path, _, _))| (*number, path.clone()))
+        .collect();
+    let [.., (one, first), (two, second)] = with_questions.as_slice() else {
+        panic!("{sealed:?}");
+    };
+    let (one, two) = (*one, *two);
+    assert!(100 < one && one < two, "{one} {two}");
+    // The segment past both opened at NOW, and the clock moves on 3 hours.
+    assert!(run.stop());
+    run.clock.step(Duration::from_secs(3 * 3_600));
+    let old = hour_of(NOW) - 500 * 24 * crate::flow::testing::HOUR;
+    plant_job(
+        &run,
+        (0..63)
+            .map(|n| Gone::of(n, Some((old, old)), false))
+            .collect(),
+    );
+    let (first, second) = (run.telemetry().join(first), run.telemetry().join(second));
+    crate::rollup::gone_hooks::fail_once(&first);
+    attach_again(&mut run);
+    run.start(free());
+    let damaged = Arc::new(AtomicBool::new(false));
+    run.flow().shared().redaction_hooks.after_boundary.set({
+        let damaged = Arc::clone(&damaged);
+        move || {
+            if !damaged.swap(true, Ordering::AcqRel) {
+                for path in [&first, &second] {
+                    let mut bytes = std::fs::read(path).unwrap();
+                    bytes.extend_from_slice(&later_frame(9, NOW));
+                    std::fs::write(path, &bytes).unwrap();
+                }
+            }
+        }
+    });
+    run.until_started();
+    assert!(run.flow().health().rollups_stopped.is_none());
+    let job = step_until_job(&run, "the merge", |job| {
+        job.gone
+            .last()
+            .is_some_and(|entry| (entry.first, entry.last) == (one, two))
+    });
+    assert!(damaged.load(Ordering::Acquire));
+    assert_eq!(job.gone.len(), crate::frame::GONE_KEPT);
+    assert!(job.gone.last().is_some_and(|entry| entry.unknown));
+    super::finish_tests::open_gate(&run);
+    let waits = |flow: &crate::flow::Flow| {
+        flow.health()
+            .redaction_waits
+            .is_some_and(|why| why.starts_with("step 6 waits"))
+    };
+    run.step_until("the wait of step 6", Duration::from_secs(60), |flow| {
+        flow.health().rollups_stopped.is_none() && waits(flow)
+    });
+    let open = hour_of(run.clock.wall_ms());
+    // The clock moves a minute at a time, and the threads see each step.
+    let until_clock = |at: i64| {
+        while run.clock.wall_ms() < at {
+            run.step(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // Past the seal of the open hour: the job still waits for the seal of the hour after it.
+    until_clock(open + crate::flow::testing::HOUR + 10 * 60_000);
+    assert!(
+        job_file(&run).is_some() && waits(run.flow()),
+        "{:?}",
+        run.flow().health()
+    );
+    until_clock(open + 2 * crate::flow::testing::HOUR + 10 * 60_000);
+    run.step_until("the end of the job", Duration::from_secs(600), |_| {
+        job_file(&run).is_none()
+    });
 }

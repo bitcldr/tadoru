@@ -106,6 +106,12 @@ impl Rollups {
         protected.extend(target);
         protected.extend(self.pending.as_ref().map(|pending| pending.month));
         protected.extend(self.last_sealed_file);
+        // The files of the marks of the record of a redaction, from the month of the open hour
+        // on. A later month that a prune deleted, and a close made again, would read as exact.
+        protected.extend(
+            self.gone
+                .mark_months(month_of(self.counting.open().start())),
+        );
         protected
     }
 

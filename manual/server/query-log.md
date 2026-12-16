@@ -843,6 +843,12 @@ says what to do where it comes. A redaction of `name` keeps no counts, so it doe
 The clearing is written down in the query log's own record: when, which column, how many rows, and
 who asked. Clearing a column is a thing somebody did, so it is a thing the record holds.
 
+Do not go back to an older build while a redaction is in work. Once the job deletes a file of
+the log that held questions, or one that it could not read, the file of the job names that file.
+A build before this one cannot read a job file that names a file. It then clears the names and
+the clients from every file with purge, and its counts of each hour leave out the rows of the
+files that the job deleted.
+
 A redaction rewrites about the whole log, and each page of the rows goes to the write-ahead log
 once. No index holds a column that a redaction clears. So the redaction first measures what it can
 write. It refuses where the disk of the state root does not hold that, before it changes anything.

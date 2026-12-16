@@ -664,6 +664,18 @@ impl Rollups {
         self.gone.accounts(entry)
     }
 
+    /// Each entry of the record that these rollups hold, with the hour that a seal must pass.
+    #[must_use]
+    pub fn gone_hours(&self) -> Vec<(Gone, i64)> {
+        self.gone.hours()
+    }
+
+    /// These rollups, of a start again in the same job, take the hours `old` that the rollups
+    /// before them held: an entry that holds the numbers of one of them waits for the later hour.
+    pub fn carry_gone(&mut self, old: &[(Gone, i64)]) {
+        self.gone.carry(old);
+    }
+
     /// A job deleted a file of `entry` that these rollups counted in full, as their replay is
     /// done: they hold its entry with no dark hour. A seal past its latest hour, or past the hour
     /// after the open hour where a question of it can be past its hours, makes the loss durable.
@@ -678,13 +690,6 @@ impl Rollups {
 
     /// Whether the loss of `entry` of the record of a redaction is durable for these rollups.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "step 6 of a redaction reads it in the next commit"
-        )
-    )]
     pub fn gone_settled(&self, entry: &Gone) -> bool {
         self.gone.settled(entry)
     }

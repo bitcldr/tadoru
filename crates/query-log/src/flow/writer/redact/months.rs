@@ -227,6 +227,11 @@ impl Writer {
     /// hold, its file, its frame in doubt, its settled frame and a seal that waits for it. The
     /// health says why: the job deleted `why`.
     pub(super) fn rollups_from_disk(&mut self, why: &str) {
+        // The next start takes the hours that these rollups held for the record, as its own
+        // bounds can be earlier.
+        if let (Some(rollups), Some(work)) = (self.rollups.as_ref(), self.redaction.work.as_mut()) {
+            work.gone_hours.extend(rollups.gone_hours());
+        }
         if self.rollups.is_some() {
             self.set_rollups(None);
             self.seal_waits = None;

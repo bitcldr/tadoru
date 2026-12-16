@@ -417,7 +417,20 @@ fn rollups_that_a_close_turns_off_leave_no_view_in_the_slot() {
     });
     assert!(run.flow().health().writes_stopped.is_none());
     assert!(no_view(&run), "a view in the slot after the rollups went");
-    assert_eq!(purge(&run, Column::Name), Cleared { record_lost: false });
+    // Step 1 deletes the segment of a later version, which held rows: step 6 waits for a seal
+    // past their hours.
+    let at = run.flow().shared().clock.wall_ms();
+    let ticket = run
+        .flow()
+        .redact(Column::Name, true, "admin", at, PATIENCE)
+        .unwrap();
+    run.flow()
+        .shared()
+        .redaction_hooks
+        .let_finish
+        .store(true, Ordering::Release);
+    run.step(Duration::from_secs(4 * 3_600));
+    assert_eq!(until_done(&run, ticket), Cleared { record_lost: false });
     let text = top_text(&run);
     assert!(!text.contains("secret"), "{text}");
 }

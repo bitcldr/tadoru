@@ -854,6 +854,7 @@ impl Rollups {
         // next close, before its seal: from the day of the least hour to the day of the latest,
         // or each day of the range of the marks where a question can be past the hours.
         let (from, to) = self.counting.mark_range();
+        let mut marks_of = Vec::with_capacity(live.len());
         for entry in &live {
             let days = match (entry.unknown, entry.hours) {
                 (false, Some((least, latest))) => (day_of(least).max(from), day_of(latest).min(to)),
@@ -867,10 +868,24 @@ impl Rollups {
             if !marked.is_empty() {
                 tracing::warn!(target: TARGET, first = entry.first, last = entry.last, days = marked.len(), "the days of the corrections of a file that a redaction deleted take a mark");
             }
+            let months = marked
+                .first()
+                .zip(marked.last())
+                .map(|(first, last)| (month_of(*first), month_of(*last)));
+            marks_of.push((*entry, months));
             self.counting.mark_days(marked);
         }
-        for (entry, hour) in bounds_of {
-            self.gone.take_live(&entry, hour.max(through));
+        // An entry needs no seal of this run only where a valid seal on the disk passed its hour
+        // and it adds no mark: the marks of this start are in memory until the next close writes
+        // them before its seal.
+        for (entry, bound) in bounds_of {
+            let marks = marks_of
+                .iter()
+                .find(|(marked, _)| *marked == entry)
+                .and_then(|(_, months)| *months);
+            let passed = sealed && open > bound && marks.is_none();
+            self.gone
+                .take_live(&entry, bound.max(through), passed, marks);
         }
         Ok(())
     }

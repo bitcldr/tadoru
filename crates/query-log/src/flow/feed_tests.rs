@@ -385,6 +385,8 @@ fn a_segment_that_step_1_deletes_leaves_the_catalog() {
         .redact(Column::Name, false, "admin", NOW, PATIENCE)
         .unwrap();
     open_gate(&run);
+    // The segment held rows of the hour of NOW, so step 6 waits for a seal past that hour.
+    run.step(Duration::from_secs(3 * 3_600));
     until_done(&run, ticket);
     assert!(!numbers(&run).contains(&later), "{:?}", numbers(&run));
     fed_as_retained(&run);

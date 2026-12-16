@@ -25,7 +25,7 @@ use super::{
 use crate::Column;
 use crate::flow::redact::{Cleared, JOB_FILE, Ticket, job_bytes};
 use crate::flow::writer::Writer;
-use crate::frame::Job;
+use crate::frame::{Gone, Job};
 use crate::part::Redaction;
 use crate::rollup::Months;
 
@@ -35,6 +35,13 @@ const TARGET: &str = "state::telemetry::flow::writer::redact::finish";
 /// The writes of the record of a job that fail in a row, at which the job ends with the record
 /// lost. The store is clean by then, so a lost record loses history, and no value.
 const RECORD_TRIES: u32 = 3;
+
+/// The longest that step 6 of a job waits in one run for the rollups to make the loss of its gone
+/// files durable, by the monotonic clock.
+pub(crate) const GONE_WAIT: Duration = Duration::from_secs(6 * 3_600);
+
+/// The latest next look of step 6 while it waits for the rollups.
+const GONE_LOOK: Duration = Duration::from_secs(60);
 
 /// The FNV-1a hash of 64 bits of `path`: the operation of the delete of a file of step 5.
 fn hash_of(path: &str) -> u64 {
@@ -180,6 +187,9 @@ impl Writer {
     /// job ends with the record lost at [`RECORD_TRIES`] in a row. The change-over goes by the
     /// rule of tries.
     pub(super) fn step_finish(&mut self) {
+        if self.gone_waits() {
+            return;
+        }
         if !self.debts_paid() {
             return;
         }
@@ -219,6 +229,94 @@ impl Writer {
             }
         };
         self.job_ended(next);
+    }
+
+    /// The entries of the record of the job that are not settled. An entry whose files all stand
+    /// drops, as the job deleted none of them, and so does an entry that the rollups made durable.
+    pub(super) fn gone_open(&self) -> Vec<Gone> {
+        let Some(work) = self.redaction.work.as_ref() else {
+            return Vec::new();
+        };
+        work.file
+            .gone
+            .iter()
+            .filter(|entry| {
+                let stands =
+                    (entry.first..=entry.last).all(|number| self.retain.place_of(number).is_some());
+                let settled = self
+                    .rollups
+                    .as_ref()
+                    .is_some_and(|rollups| rollups.gone_settled(entry));
+                !stands && !settled
+            })
+            .copied()
+            .collect()
+    }
+
+    /// The wait of step 6 for the rollups, before its hold, with no hold and no read of a file, so
+    /// a backup can take the lock meanwhile. With no next job, the job waits while an entry of its
+    /// record is not settled and the rollups run, up to [`GONE_WAIT`] from its first look in the
+    /// run. A next job takes the entries at the change-over instead. Where the rollups are off,
+    /// or the bound passed, the wait ends with one warning, and the entries go with the job file.
+    /// At the bound, rollups whose close waits, as for a mark that does not write, stop for the
+    /// run, so the log goes on. Whether the job waits now.
+    fn gone_waits(&mut self) -> bool {
+        let now = self.shared.clock.mono();
+        let open = self.gone_open();
+        let rollups_on = self.rollups.is_some();
+        let Some(work) = self.redaction.work.as_mut() else {
+            return false;
+        };
+        if work.gone_done || open.is_empty() || work.file.next.is_some() || work.rollups_owed {
+            return self.gone_wait_ends();
+        }
+        if !rollups_on {
+            tracing::warn!(target: TARGET, entries = open.len(), "the rollups are off at step 6 of a redaction, so the record of the files that it deleted goes with the job, and a later start counts their hours as the files that stand give them");
+            work.gone_done = true;
+            return self.gone_wait_ends();
+        }
+        let since = *work.gone_since.get_or_insert(now);
+        let deadline = since + GONE_WAIT;
+        if now >= deadline {
+            tracing::warn!(target: TARGET, entries = open.len(), "step 6 of a redaction waited 6 hours for a seal past the hours of the files that it deleted, so their record goes with the job");
+            work.gone_done = true;
+            if self.seal_waits.is_some() {
+                self.gone_rollups_off();
+            }
+            return self.gone_wait_ends();
+        }
+        work.gone_waiting = true;
+        self.shared.set_redaction_waits(Some(format!(
+            "step 6 waits for a seal past the hours of {} files that the job deleted",
+            open.len()
+        )));
+        self.redaction.next_look = (now + GONE_LOOK).min(deadline);
+        true
+    }
+
+    /// The wait of step 6 ends, or does not begin: its reason leaves the health. False, as the
+    /// turn goes on.
+    fn gone_wait_ends(&mut self) -> bool {
+        if let Some(work) = self.redaction.work.as_mut()
+            && std::mem::take(&mut work.gone_waiting)
+        {
+            self.shared.set_redaction_waits(None);
+        }
+        false
+    }
+
+    /// At the bound of the wait of step 6, rollups whose close still waits stop for the run with
+    /// the reason in the health: the marks of the deleted files cannot be written, and the log
+    /// goes on with the rollups off.
+    fn gone_rollups_off(&mut self) {
+        let why = "a close of the rollups could not write the marks of the files that a redaction deleted within 6 hours".to_owned();
+        tracing::warn!(target: TARGET, %why, "the rollups write nothing more in this run");
+        self.shared.stop_rollups(why);
+        self.set_rollups(None);
+        self.seal_waits = None;
+        self.busy_again = None;
+        self.shared.seal_waits.store(false, Ordering::Release);
+        self.shared.set_rollups_waits(None);
     }
 
     /// The record of the job, where this run has not written it yet: one row for each request,
@@ -266,6 +364,7 @@ impl Writer {
         let Some(out) = self.redaction.held.as_ref() else {
             return Err(JobError::NoHold);
         };
+        let carried = self.gone_open();
         let Some(work) = self.redaction.work.as_ref() else {
             return Ok(None);
         };
@@ -285,8 +384,8 @@ impl Writer {
             next: None,
             room: None,
             split: Vec::new(),
-            // The gone files of the job stay until the rollups make their loss durable.
-            gone: work.file.gone.clone(),
+            // The entries that the rollups have not made durable yet stay with the next job.
+            gone: carried,
         };
         let bytes = job_bytes(&job).map_err(|error| JobError::Frame(error.to_string()))?;
         self.tree.replace(out, JOB_FILE, &bytes)?;
