@@ -192,25 +192,64 @@ fn seal_newest(run: &crate::flow::testing::Run) {
 /// One run of the flow from the hour `at` of the clock on, with no bound of the start from the
 /// data: its start and bound roll, `count`
 /// rows of five past the hour, and the close of that hour an hour later. The run stops, with its
-/// newest segment sealed.
+/// newest segment sealed. The clock moves only by the steps of the test, so the time that the
+/// threads take does not move it. `step_shown` holds the step past the hour until the intake
+/// published the rows: the intake holds them until its tick, and a writer that closed the hour
+/// first would count them after the seal, past the position that the seal covers. The waits of
+/// `turns_until` hold the clock still until the turn of the writer ends.
 fn flow_hour(run: &mut crate::flow::testing::Run, from: u64, count: u64, at: i64) {
-    use crate::flow::testing::{free, send, taken};
+    use crate::flow::testing::{free, send, step_shown, taken};
     let segments = heads(run.root.path()).len();
     // The start takes no bound from the data, so it rolls to the head of the open hour.
     run.no_start_bound();
     run.start(free());
     run.until_started();
     if segments > 0 {
-        run.flush_until("the bound roll", |_| {
+        turns_until(run, "the bound roll", |_| {
             heads(run.root.path()).len() == segments + 2
         });
     }
+    in_hour(run, at, "the send");
     send(run, from, count, at + 5 * MINUTE);
     taken(run);
-    run.step(std::time::Duration::from_secs(3600));
-    run.flush_until("the seal of the hour", |_| holds(run.root.path(), at));
+    step_shown(run, std::time::Duration::from_secs(3600));
+    turns_until(run, "the seal of the hour", |_| holds(run.root.path(), at));
     assert!(run.stop());
     seal_newest(run);
+}
+
+/// Step the clock by `FLUSH_EVERY` until `holds`, for twenty steps at most. After each step the
+/// test waits for real, with the clock still, until the writer ended each turn that the step
+/// asked for. So the clock moves by the turns that `holds` needs, and not by the time that the
+/// threads take under load.
+fn turns_until(
+    run: &crate::flow::testing::Run,
+    what: &str,
+    holds: impl Fn(&crate::flow::Flow) -> bool,
+) {
+    for _ in 0..20 {
+        if holds(run.flow()) {
+            return;
+        }
+        run.step(crate::flow::FLUSH_EVERY);
+        let step = run.clock.mono();
+        crate::flow::testing::until(what, || run.clock.writer_waits() >= step);
+    }
+    assert!(
+        holds(run.flow()),
+        "{what}: not within 20 turns of the writer"
+    );
+}
+
+/// The clock is still in the hour `at` at `what`.
+fn in_hour(run: &crate::flow::testing::Run, at: i64, what: &str) {
+    use crate::flow::testing::HOUR;
+    let now = run.clock.wall_ms();
+    assert_eq!(
+        now.div_euclid(HOUR) * HOUR,
+        at,
+        "{what}: the clock at {now} left the hour {at}"
+    );
 }
 
 /// The rule of a hole through the writer and the health. Three runs of the flow, each with its
@@ -222,7 +261,7 @@ fn flow_hour(run: &mut crate::flow::testing::Run, from: u64, count: u64, at: i64
 /// writer that does not copy the dark range to the health after a turn.
 #[test]
 fn the_health_gives_the_dark_hours_of_a_hole_start() {
-    use crate::flow::testing::{HOUR, NOW, Run, send, taken};
+    use crate::flow::testing::{HOUR, NOW, Run, send, shown, taken};
     let mut run = Run::new();
     flow_hour(&mut run, 0, 3, NOW);
     flow_hour(&mut run, 10, 4, NOW + HOUR);
@@ -247,7 +286,8 @@ fn the_health_gives_the_dark_hours_of_a_hole_start() {
     );
     send(&run, 30, 2, NOW + 3 * HOUR + 10 * MINUTE);
     taken(&run);
-    run.flush_until("the dark rows in the health", |flow| {
+    shown(&run, 2);
+    turns_until(&run, "the dark rows in the health", |flow| {
         flow.health()
             .uncounted
             .is_some_and(|dark| dark.questions == 7)
