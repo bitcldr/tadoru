@@ -91,6 +91,8 @@ impl Threads {
         let hooks = self.hooks.clone();
         let job: Job = Box::new(move |free| {
             let slot = Slot { lease };
+            #[cfg(test)]
+            hooks.run(Point::Start);
             let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(&slot)));
             drop(slot);
             #[cfg(test)]
@@ -133,6 +135,9 @@ fn work(n: usize, jobs: &Receiver<Job>, idle: &Mutex<Vec<usize>>) {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
+    /// The job has its slot, with its lease, and has not begun: what it holds, such as the place
+    /// of its caller among the reads that scan, it holds from here.
+    Start,
     /// The job ended and its slot dropped, before its thread is free.
     BeforeFree,
     /// The thread is free, before the answer goes out.

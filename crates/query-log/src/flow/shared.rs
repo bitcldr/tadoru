@@ -19,6 +19,10 @@ use crate::frame::IndexEntry;
 use crate::part::Ids;
 use crate::writer::{Dropped, Loss};
 
+/// The barrier of a flow whose start has not claimed its root yet: shut for good.
+static CLOSED: std::sync::LazyLock<Arc<crate::reads::Barrier>> =
+    std::sync::LazyLock::new(|| Arc::new(crate::reads::Barrier::closed()));
+
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
 const TARGET: &str = "state::telemetry::flow::shared";
@@ -314,8 +318,9 @@ pub(crate) struct Shared {
     /// The sends of each of the last two epochs that the intake has not kept or counted yet.
     inflight: [AtomicU64; 2],
     /// The barrier of the reads of the flow: set from the start of a run while the job file of a
-    /// redaction can exist, and while the job writes.
-    pub(crate) barrier: Arc<crate::reads::Barrier>,
+    /// redaction can exist, and while the job writes. The second phase of the start claims it,
+    /// once ([`Self::barrier`]).
+    barrier: OnceLock<Arc<crate::reads::Barrier>>,
     /// The sink of damage of the run: each start, each try again of a start, the start of the
     /// rollups and each read record into it, so the health lists each piece of evidence once.
     pub(crate) damaged: Arc<crate::segment::Damaged>,
@@ -645,7 +650,7 @@ impl Shared {
             lists_owed: Mutex::new(None),
             epoch: AtomicU64::new(0),
             inflight: [AtomicU64::new(0), AtomicU64::new(0)],
-            barrier: Arc::new(crate::reads::Barrier::new()),
+            barrier: OnceLock::new(),
             damaged: Arc::new(crate::segment::Damaged::new()),
             views: Arc::default(),
             redaction_starts: AtomicU32::new(0),
@@ -740,14 +745,21 @@ impl Shared {
     }
 
     /// Give back the count of a send of `epoch`. The send that takes the count of an epoch that a
-    /// job bumped past to 0 wakes the writer, under the lock of the state, so the writer misses no
-    /// wake.
+    /// job bumped past to 0 wakes the writer. It takes no lock, so a writer that holds the state
+    /// never holds a query: a wake that the writer misses costs it one tick of its drain.
     pub(crate) fn leave_epoch(&self, epoch: u64) {
         let was = self.inflight[slot(epoch)].fetch_sub(1, Ordering::SeqCst);
         if was == 1 && self.epoch.load(Ordering::SeqCst) != epoch {
-            drop(self.lock());
+            // With no lock: the query path never waits for the state. A wake that comes before
+            // the writer waits is lost, and the writer looks at the drain again at its next look.
             self.turned.notify_all();
         }
+    }
+
+    /// The epoch of the sends now, for a test.
+    #[cfg(test)]
+    pub(crate) fn epoch_now(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
     }
 
     /// Add 1 to the epoch, and give the epoch before it, whose sends the job waits for.
@@ -860,8 +872,28 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// The barrier of the reads of the flow. Before the second phase of the start claims the
+    /// root, it is a barrier that is shut for good and owns no root, so a read then fails closed.
+    pub(crate) fn barrier(&self) -> &Arc<crate::reads::Barrier> {
+        self.barrier.get().unwrap_or(&CLOSED)
+    }
+
+    /// Set the barrier that the start claimed. It is set once: a second set keeps the first.
+    pub(crate) fn set_barrier(&self, barrier: crate::reads::Barrier) {
+        let _ = self.barrier.set(Arc::new(barrier));
+    }
+
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The lock of the state, where no thread holds it now.
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Wait on `turned` for `limit` at most.

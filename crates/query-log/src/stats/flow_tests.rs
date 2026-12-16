@@ -142,12 +142,12 @@ fn viewed(run: &Run, count: usize) {
 
 /// The leases of the barrier of `run` that are out.
 fn leases(run: &Run) -> u64 {
-    run.flow().shared().barrier.leases()
+    run.flow().shared().barrier().leases()
 }
 
 /// Whether a lease of the barrier of `run` is refused now.
 fn refused(run: &Run) -> bool {
-    run.flow().shared().barrier.lease().is_none()
+    run.flow().shared().barrier().lease().is_none()
 }
 
 /// Write `bytes` as `file` of the store of `run` through the layer of files. A file in
@@ -462,7 +462,7 @@ fn a_read_whose_run_ended_in_the_wait_for_its_place_ends() {
     let run = Run::started();
     let shared = Arc::clone(run.flow().shared());
     *run.flow().flow_stats().in_place.lock().unwrap() = Some(Box::new(move || {
-        shared.barrier.shut();
+        shared.barrier().shut();
         let _ = shared.stopped.set(String::from("a test stops the writes"));
     }));
     let answers = [

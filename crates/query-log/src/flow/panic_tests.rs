@@ -786,7 +786,7 @@ fn the_snapshot_after_a_panic_whose_first_gap_seals_holds_the_first_gap() {
 /// barrier went, so a later start on the root is not refused: a stop with no time does not say
 /// that the threads ended, and its result is not asserted here.
 fn released(shared: Arc<super::shared::Shared>) {
-    let core = shared.barrier.core_watch();
+    let core = shared.barrier().core_watch();
     drop(shared);
     until("the end of the flow that had no time to stop", || {
         !core.lives()

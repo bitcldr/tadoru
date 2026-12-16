@@ -68,7 +68,7 @@ fn stats_of(run: &Run) -> Arc<Stats> {
 
 /// Whether a lease of the barrier of `run` is refused now. A lease that is granted drops at once.
 fn refused(run: &Run) -> bool {
-    run.flow().shared().barrier.lease().is_none()
+    run.flow().shared().barrier().lease().is_none()
 }
 
 /// Count each time a step of the job of `run` waits for a lease of the reads.
@@ -540,7 +540,7 @@ fn a_job_waits_for_a_place_of_the_stats() {
     let stats = stats_of(&run);
     let place = stats.place().unwrap();
     assert_eq!(
-        run.flow().shared().barrier.leases(),
+        run.flow().shared().barrier().leases(),
         1,
         "the lease of the place"
     );
@@ -674,7 +674,7 @@ fn a_new_job_sets_the_bit_before_its_file() {
     run.flow().shared().redaction_hooks.before_replace.set({
         let (seen, shared) = (Arc::clone(&seen), Arc::clone(run.flow().shared()));
         move || {
-            *seen.lock().unwrap() = Some(shared.barrier.lease().is_none());
+            *seen.lock().unwrap() = Some(shared.barrier().lease().is_none());
         }
     });
     let ticket = ask(&run, "admin");
@@ -750,7 +750,7 @@ fn a_next_job_keeps_the_bit_set() {
         let (seen, shared) = (Arc::clone(&seen), Arc::clone(run.flow().shared()));
         move || {
             shut_gate(&shared);
-            *seen.lock().unwrap() = Some(shared.barrier.lease().is_none());
+            *seen.lock().unwrap() = Some(shared.barrier().lease().is_none());
         }
     });
     open_gate(&run);
@@ -1091,7 +1091,7 @@ fn a_failed_replace_keeps_the_turn_in_its_step() {
 fn the_reads_of_a_stopped_flow_refuse() {
     let mut run = with_rows();
     let reads = reads_of(&run, Catalog::default());
-    let barrier = Arc::clone(&run.flow().shared().barrier);
+    let barrier = Arc::clone(run.flow().shared().barrier());
     assert!(page(&reads).is_ok());
     assert!(run.stop());
     attach_again(&mut run);
@@ -1150,7 +1150,7 @@ fn a_stop_after_the_writer_ended_on_the_month_files_sets_the_bit() {
     let why = run.flow().health().writes_stopped.unwrap();
     assert!(why.contains("the month files of the rollups"), "{why}");
     let reads = reads_of(&run, Catalog::default());
-    let barrier = Arc::clone(&run.flow().shared().barrier);
+    let barrier = Arc::clone(run.flow().shared().barrier());
     assert!(page(&reads).is_ok());
     assert!(run.stop());
     assert!(barrier.lease().is_none(), "a lease right after the stop");
@@ -1178,7 +1178,7 @@ fn a_stop_after_the_writer_ended_on_the_hold_of_the_backups_sets_the_bit() {
     let why = run.flow().health().writes_stopped.unwrap();
     assert!(why.contains("the hold of the backups"), "{why}");
     let reads = reads_of(&run, Catalog::default());
-    let barrier = Arc::clone(&run.flow().shared().barrier);
+    let barrier = Arc::clone(run.flow().shared().barrier());
     assert!(page(&reads).is_ok());
     assert!(run.stop());
     assert!(barrier.lease().is_none(), "a lease right after the stop");
@@ -1193,7 +1193,7 @@ fn a_writer_that_opens_after_the_stop_sets_the_bit_as_it_ends() {
     let mut run = with_rows();
     let reads = reads_of(&run, Catalog::default());
     let shared = Arc::clone(run.flow().shared());
-    let barrier = Arc::clone(&shared.barrier);
+    let barrier = Arc::clone(shared.barrier());
     let reached = Arc::new(AtomicBool::new(false));
     let (go, gone) = channel::<()>();
     shared.redaction_hooks.before_publish.set({
@@ -1230,7 +1230,7 @@ fn a_writer_that_opens_after_the_stop_sets_the_bit_as_it_ends() {
 fn on_drain(run: &Run) -> Receiver<()> {
     let (drains, drained) = channel::<()>();
     let drains = Mutex::new(drains);
-    run.flow().shared().barrier.set_hook(move |point| {
+    run.flow().shared().barrier().set_hook(move |point| {
         if point == crate::reads::BarrierPoint::Drains {
             let _ = drains.lock().unwrap().send(());
         }
@@ -1259,7 +1259,7 @@ fn a_read_that_holds_its_lease_holds_the_stop_back() {
         !stopping.is_finished(),
         "a stop that did not wait for the read"
     );
-    assert_eq!(shared.barrier.leases(), 1);
+    assert_eq!(shared.barrier().leases(), 1);
     let dropped = Instant::now();
     go.send(()).unwrap();
     assert!(stopping.join().unwrap());
@@ -1267,9 +1267,9 @@ fn a_read_that_holds_its_lease_holds_the_stop_back() {
         dropped.elapsed() < crate::reads::READ_TIME / 2,
         "the end of the read woke the drain"
     );
-    assert!(shared.barrier.quiet());
+    assert!(shared.barrier().quiet());
     assert!(answer.recv_timeout(PATIENCE).unwrap().is_ok());
-    shared.barrier.clear_hook();
+    shared.barrier().clear_hook();
 }
 
 /// A writer of the log of one test, for the warnings of a stop.
@@ -1310,7 +1310,11 @@ fn a_stop_past_the_bound_of_the_drain_warns_and_returns() {
     let ended = tracing::subscriber::with_default(subscriber, || flow.stop(PATIENCE));
     assert!(ended);
     drained.recv_timeout(PATIENCE).unwrap();
-    assert_eq!(shared.barrier.leases(), 1, "the read still holds its lease");
+    assert_eq!(
+        shared.barrier().leases(),
+        1,
+        "the read still holds its lease"
+    );
     let log = String::from_utf8(kept.lock().unwrap().clone()).unwrap();
     let warned = log
         .lines()
@@ -1323,6 +1327,6 @@ fn a_stop_past_the_bound_of_the_drain_warns_and_returns() {
     assert_eq!(warned, 1, "{log}");
     go.send(()).unwrap();
     assert!(answer.recv_timeout(PATIENCE).unwrap().is_ok());
-    assert!(shared.barrier.quiet());
-    shared.barrier.clear_hook();
+    assert!(shared.barrier().quiet());
+    shared.barrier().clear_hook();
 }

@@ -46,6 +46,28 @@ struct Intake {
     next_tick: Duration,
 }
 
+/// Count each item of `items` as lost, and close the queue so each later send counts itself: a
+/// start that did not come, as no intake runs for it.
+pub(crate) fn lose_all(shared: Arc<Shared>, items: &Receiver<Item>) {
+    lose_by(shared, items, true);
+}
+
+/// [`lose_all`] with no wait for a send on its way: each item that the queue holds now counts.
+/// Whether no send that counted its item is still on its way to the queue.
+pub(crate) fn lose_now(shared: Arc<Shared>, items: &Receiver<Item>) -> bool {
+    lose_by(shared, items, false)
+}
+
+fn lose_by(shared: Arc<Shared>, items: &Receiver<Item>, wait: bool) -> bool {
+    let next_tick = shared.clock.mono() + PUBLISH_EVERY;
+    let intake = Intake {
+        shared,
+        open: Open::default(),
+        next_tick,
+    };
+    intake.lose_the_queue_by(items, wait)
+}
+
 /// Run the intake until a stop, and drain the queue at its end.
 pub(crate) fn run(shared: Arc<Shared>, items: &Receiver<Item>) {
     let next_tick = shared.clock.mono() + PUBLISH_EVERY;
@@ -225,6 +247,12 @@ impl Intake {
     /// more. The queue closes first, so the sends that go on add nothing to it, and the loop ends
     /// once the items of the sends that came before the close are counted.
     fn lose_the_queue(&self, items: &Receiver<Item>) {
+        self.lose_the_queue_by(items, true);
+    }
+
+    /// [`Self::lose_the_queue`], and with `wait` false, no wait for a send that counted its item
+    /// and has not handed it to the queue yet. Whether no such send is left.
+    fn lose_the_queue_by(&self, items: &Receiver<Item>, wait: bool) -> bool {
         let shared = &self.shared;
         shared.closed.store(true, Ordering::SeqCst);
         let loss = match shared.stopped.get() {
@@ -236,6 +264,10 @@ impl Intake {
             let item = match items.try_recv() {
                 Ok(item) => item,
                 Err(TryRecvError::Empty) if self.close() => break,
+                Err(TryRecvError::Empty) if !wait => {
+                    Self::warn_of_lost(lost);
+                    return false;
+                }
                 Err(TryRecvError::Empty) => {
                     std::thread::yield_now();
                     continue;
@@ -255,6 +287,11 @@ impl Intake {
             #[cfg(test)]
             shared.handled.fetch_add(1, Ordering::AcqRel);
         }
+        Self::warn_of_lost(lost);
+        true
+    }
+
+    fn warn_of_lost(lost: u64) {
         if lost > 0 {
             tracing::warn!(target: TARGET, items = lost, "the query log stopped with items in its queue that nothing writes, and counts them as dropped");
         }

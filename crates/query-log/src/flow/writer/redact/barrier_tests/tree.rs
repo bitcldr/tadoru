@@ -158,14 +158,14 @@ fn a_body_of_an_earlier_flow_holds_a_later_job() {
 fn the_reads_of_a_stopped_flow_refuse_after_a_later_flow_opens() {
     let mut run = with_rows();
     let reads = reads_of(&run, Catalog::default());
-    let barrier = Arc::clone(&run.flow().shared().barrier);
+    let barrier = Arc::clone(run.flow().shared().barrier());
     assert!(page(&reads).is_ok());
     assert!(run.stop());
     start_again(&mut run);
     until("the open of the later flow", || !refused(&run));
     assert!(barrier.lease().is_none(), "a lease of the stopped flow");
     assert!(matches!(page(&reads), Err(ReadError::Clearing)));
-    assert!(run.flow().shared().barrier.lease().is_some());
+    assert!(run.flow().shared().barrier().lease().is_some());
 }
 
 /// Three flows. A body of the first outlives it while the second claims, and then drops,
@@ -260,7 +260,7 @@ fn a_start_refuses_while_the_writer_of_an_earlier_flow_runs() {
         busy(start_on(&run, late)),
         "a start after a stop that gave false"
     );
-    let core = shared.barrier.core_watch();
+    let core = shared.barrier().core_watch();
     drop(shared);
     until("the end of the core of the earlier flow", || !core.lives());
     attach_again(&mut run);
@@ -291,7 +291,7 @@ fn a_start_refuses_after_a_flow_dropped_with_no_stop() {
     until("the end of the dropped flow", || shared.threads_ended());
     assert!(busy(try_start(&run)), "a start once the dropped flow ended");
     drop(feed);
-    let core = shared.barrier.core_watch();
+    let core = shared.barrier().core_watch();
     drop(shared);
     until("the end of the core of the dropped flow", || !core.lives());
 }

@@ -842,7 +842,7 @@ impl Writer {
         let file = match found {
             Found::None => {
                 self.shared.lock().redaction.part = Some(part);
-                self.shared.barrier.open_unchanged();
+                self.shared.barrier().open_unchanged();
                 return;
             }
             Found::Job(job) => *job,
@@ -871,7 +871,7 @@ impl Writer {
             }
         };
         // The start set the barrier, and it stays set until the job file is gone.
-        self.shared.barrier.shut();
+        self.shared.barrier().shut();
         let past_two = file.boundary.is_some() || file.cursor.is_some() || file.in_work.is_some();
         let step = match file.boundary {
             None => Step::Files,
@@ -1003,14 +1003,14 @@ impl Writer {
         // before its first step.
         let new_job = self.redaction.work.is_none();
         if new_job {
-            self.shared.barrier.shut();
+            self.shared.barrier().shut();
         }
         #[cfg(test)]
         self.shared.redaction_hooks.before_replace.run();
         if let Err(error) = self.tree.replace(out, JOB_FILE, &bytes) {
             // A replace can fail after its rename: the barrier opens only where no file is there.
             if new_job && crate::flow::begin::job_absent_in(&self.tree) {
-                self.shared.barrier.open_unchanged();
+                self.shared.barrier().open_unchanged();
             }
             #[cfg(test)]
             self.shared.redaction_hooks.after_failed_replace.run();
@@ -1175,7 +1175,7 @@ impl Writer {
             return;
         };
         // The job writes nothing while a read holds a lease, and the writer never waits for one.
-        if !self.shared.barrier.quiet() {
+        if !self.shared.barrier().quiet() {
             #[cfg(test)]
             self.shared.redaction_hooks.lease_waits.run();
             return self.look_later();

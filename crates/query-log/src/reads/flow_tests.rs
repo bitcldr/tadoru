@@ -83,12 +83,12 @@ fn after(page: &serde_json::Value) -> i64 {
 
 /// The leases of the barrier of `run` that are out.
 fn leases(run: &Run) -> u64 {
-    run.flow().shared().barrier.leases()
+    run.flow().shared().barrier().leases()
 }
 
 /// Whether a lease of the barrier of `run` is refused now. A lease that is granted drops at once.
 fn refused(run: &Run) -> bool {
-    run.flow().shared().barrier.lease().is_none()
+    run.flow().shared().barrier().lease().is_none()
 }
 
 /// Send `count` rows at [`NOW`], each with the longest name of its own key from `from`.

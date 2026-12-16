@@ -252,9 +252,10 @@ pub(crate) fn run(
     let _end = End(Arc::clone(&shared));
     let (size_bound, stats_days) = (settings.size_bound, settings.stats_days);
     let fresh: [u8; 16] = rand::random();
-    // The start set the barrier of the reads: it opens first where no job file is there.
+    // The start set the barrier of the reads: it opens first where no job file is there. A stop
+    // that came first keeps it shut, as no open of a stopped flow clears the bit.
     if begin::job_absent(&shared, &tree) {
-        shared.barrier.open_unchanged();
+        shared.barrier().open_unchanged();
     }
     // The account first: no step of the start grows a file of the log outside it.
     let policy = crate::retention::Policy::of(settings.log_bytes, size_bound);
@@ -426,7 +427,7 @@ impl Drop for End {
         }
         // A flow that stops leaves its reads refused: a later flow on the tree can run a job.
         if shared.is_stopping() {
-            shared.barrier.shut();
+            shared.barrier().shut();
         }
         shared.starting.store(false, Ordering::Release);
         shared.writer_ended.store(true, Ordering::Release);

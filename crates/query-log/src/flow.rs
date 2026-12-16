@@ -43,6 +43,8 @@ mod panic_tests;
 #[cfg(test)]
 mod part_at_tests;
 #[cfg(test)]
+mod prepare_tests;
+#[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
 mod restart_tests;

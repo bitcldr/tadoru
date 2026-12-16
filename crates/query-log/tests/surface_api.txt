@@ -91,11 +91,13 @@ flow/redact.rs Ticket request
 flow/redact.rs impl std fmt Debug for Ask
 flow/running.rs - const LAG_FROM
 flow/running.rs Flow carrying
+flow/running.rs Flow cleared_rows
 flow/running.rs Flow feed
 flow/running.rs Flow health
 flow/running.rs Flow hourly
 flow/running.rs Flow latency
 flow/running.rs Flow page
+flow/running.rs Flow page_holding
 flow/running.rs Flow redact
 flow/running.rs Flow set_privacy
 flow/running.rs Flow snapshot
@@ -104,12 +106,15 @@ flow/running.rs Flow start_manual_for_tests
 flow/running.rs Flow stop
 flow/running.rs Flow top
 flow/running.rs Flow top_blocked
+flow/running.rs Flow top_blocked_holding
+flow/running.rs Flow top_holding
 flow/running.rs Flow wait_redaction
 flow/running.rs PartAt new
 flow/running.rs PartAt remade
 flow/running.rs PartAt state_root
 flow/running.rs impl Drop for Ends
 flow/running.rs impl std fmt Debug for Flow
+flow/running.rs impl std fmt Debug for Prepared
 flow/shared.rs Chunk rows
 flow/shared.rs Snapshot frames
 flow/shared.rs Snapshot segment

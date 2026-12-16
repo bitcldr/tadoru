@@ -299,11 +299,15 @@ impl Writer {
         // The job file is gone where no job is next: the reads go on before the results publish,
         // so a caller that sees its result reads at once.
         if next.is_none() {
-            self.shared.barrier.open_after_job();
+            self.shared.barrier().open_after_job();
         }
         let cleared = Cleared {
             record_lost: work.recorded.unwrap_or(true),
         };
+        let (name_rows, client_rows) = work
+            .file
+            .cursor
+            .map_or((0, 0), |cursor| (cursor.name_rows, cursor.client_rows));
         let starts = next.as_ref().map_or(0, |job| job.starts);
         {
             let mut state = self.shared.lock();
@@ -312,7 +316,12 @@ impl Writer {
                     job: work.file.id,
                     request: request.number,
                 };
-                state.redaction.finished(ticket, cleared);
+                // The rows of the record of the request, as `records_of` writes them.
+                let rows = match request.column {
+                    Column::Name => name_rows,
+                    Column::Client => client_rows,
+                };
+                state.redaction.finished_with(ticket, cleared, rows);
             }
             state.redaction.after_step_2 = false;
             state.redaction.pending = pending_of(next.as_ref());

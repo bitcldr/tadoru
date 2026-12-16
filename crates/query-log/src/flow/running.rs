@@ -2,9 +2,9 @@
 //! health and its stop.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(doc)]
@@ -188,8 +188,48 @@ pub struct Flow {
     /// The reads of the stats of the flow, behind its barrier, with the view that its writer
     /// publishes.
     stats: Arc<Stats>,
-    /// Each thread says here that it ended, also in a panic.
-    ended: Receiver<()>,
+    /// Each thread says here that it ended, also in a panic. Under a lock, so that the flow is
+    /// `Sync` and one stop reads it.
+    ended: Mutex<Receiver<()>>,
+    /// The one stop of the flow: whether it runs, and its answer once it ended.
+    stop: Mutex<Stopping>,
+    /// The wake of a caller that waits for the answer of the stop that runs.
+    stopped: Condvar,
+}
+
+/// Where the one stop of a flow stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stopping {
+    /// No stop began.
+    Not,
+    /// A stop runs: a second caller waits for its answer.
+    Running,
+    /// The stop ended with this answer: whether both threads ended.
+    Ended(bool),
+}
+
+// The store holds the flow in an `Arc` that the routes and the blocking threads share.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Flow>();
+};
+
+/// The first phase of the start of a flow: its queue, its shared state and the handle of the
+/// query path, before its tree is known. A send through the feed counts in the epoch of a
+/// redaction and in the bounds of the queue from here, as any send does. Nothing takes an item
+/// before [`Prepared::start`]. [`Prepared::refuse`] counts each one as lost.
+pub(crate) struct Prepared {
+    feed: Feed,
+    shared: Arc<Shared>,
+    taken: Receiver<super::Item>,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("feed", &self.feed)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The `Debug` of the flow holds no row, no snapshot and no request: only its metadata.
@@ -206,12 +246,215 @@ impl std::fmt::Debug for Flow {
 #[cfg(test)]
 pub(crate) static INTAKE_FAILS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+/// The roots of the trees whose next start fails the spawn of its writer, for a test.
+#[cfg(test)]
+pub(crate) static WRITER_FAILS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a test fails the spawn of the intake, and of the writer, of a start on `tree`.
+#[cfg(test)]
+fn spawns_fail(tree: &Tree) -> (bool, bool) {
+    let named = |list: &std::sync::Mutex<Vec<PathBuf>>| {
+        list.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|path| path == tree.path())
+    };
+    (named(&INTAKE_FAILS), named(&WRITER_FAILS))
+}
+
+#[cfg(not(test))]
+const fn spawns_fail(_: &Tree) -> (bool, bool) {
+    (false, false)
+}
+
+/// The switches of privacy and the admission of one flow, from its first phase: the intake and
+/// the writer of the flow read the same ones, so a set or a close through this handle holds in
+/// every phase of the start.
+#[derive(Clone)]
+#[allow(dead_code, reason = "the store of the log calls it")]
+pub(crate) struct PrivacyOf(Arc<Shared>);
+
+impl PrivacyOf {
+    /// Write what `privacy` lets a row hold, from the next item that the intake takes.
+    #[allow(dead_code, reason = "the store of the log calls it")]
+    pub(crate) fn set(&self, privacy: Privacy) {
+        self.0.switches.set(privacy);
+    }
+
+    /// Close the queue of the flow to each later send, whatever phase the start is in: each such
+    /// send counts its item as lost. An item that the queue took before stays for the refusal or
+    /// the stop of the flow to count or write.
+    #[allow(dead_code, reason = "the store of the log calls it")]
+    pub(crate) fn close_admission(&self) {
+        self.0.closed.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Says that its thread ended, as it drops.
 struct Ends(std::sync::mpsc::Sender<()>);
 
 impl Drop for Ends {
     fn drop(&mut self) {
         let _ = self.0.send(());
+    }
+}
+
+impl Prepared {
+    /// The shared state of the flow, for a test.
+    #[cfg(test)]
+    pub(crate) const fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// The handle of the query path.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the store of the log calls it"))]
+    pub(crate) fn feed(&self) -> Feed {
+        self.feed.clone()
+    }
+
+    /// Write what `privacy` lets a row hold. The intake and the writer read it from their first
+    /// item, so a start never writes with switches older than the last call.
+    pub(crate) fn set_privacy(&self, privacy: Privacy) {
+        self.shared.switches.set(privacy);
+    }
+
+    /// The switches of privacy of the flow, which hold through the second phase and the run.
+    #[allow(dead_code, reason = "the store of the log calls it")]
+    pub(crate) fn privacy(&self) -> PrivacyOf {
+        PrivacyOf(Arc::clone(&self.shared))
+    }
+
+    /// The second phase: claim the root of `tree`, and start the intake and the writer with the
+    /// part at `part`. It does not set the switches, which [`Self::set_privacy`] holds. Where it
+    /// refuses, it gives itself back with the error, so its caller counts each item.
+    ///
+    /// # Errors
+    ///
+    /// As [`Flow::start`].
+    pub(crate) fn start(
+        self,
+        tree: Tree,
+        part: PartAt,
+        settings: Settings,
+    ) -> Result<Flow, (Self, std::io::Error)> {
+        // The barrier is of the root: a job waits for the reads of every flow of the tree.
+        match crate::reads::Barrier::claim(&tree) {
+            Ok(barrier) => self.shared.set_barrier(barrier),
+            Err(error) => return Err((self, error)),
+        }
+        let Self {
+            feed,
+            shared,
+            taken,
+        } = self;
+        // The job file of a redaction can exist until the writer looks: no read runs before.
+        shared.barrier().shut();
+        // The catalog of the segments starts empty, and the writer feeds it with the log of its
+        // start before the run has its ids, so no read of the run sees it empty.
+        let reads = Arc::new(Reads::with_barrier(
+            Arc::new(tree.share()),
+            Catalog::default(),
+            Arc::clone(shared.barrier()),
+            Arc::clone(&shared.damaged),
+        ));
+        let stats = Arc::new(Stats::of_flow(
+            tree.share(),
+            settings.stats_days,
+            (Arc::clone(shared.barrier()), Arc::clone(&shared.damaged)),
+            Arc::clone(&shared.views),
+        ));
+        let (ends, ended) = std::sync::mpsc::channel();
+        let into = Arc::clone(&shared);
+        let end = Ends(ends.clone());
+        let (intake_fails, writer_fails) = spawns_fail(&tree);
+        // The queue goes to the thread of the intake only once both threads run, so a spawn that
+        // fails keeps it here: no item has left it, and the refusal counts each one.
+        let (hand, handed) = std::sync::mpsc::sync_channel::<Receiver<super::Item>>(1);
+        let intake = match intake_fails {
+            true => Err(std::io::Error::other(
+                "a test fails the spawn of the intake",
+            )),
+            false => std::thread::Builder::new()
+                .name("query-log-intake".to_owned())
+                .spawn(move || {
+                    let _end = end;
+                    if let Ok(items) = handed.recv() {
+                        intake::run(into, &items);
+                    }
+                }),
+        };
+        if let Err(error) = intake {
+            // No thread of this flow runs, so a later start on the root may claim it.
+            shared.barrier().release();
+            return Err((
+                Self {
+                    feed,
+                    shared,
+                    taken,
+                },
+                error,
+            ));
+        }
+        let into = Arc::clone(&shared);
+        let end = Ends(ends);
+        let waker = feed.sender();
+        let fed = Arc::clone(&reads);
+        let writer = match writer_fails {
+            true => Err(std::io::Error::other(
+                "a test fails the spawn of the writer",
+            )),
+            false => std::thread::Builder::new()
+                .name("query-log-writer".to_owned())
+                .spawn(move || {
+                    let _end = end;
+                    writer::run(into, (tree, part), (&settings, fed), waker);
+                }),
+        };
+        if let Err(error) = writer {
+            // The intake waits for its queue, and ends with none as the hand drops. No item left
+            // the queue, so the refusal counts each one, and the root is free again.
+            drop(hand);
+            shared.barrier().release();
+            return Err((
+                Self {
+                    feed,
+                    shared,
+                    taken,
+                },
+                error,
+            ));
+        }
+        if let Err(std::sync::mpsc::SendError(taken)) = hand.send(taken) {
+            // The intake ended before it took its queue, as in a panic of its first step.
+            intake::lose_all(Arc::clone(&shared), &taken);
+        }
+        Ok(Flow {
+            feed,
+            shared,
+            reads,
+            stats,
+            ended: Mutex::new(ended),
+            stop: Mutex::new(Stopping::Not),
+            stopped: Condvar::new(),
+        })
+    }
+
+    /// Count each item of the queue as lost, and each later send too: the start did not come.
+    /// The caller never waits for a send that counted its item and has not handed it to the
+    /// queue yet: a thread of its own counts what such a send hands in, once it does.
+    pub(crate) fn refuse(self) {
+        let Self { shared, taken, .. } = self;
+        if intake::lose_now(Arc::clone(&shared), &taken) {
+            return;
+        }
+        let late = std::thread::Builder::new()
+            .name("query-log-refuse".to_owned())
+            .spawn(move || intake::lose_all(shared, &taken));
+        if let Err(error) = late {
+            // The queue goes with the thread that did not start: a send that hands its item now
+            // finds no queue, and counts its item itself.
+            tracing::warn!(target: TARGET, %error, "no thread counts the sends on their way to a queue that a start refused: each counts its own item");
+        }
     }
 }
 
@@ -270,78 +513,38 @@ impl Flow {
         settings: Settings,
         clock: Clock,
     ) -> std::io::Result<Self> {
-        // The barrier is of the root: a job waits for the reads of every flow of the tree.
-        let mut shared = Shared::new(clock);
-        shared.barrier = Arc::new(crate::reads::Barrier::claim(&tree)?);
-        let shared = Arc::new(shared);
-        // The job file of a redaction can exist until the writer looks: no read runs before.
-        shared.barrier.shut();
-        // The catalog of the segments starts empty, and the writer feeds it with the log of its
-        // start before the run has its ids, so no read of the run sees it empty.
-        let reads = Arc::new(Reads::with_barrier(
-            Arc::new(tree.share()),
-            Catalog::default(),
-            Arc::clone(&shared.barrier),
-            Arc::clone(&shared.damaged),
-        ));
-        let stats = Arc::new(Stats::of_flow(
-            tree.share(),
-            settings.stats_days,
-            (Arc::clone(&shared.barrier), Arc::clone(&shared.damaged)),
-            Arc::clone(&shared.views),
-        ));
-        shared.switches.set(settings.privacy);
+        let prepared = Self::prepare(clock);
+        prepared.set_privacy(settings.privacy);
+        prepared
+            .start(tree, part, settings)
+            .map_err(|(prepared, error)| {
+                prepared.refuse();
+                error
+            })
+    }
+
+    /// The first phase of a start on `clock`: the queue, the shared state and the feed.
+    pub(crate) fn prepare(clock: Clock) -> Prepared {
+        let shared = Arc::new(Shared::new(clock));
         let (items, taken) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
-        let (ends, ended) = std::sync::mpsc::channel();
         let feed = Feed::new(items, Arc::clone(&shared));
-        let into = Arc::clone(&shared);
-        let end = Ends(ends.clone());
-        #[cfg(test)]
-        let intake_fails = INTAKE_FAILS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|path| path == tree.path());
-        #[cfg(not(test))]
-        let intake_fails = false;
-        let intake = match intake_fails {
-            true => Err(std::io::Error::other(
-                "a test fails the spawn of the intake",
-            )),
-            false => std::thread::Builder::new()
-                .name("query-log-intake".to_owned())
-                .spawn(move || {
-                    let _end = end;
-                    intake::run(into, &taken);
-                }),
-        };
-        if let Err(error) = intake {
-            // No thread of this flow runs, so a later start on the root may claim it.
-            shared.barrier.release();
-            return Err(error);
-        }
-        let into = Arc::clone(&shared);
-        let end = Ends(ends);
-        let waker = feed.sender();
-        let fed = Arc::clone(&reads);
-        let writer = std::thread::Builder::new()
-            .name("query-log-writer".to_owned())
-            .spawn(move || {
-                let _end = end;
-                writer::run(into, (tree, part), (&settings, fed), waker);
-            });
-        let flow = Self {
+        Prepared {
             feed,
             shared,
-            reads,
-            stats,
-            ended,
-        };
-        if let Err(error) = writer {
-            flow.stop(Duration::ZERO);
-            return Err(error);
+            taken,
         }
-        Ok(flow)
+    }
+
+    /// Whether the run has its ids, so a read can answer.
+    #[allow(dead_code, reason = "the store of the log calls it")]
+    pub(crate) fn has_ids(&self) -> bool {
+        self.shared.lock().ids.is_some()
+    }
+
+    /// Whether the writes of the run stopped, or its writer ended.
+    #[allow(dead_code, reason = "the store of the log calls it")]
+    pub(crate) fn has_ended(&self) -> bool {
+        ended(&self.shared)
     }
 
     /// The handle of the query path.
@@ -387,6 +590,20 @@ impl Flow {
     /// did not read, where the read ended with no answer, and where the writes of the run stopped,
     /// or its writer ended, while the bit was set or before the run had its ids.
     pub fn page(&self, ask: &Ask<'_>) -> Result<PageBody, ReadError> {
+        self.page_holding(ask, ())
+    }
+
+    /// [`Self::page`], where the job of the read owns `permit` and drops it as it ends, also
+    /// past the wait of the caller: the caller's place among the reads that scan the log.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::page`].
+    pub fn page_holding(
+        &self,
+        ask: &Ask<'_>,
+        permit: impl Send + 'static,
+    ) -> Result<PageBody, ReadError> {
         let reads = Arc::clone(&self.reads);
         let shared = Arc::clone(&self.shared);
         let filter = ask.filter.clone();
@@ -394,6 +611,7 @@ impl Flow {
         let answer = self
             .reads
             .run(move |slot| {
+                let _permit = permit;
                 // A run whose writes stopped, or whose writer ended, neither ends a job nor gives
                 // ids any more: its page ends, so no caller asks again forever.
                 let ended = || {
@@ -494,7 +712,23 @@ impl Flow {
     /// read ended with no answer. And as a top read of the stats: a cache or a catalog with no
     /// room, a walk of an index past its time, a file that changed, or a file that did not read.
     pub fn top(&self, which: Top, from: i64, to: i64, limit: usize) -> Result<TopBody, StatsError> {
-        let (found, lease) = self.top_job(move |stats, slot, reads, take, now| {
+        self.top_holding(which, (from, to), limit, ())
+    }
+
+    /// [`Self::top`] of the range `(from, to)`, where the job of the read owns `permit` and drops
+    /// it as it ends, also past the wait of the caller.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::top`].
+    pub fn top_holding(
+        &self,
+        which: Top,
+        (from, to): (i64, i64),
+        limit: usize,
+        permit: impl Send + 'static,
+    ) -> Result<TopBody, StatsError> {
+        let (found, lease) = self.top_job(permit, move |stats, slot, reads, take, now| {
             stats.top(slot, reads, take, which, (from, to), limit, now)
         })?;
         Ok(TopBody::new(found, lease))
@@ -507,7 +741,22 @@ impl Flow {
     ///
     /// As [`Self::top`].
     pub fn top_blocked(&self, from: i64, to: i64, limit: usize) -> Result<BlockedBody, StatsError> {
-        let (found, lease) = self.top_job(move |stats, slot, reads, take, now| {
+        self.top_blocked_holding((from, to), limit, ())
+    }
+
+    /// [`Self::top_blocked`] of the range `(from, to)`, where the job of the read owns `permit`
+    /// and drops it as it ends, also past the wait of the caller.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::top`].
+    pub fn top_blocked_holding(
+        &self,
+        (from, to): (i64, i64),
+        limit: usize,
+        permit: impl Send + 'static,
+    ) -> Result<BlockedBody, StatsError> {
+        let (found, lease) = self.top_job(permit, move |stats, slot, reads, take, now| {
             stats.top_blocked(slot, reads, take, (from, to), limit, now)
         })?;
         Ok(BlockedBody::new(found, lease))
@@ -517,6 +766,7 @@ impl Flow {
     /// flow, and give its answer with a share of the lease of the job.
     fn top_job<T: Send + 'static>(
         &self,
+        permit: impl Send + 'static,
         read: impl FnOnce(
             &Stats,
             &Slot,
@@ -534,6 +784,7 @@ impl Flow {
         );
         let now = self.shared.clock.wall_ms();
         let answer = self.reads.run(move |slot| {
+            let _permit = permit;
             look(&shared, slot.lease())?;
             let take = || published(&shared);
             let found = read(&stats, slot, &reads, &take, now)?;
@@ -615,7 +866,7 @@ impl Flow {
         Reads::with_barrier(
             tree,
             catalog,
-            Arc::clone(&self.shared.barrier),
+            Arc::clone(self.shared.barrier()),
             Arc::clone(&self.shared.damaged),
         )
     }
@@ -627,7 +878,7 @@ impl Flow {
         crate::stats::Stats::with_barrier(
             tree,
             stats_days,
-            Arc::clone(&self.shared.barrier),
+            Arc::clone(self.shared.barrier()),
             Arc::clone(&self.shared.damaged),
         )
     }
@@ -655,30 +906,99 @@ impl Flow {
     /// the stop logs a warning and returns, and a job of a later flow on the tree waits for it. A
     /// stop whose threads ended lets a later flow start on the tree.
     pub fn stop(self, limit: Duration) -> bool {
+        self.stop_once(limit, crate::reads::READ_TIME, None)
+    }
+
+    /// [`Self::stop`] through a shared handle, with all its waits within `deadline`: the wait
+    /// for the threads, the count past it, and the drain of the leases. The flow stops once: a
+    /// second caller waits for the answer of the first, to `deadline`, and gets `false` where
+    /// the deadline comes first. A caller after the end gets the answer at once.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the store of the log calls it"))]
+    pub(crate) fn stop_by(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.stop_once(left, crate::reads::READ_TIME, Some(deadline))
+    }
+
+    fn stop_once(&self, limit: Duration, drain: Duration, deadline: Option<Instant>) -> bool {
+        {
+            let mut stop = self.stop.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                match *stop {
+                    Stopping::Ended(ended) => return ended,
+                    Stopping::Not => {
+                        *stop = Stopping::Running;
+                        break;
+                    }
+                    Stopping::Running => {
+                        let Some(deadline) = deadline else {
+                            stop = self
+                                .stopped
+                                .wait(stop)
+                                .unwrap_or_else(PoisonError::into_inner);
+                            continue;
+                        };
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            return false;
+                        }
+                        stop = self
+                            .stopped
+                            .wait_timeout(stop, left)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0;
+                    }
+                }
+            }
+        }
+        let ended = self.stop_threads(limit, drain, deadline);
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = Stopping::Ended(ended);
+        self.stopped.notify_all();
+        ended
+    }
+
+    /// The stop itself. With `hard`, no wait passes it: the count past `limit` and the drain of
+    /// the leases each take what is left of it.
+    fn stop_threads(&self, limit: Duration, drain: Duration, hard: Option<Instant>) -> bool {
         let shared = &self.shared;
         let by = micros(shared.clock.mono().saturating_add(limit));
         shared.stop_by.store(by, Ordering::Release);
         shared.stopping.store(true, Ordering::Release);
         // The reads of a flow that stops refuse, also where its writer ended before: a later flow
         // on the tree can run a job. A writer that still runs shuts the bit again as it ends.
-        shared.barrier.shut();
-        {
-            let _state = shared.lock();
+        shared.barrier().stop_reads();
+        // The wake goes under the lock of the state, so no thread misses it, but the stop never
+        // waits for that lock past its deadline: a writer that holds it past it gets the wakes
+        // with no lock, and looks at the stop at its next turn.
+        let woken_by = hard.unwrap_or_else(|| Instant::now() + limit);
+        loop {
+            if let Some(_state) = shared.try_lock() {
+                shared.turned.notify_all();
+                break;
+            }
             shared.turned.notify_all();
+            if Instant::now() >= woken_by {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
         self.feed.wake();
-        let ended = self.ends(limit);
+        let ended = self.ends(limit, hard);
         if ended {
-            shared.barrier.release();
+            shared.barrier().release();
         }
-        self.drain();
+        let drain = match hard {
+            Some(hard) => drain.min(hard.saturating_duration_since(Instant::now())),
+            None => drain,
+        };
+        self.drain(drain);
         ended
     }
 
-    /// Wait for the end of the two threads, as [`Self::stop`] says.
-    fn ends(&self, limit: Duration) -> bool {
+    /// Wait for the end of the two threads, as [`Self::stop`] says, and never past `hard`.
+    fn ends(&self, limit: Duration, hard: Option<Instant>) -> bool {
         let shared = &self.shared;
-        let deadline = Instant::now() + limit;
+        let deadline = hard.unwrap_or_else(|| Instant::now() + limit);
+        let counted_by = hard.unwrap_or(deadline + COUNT_WAIT);
         let mut running = 2;
         let mut past = false;
         while running > 0 {
@@ -698,13 +1018,14 @@ impl Flow {
                     shared.past_looks.fetch_add(1, Ordering::AcqRel);
                     #[cfg(test)]
                     shared.past_look.run();
-                    if late || now >= deadline + COUNT_WAIT {
+                    if late || now >= counted_by {
                         return false;
                     }
-                    COUNT_TICK
+                    COUNT_TICK.min(counted_by.saturating_duration_since(now))
                 }
             };
-            match self.ended.recv_timeout(wait) {
+            let ends = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            match ends.recv_timeout(wait) {
                 Ok(()) => running -= 1,
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -717,16 +1038,16 @@ impl Flow {
     }
 
     /// Wait until no read of the flow holds a lease, for [`crate::reads::READ_TIME`] at most.
-    fn drain(&self) {
-        #[cfg(not(test))]
-        let limit = crate::reads::READ_TIME;
+    fn drain(&self, limit: Duration) {
         #[cfg(test)]
-        let limit = *self
-            .shared
-            .drain_limit
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !self.shared.barrier.drain(limit) {
+        let limit = limit.min(
+            *self
+                .shared
+                .drain_limit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !self.shared.barrier().drain(limit) {
             tracing::warn!(
                 target: TARGET,
                 waited_ms = limit.as_millis(),
@@ -752,6 +1073,14 @@ impl Flow {
         limit: Duration,
     ) -> Result<Ticket, RedactError> {
         super::redact::ask(&self.shared, (column, purge), (who, at), limit)
+    }
+
+    /// The rows that the job of `ticket` cleared in the column of its request, as its record holds
+    /// them. None where the job did not end, or where the flow no longer keeps its result and no
+    /// record of it reads.
+    #[must_use]
+    pub fn cleared_rows(&self, ticket: Ticket) -> Option<u64> {
+        super::redact::cleared_rows(&self.shared, ticket)
     }
 
     /// Wait up to `limit` for the job of `ticket` to end.

@@ -106,6 +106,10 @@ impl Core {
 pub(crate) struct Barrier {
     core: Arc<Core>,
     epoch: u64,
+    /// Whether the flow of this barrier stopped: no open clears the bit after it. Set and read
+    /// under the lock of `released`, as each open is, so no open comes between the stop and the
+    /// bit.
+    stopped: std::sync::atomic::AtomicBool,
     /// What a test runs in a lease, at each point of it.
     #[cfg(test)]
     hook: std::sync::Mutex<Option<Hook>>,
@@ -149,15 +153,26 @@ impl std::fmt::Debug for Barrier {
 
 impl Barrier {
     /// An open barrier with no lease, on a core of its own that no root names.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn new() -> Self {
         let epoch = EPOCHS.fetch_add(1, Ordering::SeqCst);
         Self::on(Arc::new(Core::new(epoch, None)), epoch)
+    }
+
+    /// A barrier that is shut for good and owns no root: no epoch owns its core, so no open
+    /// clears its bit and no lease is granted. A flow that has not claimed its root yet reads
+    /// through it, so it fails closed.
+    pub(crate) fn closed() -> Self {
+        let core = Core::new(0, None);
+        core.word.store(SHUT, Ordering::SeqCst);
+        Self::on(Arc::new(core), EPOCHS.fetch_add(1, Ordering::SeqCst))
     }
 
     fn on(core: Arc<Core>, epoch: u64) -> Self {
         Self {
             core,
             epoch,
+            stopped: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             hook: std::sync::Mutex::new(None),
         }
@@ -247,22 +262,37 @@ impl Barrier {
         self.core.word.fetch_or(SHUT, Ordering::SeqCst);
     }
 
+    /// Set the bit for good: the flow of this barrier stops, and no open of it clears the bit
+    /// again, also one of a writer that goes on after the stop. The leases that are out stay out
+    /// until they drop.
+    pub(crate) fn stop_reads(&self) {
+        let _released = self.core.released();
+        self.stopped.store(true, Ordering::SeqCst);
+        self.core.word.fetch_or(SHUT, Ordering::SeqCst);
+    }
+
+    /// Whether this barrier may clear the bit: it owns it, and its flow did not stop. Under the
+    /// lock of `released`.
+    fn may_open(&self) -> bool {
+        self.owns() && !self.stopped.load(Ordering::SeqCst)
+    }
+
     /// Clear the bit after a job that may have changed files: the generation moves first, so the
     /// next read drops the indexes of before. The job saw no lease out, and none was granted
-    /// since. A barrier that does not own the bit does nothing.
+    /// since. A barrier that does not own the bit, or whose flow stopped, does nothing.
     pub(crate) fn open_after_job(&self) {
         let _released = self.core.released();
-        if self.owns() {
+        if self.may_open() {
             self.core.generation.fetch_add(1, Ordering::SeqCst);
             self.core.word.fetch_and(!SHUT, Ordering::SeqCst);
         }
     }
 
     /// Clear the bit where no job changed a file: the generation stays. A barrier that does not
-    /// own the bit does nothing.
+    /// own the bit, or whose flow stopped, does nothing.
     pub(crate) fn open_unchanged(&self) {
         let _released = self.core.released();
-        if self.owns() {
+        if self.may_open() {
             self.core.word.fetch_and(!SHUT, Ordering::SeqCst);
         }
     }

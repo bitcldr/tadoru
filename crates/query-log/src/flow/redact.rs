@@ -212,6 +212,9 @@ pub(crate) struct Board {
     pub(crate) pending: Pending,
     /// The last results, the newest last.
     pub(crate) results: VecDeque<(Ticket, Cleared)>,
+    /// The rows that each of the last results cleared in the column of its request, as its
+    /// record holds them, beside [`Self::results`].
+    pub(crate) rows: VecDeque<(Ticket, u64)>,
     /// The state root of the state file that holds the part, whose records a wait reads for a
     /// ticket that the flow no longer holds. The start sets it.
     pub(crate) part: Option<PathBuf>,
@@ -224,11 +227,31 @@ impl Board {
     }
 
     /// Keep the result of `ticket`, and drop the oldest past [`RESULTS`].
+    #[cfg(test)]
     pub(crate) fn finished(&mut self, ticket: Ticket, cleared: Cleared) {
+        self.finished_with(ticket, cleared, 0);
+    }
+
+    /// Keep the result of `ticket` with the `rows` that it cleared, and drop the oldest past
+    /// [`RESULTS`].
+    pub(crate) fn finished_with(&mut self, ticket: Ticket, cleared: Cleared, rows: u64) {
         self.results.push_back((ticket, cleared));
+        self.rows.push_back((ticket, rows));
         while self.results.len() > RESULTS {
             self.results.pop_front();
         }
+        while self.rows.len() > RESULTS {
+            self.rows.pop_front();
+        }
+    }
+
+    /// The rows that the job of `ticket` cleared, where the flow keeps its result.
+    fn rows_of(&self, ticket: Ticket) -> Option<u64> {
+        self.rows
+            .iter()
+            .rev()
+            .find(|(done, _)| *done == ticket)
+            .map(|(_, rows)| *rows)
     }
 
     /// Where `ticket` stands now, with no wait.
@@ -335,6 +358,23 @@ pub(crate) fn wait(shared: &Shared, ticket: Ticket, limit: Duration) -> Outcome 
         shared.redaction_hooks.waits.fetch_add(1, Ordering::AcqRel);
         state = shared.wait(state, shared.clock.wait_for(deadline));
     }
+}
+
+/// The rows that the job of `ticket` cleared in the column of its request: from the results
+/// that the flow keeps, else from the record of the request in the part. None where the job did
+/// not end, or no record of it reads.
+pub(crate) fn cleared_rows(shared: &Shared, ticket: Ticket) -> Option<u64> {
+    let part = {
+        let state = shared.lock();
+        if let Some(rows) = state.redaction.rows_of(ticket) {
+            return Some(rows);
+        }
+        state.redaction.part.clone()
+    }?;
+    crate::part::read_redactions(&part, Some((ticket.job, ticket.request)))
+        .ok()
+        .filter(|records| !records.is_empty())
+        .map(|records| records.iter().map(|record| record.rows).sum())
 }
 
 /// Where a ticket that the flow no longer holds stands, by the records of the part in the state
