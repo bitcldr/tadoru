@@ -32,6 +32,9 @@
 //!   whatever its value, and no payload holds one. The list itself, `transfer.allow`, is taken.
 //! - A list of objects is taken at a name that reads, as a key path, as a list of tables of the
 //!   file, in any spelling, such as `'transfer'.allow`.
+//! - `member` and `group` of `zone.toml`, in any spelling ([`WHOLE_TABLES`]), take any value: an
+//!   object, a list, objects inside either at any depth. The `Set` holds the value sent, each
+//!   object as an inline table less its `null` keys, and the writer of the file judges its shape.
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
@@ -120,6 +123,35 @@ fn same(json: &Value, toml: &toml_edit::Value) -> bool {
     }
 }
 
+/// The tables of `zone.toml` that a `Set` replaces whole, by their key paths, written here by hand.
+pub const WHOLE_TABLES: [&str; 2] = ["member", "group"];
+
+/// Whether `name`, read as a TOML key path, is a table of `file` that a `Set` replaces whole.
+fn whole_table(file: &str, name: &str) -> bool {
+    let Some(keys) = key_path(name) else {
+        return false;
+    };
+    std::path::Path::new(file)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some("zone.toml")
+        && keys.len() == 1
+        && WHOLE_TABLES.contains(&keys[0].as_str())
+}
+
+/// Whether the model says the body can carry `value` at a table that a `Set` replaces whole: any
+/// value, with objects at any depth, and no `null` in a list and no number past what TOML holds.
+fn carriable_whole(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) | Value::String(_) => true,
+        Value::Number(number) => number.as_i64().is_some() || number.is_f64(),
+        Value::Array(items) => items
+            .iter()
+            .all(|item| !item.is_null() && carriable_whole(item)),
+        Value::Object(members) => members.values().all(carriable_whole),
+    }
+}
+
 /// Whether the model says the body can carry `value`, a member that is no list of objects.
 fn carriable(value: &Value, top: bool) -> bool {
     match value {
@@ -195,7 +227,10 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             );
             let model = object.filter(|object| {
                 !object.is_empty()
-                    && object.values().all(|value| carriable(value, true))
+                    && object.iter().all(|(name, value)| {
+                        carriable(value, true)
+                            || (whole_table(input.file, name) && carriable_whole(value))
+                    })
                     && !object.keys().any(|name| held_table(input.file, name))
             });
             assert!(
@@ -236,8 +271,12 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             }
         };
         assert!(!sent.is_null(), "{name} was sent as null and is set");
-        // A table is a group of settings, which a body names one at a time.
-        assert!(!sent.is_object(), "{name} was sent as an object and is set");
+        // A table is a group of settings, which a body names one at a time, but for a table
+        // that a `Set` replaces whole.
+        assert!(
+            !sent.is_object() || whole_table(input.file, name),
+            "{name} was sent as an object and is set"
+        );
         let document: toml_edit::DocumentMut = format!("value = {value}")
             .parse()
             .unwrap_or_else(|error| panic!("{name} = {value} does not read as TOML: {error}"));
@@ -260,7 +299,7 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             .is_some_and(|items| items.iter().any(Value::is_object))
         {
             assert!(
-                takes_tables(input.file, name),
+                takes_tables(input.file, name) || whole_table(input.file, name),
                 "{name} takes no tables in {}",
                 input.file
             );

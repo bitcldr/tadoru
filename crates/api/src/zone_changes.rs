@@ -1408,7 +1408,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, `{\"key\": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `member_names` and `max_members`. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, `{\"key\": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{\"from\": [...]}` or `{\"key\": [...]}`. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
@@ -1570,6 +1570,24 @@ fn keep_owned_keys(
                 format!("{setting:?} does not read as a key of zone.toml: {error}"),
             )
         })?;
+        // `member` and `group` of a secondary catalog zone go whole, with their rules, so a key
+        // inside either is refused: a part of a table would leave the rest of it as it was.
+        if path.len() > 1
+            && let Some(table @ ("member" | "group")) = path.first().map(toml_edit::Key::get)
+        {
+            return Err(Problem {
+                setting: Some(setting.to_owned()),
+                ..Problem::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "zone-key",
+                    "PATCH does not change this setting",
+                    format!(
+                        "{setting} is a key inside {table}, which PATCH replaces whole with its \
+                         rules. Send {table} whole, as GET /api/zones/{id} gives it in catalog"
+                    ),
+                )
+            });
+        }
         // The keys of a secondary catalog zone on the local root, in every form: `null` of a key
         // that the file does not hold and `[]` of `group` would change nothing, so the check of
         // the revision would not see them.

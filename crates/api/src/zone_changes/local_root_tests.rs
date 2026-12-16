@@ -327,7 +327,7 @@ async fn patched(rooted: &Rooted, body: Value) -> Value {
 
 /// The refusals of a `PATCH` of the local root: `name` and `kind` are `422 zone-key`, and each key
 /// of another kind, an empty list and 17 sources are `422 invalid-configuration` with the key in
-/// `setting`, the keys of a secondary catalog zone also as `null` and `[]`. Break: the
+/// `setting`, the keys of a secondary catalog zone also as `null`, `{}` and `[]`. Break: the
 /// refusal of the route of those keys on the local root.
 #[tokio::test]
 async fn a_patch_refuses_the_keys_that_a_local_root_does_not_take() {
@@ -351,10 +351,13 @@ async fn a_patch_refuses_the_keys_that_a_local_root_does_not_take() {
         (json!({"primaries": seventeen}), "primaries"),
         (json!({"member_names": ["example."]}), "member_names"),
         (json!({"max_members": 10}), "max_members"),
+        (json!({"member": {"transfer": {"allow": []}}}), "member"),
+        (json!({"group": [{"name": "edge"}]}), "group"),
         // The empty forms, which change nothing in the file, so only the route sees them.
         (json!({"member_names": null}), "member_names"),
         (json!({"max_members": null}), "max_members"),
         (json!({"member": null}), "member"),
+        (json!({"member": {}}), "member"),
         (json!({"group": null}), "group"),
         (json!({"group": []}), "group"),
     ] {

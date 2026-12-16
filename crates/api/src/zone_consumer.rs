@@ -658,6 +658,9 @@ pub(crate) fn health_of(
 // secondary zones, which a build with debug assertions alone holds.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod patch_tests;
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod read_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

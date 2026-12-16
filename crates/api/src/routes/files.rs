@@ -1354,6 +1354,22 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
                  setting back to its default, send null for the whole of it"
             )));
         }
+        // `member` and `group` of a secondary catalog zone go whole, with `transfer` as an object
+        // inside each table: the writer of the file judges their shape.
+        if config::replaced_whole(std::path::Path::new(file), setting) {
+            let Some(toml) = nested_as_value(value) else {
+                return Err(Problem::bad_request(format!(
+                    "{setting} was sent as a value this body cannot carry: null inside a list, or \
+                     a number past what TOML holds"
+                )));
+            };
+            members.push(Payload::Set {
+                path: PathBuf::from(file),
+                setting: setting.clone(),
+                value: toml.to_string(),
+            });
+            continue;
+        }
         // A list of objects is the whole of an array of tables, such as `forward`, and goes to
         // no other setting.
         if let Some(items) = value.as_array()
@@ -1522,6 +1538,32 @@ fn holds_null(value: &serde_json::Value) -> bool {
 /// text that TOML then refused. Found by review.
 fn json_as_toml(value: &serde_json::Value) -> Option<String> {
     Some(json_as_value(value)?.to_string())
+}
+
+/// One JSON value as a TOML value, an object as an inline table, with each key sent as `null`
+/// left out, so a table that a read gave goes back as it came. For `member` and `group`, whose
+/// tables hold `transfer` as a table inside.
+fn nested_as_value(value: &serde_json::Value) -> Option<toml_edit::Value> {
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut table = toml_edit::InlineTable::new();
+            for (key, member) in object {
+                if member.is_null() {
+                    continue;
+                }
+                table.insert(key, nested_as_value(member)?);
+            }
+            Some(table.into())
+        }
+        serde_json::Value::Array(items) => {
+            let mut array = toml_edit::Array::new();
+            for item in items {
+                array.push(nested_as_value(item)?);
+            }
+            Some(array.into())
+        }
+        other => json_as_value(other),
+    }
 }
 
 fn json_as_value(value: &serde_json::Value) -> Option<toml_edit::Value> {

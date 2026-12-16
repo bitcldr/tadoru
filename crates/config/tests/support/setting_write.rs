@@ -16,6 +16,9 @@
 //!   `Unset` leaves no entry. Every other value of the file is as it was. For an array inside a
 //!   table whose table means something with no entry, `[[transfer.allow]]` of `zone.toml`, an
 //!   empty list leaves the table and an `Unset` takes it out.
+//! - A write of `member` or `group` of `zone.toml` (`config::replaced_whole`) changes no other
+//!   value, the table of the other name included. Where the text changed, the table reads as the
+//!   value sent, each `transfer` with no rule as an empty table.
 //! - A `node.toml` that it gives is read by `config::Node::validate`, which never panics. Where it
 //!   reads, the six DNS listen lists that the writer gives read back as the same entries, with
 //!   their devices. On a system that is not Linux, no entry names a device, which the read
@@ -91,6 +94,66 @@ fn canon(value: &toml::Value) -> String {
 
 fn read(text: &str, what: &str) -> toml::Table {
     toml::from_str(text).unwrap_or_else(|error| panic!("{what} does not read as TOML: {error}"))
+}
+
+/// The value that a table of `member` or `group` reads as once written: a `transfer` with no rule
+/// as the empty table that its header gives, and `take = true` of a profile, the default, left out
+/// where `profile`. `[member]` takes no `take`, so the writer leaves none of it out.
+fn as_written(value: &toml::Value, profile: bool) -> toml::Value {
+    match value {
+        toml::Value::Array(items) => {
+            toml::Value::Array(items.iter().map(|item| as_written(item, profile)).collect())
+        }
+        toml::Value::Table(table) => {
+            let mut table = table.clone();
+            if profile && table.get("take") == Some(&toml::Value::Boolean(true)) {
+                table.remove("take");
+            }
+            if let Some(toml::Value::Table(transfer)) = table.get_mut("transfer")
+                && transfer
+                    .get("allow")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            {
+                transfer.remove("allow");
+            }
+            toml::Value::Table(table)
+        }
+        other => other.clone(),
+    }
+}
+
+/// The rules of a write of `member` or `group` of `zone.toml`, a table replaced whole with the
+/// rules under it: every other value of the file is as it was, the table of the other name
+/// included. Where the text changed, the table reads as the value sent, a `transfer` with no rule
+/// as an empty table, and an `Unset` or an empty list of profiles leaves none.
+fn whole(
+    input: &Input,
+    after: &str,
+    (mut before, mut written): (toml::Table, toml::Table),
+    keys: &[String],
+    sent: Option<toml::Value>,
+) -> Result<String, CommandError> {
+    let name = &keys[0];
+    before.remove(name);
+    let new = written.remove(name);
+    assert_eq!(
+        canon(&toml::Value::Table(written)),
+        canon(&toml::Value::Table(before)),
+        "a write of {name} changed another value\n{after}"
+    );
+    if after == input.text {
+        return Ok(after.to_string());
+    }
+    let wanted = sent
+        .filter(|sent| !sent.as_array().is_some_and(Vec::is_empty))
+        .map(|sent| as_written(&sent, name.as_str() == "group"));
+    assert_eq!(
+        new.as_ref().map(canon),
+        wanted.as_ref().map(canon),
+        "{name} does not read as sent\n{after}"
+    );
+    Ok(after.to_string())
 }
 
 /// The table that holds the last key of `keys`, made where `make`, or `None`.
@@ -192,6 +255,9 @@ pub fn check(input: &Input) -> Result<String, CommandError> {
         ),
         _ => None,
     };
+    if config::replaced_whole(path, setting) {
+        return whole(input, &after, (before, written), &keys, sent);
+    }
     let Some(array) = array else {
         // One value: the text before with that one change.
         match sent {

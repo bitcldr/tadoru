@@ -11,9 +11,17 @@ use std::path::Path;
 use crate::error::ConfigError;
 
 mod blocks;
+mod profiles;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+/// Whether `setting` of the file at `path` is a table that a `Set` replaces whole with the rules
+/// under it, `member` or `group` of `zone.toml`, so a body sends it as one object or a list of
+/// them, with `transfer` as an object inside.
+pub fn replaced_whole(path: &Path, setting: &str) -> bool {
+    profiles::named(path, setting).is_some()
+}
 
 /// The most parts of the dotted name of a setting of any file: `update.aging.refresh_interval` of
 /// `zone.toml`. `edit_text` refuses a deeper name before any edit, because a `Set` makes one table
@@ -83,10 +91,19 @@ pub enum Edit<'a> {
 /// The text of a file after `edit`, with the rest of the text left alone. The path of the edit
 /// chooses the rules of the file, and `file` names the file in a refusal.
 pub fn edit_text(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, ConfigError> {
-    let (Edit::Set { setting, .. } | Edit::Unset { setting, .. }) = *edit;
+    let (Edit::Set { path, setting, .. } | Edit::Unset { path, setting }) = *edit;
     let parts = parts_of(setting);
     if parts > MOST_SETTING_PARTS {
         return Err(too_deep(file, setting, parts));
+    }
+    // `member` and `group` of a secondary catalog zone go whole with their rules, before an array
+    // of tables, a value, or the refusal of an `Unset` of a table.
+    if let Some(which) = profiles::named(path, setting) {
+        let value = match *edit {
+            Edit::Set { value, .. } => Some(value),
+            Edit::Unset { .. } => None,
+        };
+        return profiles::replace(file, text, which, value);
     }
     match *edit {
         Edit::Set {

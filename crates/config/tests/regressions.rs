@@ -81,6 +81,20 @@ const CLIENTS: &str = "# the tv\n[[client]]\nname = \"tv\"\naddresses = [\"192.1
 
 const ZONE: &str = "name = \"home.arpa\"\nkind = \"primary\"\n";
 
+/// A secondary catalog zone with two profiles, each with a rule, and `[member]` with a rule.
+const CATALOG_PROFILES: &str = "name = \"catalog.home.arpa\"\nkind = \"secondary_catalog\"\n\
+                                primaries = [\"192.0.2.53\"]\nmember_names = [\"lab.home.arpa\"]\n\
+                                # x\n[[group]]\nname = \"x\"\n[[group.transfer.allow]]\n\
+                                from = [\"10.1.0.0/16\"]\n# y\n[[group]]\nname = \"y\"\n\
+                                [[group.transfer.allow]]\nfrom = [\"10.2.0.0/16\"]\n\
+                                [member]\nmin_refresh = 900\n[[member.transfer.allow]]\n\
+                                from = [\"10.9.0.0/16\"]\n";
+
+/// The same with `[member]` between a profile and its rule, which the writer refuses.
+const CATALOG_INTERLEAVED: &str = "name = \"catalog.home.arpa\"\nkind = \"secondary_catalog\"\n\
+                                   [[group]]\nname = \"x\"\n[member]\nmin_refresh = 900\n\
+                                   [[group.transfer.allow]]\nfrom = [\"10.1.0.0/16\"]\n";
+
 /// The bytes that `setting_write::decode` reads as this input, with the file of slot `file`.
 fn encode(file: u8, text: &str, setting: &str, value: Option<&str>) -> Vec<u8> {
     let mut data = vec![file];
@@ -393,6 +407,30 @@ fn seeds() -> Vec<Seed> {
             Some(rule),
         ),
         refused("zone-unset-inline", 3, &zone_inline, "transfer.allow"),
+        gives(
+            "zone-set-profiles",
+            3,
+            CATALOG_PROFILES,
+            "group",
+            Some(
+                "[{ name = \"y\", transfer = { allow = [{ from = [\"10.3.0.0/16\"] }] } }, \
+                 { name = \"x\", transfer = {} }]",
+            ),
+        ),
+        gives(
+            "zone-set-member",
+            3,
+            CATALOG_PROFILES,
+            "member",
+            Some("{ min_refresh = 60, transfer = { allow = [] } }"),
+        ),
+        gives("zone-unset-member", 3, CATALOG_PROFILES, "member", None),
+        refused(
+            "zone-set-profiles-interleaved",
+            3,
+            CATALOG_INTERLEAVED,
+            "group",
+        ),
         // Comments that read as TOML of their own once the `#` is off, and panicked `toml_edit`
         // 0.23.10 then (`config::toml_text`).
         gives(
