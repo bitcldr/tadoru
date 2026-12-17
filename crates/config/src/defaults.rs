@@ -639,13 +639,14 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # telemetry_storage = "disk"
 
-#: The room of a query log in memory on its tmpfs, in MiB, from 16 to 4096. Its
-#: data takes three quarters of it, and the hourly counts of
-#: stats_retention_days must fit a quarter of that: 204 days at 64 MiB. A
-#: change to memory, or of this room in memory, needs 128 MiB at least. A
-#: change waits for a restart.
+#: The room of a query log in memory on its tmpfs, in MiB. The hourly counts
+#: take one half, and the rows the other half, or retention_mib where that is
+#: less. A file that holds 16 to 127 MiB still loads, with a warning, and a
+#: start in memory then turns the query log off. A change waits for a restart.
+#:
+#: Between 128 and 4096 MiB.
 
-# telemetry_memory_mib = 64
+# telemetry_memory_mib = 256
 
 #: }}}
 "#;
@@ -1229,17 +1230,16 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # retention_days = 30
 
-#: The most room the query log and its statistics take, in MiB. The data and
-#: its write-ahead log count, not the free pages the file reuses, so the file on
-#: disk can be a little larger. The lists of the hours keep a quarter of it at
-#: most, and the rows give way oldest first after them.
+#: The most room the segments of the query log rows take on their disk, in
+#: MiB. Past it, the oldest whole segment goes. The hourly counts are apart
+#: from it.
 #:
-#: Between 64 and 65536 MiB.
+#: Between 64 and 262144 MiB.
 
-# retention_mib = 512
+# retention_mib = 1024
 
-#: How long the hourly counts are kept, in days. At about 60 KiB a day they
-#: must fit a quarter of retention_mib, so 2184 days at most at the default.
+#: How long the hourly counts are kept, in days. Any days go with any
+#: retention_mib, because the counts are apart from the rows.
 #:
 #: Between 30 and 3650 days.
 

@@ -70,7 +70,7 @@ because every setting in it is about this machine's own network.
 | `log_local_time`    | `false`              | `true`, `false`    | Write the time of each log line in the time zone of the machine, with its offset, such as `2026-11-06T17:02:03.123456+01:00`, in place of UTC with a `Z`. The day of a log file follows the same zone. A new value takes effect at once. A change of the zone of the machine shows after a restart. A machine with no zone gives UTC with a warning. [Logs and metrics](observability.md) says more |
 | `log_resolution_errors` | `true`           | `true`, `false`    | Keep the four log lines that report a fault of one resolution: three about an alias chain, and one about a reply that changed the case of the question. `false` drops them, and the lines about the server itself stay. A new value takes effect at once. `TADORU_LOG` wins where it is set. [Logs and metrics](observability.md) names the lines |
 | `telemetry_storage` | `"disk"`             | `"disk"`, `"memory"` | Where the query log and the statistics live: in the state root, or on a tmpfs at the [runtime root](glossary.md#runtime-root) that a reboot empties ([The query log in memory](#the-query-log-in-memory)). A change waits for a restart |
-| `telemetry_memory_mib` | `64`              | 16 to 4096 MiB, 128 at least for a change to memory, or of the room in memory | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
+| `telemetry_memory_mib` | `256`             | 128 to 4096 MiB in a change. A file that holds 16 to 127 MiB still loads, with a warning | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
 level for every part of the server. The HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of
@@ -1222,19 +1222,21 @@ state root. Its free room, with the store that it holds already, must hold
 the log say why, and nothing is written to the disk in its place. [The query log in memory](install.md#the-query-log-in-memory)
 says how to mount a tmpfs of its own at `/run/tadoru`, and how to give a container one.
 
-`telemetry_memory_mib` is the room that the store takes: its file, its write-ahead log, its
-shared memory and its free pages. The data that the prune keeps takes three quarters of it, the
-smaller of that and `retention_mib`. The hourly counts of `stats_retention_days` take a quarter of
-the data, at 60 KiB a day: 204 days at 64 MiB, and 571 MiB for the default 1826 days. So a change
-of `node.toml` to memory, or to another room, whose days do not fit is refused. The refusal
-names the room that the days need, at least 128 MiB, and the days that fit. A change of `stats_retention_days` in
-`server.toml` is never refused for one node. Where its days outgrow the room of a node that runs in
-memory, telemetry on that node turns off at the next pass of the writer, until a restart
-([The query log in memory](troubleshooting.md#the-query-log-in-memory)).
+`telemetry_memory_mib` is the room that the store takes on the tmpfs, in two halves. The hourly
+counts take one half. The rows take the other half, or `retention_mib` where that is less. Any
+`stats_retention_days` goes with any room, and a change of it is never refused for one node.
 
-A change of `node.toml` to memory, or of the room in memory, under 128 MiB is refused too, and the
-refusal names the room that it asks for. A `node.toml` that holds a smaller room already still
-loads and runs, and a change of another setting keeps it.
+A change of `telemetry_memory_mib` under 128 MiB is refused, on the disk and in memory, and so is a
+change to memory that keeps a smaller room. The refusal names the room that the change asks for.
+A `node.toml` that holds a smaller room already still loads, with a warning in the log, and a
+change of another setting keeps it. On the disk the room does nothing. In memory the start then
+turns the query log off while DNS answers, and the health says why.
+
+The default of the room was 64 MiB before this version, and is 256 MiB now. A node in memory
+whose `node.toml` leaves the room out asks for 256 MiB after the upgrade. Before you upgrade such a
+node, grow its tmpfs to about 272 MiB ([The query log in memory](install.md#the-query-log-in-memory)),
+or set `telemetry_memory_mib` to a room of 128 MiB or more that the tmpfs holds. Otherwise the
+start finds too little room, and the query log is off with the reason `no_room`. DNS answers.
 
 Both settings wait for a restart. So the place and the room that run are those of the start, and
 `waits_for_restart` names a change of either. After a change of `telemetry_storage`, the copy at
@@ -1304,7 +1306,7 @@ it is about one machine.
 | `store_names`                 | `true`             | On or off                                | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer                |
 | `store_clients`               | `true`             | On or off                                | Whether it stores who asked: address, client name, relay, group                                                                 |
 | `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept                                                                                                |
-| `retention_mib`               | `512`              | 64 to 65536 MiB                          | The most room the data of the query log and its statistics take                                                                 |
+| `retention_mib`               | `1024`             | 64 to 262144 MiB                         | The most room the segments of the rows of the query log take                                                                    |
 | `stats_retention_days`        | `1826`             | 30 to 3650 days                          | How long the hourly counts are kept                                                                                             |
 | `keep_one_row_in`             | `1`                | 1 to 1000                                | Keep one question in this many as a row, and count the others in the statistics alone ([Keeping one row in N](query-log.md#keeping-one-row-in-n)) |
 
@@ -2012,25 +2014,17 @@ The arrays of tables of `blocking.toml` and `clients.toml` go in the whole file 
 `store_names`, `store_clients`, `retention_days`, `retention_mib`, `stats_retention_days` and
 `keep_one_row_in` are about the query log. [The query log](query-log.md) says what they do to the rows you already have.
 
-`retention_mib` counts the data of the log, its pages in use, which is what the prune measures.
-For a log on the disk, the write-ahead log beside the file does not count. A reader can hold it,
-and no delete makes a held log smaller ([The query log](query-log.md) says more). For a log in
-memory, the write-ahead log counts too, because it takes the room of the mount. Free pages that SQLite reuses do not count, so the file on disk can be larger than the
-setting. When the file is mostly free space, the prune gives the space back, about 100 ms at a
-time between batches of rows, until no page is free. A log that an older
-build made without incremental vacuum is rewritten whole with `VACUUM` instead. That needs room
-for a second copy of the file while it runs, and it is not bounded the way a prune pass is. A
-give-back that fails leaves the file as it was, and the next prune tries again.
+`retention_mib` counts the room of the segments of the log on their disk, by their blocks. Past
+it, the oldest sealed segment goes whole. The open segment never goes, so the log can pass the
+setting by one segment for a while. In memory the log takes the half of `telemetry_memory_mib`
+that is not for the counts, or `retention_mib` where that is less.
 
-Lowering the
-setting deletes the oldest rows within a minute. The rows do not come back when you raise it.
-A prune that is running when you change it ends with the old values, and the next one uses the
-new ones.
+The log keeps the values of `retention_days`, `retention_mib` and `stats_retention_days` that it
+started with. A new value takes effect at the next start. Then a lower value deletes the oldest
+segments, and the rows do not come back when you raise it again.
 
-The hourly counts, at about 60 KiB a day, must fit a quarter of `retention_mib`, so the counts
-never push the rows out. At the default 512 MiB that is 2184 days at most. A file that asks for
-more is refused, with the two numbers that fix it. The lists of the hours, the busiest names and
-clients and the most blocked names, take another quarter at most. The rows keep the rest.
+The hourly counts are apart from `retention_mib`: `stats_retention_days` alone keeps them, so
+any days go with any room, and the counts never push the rows out.
 
 Before you go back to a build without these two settings, remove both from `server.toml`, because
 the older build refuses a key it does not know. It then prunes to its own fixed limits, 512 MiB

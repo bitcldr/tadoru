@@ -845,18 +845,12 @@ The privacy settings are on the DNS page, because `server.toml` holds them. They
 - "Store the names": the query log stores the name that each query asked for.
 - "Store the clients": the query log stores who asked.
 - "Keep the query log for": how long the query log keeps each row.
-- "Room for the query log": the most room on disk that the query log and its hourly counts take,
-  in MiB. When the log is full, the oldest rows go first. The file on disk can be a little larger,
-  because it keeps free space to use again. A quarter of the room holds the hourly counts. So with
-  the 1826 days of counts by default, the room must be at least 428 MiB.
+- "Room for the query log": the most room on disk that the rows of the query log take, in MiB,
+  from 64 to 262144, and 1024 by default. When the log is full, the oldest rows go first, a whole
+  segment at a time. The hourly counts are apart from it.
 - "Keep the hourly counts for": how long the server keeps the counts of each hour, which the
-  overview shows. The counts take about 60 KiB a day, and they must fit a quarter of "Room for the
-  query log". If they do not fit, the server refuses the change and says which two numbers to
-  change. A node that keeps its query log in memory has less room
-  ([The query log store](#the-query-log-store)): 64 MiB of memory holds 204 days of counts. The
-  server refuses no change of the days for the memory of a node. Where the days outgrow it, the
-  query log and the statistics of that node turn off until a restart with days that fit, and its
-  health says why. So raise the memory of such a node first.
+  overview shows. Any number of days goes with any room, because the counts are apart from the
+  rows.
 - "Keep one query in": a whole number from 1 to 1000, and 1 by default. The query log keeps one query
   in this many as a row, and counts the others in the hourly counts only. 1 keeps every query
   as a row. A busy server with a larger number writes fewer rows, and the log keeps up with more
@@ -1163,9 +1157,8 @@ of the server.
   server, such as `/run/tadoru`. They are then never in a file on a disk. A reboot empties them. A
   stop and a start of the packaged service keep them. The kernel can still move their pages to a
   swap device.
-- "Memory for the query log", from 16 to 4096 MiB, 64 by default: the room that a query log in
-  memory can take on its tmpfs. In memory, it must be 128 MiB at least, so the 64 MiB by default
-  is too small. With `disk`, it does nothing.
+- "Memory for the query log", from 128 to 4096 MiB, 256 by default: the room that a query log in
+  memory can take on its tmpfs. With `disk`, it does nothing.
 
 Memory works on Linux alone. It needs a tmpfs with a size at the runtime root, such as the shared
 `/run` of the machine, or a tmpfs of its own for room of its own. Its free room, with the store that
@@ -1173,18 +1166,15 @@ it holds already, must hold "Memory for the query log". Where that is not so, DN
 the query log and the statistics are off, and the health says why. Nothing goes to the disk in
 their place.
 
-The rows and the counts take three quarters of the memory, or "Room for the query log" where that
-is smaller. The hourly counts of "Keep the hourly counts for" take a quarter of that, at about
-60 KiB a day. So 64 MiB holds 204 days of counts, and the 1826 days by default need 571 MiB. The
-server refuses a move to memory, or a new room in memory, where the days do not fit. The refusal
-names the room that the days need and the days that fit. Lower the days on the DNS page, or raise
-the room.
+The hourly counts take one half of the memory. The rows take the other half, or "Room for the
+query log" where that is smaller.
 
-The server also refuses a move to memory, or a new room in memory, under 128 MiB, such as a move
-to memory with the 64 MiB by default. The refusal names the setting that the change moved, and
-its words show under that field. Raise the room to the one that the refusal names, 128 MiB at
-least, or keep `disk`. A smaller room that the node runs with already stays, and a change of
-another setting keeps it.
+The server refuses a new room under 128 MiB, with `disk` or with memory, and a move to memory
+that keeps such a room. The refusal names the setting that the change moved, and its words show
+under that field. Raise the room to 128 MiB or more, or empty the field for the default of
+256 MiB. For a move to memory alone, keeping `disk` works too. A smaller room that the node
+runs with already stays, and a change of another setting keeps it. With memory, the query log of
+such a node is off, and its health says why.
 
 After a change of "Where the query log lives", the copy at the old place stays until you delete
 it, and the health reports it. A backup carries no query log in memory.

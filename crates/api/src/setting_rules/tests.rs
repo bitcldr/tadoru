@@ -139,9 +139,10 @@ fn the_schema_of_the_log_file_settings() {
 }
 
 /// `telemetry_storage` is `disk` or `memory`, `disk` by default, and `telemetry_memory_mib` is
-/// 16 to 4096, 64 by default, in the read; a body keeps the words and the bounds alone. Both wait
-/// for a restart. Break: a default of `"memory"`, or a room that
-/// applies at once.
+/// 16 to 4096, 256 by default, in the read, which can give the room of a stored file. A body keeps
+/// the words and the bounds alone, and takes the room of a change, 128 to 4096. Both wait for a
+/// restart. Breaks: a default of `"memory"`, or a room that applies at once; the body with the
+/// least of the file.
 #[test]
 fn the_schema_of_the_place_of_the_query_log() {
     let document = document();
@@ -154,9 +155,13 @@ fn the_schema_of_the_place_of_the_query_log() {
             Some(json!(["disk", "memory", null])),
             "{component}"
         );
+        let least = match component {
+            "Node" => 16,
+            _ => 128,
+        };
         assert_eq!(
             at(component, "telemetry_memory_mib", "minimum"),
-            Some(json!(16)),
+            Some(json!(least)),
             "{component}"
         );
         assert_eq!(
@@ -174,7 +179,7 @@ fn the_schema_of_the_place_of_the_query_log() {
     );
     assert_eq!(
         at("Node", "telemetry_memory_mib", "default"),
-        Some(json!(64))
+        Some(json!(256))
     );
     assert_eq!(at("NodePatch", "telemetry_storage", "default"), None);
     assert_eq!(at("NodePatch", "telemetry_memory_mib", "default"), None);
@@ -573,7 +578,7 @@ fn components() -> [(&'static str, Vec<Rule>, bool); 17] {
         ),
         ("Node", config::Node::RULES.to_vec(), true),
         ("ServerPatch", patch, false),
-        ("NodePatch", config::Node::RULES.to_vec(), false),
+        ("NodePatch", super::patch_node_rules(), false),
         ("Blocking", config::Blocking::RULES.to_vec(), true),
         ("BlockingSource", config::raw::Source::RULES.to_vec(), true),
         ("BlockingEntry", config::raw::Entry::RULES.to_vec(), true),

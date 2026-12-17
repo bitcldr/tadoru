@@ -289,16 +289,14 @@ docker exec tadoru /usr/bin/tadoru health
 ```
 
 For a query log in memory (`telemetry_storage = "memory"`), give the container a tmpfs of its own
-at `/run/tadoru`, writable by uid 65532. The room of 64 MiB, the default of `telemetry_memory_mib`,
-holds 204 days of hourly counts. Set `stats_retention_days = 204` or fewer in `server.toml`. Or
-raise the room, and the mount with it ([The query log in memory](configuration.md#the-query-log-in-memory)).
-The default of 1826 days needs a room of 571 MiB. Without either, the query log is off with the
-reason `unfit`. A change to memory through the API or `tadoru config` needs a room of 128 MiB at
-least, and then a tmpfs of about 140 MiB:
+at `/run/tadoru`, writable by uid 65532. Size it past `telemetry_memory_mib`, with a few MiB for
+the sockets: about 272 MiB for the default of 256 MiB. Where the tmpfs has less room than that,
+the query log is off with the reason `no_room`, and DNS answers. A smaller room of 128 MiB at least
+needs a tmpfs of about 144 MiB ([The query log in memory](configuration.md#the-query-log-in-memory)):
 
 ```bash
 docker run -d --name tadoru --restart unless-stopped --network host \
-  --tmpfs /run/tadoru:rw,size=80m,uid=65532,gid=65532,mode=0750,nosuid,nodev,noexec \
+  --tmpfs /run/tadoru:rw,size=272m,uid=65532,gid=65532,mode=0750,nosuid,nodev,noexec \
   -v ./data:/data tadoru:local
 ```
 
@@ -306,7 +304,7 @@ In `compose.yaml`, the same mount is a `tmpfs:` entry of the service:
 
 ```yaml
     tmpfs:
-      - /run/tadoru:size=80m,uid=65532,gid=65532,mode=0750
+      - /run/tadoru:size=272m,uid=65532,gid=65532,mode=0750
 ```
 
 The mount must be private to the container: `--tmpfs`, or a `tmpfs:` entry of compose, and never a
@@ -398,15 +396,13 @@ its own. But every service of the machine shares its room, which is often a smal
 memory. A tmpfs of its own gives the store its room alone. Mount it at `/run/tadoru` itself, the
 runtime root. A mount below it is refused, because the directory of the store must be on the
 mount of the runtime root. Size it past `telemetry_memory_mib`, with a few MiB for the sockets:
-80 MiB for the default 64. That room holds 204 days of hourly counts. Set
-`stats_retention_days = 204` or fewer in `server.toml`. Or give the default 1826 days a room of 571
-MiB and a tmpfs of about 600 MiB ([The query log in memory](configuration.md#the-query-log-in-memory)).
-Where the days do not fit, the query log is off with the reason `unfit`. A change to memory through
-the API or `tadoru config` needs a room of 128 MiB at least, and then a tmpfs of about 140 MiB.
+about 272 MiB for the default of 256 MiB. Where the tmpfs has less room than that, the query log is
+off with the reason `no_room`, and DNS answers. A smaller room of 128 MiB at least needs a tmpfs of
+about 144 MiB ([The query log in memory](configuration.md#the-query-log-in-memory)).
 
 ```text
 # /etc/fstab
-tmpfs /run/tadoru tmpfs size=80m,mode=0750,uid=tadoru,gid=tadoru,nosuid,nodev,noexec,x-systemd.before=tadoru.service 0 0
+tmpfs /run/tadoru tmpfs size=272m,mode=0750,uid=tadoru,gid=tadoru,nosuid,nodev,noexec,x-systemd.before=tadoru.service 0 0
 ```
 
 ```bash

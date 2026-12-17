@@ -53,15 +53,16 @@ impl Storage {
 pub struct Room(u32);
 
 impl Room {
-    /// The least room, in MiB.
+    /// The least room, in MiB, that a stored `node.toml` may hold. A change on the write path takes
+    /// [`Self::LEAST_IN_MEMORY`] at least.
     pub const LEAST: u32 = 16;
     /// The most room, in MiB.
     pub const MOST: u32 = 4096;
     /// The room where `node.toml` names none.
-    pub const DEFAULT: Self = Self(64);
-    /// The least room of a store in memory, in MiB, that the write path takes for a change of the
-    /// place. The log takes half of the room, and that half holds the reserve of five segments of
-    /// the least size and two segments of rows.
+    pub const DEFAULT: Self = Self(256);
+    /// The least room, in MiB, that the write path takes for a change of the room, in either
+    /// storage, or for a change to memory. The log takes half of the room, and that half holds the
+    /// reserve of five segments of the least size and two segments of rows.
     pub const LEAST_IN_MEMORY: u32 = 128;
 
     /// The room of `mib` MiB, where it is from [`Self::LEAST`] to [`Self::MOST`].
@@ -157,15 +158,11 @@ impl Retention {
         self.stats_days().saturating_mul(Self::COUNTS_PER_DAY)
     }
 
-    /// Whether the counts fit their share. The configuration refuses bounds where they do not,
-    /// because the counts are pruned by age alone.
+    /// Whether the counts fit their share: the rule of the store of before in memory, which prunes
+    /// the counts by age alone ([`Self::at`]). The configuration no longer judges it, because the
+    /// log of segments keeps the counts apart from the rows.
     pub const fn counts_fit(&self) -> bool {
         self.counts_bytes() <= self.share()
-    }
-
-    /// The least [`Self::max_bytes`] whose share holds the counts of [`Self::stats_max_age`].
-    pub const fn least_bytes_for_counts(&self) -> u64 {
-        self.counts_bytes().saturating_mul(SHARE_OF)
     }
 
     /// The most whole days of counts that the share of [`Self::max_bytes`] holds.
@@ -178,9 +175,8 @@ impl Default for Retention {
     fn default() -> Self {
         Self {
             max_age: Duration::from_secs(30 * 24 * 60 * 60),
-            max_bytes: 512 * 1024 * 1024,
-            // Five years. A bucket is about 2.5 KiB at most, so five years of them fit a quarter
-            // of the default size.
+            max_bytes: 1024 * 1024 * 1024,
+            // Five years.
             stats_max_age: Duration::from_secs(1826 * 24 * 60 * 60),
         }
     }
@@ -191,8 +187,7 @@ impl Retention {
     ///
     /// On the disk it is `self`. In memory, `max_bytes` is the smaller of itself and three quarters
     /// of the room, and the counts of [`Self::stats_max_age`] must fit a quarter of that bound,
-    /// or the answer is why they do not. `config` refuses a
-    /// `retention_mib` too small for the counts, so only the room refuses here in practice.
+    /// or the answer is why they do not. Only the store of before reads it, until that store goes.
     pub fn at(self, storage: Storage, room: Room) -> Result<Self, Unfit> {
         if storage == Storage::Disk {
             return Ok(self);

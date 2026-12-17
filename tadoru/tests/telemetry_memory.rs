@@ -503,14 +503,49 @@ fn a_runtime_root_on_a_disk_turns_telemetry_off_and_dns_answers() {
     drop(server);
 }
 
-/// The default room of 64 MiB is under the least of 128 MiB that the log of segments takes in
-/// memory: the start turns telemetry off with `below_least` and the figures of its text, before
-/// any check of the mount, and DNS answers. The counts of the statistics no longer judge the room
-/// of the tree. Break: refuse the room as counts that do not fit.
+/// The lines of the warning of a `node.toml` that holds a room under the least, in `log`.
+fn small_room_warnings(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.contains("under the least of 128 MiB that a change takes"))
+        .count()
+}
+
+/// A stored `node.toml` that holds 64 MiB, under the least of 128 MiB that a change takes, on the
+/// disk: the server starts, warns of the room once in its log, the query log is ready and DNS
+/// answers. The room does nothing on the disk. Break: refuse the room at the load of `node.toml`.
 #[test]
-fn counts_that_do_not_fit_turn_telemetry_off_and_dns_answers() {
-    let roots = Roots::under("memory-unfit", &std::env::temp_dir());
-    let (server, listen) = roots.start("telemetry_storage = \"memory\"\n", "");
+fn a_small_room_on_the_disk_loads_with_a_warning_and_dns_answers() {
+    let roots = Roots::under("disk-small-room", &std::env::temp_dir());
+    let (server, listen) = roots.start("telemetry_memory_mib = 64\n", "");
+    assert_eq!(ask(&listen), 3);
+    let telemetry = roots.wait_for_log("ready");
+    assert_eq!(telemetry["requested"]["storage"], "disk", "{telemetry}");
+    assert_eq!(telemetry["requested"]["memory_mib"], 64, "{telemetry}");
+    assert!(telemetry.get("off").is_none(), "{telemetry}");
+    let log = roots.log();
+    assert_eq!(small_room_warnings(&log), 1, "{log}");
+    assert!(
+        log.lines().any(
+            |line| line.contains("telemetry_memory_mib is 64 MiB, under the least")
+                && line.contains("setting=\"telemetry_memory_mib\"")
+        ),
+        "{log}"
+    );
+    assert_eq!(ask(&listen), 3, "DNS still answers");
+    drop(server);
+}
+
+/// The same stored room of 64 MiB in memory: the start turns telemetry off with `below_least`
+/// and the figures of its text, before any check of the mount, warns of the room in its log, and
+/// DNS answers. The counts of the statistics no longer judge the room of the tree. The default
+/// room of 256 MiB passes that check. Break: map the room to `unopenable`.
+#[test]
+fn a_small_room_in_memory_turns_telemetry_off_and_dns_answers() {
+    let roots = Roots::under("memory-small-room", &std::env::temp_dir());
+    let (server, listen) = roots.start(
+        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 64\n",
+        "",
+    );
     assert_eq!(ask(&listen), 3);
     let telemetry = roots.wait_for_log("off");
     assert_eq!(telemetry["off"]["reason"], "below_least", "{telemetry}");
@@ -520,6 +555,8 @@ fn counts_that_do_not_fit_turn_telemetry_off_and_dns_answers() {
         "{telemetry}"
     );
     assert!(telemetry["off"].get("unfit").is_none(), "{telemetry}");
+    let log = roots.log();
+    assert_eq!(small_room_warnings(&log), 1, "{log}");
     assert_eq!(ask(&listen), 3, "DNS still answers");
     drop(server);
 }

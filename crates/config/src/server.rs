@@ -650,9 +650,10 @@ impl Server {
     /// job. Ten years at the top, which is longer than the disk.
     const RETENTION: (u32, u32) = (1, 3650);
 
-    /// The room of the query log, in MiB. 64 at the bottom holds a month of counts in its quarter
-    /// and room for rows beside them. 64 GiB at the top is past any disk that a log should take.
-    const RETENTION_MIB: (u32, u32) = (64, 65_536);
+    /// The room of the segments of the query log, in MiB. 64 at the bottom holds the reserve of
+    /// five segments and a few days of rows. 256 GiB at the top holds five years of rows at 5
+    /// million queries a day.
+    const RETENTION_MIB: (u32, u32) = (64, 262_144);
 
     /// How long the hourly counts are kept, in days. A month at the bottom, which is the longest
     /// range the console draws, and ten years at the top, as for the rows.
@@ -904,7 +905,7 @@ impl Server {
         let inside = unrouted::rebind_inside(raw.rebind_inside, file)?;
         let nat64 = unrouted::rebind_nat64(raw.rebind_nat64, file, &inside)?;
         let (retention_mib, stats_retention_days) =
-            statistics_room(raw.retention_mib, raw.stats_retention_days, file)?;
+            log_room(raw.retention_mib, raw.stats_retention_days, file)?;
 
         // The keys of each forward are read in their place among the checks. The check that each
         // list holds one kind and the count of its addresses wait for the routes, in
@@ -1173,14 +1174,12 @@ fn forwarders_checked(
     Ok(forwarders)
 }
 
-/// `retention_mib` and `stats_retention_days`, each in its range, and the counts of the days in a
-/// quarter of the room.
+/// `retention_mib` and `stats_retention_days`, each in its range alone.
 ///
-/// The counts are pruned by age alone, so a room too small for them would leave the rows to give
-/// way until none is left. The refusal names the key that the file writes where it writes one of
-/// the two, so it points at what the operator changed, and `stats_retention_days` where it writes
-/// both. It names both ways out.
-fn statistics_room(
+/// The rows and the counts have bounds of their own: `retention_mib` holds the segments of the
+/// rows, and the month files of the counts are kept by `stats_retention_days`. So any days of
+/// counts go with any room of the rows.
+fn log_room(
     written_mib: Option<u32>,
     written_days: Option<u32>,
     file: &Path,
@@ -1200,36 +1199,8 @@ fn statistics_room(
             " days",
         )?,
     };
-    let room = tadoru_core::query_log_settings::Retention {
-        max_bytes: u64::from(mib) * MIB,
-        stats_max_age: Duration::from_secs(u64::from(days) * DAY_SECONDS),
-        ..tadoru_core::query_log_settings::Retention::default()
-    };
-    if room.counts_fit() {
-        return Ok((mib, days));
-    }
-    let setting = match (written_mib, written_days) {
-        (Some(_), None) => "retention_mib",
-        _ => "stats_retention_days",
-    };
-    let least_mib = room.least_bytes_for_counts().div_ceil(MIB);
-    let most_days = room.most_days_of_counts();
-    Err(ConfigError::invalid(
-        file,
-        setting,
-        format!(
-            "{days} days of hourly counts need a retention_mib of {least_mib} or more, because the \
-             counts may take a quarter of it at 60 KiB a day, and retention_mib is {mib}. Raise \
-             retention_mib to {least_mib}, or lower stats_retention_days to {most_days}"
-        ),
-    ))
+    Ok((mib, days))
 }
-
-/// A mebibyte, the unit of `retention_mib`.
-const MIB: u64 = 1024 * 1024;
-
-/// The seconds of a day, the unit of `stats_retention_days`.
-const DAY_SECONDS: u64 = 24 * 60 * 60;
 
 /// Check every `[[forward]]` entry but the routes of its `to`, which [`Unrouted::finish`] gives.
 ///
@@ -1826,7 +1797,7 @@ impl Default for Server {
             store_names: true,
             store_clients: true,
             retention_days: 30,
-            retention_mib: 512,
+            retention_mib: 1024,
             stats_retention_days: 1826,
             keep_one_row_in: 1,
             zone_defaults: crate::zone_defaults::ZoneDefaults::default(),
@@ -4550,58 +4521,39 @@ mod tests {
         assert!(error.to_string().contains("forwarder"), "{error}");
     }
 
-    /// The counts of `stats_retention_days`, at 60 KiB a day, must fit a quarter of
-    /// `retention_mib`. Worked by hand: a quarter of 512 MiB is 134 217 728 bytes, and 2184 days
-    /// take 134 184 960 and 2185 take 134 246 400. A quarter of 64 MiB holds 273 days (16 773 120
-    /// of 16 777 216) and not 274. A quarter of 855 MiB is 224 133 120 bytes, exactly 3648 days,
-    /// and 3650 need 856. A quarter of 427 MiB is short of the 112 189 440 bytes of the default
-    /// 1826 days, and 428 holds them. The refusal names the one key the file writes, and
-    /// `stats_retention_days` where it writes both, and it gives both ways out. Breaks: `<` for
-    /// `<=`, and 3648 days in 855 MiB are refused; 61 KiB a day, and 2184 days in 512 MiB are
-    /// refused; name `stats_retention_days` always, and the file of `retention_mib = 427` names a
-    /// key it does not hold.
+    /// The room of the rows and the days of the counts are two bounds apart: any days of counts
+    /// go with any room, so ten years of counts load beside the least room, and a file that the
+    /// rule of a quarter of the room refused loads. Each keeps its range: 64 to 262,144 MiB and 30
+    /// to 3650 days, and one past an end is refused by its own key. The default room is 1024 MiB.
+    /// Breaks: keep the quarter of the room in `log_room`; keep the top of 65,536 MiB.
     #[test]
-    fn the_counts_of_the_days_must_fit_a_quarter_of_the_room() {
+    fn the_days_of_the_counts_take_any_room_of_the_rows() {
         for fits in [
-            "stats_retention_days = 2184",
-            "retention_mib = 64\nstats_retention_days = 273",
-            "retention_mib = 855\nstats_retention_days = 3648",
-            "retention_mib = 856\nstats_retention_days = 3650",
-            "retention_mib = 428",
+            "retention_mib = 64\nstats_retention_days = 3650",
+            "retention_mib = 64\nstats_retention_days = 274",
+            "stats_retention_days = 3650",
+            "retention_mib = 65537",
+            "retention_mib = 262144\nstats_retention_days = 30",
         ] {
             if let Err(error) = parse(fits) {
                 panic!("{fits:?} is refused: {error}");
             }
         }
-        for (text, setting, least, most) in [
-            (
-                "stats_retention_days = 2185",
-                "stats_retention_days",
-                513,
-                2184,
-            ),
-            (
-                "retention_mib = 64\nstats_retention_days = 274",
-                "stats_retention_days",
-                65,
-                273,
-            ),
-            (
-                "retention_mib = 855\nstats_retention_days = 3650",
-                "stats_retention_days",
-                856,
-                3648,
-            ),
-            ("retention_mib = 427", "retention_mib", 428, 1821),
+        let least = parse("retention_mib = 64\nstats_retention_days = 3650").unwrap();
+        assert_eq!(
+            (least.retention_mib(), least.stats_retention_days()),
+            (64, 3650)
+        );
+        assert_eq!(Server::default().retention_mib(), 1024);
+        assert_eq!(parse("").unwrap().retention_mib(), 1024);
+        for (text, setting) in [
+            ("retention_mib = 63", "retention_mib"),
+            ("retention_mib = 262145", "retention_mib"),
+            ("stats_retention_days = 29", "stats_retention_days"),
+            ("stats_retention_days = 3651", "stats_retention_days"),
         ] {
             let error = parse(text).expect_err(text);
             assert_eq!(error.setting.as_deref(), Some(setting), "{text:?}");
-            let problem = &error.problem;
-            assert!(
-                problem.contains(&format!("Raise retention_mib to {least},"))
-                    && problem.contains(&format!("lower stats_retention_days to {most}")),
-                "{text:?}: {problem}"
-            );
         }
     }
 

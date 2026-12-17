@@ -245,6 +245,13 @@ impl Node {
         self.telemetry_memory_mib
     }
 
+    /// The warning of a `telemetry_memory_mib` under the least room that a change takes, which a
+    /// stored file can still hold. A start logs it once, from the node that it serves, and `tadoru
+    /// config validate` prints it beside its answer.
+    pub fn small_room_warning(&self) -> Option<String> {
+        small_room_warning(self.telemetry_memory_mib)
+    }
+
     /// The place of the query log that a start of this revision asks for, as the process keeps it
     /// for [`Self::waits_for_restart`].
     pub fn telemetry_served(&self) -> tadoru_core::TelemetryServed {
@@ -913,6 +920,18 @@ impl Node {
         .with_applies(Applies::SometimesAfterRestart),
     ];
 
+    /// The rule of `telemetry_memory_mib` in a change on the write path, which takes the least room
+    /// of a store in memory in either storage. The rule in [`Self::RULES`] is the one of the file,
+    /// which still loads a smaller room that a stored generation holds.
+    pub const CHANGED_ROOM: Rule = Rule::of(
+        "telemetry_memory_mib",
+        &[between((
+            tadoru_core::query_log_settings::Room::LEAST_IN_MEMORY,
+            tadoru_core::query_log_settings::Room::MOST,
+        ))],
+    )
+    .with_applies(Applies::SometimesAfterRestart);
+
     /// Read, parse and validate the file.
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path)
@@ -1219,7 +1238,7 @@ impl Node {
 }
 
 /// The place of the telemetry store that a `node.toml` asks for: `telemetry_storage`, `disk` by
-/// default, and `telemetry_memory_mib`, 64 by default. [`Node::validate`] passes its refusal on,
+/// default, and `telemetry_memory_mib`, 256 by default. [`Node::validate`] passes its refusal on,
 /// and the write path reads a refusal as a place that is not known
 /// (`ConfigManager::place_asked_by`).
 pub(crate) fn requested_place(
@@ -1259,6 +1278,31 @@ pub(crate) fn requested_place(
         }
     };
     Ok((storage, room))
+}
+
+/// The warning of a room under the least that a change takes, where `room` is one. Such a file
+/// still loads, because a refusal there would stop a start, a recovery or a restore of a generation
+/// that an older build wrote. A query log in memory then stays off while DNS answers.
+fn small_room_warning(room: tadoru_core::query_log_settings::Room) -> Option<String> {
+    let least = tadoru_core::query_log_settings::Room::LEAST_IN_MEMORY;
+    (room.mib() < least).then(|| {
+        format!(
+            "telemetry_memory_mib is {mib} MiB, under the least of {least} MiB that a change \
+             takes, so a start with telemetry_storage = \"memory\" turns the query log off while \
+             DNS answers. Raise it to {least} MiB or more, or remove it for the default of \
+             {default} MiB",
+            mib = room.mib(),
+            default = tadoru_core::query_log_settings::Room::DEFAULT.mib(),
+        )
+    })
+}
+
+/// [`Node::small_room_warning`] of the text of a `node.toml`, for a check that reads the file
+/// alone. `None` where the text does not parse: the check of the file says why.
+pub fn small_room_warning_of(text: &str) -> Option<String> {
+    let raw: raw::Node = toml::from_str(text).ok()?;
+    let (_, room) = requested_place(&raw, Path::new(FILE)).ok()?;
+    small_room_warning(room)
 }
 
 impl Default for Node {

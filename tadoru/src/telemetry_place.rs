@@ -28,6 +28,11 @@ pub(crate) fn asked(
         runtime_root: roots.runtime.path.clone(),
     };
     taken_back(&asked)?;
+    // Once at the start, from the node that it serves: a stored room under the least that a change
+    // takes still loads.
+    if let Some(warning) = node.small_room_warning() {
+        tracing::warn!(setting = "telemetry_memory_mib", "{warning}");
+    }
     Ok(asked)
 }
 

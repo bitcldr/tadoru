@@ -615,9 +615,8 @@ mod tests {
     /// writes with each, at the end of their own range that lets every end of the first pass. So the
     /// test reads no default: `upstream_timeout_ms` and `forwarder_timeout_ms` are at most
     /// `resolution_deadline_ms`, `minimum_ttl` and `prefetch_minimum_ttl` are at most
-    /// `maximum_ttl`, the counts of `stats_retention_days` fit a quarter of `retention_mib`,
-    /// `zones.expire` is at least `zones.refresh` plus `zones.retry`, and each upper bound of the
-    /// timers of a secondary is at least its lower bound.
+    /// `maximum_ttl`, `zones.expire` is at least `zones.refresh` plus `zones.retry`, and each upper
+    /// bound of the timers of a secondary is at least its lower bound.
     const BESIDE: &[(&str, &[(&str, End)])] = &[
         (
             "upstream_timeout_ms",
@@ -640,8 +639,6 @@ mod tests {
                 ("prefetch_minimum_ttl", End::Least),
             ],
         ),
-        ("retention_mib", &[("stats_retention_days", End::Least)]),
-        ("stats_retention_days", &[("retention_mib", End::Most)]),
         (
             "zones.refresh",
             &[("zones.retry", End::Least), ("zones.expire", End::Most)],

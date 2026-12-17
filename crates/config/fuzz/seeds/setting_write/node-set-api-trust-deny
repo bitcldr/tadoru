@@ -561,13 +561,14 @@
 
 # telemetry_storage = "disk"
 
-#: The room of a query log in memory on its tmpfs, in MiB, from 16 to 4096. Its
-#: data takes three quarters of it, and the hourly counts of
-#: stats_retention_days must fit a quarter of that: 204 days at 64 MiB. A
-#: change to memory, or of this room in memory, needs 128 MiB at least. A
-#: change waits for a restart.
+#: The room of a query log in memory on its tmpfs, in MiB. The hourly counts
+#: take one half, and the rows the other half, or retention_mib where that is
+#: less. A file that holds 16 to 127 MiB still loads, with a warning, and a
+#: start in memory then turns the query log off. A change waits for a restart.
+#:
+#: Between 128 and 4096 MiB.
 
-# telemetry_memory_mib = 64
+# telemetry_memory_mib = 256
 
 #: }}}
  api_trust ["192.168.1.0/28", "!192.168.1.6", "fd00::/64", "!fd00::66"]

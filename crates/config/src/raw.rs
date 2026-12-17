@@ -355,10 +355,11 @@ pub struct Node {
     /// DNS answers and the query log is off, with the reason in the health. A change waits for a
     /// restart, and the copy at the old place stays until a person deletes it.
     pub telemetry_storage: Option<String>,
-    /// The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
-    /// by default. A change to memory, or of the room in memory, needs 128 at least. Its data takes
-    /// three quarters of it, and the hourly counts of `stats_retention_days` must fit a quarter of
-    /// that. A change waits for a restart. With `telemetry_storage = "disk"` it does nothing.
+    /// The room that a query log in memory may take on its tmpfs, in MiB, and 256 by default. The
+    /// hourly counts take one half, and the rows the other half, or `retention_mib` where that is
+    /// less. A change takes 128 to 4096. A file that holds 16 to 127 already still loads, with a
+    /// warning, and a start in memory then turns the query log off while DNS answers. A change
+    /// waits for a restart. With `telemetry_storage = "disk"` it does nothing.
     pub telemetry_memory_mib: Option<u32>,
 }
 
@@ -669,13 +670,12 @@ pub struct Server {
     pub store_clients: Option<bool>,
     /// How long a query log row is kept, in days. 1 to 3650, and 30 by default.
     pub retention_days: Option<u32>,
-    /// The most room that the query log and its statistics take, in MiB: the data and the
-    /// write-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.
-    /// The rows give way to it oldest first, after the lists of the hours are held to a quarter of
-    /// it.
+    /// The most room that the segments of the rows of the query log take on their disk, in MiB.
+    /// 64 to 262144, and 1024 by default. Past it, the oldest whole segment goes. The hourly
+    /// counts are apart from it: `stats_retention_days` keeps them.
     pub retention_mib: Option<u32>,
     /// How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
-    /// At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
+    /// Any days go with any `retention_mib`, because the counts are apart from the rows.
     pub stats_retention_days: Option<u32>,
     /// Keep one question in this many as a row of the query log. A question that is not kept as a
     /// row still counts in the hourly counts, which stay exact; the busiest lists, the devices and

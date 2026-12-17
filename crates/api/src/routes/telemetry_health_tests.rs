@@ -75,7 +75,7 @@ async fn the_full_report_alone_names_both_places() {
         assert_eq!(status, axum::http::StatusCode::OK, "{read}");
         assert_eq!(
             read["telemetry"]["requested"],
-            serde_json::json!({"storage": "disk", "memory_mib": 64}),
+            serde_json::json!({"storage": "disk", "memory_mib": 256}),
             "{read}"
         );
         assert_eq!(
@@ -187,14 +187,14 @@ fn each_reason_of_off_has_its_word() {
         (Off::Panicked, "panicked"),
         (
             Off::BelowLeast {
-                room: query_log::Room::DEFAULT,
+                room: query_log::Room::new(64).expect("a room"),
             },
             "below_least",
         ),
         (Off::Busy { problem: problem() }, "busy"),
     ];
     let mut words = std::collections::BTreeSet::new();
-    let node = node("telemetry_storage = \"memory\"\n");
+    let node = node("telemetry_storage = \"memory\"\ntelemetry_memory_mib = 64\n");
     for (off, word) in cases {
         let text = off.to_string();
         let read = field(

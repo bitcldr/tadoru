@@ -118,21 +118,6 @@ A refusal that names no setting, no line and no rule says `the file could not be
 [ledger](glossary.md#ledger) answered says `refused before, as the ledger says`. For the reason, run
 `tadoru config validate <file>`, or read the revision in the audit trail.
 
-### Hourly counts that do not fit the room of the query log
-
-```
-tadoru: ./data/config/server.toml, setting stats_retention_days: 2500 days of hourly counts need a retention_mib of 586 or more, because the counts may take a quarter of it at 60 KiB a day, and retention_mib is 512. Raise retention_mib to 586, or lower stats_retention_days to 2184
-```
-
-The hourly counts are kept for `stats_retention_days`, and they may take a quarter of
-`retention_mib`, at about 60 KiB a day. Without the bound they could push every row of the log
-out. Do one of the two things the message says. The message names the setting that the file
-writes, or `stats_retention_days` where it writes both.
-
-Where the log fills its room with counts and lists and has no row left to remove, it says
-`the query log is over its size limit and has no row left to remove` once, and it tries again
-each minute. Raise `retention_mib`, or lower `stats_retention_days`.
-
 ### A request that fails through the proxy
 
 A request that goes through the proxy of `outbound_proxy` never falls back to a direct
@@ -5100,16 +5085,16 @@ server answers DNS with each of them but the last, which stops the start.
 
 ## The query log in memory
 
-A query log in memory keeps its room, `telemetry_memory_mib`, from its start to the next one. Its
-data takes three quarters of the room, and the hourly counts of `stats_retention_days` must fit a
-quarter of that. An upgrade of the store that does not fit the room drops the store at a start,
-which then starts empty. DNS answers with each line below.
+A query log in memory keeps its room, `telemetry_memory_mib`, from its start to the next one. The
+hourly counts take one half of the room, and the rows the other half, or `retention_mib` where that
+is less. A room under 128 MiB turns the query log off at the start, with the reason `below_least`.
+An upgrade of the store that does not fit the room drops the store at a start, which then starts
+empty. DNS answers with each line below.
 
 | The line | What it means | What to do |
 | --- | --- | --- |
-| `telemetry is off at this start, so no query and no statistic is recorded. DNS answers` | A start in memory could not run the store, and `reason` says why. The `telemetry.off.reason` of the health names it in one word, among those that [the schema](api.md#schema-offreason) lists, such as `not_memory`, the runtime root is not on a tmpfs; `ramfs`, it is on ramfs, which has no size; `unbounded`, its tmpfs has no size; `no_room`, the tmpfs has less free room, with the store that it holds, than `telemetry_memory_mib`; `unfit`, the days of counts of `stats_retention_days` do not fit the room; `one_directory`, the runtime root is the state root; `open_path`, another user can change a directory on the way to the runtime root; `place_unread`, `telemetry.place` does not read; `not_linux`, memory needs Linux. Nothing is written to the disk in its place | Give the runtime root a tmpfs of its own with a size past `telemetry_memory_mib` ([Install](install.md#the-query-log-in-memory)), raise the room or lower `stats_retention_days` as the reason says, or set `telemetry_storage = "disk"`. Then restart the server |
+| `telemetry is off at this start, so no query and no statistic is recorded. DNS answers` | A start in memory could not run the store, and `reason` says why. The `telemetry.off.reason` of the health names it in one word, among those that [the schema](api.md#schema-offreason) lists, such as `not_memory`, the runtime root is not on a tmpfs; `ramfs`, it is on ramfs, which has no size; `unbounded`, its tmpfs has no size; `no_room`, the tmpfs has less free room, with the store that it holds, than `telemetry_memory_mib`; `below_least`, `telemetry_memory_mib` is under 128 MiB; `one_directory`, the runtime root is the state root; `open_path`, another user can change a directory on the way to the runtime root; `place_unread`, `telemetry.place` does not read; `not_linux`, memory needs Linux. Nothing is written to the disk in its place | Give the runtime root a tmpfs of its own with a size past `telemetry_memory_mib` ([Install](install.md#the-query-log-in-memory)), raise the room to 128 MiB or more as the reason says, or set `telemetry_storage = "disk"`. Then restart the server |
 | `the query log in memory writes no row now, and counts each row that it drops. DNS answers` | The store in memory has no room for the next write, and `reason` says why: the store with what a checkpoint owes would pass `telemetry_memory_mib`, the tmpfs has less free room than the write needs, SQLite found the tmpfs full, or a checkpoint failed while a reader held the log. The health gives `telemetry.full`, or `telemetry.unmeasured` where the room could not be measured. Each row dropped counts under `store_full` or `store_unmeasured` | Nothing where it ends on its own: the line `the query log in memory writes rows again` comes once a checkpoint gives the room back. Where it stays, give the tmpfs more room than `telemetry_memory_mib`, or lower `retention_mib` |
-| `telemetry is off from this pass until a restart, so no query and no statistic is recorded. The rows of the store stay. DNS answers` | A change of `stats_retention_days` asks for more days of counts than the room of the query log in memory holds. `reason` names the days, the days that fit and the room that the days need. The store takes no row from then on, and the query log and the statistics answer that they are off. A later change that fits does not turn it on again | Lower `stats_retention_days` to the days that fit, or raise `telemetry_memory_mib` to the room that the line names, and to 128 MiB at least, then restart the server. The rows of before stay where the runtime root stays: a start after it opens them again, and a reboot, or a container that drops its tmpfs at a stop, empties them |
 | `telemetry is off from this pass until a restart, so no query and no statistic is recorded. The rows of the store stay. DNS answers`, with a `reason` that names the guard of memory | After the measure of a redaction, the writer of the query log in memory could not put back the guard that bounds the memory of its statements, because SQLite had no memory for it. The writer stops there, so no statement that the guard bounds runs without it. The redaction answers its error and clears nothing. The `telemetry.off.reason` of the health is `store_file`. The rows of the store stay | The process ran short of memory. Find what takes the memory of the machine, then restart the server |
 | `the query log in memory starts empty at the new version, and its rows and statistics are gone` | The upgrade of the store to a new version of this build needs more room than the room has, with the store that it holds, and `reason` names the version, the octets that it needs and those that the room has. The rows of before are gone. A copy at an upgrade needs about twice the table | Nothing for the rows. To keep the rows at the next upgrade, raise `telemetry_memory_mib`, or lower `retention_days` or `retention_mib`, before you upgrade |
 | `a reset of the query log in memory that a stop left had removed nothing, so the start measures the upgrade again` | A stop came while a start dropped the store, before it removed a file. The store was whole, so this start measured its upgrade again. Where it fits now, the rows stay. Where it does not, the line above follows | Nothing |

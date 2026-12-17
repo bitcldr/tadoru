@@ -157,7 +157,7 @@ fn the_values_of_the_query_log_are_the_values_of_core() {
         None,
     );
     assert_eq!(storage, Storage::Memory);
-    assert_eq!(room.mib(), 64);
+    assert_eq!(room.mib(), 256);
     assert_eq!(retention, Retention::default());
     assert_eq!(unfit, None);
 }

@@ -165,7 +165,7 @@ fn the_child_that_looks_with_no_budget_left() {
 
 /// A generation's three bounds of the query log reach the store, each in its own unit: 7 days
 /// of rows, 128 MiB, and 90 days of counts. Three different numbers, so a swap shows. Breaks:
-/// leave `max_bytes` at the default, and it is 512 MiB; read `retention_days` for the counts.
+/// leave `max_bytes` at the default, and it is 1024 MiB; read `retention_days` for the counts.
 #[test]
 fn the_bounds_of_the_query_log_come_from_the_generation() {
     let raw: config::raw::Server =

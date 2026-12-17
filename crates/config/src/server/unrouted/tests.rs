@@ -352,7 +352,7 @@ const FAULTS: &[Fault] = &[
         keys: &["retention_mib"],
         toml: r#"retention_mib = 63"#,
         setting: "retention_mib",
-        problem: "63 MiB is outside 64 to 65536 MiB",
+        problem: "63 MiB is outside 64 to 262144 MiB",
     },
     Fault {
         keys: &["stats_retention_days"],

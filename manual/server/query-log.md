@@ -12,9 +12,9 @@ Set `telemetry_storage = "memory"` in `node.toml` to keep the query log and the 
 tmpfs at the [runtime root](glossary.md#runtime-root). No file of them is on a disk. A reboot
 empties them. A restart of the packaged service keeps them.
 
-Its room, `telemetry_memory_mib`, holds the data, and the hourly counts of `stats_retention_days`
-are part of the data. A change of `stats_retention_days` whose days no longer fit the room turns the log off at the next
-pass of its writer. It stays off until a restart. Both settings wait for a restart
+Its room, `telemetry_memory_mib`, holds the log in two halves: the hourly counts take one half,
+and the rows the other half, or `retention_mib` where that is less. Any `stats_retention_days`
+goes with any room. Both settings wait for a restart
 ([The query log in memory](configuration.md#the-query-log-in-memory)). The `telemetry` field of the
 health says where the log is asked to run and where it runs, and why it is off or full.
 
@@ -1005,9 +1005,9 @@ the counts wait for the next write. Counts that still wait at the stop count as 
 ## How long a row is kept
 
 `retention_days` is 30 by default, and it takes 1 to 3650. Pruning has a size bound as well. It is
-`retention_mib`, 512 MiB by default. So a busy server does not fill a disk before the days run out.
-The bound covers the hourly counts and their lists too. The counts are kept for
-`stats_retention_days`, five years by default.
+`retention_mib`, 1024 MiB by default, the room of the segments of the rows. So a busy server does
+not fill a disk before the days run out. The hourly counts and their lists are apart from it, and
+are kept for `stats_retention_days`, five years by default.
 [`server.toml`: how this server resolves](configuration.md#servertoml-how-this-server-resolves) has
 the settings.
 

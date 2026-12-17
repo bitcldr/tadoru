@@ -2927,7 +2927,7 @@ impl ConfigManager {
     }
 
     /// The place of the telemetry store that the running revision asks for, which the set `files`
-    /// built on `base` is compared with (`cross_file::telemetry_counts_fit`). `None` where the
+    /// built on `base` is compared with (`cross_file::telemetry_memory_holds_log`). `None` where the
     /// command changes no place to judge: a set not built on the running one, or a `node.toml`
     /// that holds the bytes of the base. It reads nothing more than the base that was read.
     fn running_place(

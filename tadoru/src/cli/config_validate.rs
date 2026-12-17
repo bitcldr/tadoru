@@ -136,6 +136,7 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
         return Outcome::Failed(format!("{name}: {problem}"));
     }
 
+    let warning = warning_of(&file, &text);
     let why = match check_route_of(&file) {
         _ if alone => Alone::Asked,
         None => Alone::NotServed("this file"),
@@ -152,7 +153,7 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
                 // the 404 of its fallback or a 405. That says nothing about the file either. The
                 // 404 `file-missing` of the check itself is a refusal and goes on. Review found it.
                 Ok(answer) if has_no_dry_run(&answer) => Alone::NoDryRun(answer.status),
-                Ok(answer) => return checked_by_server(&file, json, &answer),
+                Ok(answer) => return checked_by_server(&file, json, &answer, warning.as_deref()),
                 // A server that took the connection and gave no answer gave no check, and a
                 // check changes nothing, so the file is read alone as with no server at all.
                 Err(problem) => Alone::Unasked(problem),
@@ -169,8 +170,19 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
         json,
         &why,
         config::check_file(&file, &text),
-        deferred,
+        Said {
+            deferred,
+            warning: warning.as_deref(),
+        },
     )
+}
+
+/// The warning that a pass of `file` with `text` gives beside "valid": a `node.toml` that loads
+/// and holds a room under the least that a change takes, as the start logs it.
+pub(super) fn warning_of(file: &Path, text: &str) -> Option<String> {
+    (file.file_name().and_then(std::ffi::OsStr::to_str) == Some(config::node::FILE))
+        .then(|| config::node::small_room_warning_of(text))
+        .flatten()
 }
 
 /// The check of one file that `tadoru config apply` and `edit` make with the server stopped,
@@ -270,8 +282,14 @@ fn has_no_dry_run(answer: &Answer) -> bool {
 }
 
 /// Say what the dry run of a running server said about `file`.
-fn checked_by_server(file: &Path, json: bool, answer: &Answer) -> Outcome {
-    let said = server_said(file, answer);
+fn checked_by_server(file: &Path, json: bool, answer: &Answer, warning: Option<&str>) -> Outcome {
+    let mut said = server_said(file, answer);
+    if let (Some(warning), Ok(lines)) = (warning, said.text.as_mut()) {
+        lines.push(format!("{}: {warning}", file.display()));
+        if let Some(fields) = said.document.as_object_mut() {
+            fields.insert("warning".into(), warning.into());
+        }
+    }
     if json {
         println!("{}", said.document);
     }
@@ -467,22 +485,30 @@ fn report(
     alone: &Alone,
     checked: Result<(), config::ConfigError>,
 ) -> Outcome {
-    report_deferring(name, json, alone, checked, None)
+    report_deferring(name, json, alone, checked, Said::default())
 }
 
-/// [`report`], with `deferred`, what the check left to the write, said beside "valid": on the
-/// line after it, and in the field `deferred` of `--json`.
+/// What a check of a file read alone says beside "valid": what it left to the write, and a warning
+/// about a value that loads.
+#[derive(Default)]
+pub(super) struct Said<'a> {
+    pub(super) deferred: Option<&'a str>,
+    pub(super) warning: Option<&'a str>,
+}
+
+/// [`report`], with what `said` holds beside "valid": what the check left to the write, in the
+/// field `deferred` of `--json`, and a warning, in the field `warning`, each on a line after it.
 fn report_deferring(
     name: &str,
     json: bool,
     alone: &Alone,
     checked: Result<(), config::ConfigError>,
-    deferred: Option<&str>,
+    said: Said<'_>,
 ) -> Outcome {
     let reason = alone.reason();
     match checked {
         Ok(()) => {
-            print!("{}", valid_text(name, json, &reason, deferred));
+            print!("{}", valid_text(name, json, &reason, &said));
             Outcome::Done
         }
         Err(problem) if json => {
@@ -507,21 +533,25 @@ pub(super) fn deferred_check(file: &Path, alone: &Alone) -> Option<&'static str>
     )
 }
 
-/// What a check of a file read alone prints where it is valid, with `deferred` where the check
-/// left something to the write.
-fn valid_text(name: &str, json: bool, reason: &str, deferred: Option<&str>) -> String {
-    match (json, deferred) {
-        (true, None) => format!("{}\n", alone_json(name, reason, None)),
-        (true, Some(note)) => {
-            let document = alone_json(name, reason, None);
-            let fields = document.trim_end_matches('}');
-            format!("{fields},{}}}\n", json_field("deferred", note))
+/// What a check of a file read alone prints where it is valid, with what `said` holds.
+pub(super) fn valid_text(name: &str, json: bool, reason: &str, said: &Said<'_>) -> String {
+    let notes = [("deferred", said.deferred), ("warning", said.warning)];
+    if json {
+        let document = alone_json(name, reason, None);
+        let mut fields = document.trim_end_matches('}').to_string();
+        for (field, note) in notes {
+            if let Some(note) = note {
+                fields.push(',');
+                fields.push_str(&json_field(field, note));
+            }
         }
-        (false, None) => format!("{name}: valid. Read alone, because {reason}\n"),
-        (false, Some(note)) => {
-            format!("{name}: valid. Read alone, because {reason}\n{name}: {note}\n")
-        }
+        return format!("{fields}}}\n");
     }
+    let mut text = format!("{name}: valid. Read alone, because {reason}\n");
+    for note in notes.into_iter().filter_map(|(_, note)| note) {
+        text.push_str(&format!("{name}: {note}\n"));
+    }
+    text
 }
 
 /// The `--json` document of a file read alone: valid where `problem` is `None`.

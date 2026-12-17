@@ -16,6 +16,8 @@ use serde_json::{Map, Value};
 /// `BlockingPatch` and `ClientsPatch`, get the limits alone: in a body, a key that is left out
 /// means "leave it alone", not "the default". The entries of a list keep their defaults in a body
 /// too, because a list replaces every block, so a key that an entry leaves out takes its default.
+/// `NodePatch` takes `telemetry_memory_mib` from the least room that a change takes, and `Node`
+/// from the least that a stored file holds.
 pub struct SettingRules;
 
 /// Where the default of each key of a component comes from.
@@ -60,6 +62,7 @@ impl utoipa::Modify for SettingRules {
         let zones = server.get("zones").cloned().unwrap_or_default();
         let zone_rules = config::zone_defaults::RULES;
         let patch_zone_rules = patch_zone_rules();
+        let patch_node_rules = patch_node_rules();
         let client = config::raw::Client::RULES;
         let group = config::raw::Group::RULES;
         let tables: [(&str, &[&[Rule]], Defaults); 18] = [
@@ -87,7 +90,7 @@ impl utoipa::Modify for SettingRules {
                 &[config::raw::TransferAllow::RULES],
                 Defaults::Rules,
             ),
-            ("NodePatch", &[config::Node::RULES], Defaults::None),
+            ("NodePatch", &[&patch_node_rules], Defaults::None),
             ("BlockingPatch", &[config::Blocking::RULES], Defaults::None),
             (
                 "Blocking",
@@ -119,6 +122,20 @@ impl utoipa::Modify for SettingRules {
             debug_assert!(filled > 0, "no property of {name} took a rule");
         }
     }
+}
+
+/// The rules of the body of `PATCH /api/node`: those of `node.toml`, with the room of
+/// `telemetry_memory_mib` that a change takes, which is more than a stored file may hold.
+fn patch_node_rules() -> Vec<Rule> {
+    config::Node::RULES
+        .iter()
+        .map(
+            |rule| match rule.setting == config::Node::CHANGED_ROOM.setting {
+                true => config::Node::CHANGED_ROOM,
+                false => *rule,
+            },
+        )
+        .collect()
 }
 
 /// The rules of `[zones]` that the body of `PATCH /api/server` holds. The table of transfers,

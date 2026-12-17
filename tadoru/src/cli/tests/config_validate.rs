@@ -696,3 +696,54 @@ fn a_pass_of_the_server_says_what_the_save_would_do() {
         })
     );
 }
+
+/// A `node.toml` that holds a room under the least that a change takes is valid, and the pass says
+/// the warning that the start logs, on its own line and in the field `warning` of `--json`, beside
+/// what the check left to the write. Another file and a room of 128 MiB give none. Breaks: leave
+/// the warning out of the text; look for it in every file.
+#[test]
+fn a_pass_of_a_small_room_says_its_warning() {
+    use crate::cli::config_validate::{Said, valid_text, warning_of};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("node.toml");
+    std::fs::write(&file, "telemetry_memory_mib = 64\n").unwrap();
+    assert_eq!(
+        validate(&file, &Roots::platform_defaults(), false, true).problem(),
+        None
+    );
+    let warning = warning_of(&file, "telemetry_memory_mib = 64\n").expect("a warning");
+    assert!(
+        warning.starts_with("telemetry_memory_mib is 64 MiB"),
+        "{warning}"
+    );
+    assert_eq!(warning_of(&file, "telemetry_memory_mib = 128\n"), None);
+    assert_eq!(
+        warning_of(
+            &dir.path().join("server.toml"),
+            "telemetry_memory_mib = 64\n"
+        ),
+        None
+    );
+    let said = Said {
+        deferred: Some("left to the write"),
+        warning: Some(&warning),
+    };
+    let text = valid_text("node.toml", false, "--alone asks for that", &said);
+    assert_eq!(
+        text,
+        format!(
+            "node.toml: valid. Read alone, because --alone asks for that\nnode.toml: left to the \
+             write\nnode.toml: {warning}\n"
+        )
+    );
+    let json: serde_json::Value = serde_json::from_str(&valid_text(
+        "node.toml",
+        true,
+        "--alone asks for that",
+        &said,
+    ))
+    .unwrap();
+    assert_eq!(json["warning"], warning.as_str(), "{json}");
+    assert_eq!(json["deferred"], "left to the write", "{json}");
+    assert_eq!(json["valid"], true, "{json}");
+}
