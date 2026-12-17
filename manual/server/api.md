@@ -2668,11 +2668,13 @@ Role: any role, or the server's own uid or root on the socket.
 | query | `from` | integer | no | Where the page starts: `next` of the page before. Left out, the first page. A page after the first names the `version` of the page before too. |
 | query | `limit` | integer | no | How many records at most. A thousand by default, which is also the most one page carries. |
 | query | `version` | string | no | The version of the page before, so this page comes from the same records. A version that moved since is a 409, and the reader starts again from the first page. Left out, the page is of the records as they stand, which only the first page can be. |
+| query | `name` | string | no | The owner name that the lines hold, relative to the zone (`www`, `@` for the apex) or absolute with its last dot (`www.home.arpa.`), in any case. Left out, every owner. A name that does not read, or an absolute name outside the zone, is a 400 with `setting` `name`. A page after the first sends the same filter with `version`, as `from` and `next` count the lines that the filter holds. |
+| query | `type` | string | no | The type that the lines hold, by its mnemonic (`AAAA`) or in the form `TYPE28` of RFC 3597, in any case. An ANAME line is the type `ANAME`. Left out, every type. A type that does not read is a 400 with `setting` `type`. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too. A secondary zone gives the records of the copy that it holds, and its version moves with each new copy. A secondary zone with no copy yet gives one empty page. Carries `etag`. |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, a page after the first names no version, or the filter does not read: a `name` that is no DNS name or an absolute name outside the zone (`setting` `name`), or a `type` that is no type (`setting` `type`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA |
@@ -2681,7 +2683,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  "http://localhost/api/zones/{id}/records?from=1000&limit=100&version=5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d"
+  "http://localhost/api/zones/{id}/records?from=1000&limit=100&version=5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d&name=www&type=AAAA"
 ```
 
 ```json

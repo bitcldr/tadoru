@@ -1381,7 +1381,7 @@ fn row_of(
 /// The most records one page of `GET /api/zones/{id}/records` carries.
 pub const MAX_RECORDS_PAGE: usize = 1000;
 
-/// Which page of the records of a zone. All three are optional query parameters.
+/// Which page of the records of a zone, and which lines. All five are optional query parameters.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct RecordsAt {
@@ -1397,6 +1397,104 @@ pub struct RecordsAt {
     /// is of the records as they stand, which only the first page can be.
     #[param(example = "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d")]
     pub version: Option<String>,
+    /// The owner name that the lines hold, relative to the zone (`www`, `@` for the apex) or
+    /// absolute with its last dot (`www.home.arpa.`), in any case. Left out, every owner. A name
+    /// that does not read, or an absolute name outside the zone, is a 400 with `setting` `name`.
+    /// A page after the first sends the same filter with `version`, as `from` and `next` count the
+    /// lines that the filter holds.
+    #[param(example = "www")]
+    pub name: Option<String>,
+    /// The type that the lines hold, by its mnemonic (`AAAA`) or in the form `TYPE28` of RFC 3597,
+    /// in any case. An ANAME line is the type `ANAME`. Left out, every type. A type that does not
+    /// read is a 400 with `setting` `type`.
+    #[serde(rename = "type")]
+    #[param(rename = "type", example = "AAAA")]
+    pub kind: Option<String>,
+}
+
+/// The type of a filter: an ANAME line is no record type of `dns-proto`, so it has a case of its
+/// own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KindFilter {
+    Aname,
+    Record(dns_proto::RecordType),
+}
+
+/// The filter of a page: the lines that hold both the owner and the type that it names.
+#[derive(Debug, Default)]
+struct RecordFilter {
+    name: Option<dns_proto::Name<'static>>,
+    kind: Option<KindFilter>,
+}
+
+/// A 400 about the query parameter `setting`.
+fn bad_filter(setting: &str, detail: String) -> Problem {
+    let mut problem = Problem::bad_request(detail);
+    problem.setting = Some(setting.to_owned());
+    problem
+}
+
+impl RecordFilter {
+    /// The type of the filter, read before the zone is. The owner name needs the apex.
+    fn kind_of(asked: &RecordsAt) -> Result<Option<KindFilter>, Problem> {
+        let Some(text) = asked.kind.as_deref() else {
+            return Ok(None);
+        };
+        if text.eq_ignore_ascii_case("ANAME") {
+            return Ok(Some(KindFilter::Aname));
+        }
+        dns_proto::RecordType::parse(text)
+            .map(|kind| Some(KindFilter::Record(kind)))
+            .ok_or_else(|| {
+                bad_filter(
+                    "type",
+                    String::from(
+                        "the type is a mnemonic such as AAAA, or TYPE28 as RFC 3597 writes it",
+                    ),
+                )
+            })
+    }
+
+    /// The owner name of the filter in the zone of `apex`, where the zone is known. A name with
+    /// its last dot is absolute and must lie in the zone. Any other text is relative to it, and
+    /// `@` is the apex. Without an apex (a secondary with no copy), the text must read alone.
+    fn name_of(
+        asked: &RecordsAt,
+        apex: Option<&dns_proto::Name<'_>>,
+    ) -> Result<Option<dns_proto::Name<'static>>, Problem> {
+        let Some(text) = asked.name.as_deref() else {
+            return Ok(None);
+        };
+        let unread = || bad_filter("name", String::from("the name does not read as a DNS name"));
+        let name = match (apex, text.ends_with('.')) {
+            (_, true) | (None, false) => dns_proto::Name::from_text(text).ok_or_else(unread)?,
+            (Some(apex), false) if text == "@" => apex.clone().into_owned(),
+            (Some(apex), false) => {
+                dns_proto::Name::from_text(&format!("{text}.{apex}")).ok_or_else(unread)?
+            }
+        };
+        if let Some(apex) = apex
+            && !name.is_subdomain_of(apex)
+        {
+            return Err(bad_filter(
+                "name",
+                format!("the name is outside the zone {apex}"),
+            ));
+        }
+        Ok(Some(name))
+    }
+
+    /// Whether `line` holds the owner and the type that the filter names.
+    fn holds(&self, line: &Line<'_>) -> bool {
+        let (owner, kind) = match line.of {
+            LineOf::Record(record) => {
+                (&record.name, KindFilter::Record(record.rdata.record_type()))
+            }
+            LineOf::Aname(owner, _) => (owner.name(), KindFilter::Aname),
+        };
+        self.name.as_ref().is_none_or(|name| owner == name)
+            && self.kind.is_none_or(|wanted| wanted == kind)
+    }
 }
 
 /// One page of the records of a zone at its head, with the version they belong to.
@@ -1475,7 +1573,7 @@ pub struct RecordLine {
             headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, for a catalog zone also a change of a zone that it lists, and for a secondary zone a new copy. One version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes")),
             example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}, {"record": "pc.example.net. 3600 IN A 192.0.2.30", "off": false, "modified_at": 1793534400, "refreshed_at": 1793620800, "comment": "the laptop of the office", "expires_at": 1796083200}], "next": 2}),
         ),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, a page after the first names no version, or the filter does not read: a `name` that is no DNS name or an absolute name outside the zone (`setting` `name`), or a `type` that is no type (`setting` `type`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
@@ -1513,6 +1611,10 @@ pub async fn records(
         return Problem::bad_request("a page of no record").into_response();
     }
     let from = asked.from.unwrap_or(0);
+    let kind = match RecordFilter::kind_of(&asked) {
+        Ok(kind) => kind,
+        Err(problem) => return problem.into_response(),
+    };
     // A page after the first must come from the records of the first, which only a version says.
     if from > 0 && asked.version.is_none() {
         return Problem::bad_request("a page after the first names the version of the page before")
@@ -1526,6 +1628,10 @@ pub async fn records(
         Ok(Head::Records(version, zone)) => (version, Some(zone)),
         // A secondary with no copy holds no record: one empty page.
         Ok(Head::Unloaded) => (crate::zone_secondary::unloaded_version(), None),
+        Err(problem) => return problem.into_response(),
+    };
+    let filter = match RecordFilter::name_of(&asked, zone.map(zone::Zone::apex)) {
+        Ok(name) => RecordFilter { name, kind },
         Err(problem) => return problem.into_response(),
     };
     if let Some(asked) = asked.version
@@ -1544,7 +1650,9 @@ pub async fn records(
     }
     let (records, next) = match zone {
         Some(zone) => {
-            let lines = lines_of(zone);
+            // The filter runs before the cut of the page, so `from` and `next` count its lines.
+            let mut lines = lines_of(zone);
+            lines.retain(|line| filter.holds(line));
             let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
             // The times of the changes come from the view of the version, so a page never takes a
             // time from other records. They are outside the version and the entity tag, unlike
@@ -1877,6 +1985,9 @@ mod stub_settings_tests;
 
 #[cfg(test)]
 mod settings_tests;
+
+#[cfg(test)]
+mod filter_tests;
 
 #[cfg(test)]
 mod journal_tests;
