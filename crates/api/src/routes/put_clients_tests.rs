@@ -314,18 +314,18 @@ async fn a_file_that_clients_cannot_take_is_refused() {
         .map(|at| format!("\"10.0.{}.{}\"", at / 250, at % 250))
         .collect::<Vec<_>>()
         .join(", ");
-    // The body, the end of the setting it names (none where it does not read), and the file.
+    // The body, the end of the setting it names (none where it does not read; an unknown key names its table), and the file.
     let cases: Vec<(String, Option<&str>, &str)> = vec![
         ("[[client]\nname = \"tv\"\n".into(), None, "clients.toml"),
         ("nosuch = 1\n".into(), None, "clients.toml"),
         (
             client("addresses = [\"192.0.2.30\"]\nnosuch = 1\n"),
-            None,
+            Some("client[0]"),
             "clients.toml",
         ),
         (
             group("sources = \"all\"\nnosuch = 1\n"),
-            None,
+            Some("group[1]"),
             "clients.toml",
         ),
         ("{\"client\": []}".into(), None, "clients.toml"),

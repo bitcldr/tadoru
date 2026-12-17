@@ -48,6 +48,57 @@ async fn a_value_the_server_refuses_names_the_setting() {
     );
 }
 
+/// A negative number for a whole-number setting is refused by its type, and the refusal names the
+/// setting, through `PATCH` and through `PUT` alike, with the line of `max_retries` in the merged
+/// file and the words of the parser. Nothing becomes a revision. Break: the setting dropped from
+/// the parse refusal, a refusal of `PATCH` with no line, or only `PATCH` naming it.
+#[tokio::test]
+async fn a_negative_number_names_its_setting_on_both_routes() {
+    let (_dir, router, manager) = served();
+    let (status, body) = call(&router, patch(r#"{"max_retries":-1}"#)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let by_patch: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(by_patch["setting"], "max_retries", "{body}");
+    // The line of `max_retries` in the merged file: the commented default is written in place.
+    let before = server_text(&manager);
+    let at = before
+        .lines()
+        .position(|line| line == "# max_retries = 2")
+        .expect("the file shows the default of max_retries")
+        + 1;
+    assert_eq!(by_patch["line"], at, "{body}");
+    assert!(
+        by_patch["detail"].as_str().unwrap().contains("-1"),
+        "{body}"
+    );
+
+    let request = signed()
+        .method("PUT")
+        .uri("/api/server")
+        .body(Body::from(before.replacen(
+            "# max_retries = 2",
+            "max_retries = -1",
+            1,
+        )))
+        .unwrap();
+    let (status, body) = call(&router, request).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let by_put: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(by_put["setting"], "max_retries", "{body}");
+    assert_eq!(by_put["line"], by_patch["line"], "{body}");
+    assert_eq!(by_put["detail"], by_patch["detail"], "{body}");
+
+    let request = signed()
+        .method("PUT")
+        .uri("/api/server")
+        .body(Body::from("[zones]\ndefault_ttl = -1\n"))
+        .unwrap();
+    let (_, body) = call(&router, request).await;
+    let table: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(table["setting"], "zones.default_ttl", "{body}");
+    assert_eq!(manager.generations().current().unwrap(), Some(1));
+}
+
 /// A `PUT` is the file's text, and it replaces the whole file. So what the
 /// body leaves out goes back to the default, comments included. That is the
 /// difference from `PATCH`, and it is why a client that means to change one

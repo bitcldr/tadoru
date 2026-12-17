@@ -1809,7 +1809,7 @@ fn a_refused_edit_logs_no_value_of_the_file() {
             "acme_terms_agreed = \"hunter2-type\"\n",
             "hunter2-type",
             true,
-            "node.toml, line 1: refused",
+            "node.toml, setting acme_terms_agreed, line 1: refused",
         ),
         (
             "blocking.toml",

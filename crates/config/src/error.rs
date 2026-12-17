@@ -84,10 +84,16 @@ impl ConfigError {
     /// The parser reports a **byte offset**, and a person counts lines. The two
     /// are the same number only in a file with no line breaks, so the offset is
     /// converted here rather than printed under a field called `line`.
+    ///
+    /// The setting is the key whose value holds the span of the error, such as `max_retries`,
+    /// `zones.default_ttl` or `source[2].min_rules`. A text that is not TOML at all, an error with
+    /// no span and a span outside any value name none. A key that the type does not know has the
+    /// key itself for its span, and that key is text of the request, so the refusal names its
+    /// table, such as `zones`, and never the key.
     pub fn unparsable(file: &Path, source: &toml::de::Error, text: &str) -> Self {
         Self {
             file: file.to_path_buf(),
-            setting: None,
+            setting: source.span().and_then(|span| setting_at(text, &span)),
             line: source.span().map(|span| line_at(text, span.start)),
             problem: source.message().to_string(),
             rule: None,
@@ -123,6 +129,114 @@ impl ConfigError {
             rule: None,
         }
     }
+}
+
+/// The path of the key of `text` whose value holds `span`, or the path of the table that holds the
+/// key at `span`, or `None`. See [`ConfigError::unparsable`].
+fn setting_at(text: &str, span: &std::ops::Range<usize>) -> Option<String> {
+    let document = crate::toml_text::spanned(text).ok()?;
+    let path = find_in_table(document.as_table(), "", span)?;
+    (!path.is_empty()).then_some(path)
+}
+
+/// Whether `outer` holds `inner`.
+fn holds(outer: Option<std::ops::Range<usize>>, inner: &std::ops::Range<usize>) -> bool {
+    outer.is_some_and(|outer| outer.start <= inner.start && inner.end <= outer.end)
+}
+
+/// A key that is written bare, as every key of a type of the configuration is. Another key is text
+/// of the request, so a path stops before it.
+fn bare(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// The path at `span` in `table`, which is at `at` (empty for the file), or `None` where the span
+/// is in none of its entries. Entries come first, so the deepest key wins. A key at `span` that no
+/// entry below holds is an unknown key, and gives `at`.
+fn find_in_table(
+    table: &toml_edit::Table,
+    at: &str,
+    span: &std::ops::Range<usize>,
+) -> Option<String> {
+    let join = |key: &str| match at.is_empty() {
+        true => key.to_owned(),
+        false => format!("{at}.{key}"),
+    };
+    for (key, item) in table.iter() {
+        if !bare(key) {
+            continue;
+        }
+        if let Some(found) = find_in_item(item, &join(key), span) {
+            return Some(found);
+        }
+    }
+    for (key, _) in table.iter() {
+        if holds(table.key(key).and_then(toml_edit::Key::span), span) {
+            return Some(at.to_owned());
+        }
+    }
+    None
+}
+
+/// The path at `span` in `item`, which is at `at`: `at` itself where `item` is a value that holds
+/// the span and none of its parts does.
+fn find_in_item(item: &toml_edit::Item, at: &str, span: &std::ops::Range<usize>) -> Option<String> {
+    match item {
+        toml_edit::Item::Table(table) => find_in_table(table, at, span),
+        toml_edit::Item::ArrayOfTables(tables) => tables
+            .iter()
+            .enumerate()
+            .find_map(|(index, table)| find_in_table(table, &format!("{at}[{index}]"), span)),
+        toml_edit::Item::Value(value) => find_in_value(value, at, span),
+        toml_edit::Item::None => None,
+    }
+}
+
+/// As [`find_in_table`], for an inline table.
+fn find_in_inline(
+    table: &toml_edit::InlineTable,
+    at: &str,
+    span: &std::ops::Range<usize>,
+) -> Option<String> {
+    for (key, value) in table.iter() {
+        if bare(key)
+            && let Some(found) = find_in_value(value, &format!("{at}.{key}"), span)
+        {
+            return Some(found);
+        }
+    }
+    for (key, _) in table.iter() {
+        if holds(
+            table.get_key_value(key).and_then(|(key, _)| key.span()),
+            span,
+        ) {
+            return Some(at.to_owned());
+        }
+    }
+    None
+}
+
+/// As [`find_in_item`], for a value.
+fn find_in_value(
+    value: &toml_edit::Value,
+    at: &str,
+    span: &std::ops::Range<usize>,
+) -> Option<String> {
+    if !holds(value.span(), span) {
+        return None;
+    }
+    let deeper = match value {
+        toml_edit::Value::Array(array) => array
+            .iter()
+            .enumerate()
+            .find_map(|(index, value)| find_in_value(value, &format!("{at}[{index}]"), span)),
+        toml_edit::Value::InlineTable(table) => find_in_inline(table, at, span),
+        _ => None,
+    };
+    deeper.or_else(|| Some(at.to_owned()))
 }
 
 /// A refusal as a log line shows it, which [`ConfigError::logged`] gives. It lives in `file-io`
@@ -211,13 +325,92 @@ mod tests {
             unparsable
                 .logged()
                 .to_string()
-                .starts_with("/etc/tadoru/node.toml, line ")
+                .starts_with("/etc/tadoru/node.toml, setting acme_terms_agreed, line ")
         );
         let unreadable = ConfigError::unreadable(file, &std::io::Error::other("hunter2"));
         assert_eq!(
             unreadable.logged().to_string(),
             "/etc/tadoru/node.toml: the file could not be used"
         );
+    }
+
+    /// A value that its type refuses names the key whose value the parser marks, as a dotted path
+    /// with the index of an entry of an array of tables or of an array. The words are the parser's.
+    /// Break: the path of the table alone, or an index that is left out.
+    #[test]
+    fn a_value_that_its_type_refuses_names_its_key() {
+        let server = |text: &str| {
+            let source = toml::from_str::<crate::raw::Server>(text).expect_err(text);
+            let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
+            assert_eq!(error.problem, source.message(), "{text}");
+            error
+        };
+        for (text, setting) in [
+            ("max_retries = -1\n", "max_retries"),
+            ("latency_alpha = 30\nmax_retries = -1\n", "max_retries"),
+            ("[zones]\ndefault_ttl = -1\n", "zones.default_ttl"),
+            ("zones.default_ttl = -1\n", "zones.default_ttl"),
+            ("zones = { default_ttl = -1 }\n", "zones.default_ttl"),
+            ("forwarders = [\"192.0.2.1\", 3]\n", "forwarders[1]"),
+        ] {
+            let error = server(text);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+            assert!(error.line.is_some(), "{text}");
+        }
+        let blocking = "[[source]]\nid = \"a\"\nurl = \"https://a.example/list\"\n\n\
+                        [[source]]\nid = \"b\"\nurl = \"https://b.example/list\"\n\n\
+                        [[source]]\nid = \"c\"\nurl = \"https://c.example/list\"\nmin_rules = -1\n";
+        let source =
+            toml::from_str::<crate::raw::Blocking>(blocking).expect_err("a negative number");
+        let error = ConfigError::unparsable(Path::new("blocking.toml"), &source, blocking);
+        assert_eq!(error.setting.as_deref(), Some("source[2].min_rules"));
+        assert_eq!(error.line, Some(12));
+    }
+
+    /// An unknown key is text of the request, so a refusal names its table and never the key, and
+    /// an unknown key at the top of the file names nothing. Text that is not TOML names nothing,
+    /// and an error with no span keeps no setting. Break: the unknown key in the setting.
+    #[test]
+    fn an_unknown_key_names_its_table_and_never_itself() {
+        let named = |text: &str| {
+            let source = toml::from_str::<crate::raw::Server>(text).expect_err(text);
+            ConfigError::unparsable(Path::new("server.toml"), &source, text).setting
+        };
+        assert_eq!(
+            named("[zones]\nsecret_key_name = 1\n").as_deref(),
+            Some("zones")
+        );
+        assert_eq!(
+            named("zones.secret_key_name = 1\n").as_deref(),
+            Some("zones")
+        );
+        assert_eq!(named("secret_key_name = 1\n"), None);
+        // An inline table, and an inline table in an array, name their table and never the key.
+        for (text, setting) in [
+            ("zones = { hunter2 = 1 }\n", "zones"),
+            ("forward = [{ hunter2 = 1 }]\n", "forward[0]"),
+        ] {
+            let source = toml::from_str::<crate::raw::Server>(text).expect_err(text);
+            let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+            assert!(!error.logged().to_string().contains("hunter2"), "{text}");
+        }
+        // A key that is not bare, such as one of a map, never enters a path.
+        let text = "\"a b\" = -1\n";
+        let source =
+            toml::from_str::<std::collections::BTreeMap<String, u32>>(text).expect_err(text);
+        let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
+        assert_eq!(error.setting, None);
+        let blocking =
+            "[[source]]\nid = \"a\"\nurl = \"https://a.example/list\"\nsecret_key_name = 1\n";
+        let source = toml::from_str::<crate::raw::Blocking>(blocking).expect_err("an unknown key");
+        let error = ConfigError::unparsable(Path::new("blocking.toml"), &source, blocking);
+        assert_eq!(error.setting.as_deref(), Some("source[0]"));
+        assert!(!error.logged().to_string().contains("secret_key_name"));
+        let text = "[";
+        let source = toml::from_str::<toml::Value>(text).expect_err("not TOML");
+        let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
+        assert_eq!(error.setting, None);
     }
 
     /// A file of the server that does not read or write reads as the error of a configuration file

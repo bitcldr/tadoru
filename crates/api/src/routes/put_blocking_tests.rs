@@ -294,25 +294,25 @@ async fn a_file_that_blocking_cannot_take_is_refused() {
     let invalid = "/problems/invalid-configuration";
     let source = |rest: &str| format!("[[source]]\nid = \"ours\"\n{rest}");
     let cases: Vec<(String, Option<&str>)> = vec![
-        // The parse names no setting: it fails before there are settings.
+        // A parse that fails before there are settings names none, and an unknown key names its table.
         (String::from("mode = \n"), None),
         (String::from("[[block]\nname = \"a.example\"\n"), None),
         (String::from("nosuch = 1\n"), None),
         (
             source("url = \"https://lists.example/o.txt\"\nnosuch = 1\n"),
-            None,
+            Some("source[0]"),
         ),
         (
             String::from("[[block]]\nname = \"a.example\"\nnosuch = 1\n"),
-            None,
+            Some("block[0]"),
         ),
         (
             String::from("[[allow]]\nname = \"a.example\"\nnosuch = 1\n"),
-            None,
+            Some("allow[0]"),
         ),
         (
             String::from("[[regex]]\npattern = \"ads\"\nnosuch = 1\n"),
-            None,
+            Some("regex[0]"),
         ),
         (String::from("{\"mode\": \"nodata\"}"), None),
         (String::from("mode = \"loud\"\n"), Some("mode")),

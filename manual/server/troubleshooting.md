@@ -114,6 +114,10 @@ reason=./data/config/server.toml, setting latency_alpha, line 4: refused
 reason=/etc/tadoru/node.toml, setting record_expiry: refused by the rule expiry-held
 ```
 
+A value that its type refuses, such as `-1` for a setting of whole numbers, names its setting as
+well, such as `max_retries`, `zones.default_ttl` or `source[2].min_rules`. A key that the server does
+not know names its table and not itself, and a file that is not TOML at all names no setting.
+
 A refusal that names no setting, no line and no rule says `the file could not be used`. A refusal that the
 [ledger](glossary.md#ledger) answered says `refused before, as the ledger says`. For the reason, run
 `tadoru config validate <file>`, or read the revision in the audit trail.
