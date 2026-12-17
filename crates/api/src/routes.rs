@@ -1205,7 +1205,7 @@ pub(crate) fn now_seconds() -> i64 {
         config::raw::ZoneDefaults,
         config::raw::Node,
         crate::setting_rules::NodePatch,
-        config::raw::Blocking,
+        crate::setting_rules::BlockingRead,
         crate::setting_rules::BlockingPatch,
         Health,
         Liveness,

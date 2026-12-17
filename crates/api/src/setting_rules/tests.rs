@@ -850,6 +850,18 @@ fn required_of(schema: &Value) -> Vec<String> {
     keys
 }
 
+/// The sorted names of the properties of a schema as JSON.
+fn keys_of(schema: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
 /// The schema that the derive gives the type of `component`, before the modifier.
 fn derived(component: &str) -> Value {
     use utoipa::PartialSchema;
@@ -884,6 +896,11 @@ fn a_component_requires_what_its_rules_mark() {
     let document = document();
     for (component, rules, _) in components() {
         let mut wanted = required_of(&derived(component));
+        // The read of the blocking file gives every key, `gate_defaults` too, so it requires each.
+        if component == "Blocking" {
+            wanted = keys_of(&derived(component));
+            wanted.push(String::from("gate_defaults"));
+        }
         wanted.extend(
             rules
                 .iter()
@@ -895,8 +912,9 @@ fn a_component_requires_what_its_rules_mark() {
         let schema = &document["components"]["schemas"][component];
         let held = required_of(schema);
         assert_eq!(held, wanted, "{component}");
-        // A key that the component requires never takes `null`.
-        for key in &held {
+        // A key that the component requires never takes `null`, but a key of the read of the
+        // blocking file does: `null` is where no one value applies.
+        for key in held.iter().filter(|_| component != "Blocking") {
             let property = &schema["properties"][key.as_str()];
             assert!(
                 !crate::reference::nullable(property),
@@ -908,7 +926,10 @@ fn a_component_requires_what_its_rules_mark() {
     assert_eq!(held("BlockingSource"), ["id"]);
     assert_eq!(held("BlockingEntry"), ["name"]);
     assert_eq!(held("BlockingRegex"), ["pattern"]);
-    assert!(held("Blocking").is_empty());
+    let mut every = keys_of(&derived("Blocking"));
+    every.push(String::from("gate_defaults"));
+    every.sort_unstable();
+    assert_eq!(held("Blocking"), every);
     assert_eq!(held("ClientsClient"), ["name"]);
     assert_eq!(held("ClientsGroup"), ["name", "sources"]);
     // A rule names `from`, `key` or both, so neither is required alone.

@@ -556,7 +556,7 @@ Role: any role. On the socket, the server's own uid or root needs no credential.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
+| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. `gate_defaults` is not a setting of the file: it gives the six numbers that a gate of a source takes where neither the source nor the file names one, as `url` for a source with a `url` and as `path` for a source with a `path`. They differ in `min_rules` alone. A read sent back with `PATCH` or `POST /api/blocking/check` may hold it, and the server drops it, whatever its value. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -585,6 +585,24 @@ curl -s --unix-socket $S -H "$A" \
   "canary": true,
   "cname_blocking": true,
   "enabled": true,
+  "gate_defaults": {
+    "path": {
+      "max_compiled_bytes": 268435456,
+      "max_count_drift_percent": 5,
+      "max_invalid_percent": 20,
+      "max_source_bytes": 67108864,
+      "min_rules": 1,
+      "min_share_percent": 50
+    },
+    "url": {
+      "max_compiled_bytes": 268435456,
+      "max_count_drift_percent": 5,
+      "max_invalid_percent": 20,
+      "max_source_bytes": 67108864,
+      "min_rules": 100,
+      "min_share_percent": 50
+    }
+  },
   "max_compiled_bytes": null,
   "max_count_drift_percent": null,
   "max_invalid_percent": null,
@@ -639,6 +657,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | body | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
 | body | `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
+| body | `gate_defaults` | [`GateDefaults`](#schema-gatedefaults) | no |  |
 | body | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | body | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
@@ -743,6 +762,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | body | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
 | body | `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
+| body | `gate_defaults` | [`GateDefaults`](#schema-gatedefaults) | no |  |
 | body | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | body | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
@@ -755,7 +775,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `refresh_hours` | integer | no | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
 | body | `regex` | array of [`BlockingRegex`](#schema-blockingregex) | no | Rules that match a name by its shape rather than by the name. |
 | body | `source` | array of [`BlockingSource`](#schema-blockingsource) | no | The lists to block from, in the order they are tried. |
-| body | `text/plain` | string | yes | The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB |
+| body | `text/plain` | string | yes | The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it, and it can hold `gate_defaults` as the read gives it: the server drops it, whatever its value. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -4878,28 +4898,29 @@ Mostly entries rather than settings. Each list is a TOML array of tables: `[[sou
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
-| `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
-| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a source with `exceptions = "global"`, still allow them. |
-| `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
-| `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
-| `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
-| `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
-| `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
-| `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
-| `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
-| `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
-| `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
-| `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
-| `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
-| `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
-| `min_rules` | integer | no | The fewest rules of its action a published list may compile to: block rules for a block source, and allow rules for an allow source. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
-| `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
-| `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
-| `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
-| `refresh_hours` | integer | no | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
-| `regex` | array of [`BlockingRegex`](#schema-blockingregex) | no | Rules that match a name by its shape rather than by the name. |
-| `source` | array of [`BlockingSource`](#schema-blockingsource) | no | The lists to block from, in the order they are tried. |
+| `allow` | array of [`BlockingEntry`](#schema-blockingentry) or `null` | yes | Names this operator allows whatever the lists say. |
+| `answer_ttl_seconds` | integer or `null` | yes | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
+| `block` | array of [`BlockingEntry`](#schema-blockingentry) or `null` | yes | Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a source with `exceptions = "global"`, still allow them. |
+| `block_report` | boolean or `null` | yes | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
+| `block_v4` | string or `null` | yes | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| `block_v6` | string or `null` | yes | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| `bypass` | array of string or `null` | yes | A client address or subnet a rule never blocks. Empty by default. |
+| `canary` | boolean or `null` | yes | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
+| `cname_blocking` | boolean or `null` | yes | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| `enabled` | boolean or `null` | yes | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
+| `gate_defaults` | [`GateDefaults`](#schema-gatedefaults) | yes |  |
+| `max_compiled_bytes` | integer or `null` | yes | The most bytes one source's compiled set may take. 256 mebibytes by default. |
+| `max_count_drift_percent` | integer or `null` | yes | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
+| `max_invalid_percent` | integer or `null` | yes | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
+| `max_source_bytes` | integer or `null` | yes | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
+| `min_refresh_minutes` | integer or `null` | yes | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
+| `min_rules` | integer or `null` | yes | The fewest rules of its action a published list may compile to: block rules for a block source, and allow rules for an allow source. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| `min_share_percent` | integer or `null` | yes | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
+| `mode` | string or `null` | yes | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
+| `private_relay` | string or `null` | yes | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
+| `refresh_hours` | integer or `null` | yes | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
+| `regex` | array of [`BlockingRegex`](#schema-blockingregex) or `null` | yes | Rules that match a name by its shape rather than by the name. |
+| `source` | array of [`BlockingSource`](#schema-blockingsource) or `null` | yes | The lists to block from, in the order they are tried. |
 
 <a id="schema-blockingentry"></a>
 
@@ -4932,7 +4953,7 @@ so a source serving no rules makes this not ok.
 
 ### BlockingPatch
 
-The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.
+The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `gate_defaults` is the member of the read, which is read only: a body can hold it, as the read gives it, and the server drops it, whatever its value.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -4946,6 +4967,7 @@ The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A 
 | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
 | `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
+| `gate_defaults` | [`GateDefaults`](#schema-gatedefaults) | no |  |
 | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
@@ -6309,6 +6331,35 @@ are those of the store of an earlier build, in memory.
 A client that meets a word that it does not know, from a later build, shows it as other.
 
 One of `allowance`, `mount`, `sqlite`, `checkpoint`, `log_room`.
+
+<a id="schema-gatedefaults"></a>
+
+### GateDefaults
+
+The numbers that a gate of a source takes where neither the source nor the file names one.
+
+A source with a `url` takes `url`, and a source with a `path` takes `path`. They differ in
+`min_rules` alone. A key sent back in a body is dropped, whatever its value, and writes nothing.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `path` | [`GateLimits`](#schema-gatelimits) | yes | For a source with a `path`: a file in the config root, which is a list that you typed. |
+| `url` | [`GateLimits`](#schema-gatelimits) | yes | For a source with a `url`: a list that a publisher serves. |
+
+<a id="schema-gatelimits"></a>
+
+### GateLimits
+
+The six gates of a source, as the keys of `blocking.toml` name them.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `max_compiled_bytes` | integer | yes | The most bytes that a compiled set may take. |
+| `max_count_drift_percent` | integer | yes | How far below the count of its own header a body may read, as a percentage. |
+| `max_invalid_percent` | integer | yes | The most of the lines of a body that may be unreadable, as a percentage. |
+| `max_source_bytes` | integer | yes | The most decoded bytes that a body may hold. |
+| `min_rules` | integer | yes | The fewest rules of its action that a body may compile to. |
+| `min_share_percent` | integer | yes | The least of the rules that a source held before, that a new body must still hold, as a percentage. |
 
 <a id="schema-gateword"></a>
 

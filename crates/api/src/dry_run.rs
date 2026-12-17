@@ -425,7 +425,7 @@ pub(crate) async fn check_node(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
     ),
     request_body(
-        description = "The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB",
+        description = "The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it, and it can hold `gate_defaults` as the read gives it: the server drops it, whatever its value. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB",
         content(
             (crate::setting_rules::BlockingPatch = "application/json", example = json!({"regex": [{"pattern": "^ads\\."}]})),
             (String = "text/plain", example = "mode = \"nxdomain\"\n\n[[block]]\nname = \"ads.example.com\"\n"),
@@ -457,6 +457,8 @@ pub(crate) async fn check_blocking(
         Err(problem) => return problem.into_response(),
     };
     let keep = charge.map(|axum::Extension(charge)| charge);
+    // As `PATCH /api/blocking` does: `gate_defaults` of a read sent back is no key of the file.
+    let body = crate::setting_rules::without_gate_defaults(&headers, &body);
     check_file(
         &state,
         &headers,

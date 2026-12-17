@@ -8,6 +8,9 @@
 use config::rules::{Applies, Limit, Rule};
 use serde_json::{Map, Value};
 
+mod blocking_read;
+pub(crate) use blocking_read::{BlockingRead, GATE_DEFAULTS, without_gate_defaults};
+
 /// Fills each property of the components of the files from its rule.
 ///
 /// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
@@ -120,6 +123,61 @@ impl utoipa::Modify for SettingRules {
         for (name, rules, defaults) in tables {
             let filled = fill_component(components, name, rules, &defaults);
             debug_assert!(filled > 0, "no property of {name} took a rule");
+        }
+        require_every_key(components, "Blocking");
+        read_only(components, "GateDefaults");
+    }
+}
+
+/// Every property of the component `name` joins its `required`: a read gives each key, with `null`
+/// where no one value applies, so a client generated from the document reads each one with no check
+/// for absence. The body of a patch is another component and stays as it is.
+fn require_every_key(components: &mut utoipa::openapi::Components, name: &str) {
+    let Some(schema) = components.schemas.get_mut(name) else {
+        tracing::error!(component = name, "the document has no such component");
+        return;
+    };
+    let mut written = match serde_json::to_value(&*schema) {
+        Ok(written) => written,
+        Err(error) => {
+            tracing::error!(component = name, %error, "the schema did not serialize");
+            return;
+        }
+    };
+    let keys: Vec<Value> = match written.get("properties").and_then(Value::as_object) {
+        Some(properties) => properties.keys().cloned().map(Value::from).collect(),
+        None => {
+            tracing::error!(component = name, "the schema has no properties");
+            return;
+        }
+    };
+    written["required"] = Value::Array(keys);
+    match serde_json::from_value(written) {
+        Ok(read) => *schema = read,
+        Err(error) => {
+            tracing::error!(component = name, %error, "the schema did not read back");
+        }
+    }
+}
+
+/// The component `name` marked `readOnly`: a body takes it and drops it, whatever its value.
+fn read_only(components: &mut utoipa::openapi::Components, name: &str) {
+    let Some(schema) = components.schemas.get_mut(name) else {
+        tracing::error!(component = name, "the document has no such component");
+        return;
+    };
+    let mut written = match serde_json::to_value(&*schema) {
+        Ok(written) => written,
+        Err(error) => {
+            tracing::error!(component = name, %error, "the schema did not serialize");
+            return;
+        }
+    };
+    written["readOnly"] = Value::Bool(true);
+    match serde_json::from_value(written) {
+        Ok(read) => *schema = read,
+        Err(error) => {
+            tracing::error!(component = name, %error, "the schema did not read back");
         }
     }
 }
@@ -406,8 +464,16 @@ impl utoipa::PartialSchema for BlockingPatch {
                  to its default. `source`, `block`, `allow` and `regex` take the whole list and \
                  replace every block of it: the comment lines above each block stay by place, \
                  and those inside a block are lost. A list equal to the one that runs changes \
-                 nothing, and an empty list or `null` takes every block out.",
+                 nothing, and an empty list or `null` takes every block out. `gate_defaults` is \
+                 the member of the read, which is read only: a body can hold it, as the read \
+                 gives it, and the server drops it, whatever its value.",
             ));
+            // Optional and read only, so a whole read sent back is a valid body, and the key is no
+            // setting: `additionalProperties` stays `false` for every other key.
+            object.properties.insert(
+                String::from(GATE_DEFAULTS),
+                RefOr::Ref(utoipa::openapi::Ref::from_schema_name("GateDefaults")),
+            );
         }
         file
     }
