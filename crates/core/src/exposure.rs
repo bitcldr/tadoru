@@ -111,6 +111,47 @@ impl Exposure {
             Self::OpenRecursion { family, .. } | Self::OpenBypass { family } => *family,
         }
     }
+
+    /// The words of the warning, on a node whose `recursion_private_on_global` is
+    /// `private_on_global`: the line of the log at each start and each revision.
+    #[must_use]
+    pub fn line(&self, private_on_global: bool) -> String {
+        let setting = self.setting().setting();
+        let family = match self.range().address().is_ipv4() {
+            true => "IPv4",
+            false => "IPv6",
+        };
+        match self {
+            Self::PrivateRange { listener, range } if private_on_global => format!(
+                "{setting} allows {range}, which holds addresses that are not global, and \
+                 {listener} is a global address. With recursion_private_on_global = true, a \
+                 machine of the internet can forge such a source over UDP and get recursion. Drop \
+                 UDP to port {port} from the addresses of {range} that are not global on the \
+                 outside interface, as \"A listener at a global address\" in \
+                 manual/server/configuration.md shows",
+                port = listener.address().port(),
+            ),
+            Self::PrivateRange { listener, range } => format!(
+                "{setting} allows {range}, which holds addresses that are not global, and \
+                 {listener} is a global address. Over UDP, such a source of {range} gets no \
+                 recursion there, because a machine of the internet can forge it. Where your own \
+                 clients ask {listener} from such a source, as over a VPN, set \
+                 recursion_private_on_global = true and drop UDP to port {port} from those \
+                 addresses on the outside interface, as \"A listener at a global address\" in \
+                 manual/server/configuration.md shows",
+                port = listener.address().port(),
+            ),
+            Self::OpenRecursion { listener, .. } => format!(
+                "{setting} holds every public {family} address, and {listener} is a global \
+                 address, so this server resolves for any machine of the internet there. Name \
+                 your own networks in {setting}"
+            ),
+            Self::OpenBypass { .. } => format!(
+                "{setting} holds every public {family} address, so no rate limit holds any \
+                 client. Name the machines that need no limit in {setting}"
+            ),
+        }
+    }
 }
 
 /// Each exposure of a node whose `listen` is `listen`, whose `allow_recursion` is `recursion`, and
@@ -173,4 +214,67 @@ fn family(v4: bool) -> Option<IpNet> {
         false => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
     };
     IpNet::new(start, 0)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> ListenEntry {
+        ListenEntry::new(text.parse().unwrap(), None)
+    }
+
+    fn net(text: &str) -> IpNet {
+        IpNet::parse(text).unwrap()
+    }
+
+    /// The words of each case are those that the binary logs, with no node to read: the two texts
+    /// of a private range, one for each value of `recursion_private_on_global`, an open resolver
+    /// with the family of its listener, and a bypass of every address with no listener. Breaks:
+    /// swap the two texts of a private range, name the wrong family, or name a listener for the
+    /// bypass.
+    #[test]
+    fn each_case_has_its_words() {
+        let private = Exposure::PrivateRange {
+            listener: at("1.2.3.4:53"),
+            range: net("10.0.0.0/8"),
+        };
+        assert_eq!(
+            private.line(false),
+            "allow_recursion allows 10.0.0.0/8, which holds addresses that are not global, and \
+             1.2.3.4:53 is a global address. Over UDP, such a source of 10.0.0.0/8 gets no \
+             recursion there, because a machine of the internet can forge it. Where your own \
+             clients ask 1.2.3.4:53 from such a source, as over a VPN, set \
+             recursion_private_on_global = true and drop UDP to port 53 from those addresses on \
+             the outside interface, as \"A listener at a global address\" in \
+             manual/server/configuration.md shows"
+        );
+        assert_eq!(
+            private.line(true),
+            "allow_recursion allows 10.0.0.0/8, which holds addresses that are not global, and \
+             1.2.3.4:53 is a global address. With recursion_private_on_global = true, a machine \
+             of the internet can forge such a source over UDP and get recursion. Drop UDP to port \
+             53 from the addresses of 10.0.0.0/8 that are not global on the outside interface, as \
+             \"A listener at a global address\" in manual/server/configuration.md shows"
+        );
+        let open = Exposure::OpenRecursion {
+            listener: at("[2606:4700::1]:53"),
+            family: net("::/0"),
+        };
+        assert_eq!(
+            open.line(false),
+            "allow_recursion holds every public IPv6 address, and [2606:4700::1]:53 is a global \
+             address, so this server resolves for any machine of the internet there. Name your \
+             own networks in allow_recursion"
+        );
+        let bypass = Exposure::OpenBypass {
+            family: net("0.0.0.0/0"),
+        };
+        assert_eq!(
+            bypass.line(true),
+            "rate_bypass holds every public IPv4 address, so no rate limit holds any client. Name \
+             the machines that need no limit in rate_bypass"
+        );
+    }
 }

@@ -546,38 +546,25 @@ pub fn log_warnings(snapshot: &crate::Snapshot) {
 /// runs, with the key set of that moment.
 ///
 /// The warnings of a key that `keys` does not hold come first ([`key_warnings`]): a missing key
-/// fails closed with no other sign, so the cap never drops its line for the sake of another.
+/// fails closed with no other sign, so the cap never drops its line for the sake of another. The
+/// list is [`crate::revision_warnings::revision_warnings`], which the answers of the API read too.
 pub fn log_revision_warnings(
     before: Option<&crate::Snapshot>,
     snapshot: &crate::Snapshot,
     keys: Option<&tadoru_core::TsigKeys>,
 ) {
-    let defaults = snapshot.server.zone_defaults();
-    let mut transfers: Vec<(PathBuf, String)> = keys
-        .map(|keys| key_warnings(defaults, &snapshot.zones, keys))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(path, warning)| (path, warning.to_string()))
-        .collect();
-    transfers.extend(
-        warnings(defaults, &snapshot.zones)
-            .into_iter()
-            .map(|(path, warning)| (path, warning.to_string())),
-    );
-    transfers.extend(
-        catalog_warnings(snapshot, before)
-            .into_iter()
-            .map(|(path, warning)| (path, warning.to_string())),
-    );
-    let notifies = crate::notify::warnings(defaults, &snapshot.node, &snapshot.zones);
-    let rest = (transfers.len() + notifies.len()).saturating_sub(LOGGED_WARNINGS);
-    for (path, warning) in transfers.iter().take(LOGGED_WARNINGS) {
-        tracing::warn!(path = %path.display(), "{warning}");
+    log_capped(&crate::revision_warnings::CappedWarnings::of(
+        crate::revision_warnings::revision_warnings(before, snapshot, keys),
+    ));
+}
+
+/// Log the warnings of `capped` that it shows, at the level `warn`, each with its file, then one
+/// line that counts the rest, where some are left.
+pub(crate) fn log_capped(capped: &crate::revision_warnings::CappedWarnings) {
+    for warning in capped.shown() {
+        tracing::warn!(path = %warning.file.display(), "{}", warning.detail);
     }
-    let room = LOGGED_WARNINGS.saturating_sub(transfers.len());
-    for (path, warning) in notifies.iter().take(room) {
-        tracing::warn!(path = %path.display(), "{warning}");
-    }
+    let rest = capped.rest();
     if rest > 0 {
         tracing::warn!(
             path = crate::server::FILE,

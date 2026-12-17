@@ -20,7 +20,7 @@ fn parts_of(files: &[(String, String)]) -> BTreeMap<ZoneId, Parts<'_>> {
 
 /// The two files of the primary `id` at `name`, with `lines` after its name, and `records` after
 /// its SOA, its NS set and the address of its server.
-fn primary(id: &str, name: &str, lines: &str, records: &str) -> Vec<(String, String)> {
+pub(super) fn primary(id: &str, name: &str, lines: &str, records: &str) -> Vec<(String, String)> {
     vec![
         (
             format!("{DIR}/{id}/{META}"),
@@ -37,7 +37,7 @@ fn primary(id: &str, name: &str, lines: &str, records: &str) -> Vec<(String, Str
 }
 
 /// The file of the catalog zone `id` at `name`, with `lines` after its name and kind.
-fn catalog(id: &str, name: &str, lines: &str) -> (String, String) {
+pub(super) fn catalog(id: &str, name: &str, lines: &str) -> (String, String) {
     (
         format!("{DIR}/{id}/{META}"),
         format!("name = {name:?}\nkind = \"catalog\"\n{lines}"),
@@ -328,7 +328,7 @@ fn a_member_names_a_catalog_zone_of_the_set() {
 }
 
 /// The set of `files`, which the checks pass.
-fn set_ok(files: &[(String, String)]) -> Zones {
+pub(super) fn set_ok(files: &[(String, String)]) -> Zones {
     set(files).unwrap_or_else(|refused| panic!("{refused}"))
 }
 
@@ -597,7 +597,7 @@ fn plain(line: &str) -> String {
 }
 
 /// The snapshot of `zones`, whose catalog zones are `catalogs`, with the `[zones]` of `server`.
-fn snapshot(zones: Zones, catalogs: &[&str], server: &str) -> crate::Snapshot {
+pub(super) fn snapshot(zones: Zones, catalogs: &[&str], server: &str) -> crate::Snapshot {
     let raw: raw::Server = toml::from_str(server).expect("a server.toml that parses");
     let server = crate::Server::validate(raw, Path::new("server.toml")).expect("a server.toml");
     let mut snapshot = crate::Snapshot::new(

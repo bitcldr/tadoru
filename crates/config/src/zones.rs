@@ -57,6 +57,9 @@ mod local_root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod local_root_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod revision_log_tests;
 mod secondary_catalog;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

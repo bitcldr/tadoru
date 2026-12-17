@@ -8,7 +8,6 @@
 //! such a source gets no recursion over UDP at the listener, so the line says what a client of the
 //! range there needs. On, a forged source of it gets recursion, so the line says so.
 
-use tadoru_core::Exposure;
 use tadoru_core::exposure::exposures;
 
 /// Log one warning for each exposure of `node`, under the revision that it runs.
@@ -22,46 +21,8 @@ pub(crate) fn note(node: &config::Node, revision: u64) {
             range = %found.range(),
             listener,
             "{}",
-            line(&found, private_on_global)
+            found.line(private_on_global)
         );
-    }
-}
-
-/// The text of the warning of `found`, under a node whose `recursion_private_on_global` is
-/// `private_on_global`, apart so a test reads it.
-fn line(found: &Exposure, private_on_global: bool) -> String {
-    let setting = found.setting().setting();
-    let family = match found.range().address().is_ipv4() {
-        true => "IPv4",
-        false => "IPv6",
-    };
-    match found {
-        Exposure::PrivateRange { listener, range } if private_on_global => format!(
-            "{setting} allows {range}, which holds addresses that are not global, and {listener} \
-             is a global address. With recursion_private_on_global = true, a machine of the \
-             internet can forge such a source over UDP and get recursion. Drop UDP to port {port} \
-             from the addresses of {range} that are not global on the outside interface, as \
-             \"A listener at a global address\" in manual/server/configuration.md shows",
-            port = listener.address().port(),
-        ),
-        Exposure::PrivateRange { listener, range } => format!(
-            "{setting} allows {range}, which holds addresses that are not global, and {listener} \
-             is a global address. Over UDP, such a source of {range} gets no recursion there, \
-             because a machine of the internet can forge it. Where your own clients ask \
-             {listener} from such a source, as over a VPN, set recursion_private_on_global = true \
-             and drop UDP to port {port} from those addresses on the outside interface, as \
-             \"A listener at a global address\" in manual/server/configuration.md shows",
-            port = listener.address().port(),
-        ),
-        Exposure::OpenRecursion { listener, .. } => format!(
-            "{setting} holds every public {family} address, and {listener} is a global address, \
-             so this server resolves for any machine of the internet there. Name your own \
-             networks in {setting}"
-        ),
-        Exposure::OpenBypass { .. } => format!(
-            "{setting} holds every public {family} address, so no rate limit holds any client. \
-             Name the machines that need no limit in {setting}"
-        ),
     }
 }
 
@@ -76,8 +37,93 @@ mod tests {
         let node = node(text);
         exposures(node.listen(), node.recursion(), node.rate_bypass())
             .iter()
-            .map(|found| line(found, node.recursion_private_on_global()))
+            .map(|found| found.line(node.recursion_private_on_global()))
             .collect()
+    }
+
+    /// What `run` logs at the level of a warning, with no colour and no timestamp.
+    fn logged(run: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+
+        /// Somewhere to keep what was logged, so the test can read it.
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        crate::logging::registered_beside();
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// The log of an exposure is one whole line: the level, the target, the words, and the fields
+    /// `revision`, `setting`, `range` and `listener`, the last only where a listener is named. Each
+    /// of the four texts is pinned whole: a private range with `recursion_private_on_global` on and
+    /// off, an open resolver, and a bypass. Breaks: drop a field, log another text than the words
+    /// of the case, swap the two texts of a private range, or log a bypass with a listener.
+    #[test]
+    fn each_exposure_logs_one_whole_line_with_its_fields() {
+        let open = node("listen = [\"1.2.3.4:53\"]\nallow_recursion = [\"0.0.0.0/0\"]\n");
+        assert_eq!(
+            logged(|| note(&open, 7)),
+            " WARN tadoru::exposure: allow_recursion holds every public IPv4 address, and \
+             1.2.3.4:53 is a global address, so this server resolves for any machine of the \
+             internet there. Name your own networks in allow_recursion revision=7 \
+             setting=\"allow_recursion\" range=0.0.0.0/0 listener=\"1.2.3.4:53\"\n"
+        );
+        let bypass = node("rate_bypass = [\"::/0\"]\n");
+        assert_eq!(
+            logged(|| note(&bypass, 8)),
+            " WARN tadoru::exposure: rate_bypass holds every public IPv6 address, so no rate \
+             limit holds any client. Name the machines that need no limit in rate_bypass \
+             revision=8 setting=\"rate_bypass\" range=::/0\n"
+        );
+        let on = node("listen = [\"1.2.3.4:53\"]\nrecursion_private_on_global = true\n");
+        let lines = logged(|| note(&on, 9));
+        assert_eq!(lines.lines().count(), 5, "{lines}");
+        assert_eq!(
+            lines.lines().nth(1).unwrap_or_default(),
+            " WARN tadoru::exposure: allow_recursion allows 10.0.0.0/8, which holds addresses that \
+             are not global, and 1.2.3.4:53 is a global address. With recursion_private_on_global \
+             = true, a machine of the internet can forge such a source over UDP and get recursion. \
+             Drop UDP to port 53 from the addresses of 10.0.0.0/8 that are not global on the \
+             outside interface, as \"A listener at a global address\" in \
+             manual/server/configuration.md shows revision=9 setting=\"allow_recursion\" \
+             range=10.0.0.0/8 listener=\"1.2.3.4:53\""
+        );
+        let off = node("listen = [\"1.2.3.4:53\"]\n");
+        let lines = logged(|| note(&off, 10));
+        assert_eq!(lines.lines().count(), 5, "{lines}");
+        assert_eq!(
+            lines.lines().nth(1).unwrap_or_default(),
+            " WARN tadoru::exposure: allow_recursion allows 10.0.0.0/8, which holds addresses that \
+             are not global, and 1.2.3.4:53 is a global address. Over UDP, such a source of \
+             10.0.0.0/8 gets no recursion there, because a machine of the internet can forge it. \
+             Where your own clients ask 1.2.3.4:53 from such a source, as over a VPN, set \
+             recursion_private_on_global = true and drop UDP to port 53 from those addresses on \
+             the outside interface, as \"A listener at a global address\" in \
+             manual/server/configuration.md shows revision=10 setting=\"allow_recursion\" \
+             range=10.0.0.0/8 listener=\"1.2.3.4:53\""
+        );
     }
 
     /// A listener at a global address with the default list warns once for each range of the
@@ -243,7 +289,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].range().to_string(), "::/0");
         assert_eq!(
-            line(&found[0], false),
+            found[0].line(false),
             "allow_recursion holds every public IPv6 address, and [2606:4700::1]:53 is a global \
              address, so this server resolves for any machine of the internet there. Name your \
              own networks in allow_recursion"

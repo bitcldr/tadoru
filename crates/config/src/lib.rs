@@ -43,6 +43,7 @@ pub mod patterns;
 pub mod projected;
 pub mod raw;
 pub(crate) mod read;
+pub mod revision_warnings;
 pub mod roots;
 pub mod rules;
 pub mod serial_number;
