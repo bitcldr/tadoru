@@ -230,7 +230,7 @@ fn a_link_on_the_way_is_the_refusal_of_the_applier() {
     let owner = owner_of(&blocking, &SourceId::new("a").unwrap()).unwrap();
     let refused = planned(&blocking, owner, &asked("a", None), root.path(), later()).unwrap_err();
     assert_eq!(refused.status, 422);
-    assert_eq!(refused.setting.as_deref(), Some("path"));
+    assert_eq!(refused.setting.as_deref(), Some("source[1].path"));
     assert_eq!(
         refused.detail,
         "a names blocklists/a.txt, which goes through a symbolic link"

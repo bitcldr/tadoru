@@ -1817,7 +1817,7 @@ fn a_refused_edit_logs_no_value_of_the_file() {
                  url = \"ftp://user:hunter2-user@example.test/hunter2-path?t=hunter2-query\"\n",
             "hunter2",
             false,
-            "blocking.toml, setting url: refused",
+            "blocking.toml, setting source[0].url: refused",
         ),
     ];
     for json in [false, true] {

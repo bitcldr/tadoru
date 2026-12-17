@@ -320,9 +320,17 @@ async fn a_file_that_blocking_cannot_take_is_refused() {
         (String::from("mode = \"address\"\n"), Some("mode")),
         (
             source("url = \"https://lists.example/o.txt\"\npath = \"o.txt\"\n"),
-            Some("source"),
+            Some("source[0]"),
         ),
-        (source(""), Some("source")),
+        (source(""), Some("source[0]")),
+        (
+            format!(
+                "{}{}",
+                source("url = \"https://lists.example/o.txt\"\n"),
+                "[[source]]\nid = \"more\"\nurl = \"ftp://lists.example/o.txt\"\n"
+            ),
+            Some("source[1].url"),
+        ),
         (
             String::from("[[regex]]\npattern = \"ads\"\naction = \"allow\"\nmode = \"nodata\"\n"),
             Some("regex[0].mode"),

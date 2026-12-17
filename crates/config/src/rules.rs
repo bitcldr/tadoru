@@ -477,10 +477,10 @@ mod tests {
                 | Self::Zones
                 | Self::Node
                 | Self::Blocking
-                | Self::Source
                 | Self::Clients
                 | Self::Client
                 | Self::Group => setting.to_string(),
+                Self::Source => format!("source[0].{setting}"),
                 Self::Entry => "block".to_string(),
                 Self::Forward => format!("forward[0].{setting}"),
                 Self::Anchor => format!("negative_trust_anchor[0].{setting}"),

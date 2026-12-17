@@ -154,8 +154,8 @@ async fn the_check_has_the_callers_of_the_save() {
 
 /// The check says what its save says. Each body is checked, which writes nothing, then saved: a
 /// JSON body with `PATCH`, a text body with `PUT`. A refusal is the same problem, with the same
-/// `setting`, apart from its `instance`. A rule of `regex` is named by its place, and an entry of
-/// `source` by its list. The repeat of a refused save, without a key, is judged again by the check
+/// `setting`, apart from its `instance`. A rule of `regex` and an entry of `source` are named by
+/// their place. The repeat of a refused save, without a key, is judged again by the check
 /// and by the save, which give the refusal of the change. A change that passes is checked against
 /// the running revision and is not `unchanged`.
 #[tokio::test]
@@ -188,7 +188,21 @@ async fn the_check_says_what_its_save_says() {
         (
             JSON,
             format!(r#"{{"source": [{{"id": "ours", {url}, "path": "o.txt"}}]}}"#),
-            Some("source"),
+            Some("source[0]"),
+        ),
+        (
+            JSON,
+            format!(
+                r#"{{"source": [{{"id": "one", {url}}}, {{"id": "two", {url}}}, {{"id": "three", "url": "ftp://lists.example/o.txt"}}]}}"#
+            ),
+            Some("source[2].url"),
+        ),
+        (
+            TEXT,
+            String::from(
+                "[[source]]\nid = \"one\"\nurl = \"https://lists.example/o.txt\"\n[[source]]\nid = \"two\"\nurl = \"ftp://lists.example/o.txt\"\n",
+            ),
+            Some("source[1].url"),
         ),
         (JSON, String::from(r#"{"mode": "loud"}"#), Some("mode")),
         // A key that the file does not take fails the read of the edited file: a line, no setting.

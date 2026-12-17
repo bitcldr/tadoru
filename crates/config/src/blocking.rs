@@ -457,7 +457,7 @@ impl Blocking {
     ) -> Result<(), ConfigError> {
         let mut digests: std::collections::BTreeMap<PathBuf, Option<[u8; 32]>> =
             std::collections::BTreeMap::new();
-        for source in &mut self.sources {
+        for (at, source) in self.sources.iter_mut().enumerate() {
             let Some(path) = source.list_path() else {
                 continue;
             };
@@ -471,7 +471,7 @@ impl Blocking {
                     if let Some(held) = case_alias_in(files, &path) {
                         return Err(ConfigError::invalid(
                             file,
-                            "path",
+                            &format!("source[{at}].path"),
                             format!(
                                 "source {} names {}, and the configuration holds the file as {}, \
                                  a name in another case. Change path to {}",
@@ -823,14 +823,16 @@ impl Blocking {
         )?;
 
         let mut sources: Vec<Source> = Vec::with_capacity(named.len());
-        for source in named {
-            let checked = source_of(source, file, root, held)?;
+        for (at, source) in named.into_iter().enumerate() {
+            let checked =
+                source_of(source, file, root, held).map_err(|error| in_source(error, at))?;
             // Two sources with one id write over each other's content and make every log
-            // row that names it ambiguous. The file is what knows, so the check is here.
+            // row that names it ambiguous. The file is what knows, so the check is here. It names
+            // the second source, the one that repeats the id.
             if sources.iter().any(|before| before.id == checked.id) {
                 return Err(ConfigError::invalid(
                     file,
-                    "source",
+                    &format!("source[{at}].id"),
                     format!(
                         "names the source {} twice, and an id names one list",
                         checked.id
@@ -1186,6 +1188,17 @@ fn regex_of(raw: raw::Regex, at: usize, file: &Path) -> Result<RegexRule, Config
     Ok(rule)
 }
 
+/// `error`, a refusal of the source at `at` in the file, with its setting put in the place of that
+/// source: `source[2].url` for the member `url`, and `source[2]` for the source as a whole. A
+/// `[[regex]]` rule does the same in `regex_of`. The words stay as they were.
+fn in_source(mut error: ConfigError, at: usize) -> ConfigError {
+    error.setting = Some(match error.setting.as_deref() {
+        None | Some("source") => format!("source[{at}]"),
+        Some(member) => format!("source[{at}].{member}"),
+    });
+    error
+}
+
 /// One raw source, checked.
 fn source_of(
     raw: raw::Source,
@@ -1416,7 +1429,9 @@ pub(crate) fn rollback_refusal(
     raw.source
         .unwrap_or_default()
         .into_iter()
-        .find_map(|source| {
+        .enumerate()
+        .find_map(|(at, source)| {
+            let place = format!("source[{at}].path");
             let id = SourceId::new(source.id.as_deref()?).ok()?;
             let named = PathBuf::from(source.path?.trim());
             if let Some(refused) = skipped_path_refusal(&file, &id, &named) {
@@ -1424,13 +1439,13 @@ pub(crate) fn rollback_refusal(
                     "Rename the file, and change path to the new name",
                     &format!("Revision {revision} cannot run again. Choose another revision"),
                 );
-                return Some(ConfigError::invalid(&file, "path", problem));
+                return Some(ConfigError::invalid(&file, &place, problem));
             }
             let plain = plain_parts(&named);
             let held = case_alias_in(files, &plain)?;
             Some(ConfigError::invalid(
                 &file,
-                "path",
+                &place,
                 format!(
                     "source {id} names {}, and revision {revision} holds the file as {}, a name in \
                      another case. Revision {revision} cannot run again. Choose another revision, \
@@ -2147,6 +2162,10 @@ impl From<&Blocking> for raw::Blocking {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod place_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use blocklist::{Decision, Key, Name};
@@ -2214,7 +2233,7 @@ mod tests {
         checked(&source(&url)).expect("a url of MAX_URL bytes");
         checked(&source(&format!("{url} "))).expect("the same url with a blank after it");
         let error = checked(&source(&format!("{url}a "))).unwrap_err();
-        assert_eq!(error.setting.as_deref(), Some("url"), "{error}");
+        assert_eq!(error.setting.as_deref(), Some("source[0].url"), "{error}");
         assert!(error.to_string().contains(&MAX_URL.to_string()), "{error}");
     }
 
@@ -2733,7 +2752,7 @@ name = "clicks.example.com"
             "[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\naction = \"drop\"\n",
         )
         .expect_err("not an action");
-        assert_eq!(error.setting.as_deref(), Some("action"));
+        assert_eq!(error.setting.as_deref(), Some("source[0].action"));
         let said = error.to_string();
         assert!(
             said.contains("one: drop is not `block` or `allow`"),
@@ -2752,7 +2771,7 @@ name = "clicks.example.com"
                  action = \"allow\"\nexceptions = \"{word}\"\n"
             ))
             .expect_err("an allow source with exceptions");
-            assert_eq!(error.setting.as_deref(), Some("exceptions"), "{word}");
+            assert_eq!(error.setting.as_deref(), Some("source[0].exceptions"));
             let said = error.to_string();
             assert!(said.contains("fixes is an allow source"), "{said}");
             assert!(said.contains("takes no `exceptions`"), "{said}");

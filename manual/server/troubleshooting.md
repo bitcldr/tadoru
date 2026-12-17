@@ -309,7 +309,7 @@ ASCII name beside an older name outside ASCII that a volume folds to it, such as
 entry rather than a setting and a line:
 
 ```
-tadoru: ./data/config/blocking.toml, setting id: ../../etc is not an id: it holds the byte 0x2e, and an id holds lower case letters, digits and -
+tadoru: ./data/config/blocking.toml, setting source[0].id: ../../etc is not an id: it holds the byte 0x2e, and an id holds lower case letters, digits and -
 ```
 
 The refusals you meet:
@@ -338,7 +338,7 @@ that matches one of those in another case, such as `HOME.TMP`, because a volume 
 takes it for the skipped file. A leading `./` is no such name. The message names the file:
 
 ```
-tadoru: ./data/config/blocking.toml, setting path: source home names .local-list, a name that the server skips as an editor's file, so no revision can hold it. Rename the file, and change path to the new name
+tadoru: ./data/config/blocking.toml, setting source[0].path: source home names .local-list, a name that the server skips as an editor's file, so no revision can hold it. Rename the file, and change path to the new name
 ```
 
 A `path` that names a file of the configuration in another case, such as `blocklists/Home.txt`

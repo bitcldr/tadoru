@@ -12,6 +12,15 @@ fn reading(path: &str) -> String {
     format!("[[source]]\nid = \"home\"\npath = \"{path}\"\n")
 }
 
+/// [`reading`] after a source with a `url`, so that the source of `path` is the second one, at
+/// index 1, and a refusal of it names `source[1].path`.
+fn reading_after_a_url(path: &str) -> String {
+    format!(
+        "[[source]]\nid = \"web\"\nurl = \"https://lists.example/a.txt\"\n{}",
+        reading(path)
+    )
+}
+
 /// `blocking.toml` reading `path`, with the list file at `file` holding `list` where it is given,
 /// as one revision.
 fn revision(manager: &ConfigManager, name: &str, path: &str, list: Option<(&str, &str)>) -> u64 {
@@ -162,7 +171,7 @@ fn a_path_that_the_watcher_skips_is_refused() {
         let said = crate::Blocking::from_text(&reading(path), file)
             .expect_err(path)
             .to_string();
-        assert!(said.contains("setting path"), "{said}");
+        assert!(said.contains("setting source[0].path"), "{said}");
         assert!(
             said.contains(&format!("source home names {path}, a name that")),
             "{said}"
@@ -236,12 +245,13 @@ fn one_file_read_twice_and_a_file_in_another_case() {
         .submit(
             command(
                 "case",
-                replace("blocking.toml", &reading("blocklists/Home.txt")),
+                replace("blocking.toml", &reading_after_a_url("blocklists/Home.txt")),
             ),
             200,
         )
         .expect_err("a path in another case")
         .to_string();
+    assert!(said.contains("setting source[1].path:"), "{said}");
     assert!(
         said.contains(
             "source home names blocklists/Home.txt, and the configuration holds the file as \
@@ -272,7 +282,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
         .to_string();
     assert!(
         said.contains(
-            "setting path: source home names .local-list, a name that the server skips as an \
+            "setting source[0].path: source home names .local-list, a name that the server skips as an \
              editor's file, so no revision can hold it. Rename the file, and change path to the \
              new name"
         ),
@@ -309,7 +319,10 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
     let (_dir, manager) = manager();
     let before = crate::without_list_path_refusals(|| {
         manager.submit(
-            command("before", replace("blocking.toml", &reading(".local-list"))),
+            command(
+                "before",
+                replace("blocking.toml", &reading_after_a_url(".local-list")),
+            ),
             100,
         )
     })
@@ -322,6 +335,7 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
         .submit(command("back", Payload::Rollback { to: before }), 300)
         .expect_err("the rollback")
         .to_string();
+    assert!(said.contains("setting source[1].path:"), "{said}");
     assert!(said.contains("source home names .local-list"), "{said}");
     assert!(
         said.contains(&format!(
@@ -339,7 +353,7 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
 fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
     let (_dir, manager) = manager();
     let batch = Payload::Batch(vec![
-        replace("blocking.toml", &reading("blocklists/Home.txt")),
+        replace("blocking.toml", &reading_after_a_url("blocklists/Home.txt")),
         Payload::CreateFile {
             path: PathBuf::from("blocklists/home.txt"),
             content: "ads.example\n".into(),
@@ -356,6 +370,7 @@ fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
         .submit(command("back", Payload::Rollback { to: before }), 300)
         .expect_err("the rollback")
         .to_string();
+    assert!(said.contains("setting source[1].path:"), "{said}");
     assert!(
         said.contains(&format!(
             "source home names blocklists/Home.txt, and revision {before} holds the file as \

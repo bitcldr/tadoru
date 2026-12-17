@@ -122,7 +122,7 @@ fn private_is_for_a_url_source_and_is_written_only_when_true() {
         Path::new("blocking.toml"),
     )
     .expect_err("a path source takes no private");
-    assert_eq!(refused.setting.as_deref(), Some("private"));
+    assert_eq!(refused.setting.as_deref(), Some("source[0].private"));
     assert!(
         refused
             .to_string()

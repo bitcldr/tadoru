@@ -41,7 +41,7 @@ fn a_source_that_the_check_refuses_changes_nothing() {
     let Err(CommandError::Invalid(error)) = answer else {
         panic!("{answer:?}");
     };
-    assert_eq!(error.setting.as_deref(), Some("id"), "{error}");
+    assert_eq!(error.setting.as_deref(), Some("source[0].id"), "{error}");
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(applied.revision)
@@ -87,7 +87,11 @@ fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
             let Err(CommandError::Invalid(error)) = answer else {
                 panic!("{file:?} {word}: {answer:?}");
             };
-            assert_eq!(error.setting.as_deref(), Some("exceptions"), "{file:?}");
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("source[0].exceptions"),
+                "{file:?}"
+            );
             assert!(
                 error.problem.contains("fixes is an allow source"),
                 "{file:?}: {error}"

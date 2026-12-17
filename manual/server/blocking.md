@@ -690,11 +690,12 @@ to 4 MiB.
 
 The answer is the answer of the save, and nothing is written. A 200 says that the change passes
 every check of its save, with `"unchanged": true` where the save makes no new revision. A
-refusal is the refusal of the save, with the same `setting` and `line`. A rule of `regex` is named by
-its place in the list, such as `regex[1].pattern`. An entry of `source`, `block` or `allow` is named
-by its list alone, and the detail says which entry. For a JSON change, `line` is a line of the file
-that the change makes, not a line of your body. A key that the file does not take is named only by
-that line.
+refusal is the refusal of the save, with the same `setting` and `line`. A rule of `regex` and an
+entry of `source` are named by their place in the list, such as `regex[1].pattern` and
+`source[2].url`. A refusal of a source as a whole names its place alone, such as `source[1]`. An
+entry of `block` or `allow` is named by its list alone, and the detail says which entry. For a JSON
+change, `line` is a line of the file that the change makes, not a line of your body. A key that the
+file does not take is named only by that line.
 
 `If-Match` and `Idempotency-Key` are read as the save reads them. The check keeps no record, so the
 key stays free for the save. The check does not fetch a source, so a URL that does not answer
