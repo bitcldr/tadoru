@@ -5,9 +5,9 @@
 
 use rusqlite::Connection;
 
+use super::Spec;
 use super::check::check;
 use super::fixture::{FILE, SPEC, fixture};
-use super::{Check, Spec};
 
 /// The plain store as `main`, and a copy of it by `VACUUM INTO` as `out`, changed by `change`.
 fn checked(spec: &Spec, change: &str) -> Result<(), String> {
@@ -80,33 +80,5 @@ fn a_copy_with_another_header_or_schema_fails() {
             found.as_ref().is_err_and(|problem| problem.contains(words)),
             "{change}: {found:?}"
         );
-    }
-}
-
-/// For the query log, the one row that the copy changes is the count of the pages of the lists:
-/// forgotten, with its epoch one higher and its sum kept. The same row unforgotten fails, and so
-/// does another change to it. Break: no check of that row, or a check of it as any other.
-#[test]
-fn the_count_of_the_lists_is_held_to_its_forget() {
-    let lists = Spec {
-        lists: true,
-        check: Check::Quick,
-        ..SPEC
-    };
-    let made = "CREATE TABLE main.stats_lists_pages (id INTEGER PRIMARY KEY, pages INTEGER,
-                 known INTEGER, epoch INTEGER);
-                INSERT INTO main.stats_lists_pages VALUES (1, 7, 1, 3);
-                CREATE TABLE out.stats_lists_pages (id INTEGER PRIMARY KEY, pages INTEGER,
-                 known INTEGER, epoch INTEGER);";
-    for (row, passes) in [
-        ("(1, 7, 0, 4)", true),
-        ("(1, 7, 1, 3)", false),
-        ("(1, 8, 0, 4)", false),
-    ] {
-        let found = checked(
-            &lists,
-            &format!("{made} INSERT INTO out.stats_lists_pages VALUES {row};"),
-        );
-        assert_eq!(found.is_ok(), passes, "{row}: {found:?}");
     }
 }

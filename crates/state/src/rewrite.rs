@@ -67,8 +67,8 @@ pub use crate::open::COPY_SUFFIX;
 /// SQLite can make beside it.
 const COPY_SIDES: [&str; 4] = ["", "-journal", "-wal", "-shm"];
 
-/// Free space past the copy of a store, for the schema, the pointer map, a page of a forget and its
-/// journal, and rounding.
+/// Free space past the copy of a store, for the schema, the pointer map, a page and its journal,
+/// and rounding.
 const MARGIN: u64 = 16 * 1024 * 1024;
 
 /// The size of the header of a database file.
@@ -79,9 +79,6 @@ const HEADER: usize = 100;
 pub(crate) enum Check {
     /// `PRAGMA integrity_check`: every page, and each index against its table.
     Integrity,
-    /// `PRAGMA quick_check`: every page, and no index against its table. For the query log,
-    /// where the full check reads each index once per row. The row comparison holds the rows.
-    Quick,
 }
 
 /// What the rewrite knows of one store.
@@ -97,9 +94,6 @@ pub(crate) struct Spec {
     /// The `application_id` that the store writes.
     pub(crate) application_id: i64,
     pub(crate) check: Check,
-    /// Whether the copy forgets the count of the pages of the hourly lists (`telemetry.sqlite`):
-    /// the copy packs their trees into fewer pages than the count says.
-    pub(crate) lists: bool,
     /// The files of a start that did not finish with the store. Each refuses the store.
     pub(crate) blockers: &'static [&'static str],
 }
@@ -107,7 +101,9 @@ pub(crate) struct Spec {
 /// Where a store keeps the version of its schema, and the newest of this build.
 #[derive(Clone, Copy)]
 pub(crate) enum Versions {
-    /// The table `schema_version` of a store of its own, at this newest version.
+    /// The table `schema_version` of a store of its own, at this newest version. Only the plain
+    /// store of the tests keeps one: the state file keeps its versions in `schema_parts`.
+    #[cfg(test)]
     Store(u32),
     /// The table `schema_parts` of the state file: each part that this build keeps in it, at the
     /// newest of its steps, and no other part.
@@ -117,6 +113,7 @@ pub(crate) enum Versions {
 impl std::fmt::Debug for Versions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(test)]
             Self::Store(newest) => formatter.debug_tuple("Store").field(newest).finish(),
             Self::Parts(parts) => formatter
                 .debug_list()

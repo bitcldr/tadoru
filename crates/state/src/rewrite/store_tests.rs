@@ -20,9 +20,6 @@ fn made(root: &Path, store: Store) {
                 .record_times()
                 .unwrap(),
         ),
-        Store::Telemetry => {
-            drop(query_log::TelemetryStore::open(root, query_log::Retention::default()).unwrap())
-        }
     }
 }
 
@@ -34,11 +31,6 @@ fn marked(store: Store) -> (&'static str, &'static str) {
             "INSERT INTO points (zone, version, revision, record, files, journal, sequence)
              VALUES (substr(?1, 1, 40), zeroblob(16), ?2, zeroblob(32), zeroblob(32), NULL, 0)",
             "DELETE FROM points WHERE zone LIKE 'dropped-%'",
-        ),
-        Store::Telemetry => (
-            "INSERT INTO queries (at, name, qtype, rcode, answers, elapsed_us, source)
-             VALUES (?2, ?1, 1, 0, 1, 10, 'forwarded')",
-            "DELETE FROM queries WHERE name LIKE 'dropped-%'",
         ),
     }
 }
@@ -191,36 +183,11 @@ fn left_of(result: &Result<Rewritten, StoreError>) -> Option<Left> {
     }
 }
 
-/// The dump of the query log as a rewrite leaves it: the count of the pages of the lists
-/// forgotten, with its epoch one higher.
-fn forgotten(mut rows: Vec<String>) -> Vec<String> {
-    for row in &mut rows {
-        if let Some(rest) = row.strip_prefix("stats_lists_pages: ") {
-            let values: Vec<&str> = rest.trim_matches(['[', ']']).split(", ").collect();
-            let epoch: i64 = values[4]
-                .trim_start_matches("Integer(")
-                .trim_end_matches(')')
-                .parse()
-                .unwrap();
-            *row = format!(
-                "stats_lists_pages: [{}, {}, {}, Integer(0), Integer({})]",
-                values[0],
-                values[1],
-                values[2],
-                epoch + 1
-            );
-        }
-    }
-    rows
-}
-
 /// Each store keeps its rows, each with its rowid or its key, and loses the bytes of what it
-/// deleted. The query log forgets the count of the pages of its lists, with its epoch one higher,
-/// and nothing else changes. The state file keeps the rows of the parts that an older build kept
-/// apart: the history of the accounts, the commands and the serial witness, counted by what the
-/// fixture wrote. Breaks: the copy not renamed; the forget left out (the dump of the query log
-/// differs); the forget on another row; the fixture without the inserts of one moved part (each
-/// of the three fails on its count).
+/// deleted, and nothing else changes. The state file keeps the rows of the parts that an older
+/// build kept apart: the history of the accounts, the commands and the serial witness, counted by
+/// what the fixture wrote. Breaks: the copy not renamed; the fixture without the inserts of one
+/// moved part (each of the three fails on its count).
 #[test]
 fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
     for store in Store::ALL {
@@ -249,13 +216,7 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
                 [("account_changes", 3), ("commands", 2), ("witness", 2)]
             );
         }
-        let expected = match store {
-            Store::Telemetry => forgotten(before.clone()),
-            _ => before.clone(),
-        };
-        if store == Store::Telemetry {
-            assert_ne!(expected, before, "the query log has no count of its lists");
-        }
+        let expected = before.clone();
         rewrite_in(dir.path(), store).unwrap();
         assert!(!holds(&path, "dropped-mark-"), "{store:?}");
         assert!(holds(&path, "live-mark-"), "{store:?}");
@@ -277,128 +238,34 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
     }
 }
 
-/// A rewrite of a query log at version 19 keeps the count of DoH on HTTP/3 of each hour as it is:
-/// NULL for a bucket that a build of version 18 folded, and the count of a bucket folded since,
-/// with what a redaction kept. The schema limit of the rewrite is the newest version of the log,
-/// so the build does not refuse its own file. Break: `TELEMETRY_NEWEST` of 18, and the rewrite
-/// refuses the file as of another schema.
-#[test]
-fn a_rewrite_keeps_the_counts_of_http3() {
-    let dir = tempfile::tempdir().unwrap();
-    made(dir.path(), Store::Telemetry);
-    let path = dir.path().join(query_log::FILE);
-    let connection = Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            "INSERT INTO stats_hourly
-                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
-                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                  udp, tcp, tls, https, quic)
-                 VALUES (3600000, 2, 0, 0, 0, 10, 10, 10, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0);
-             INSERT INTO stats_hourly
-                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
-                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                  udp, tcp, tls, https, quic, h3)
-                 VALUES (7200000, 4, 0, 0, 0, 10, 10, 10, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3);
-             INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic, h3)
-                 VALUES (7200000, 1, 0, 0, 0, 0, 0, 2);",
-        )
-        .unwrap();
-    connection
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-        .unwrap();
-    drop(connection);
-    let expected = forgotten(dump(&path));
-    rewrite_in(dir.path(), Store::Telemetry).unwrap();
-    assert_eq!(dump(&path), expected);
-    let counts: Vec<(i64, Option<i64>)> = Connection::open(&path)
-        .unwrap()
-        .prepare("SELECT hour, h3 FROM stats_hourly ORDER BY hour")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(counts, [(3_600_000, None), (7_200_000, Some(3))]);
-}
-
-/// A refusal of the query log after its hold leaves the source with its rows and its count of the
-/// lists as they were, known and with its epoch, folded from a log that held frames: the forget is
-/// in the copy alone. Break: the forget on the source.
-#[test]
-fn a_refused_query_log_keeps_its_count_of_the_lists() {
-    let dir = tempfile::tempdir().unwrap();
-    fixture(dir.path(), Store::Telemetry);
-    let path = dir.path().join(query_log::FILE);
-    let held = tempfile::tempdir().unwrap();
-    {
-        let writer = Connection::open(&path).unwrap();
-        writer
-            .execute_batch(
-                "PRAGMA wal_autocheckpoint = 0;
-                 UPDATE stats_lists_pages SET known = 1, epoch = 5, pages = 3 WHERE id = 1;",
-            )
-            .unwrap();
-        for side in ["", "-wal"] {
-            std::fs::copy(
-                format!("{}{side}", path.display()),
-                held.path().join(format!("{}{side}", query_log::FILE)),
-            )
-            .unwrap();
-        }
-    }
-    let path = held.path().join(query_log::FILE);
-    assert!(
-        std::fs::metadata(format!("{}-wal", path.display()))
-            .unwrap()
-            .len()
-            > 0
-    );
-    hooks::give_free(1024);
-    let result = rewrite_in(held.path(), Store::Telemetry);
-    hooks::clear();
-    assert_eq!(left_of(&result), Some(Left::SameRows), "{result:?}");
-    let row: (i64, i64, i64) = Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT pages, known, epoch FROM stats_lists_pages",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(row, (3, 1, 5));
-}
-
-/// A store at an older schema, at a newer one, and a state file that holds the tables but another
-/// application id: each refused, with its rows. The state file with a part past the build, and
-/// with a part that this build does not know, as a later build writes it, too. Breaks: no list of tables; no
-/// check of the application id; no check of each part.
+/// A state file that holds the tables but another application id: refused, with its rows. The
+/// state file with a part before the build, with a part past the build, and with a part that this
+/// build does not know, as a later build writes it, too. Breaks: no check of the application id;
+/// no check of each part; a part before the build taken as the newest.
 #[test]
 fn a_store_of_another_schema_is_refused() {
     type Change = fn(&Connection);
-    let cases: [(Store, Change, &str); 5] = [
-        (
-            Store::Telemetry,
-            |c| {
-                c.execute_batch(
-                    "DELETE FROM schema_version WHERE version = (SELECT MAX(version) FROM schema_version)",
-                )
-                .unwrap();
-            },
-            "Start the server once",
-        ),
-        (
-            Store::Telemetry,
-            |c| {
-                c.execute_batch("INSERT INTO schema_version (version) VALUES (99)")
-                    .unwrap();
-            },
-            "a later build wrote",
-        ),
+    let cases: [(Store, Change, &str); 4] = [
         (
             Store::State,
             |c| c.execute_batch("PRAGMA application_id = 0").unwrap(),
             "not a database of this server",
+        ),
+        (
+            Store::State,
+            |c| {
+                // A part one step before the newest of this build: a part of two steps or more,
+                // since no part is at a version below 1.
+                let lowered = c
+                    .execute(
+                        "UPDATE schema_parts SET version = version - 1
+                          WHERE part = (SELECT part FROM schema_parts WHERE version > 1 LIMIT 1)",
+                        [],
+                    )
+                    .unwrap();
+                assert_eq!(lowered, 1, "a part of two steps or more");
+            },
+            ", and this build writes",
         ),
         (
             Store::State,
@@ -506,8 +373,7 @@ fn every_store_is_rewritten_or_named_left() {
 }
 
 /// Each store's newest version and its tables are those that its own open makes, so a migration
-/// that adds a version or a table makes this fail until the rewrite knows it. The query log holds
-/// its migrations private, so this is what keeps [`TELEMETRY_NEWEST`] true.
+/// that adds a version or a table makes this fail until the rewrite knows it.
 #[test]
 fn each_store_names_its_newest_version_and_its_tables() {
     for store in Store::ALL {
@@ -526,14 +392,7 @@ fn each_store_names_its_newest_version_and_its_tables() {
             .unwrap();
         let spec = store.spec();
         match spec.versions {
-            Versions::Store(newest) => {
-                let version: u32 = connection
-                    .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                        row.get(0)
-                    })
-                    .unwrap();
-                assert_eq!(newest, version, "{store:?}");
-            }
+            Versions::Store(_) => panic!("{store:?} keeps no table schema_version of its own"),
             Versions::Parts(parts) => {
                 let found: BTreeSet<(String, u32)> = connection
                     .prepare("SELECT part, version FROM schema_parts")
@@ -647,7 +506,7 @@ fn the_sweep_of_a_start_waits_for_an_account_command() {
 /// store, its side files, the copy of a rewrite with its side files, and a file that a publication
 /// held aside.
 fn old_log_names() -> Vec<String> {
-    let file = Store::Telemetry.file();
+    let file = query_log::FILE;
     let mut names = Vec::new();
     for base in [file.to_owned(), format!("{file}{COPY_SUFFIX}")] {
         for side in ["", "-wal", "-shm", "-journal"] {
@@ -690,8 +549,8 @@ fn old_log_in(dir: &Path) -> Vec<(String, Option<Found>)> {
 
 /// The sweep of a start leaves every name of the old query log byte for byte, with its mode,
 /// wherever `telemetry.place` puts the log: the query log is a log of segments, and no start opens
-/// the old store. Break: `Store::ALL` in the sweep, which deletes the copy of a rewrite and its side
-/// files where the file names the state root or is missing.
+/// the old store. Break: the sweep of a start takes `query_log::FILE` as a store, which deletes the
+/// copy of a rewrite and its side files.
 #[test]
 fn the_sweep_of_a_start_leaves_the_old_query_log() {
     use std::os::unix::fs::MetadataExt as _;

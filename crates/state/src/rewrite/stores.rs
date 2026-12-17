@@ -12,24 +12,20 @@ use crate::error::StoreError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Store {
     State,
-    Telemetry,
 }
 
-/// The newest schema of the query log. Its migrations are private to the crate `query-log`, so
-/// this is held to them by a test (`rewrite::store_tests`), which fails when a migration is added.
-const TELEMETRY_NEWEST: u32 = 22;
-
 /// The files of the state root named like a store that the rewrite leaves, each for its reason.
-/// None today: the lock of the root, which the claim holds, is `owner.lock`, and no store. A change
-/// that makes a new store file puts it in [`Store::ALL`] or here, and a test fails until it does.
-pub const LEFT: [&str; 0] = [];
+/// `telemetry.sqlite` is the query log of an older build, which no build reads: the query log of
+/// this build is a log of segments. The lock of the root, which the claim holds, is `owner.lock`,
+/// and no store. A change that makes a new store file puts it in [`Store::ALL`] or here, and a
+/// test fails until it does.
+pub const LEFT: [&str; 1] = [query_log::FILE];
 
 impl Store {
-    /// Every store, in the order of a rewrite: the state file first, and the largest last, so a
-    /// short store is done before the long one. The files that an older build kept for the
-    /// accounts, the ledger, the serial witness and the times of records are no store of this
-    /// build: a rewrite never opens them.
-    pub const ALL: [Self; 2] = [Self::State, Self::Telemetry];
+    /// Every store: the state file alone. The files that an older build kept for the accounts,
+    /// the ledger, the serial witness, the times of records and the query log are no store of
+    /// this build: a rewrite never opens them.
+    pub const ALL: [Self; 1] = [Self::State];
 
     /// The stores that the start sweeps and that a bare `tadoru rewrite` takes: the state file
     /// alone. The query log is a log of segments, which needs no rewrite, so the files of the old
@@ -40,7 +36,6 @@ impl Store {
     pub const fn file(self) -> &'static str {
         match self {
             Self::State => sqlite_base::part::FILE,
-            Self::Telemetry => query_log::FILE,
         }
     }
 
@@ -55,7 +50,6 @@ impl Store {
     pub const fn label(self) -> &'static str {
         match self {
             Self::State => "state",
-            Self::Telemetry => "telemetry",
         }
     }
 
@@ -99,7 +93,6 @@ impl Store {
                 ],
                 application_id: i64::from(sqlite_base::part::APPLICATION_ID),
                 check: Check::Integrity,
-                lists: false,
                 // A start or a restore that did not finish a publication or a build of the file
                 // would then act on the rewritten file.
                 blockers: &[
@@ -109,40 +102,9 @@ impl Store {
                     sqlite_base::part::MARKER_NEW,
                 ],
             },
-            Self::Telemetry => Spec {
-                file,
-                versions: Versions::Store(TELEMETRY_NEWEST),
-                tables: TELEMETRY_TABLES,
-                application_id: 0,
-                // A full check of a large log reads each index once per row. The row comparison
-                // holds the rows.
-                check: Check::Quick,
-                lists: true,
-                blockers: &[],
-            },
         }
     }
 }
-
-/// The tables of `telemetry.sqlite` at its newest schema.
-const TELEMETRY_TABLES: &[&str] = &[
-    "queries",
-    "drops",
-    "redactions",
-    "stats_hourly",
-    "stats_clients",
-    "stats_domains",
-    "stats_watermark",
-    "stats_kept",
-    "stats_qtypes",
-    "stats_rcodes",
-    "stats_blocked",
-    "stats_lists_pages",
-    "queries_counted",
-    "counted_watermark",
-    "sample_runs",
-    "stats_sampled",
-];
 
 /// Delete what a rewrite of `store` that stopped left, the copy and its side files, whether the
 /// store is there or not, and put back a file of another process that its publication held aside.

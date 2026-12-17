@@ -643,8 +643,8 @@ mod tests {
 
     /// A bare rewrite rewrites the state file and leaves each name of the old query log byte for
     /// byte, with its mode and its inode: the query log is a log of segments, which needs no
-    /// rewrite. Break: `Store::ALL` in place of `Store::SWEPT`, which sweeps the copy of a rewrite
-    /// and its side files, and then refuses the planted `telemetry.sqlite`.
+    /// rewrite. Break: the sweep of the command takes `query_log::FILE` as a store, which deletes
+    /// the copy of a rewrite and its side files.
     #[test]
     fn a_bare_rewrite_leaves_the_old_query_log() {
         let dir = tempfile::tempdir().unwrap();
@@ -663,7 +663,7 @@ mod tests {
 
     /// `--only telemetry`, alone or beside `--only state`, refuses with its line before it opens the
     /// root, and every file stays: the state file by its inode, and each name of the old query log
-    /// byte for byte. Break: map `telemetry` to `Store::Telemetry`, and the run takes the old file.
+    /// byte for byte. Break: map `telemetry` to `Store::State`, and the run rewrites the state file.
     #[test]
     fn only_telemetry_refuses_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();

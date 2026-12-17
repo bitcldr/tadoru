@@ -209,26 +209,13 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
     gate(Gate::Copied, root);
     unswapped(&copy)?;
 
-    // The copy, attached to the held connection, and what the copy forgets.
+    // The copy, attached to the held connection.
     connection
         .execute("ATTACH ?1 AS out", [&output])
         .map_err(|error| same(sqlite_words("opening the copy", &error)))?;
     let checked = (|| {
         unswapped(&copy)?;
         step("prepare");
-        if spec.lists {
-            let forgot = connection
-                .execute(
-                    "UPDATE out.stats_lists_pages SET known = 0, epoch = epoch + 1 WHERE id = 1",
-                    [],
-                )
-                .map_err(|error| same(sqlite_words("preparing the copy", &error)))?;
-            if forgot != 1 {
-                return Err(same(String::from(
-                    "the copy holds no count of the pages of the lists",
-                )));
-            }
-        }
         // The check, on the held connection, which alone can read the source.
         step("check");
         check(&connection, spec).map_err(|problem| {

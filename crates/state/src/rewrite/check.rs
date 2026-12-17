@@ -38,6 +38,7 @@ pub(super) fn schema(connection: &Connection, spec: &Spec) -> Result<(), String>
             .map_err(|error| format!("reading its schema: {error}"))
     };
     match spec.versions {
+        #[cfg(test)]
         Versions::Store(newest) => {
             if !has("schema_version")? {
                 return Err(not_ours());
@@ -101,8 +102,7 @@ fn versioned(version: u32, newest: u32, what: &str) -> Result<(), String> {
         return Err(format!(
             "{what} is at schema version {version}, and this build writes {newest}. Start the \
              server once, so that it brings the store up, stop it, and run this again. The start \
-             serves, so the query log can take new rows meanwhile, which the rewrite then keeps as \
-             rows"
+             serves, so the store can take changes meanwhile, which the rewrite then keeps"
         ));
     }
     if version > newest {
@@ -125,7 +125,6 @@ fn pragma_i64(connection: &Connection, schema: &str, name: &str) -> Result<i64, 
 pub(super) fn check(connection: &Connection, spec: &Spec) -> Result<(), String> {
     let pragma = match spec.check {
         Check::Integrity => "PRAGMA out.integrity_check",
-        Check::Quick => "PRAGMA out.quick_check",
     };
     let answer: String = connection
         .query_row(pragma, [], |row| row.get(0))
@@ -176,39 +175,9 @@ pub(super) fn check(connection: &Connection, spec: &Spec) -> Result<(), String> 
             .collect()
     };
     for table in &tables {
-        if spec.lists && table == "stats_lists_pages" {
-            forgotten(connection)?;
-            continue;
-        }
         same_rows(connection, table)?;
     }
     Ok(())
-}
-
-/// The one row that the copy of the query log changes: the count of the pages of the lists,
-/// forgotten with its epoch one higher, and its sum of changes kept.
-fn forgotten(connection: &Connection) -> Result<(), String> {
-    let row = |schema: &str| -> Result<Vec<(i64, i64, i64, i64)>, String> {
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT id, pages, known, epoch FROM {schema}.stats_lists_pages ORDER BY id"
-            ))
-            .map_err(|error| format!("reading stats_lists_pages: {error}"))?;
-        statement
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .and_then(Iterator::collect)
-            .map_err(|error| format!("reading stats_lists_pages: {error}"))
-    };
-    let expected: Vec<_> = row("main")?
-        .into_iter()
-        .map(|(id, pages, _, epoch)| (id, pages, 0, epoch + 1))
-        .collect();
-    match row("out")? == expected {
-        true => Ok(()),
-        false => Err(String::from("its rows of stats_lists_pages differ")),
-    }
 }
 
 /// An identifier quoted for SQL.

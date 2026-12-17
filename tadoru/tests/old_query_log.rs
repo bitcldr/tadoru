@@ -172,9 +172,8 @@ fn started_until_the_timer(dir: &Path, port: u16) -> (Server, Vec<String>, Vec<S
 /// and a file aside that no sweep can sort out, gets to its last step and answers DNS. Each name
 /// keeps its bytes, its mode and its inode while the server runs and after it stops: the start
 /// sweeps the copies of the state file alone. The one warning of the start names exactly those
-/// files. Break: `Store::ALL` in the sweep of the start, which
-/// deletes the copy of a rewrite of the old store and its side files, and stops the start at the
-/// file aside.
+/// files. Break: the sweep of the start takes `query_log::FILE` as a store, which deletes the copy
+/// of a rewrite of the old store and its side files, and stops the start at the file aside.
 #[test]
 fn a_start_leaves_every_file_of_the_old_query_log() {
     let dir = tempfile::tempdir().unwrap();

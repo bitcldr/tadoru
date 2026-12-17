@@ -272,7 +272,7 @@ fn held_at(gate: &Path, server: &mut Server) {
 /// is done, and the server is stopped only once the query log said it is ready. The log of
 /// segments makes no `telemetry.sqlite`, so the rewrite has none to rewrite. Breaks: no claim (the
 /// rewrite runs beside the server); no sweep at the start (the copy of the state file stays);
-/// `Store::ALL` in the sweep (the copy of the old query log goes).
+/// the sweep of the start takes `query_log::FILE` as a store (the copy of the old query log goes).
 #[cfg(debug_assertions)]
 #[test]
 fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
@@ -542,7 +542,8 @@ fn a_root_that_is_not_there_is_left_unmade() {
 
 /// The copy of the state file that a rewrite left goes before the look: the run says so, and the
 /// state file is rewritten. The copy of a rewrite of the old query log stays byte for byte, with
-/// no line of it. Breaks: the sweep after the look; `Store::ALL` in the sweep of the rewrite.
+/// no line of it. Breaks: the sweep after the look; the sweep of the rewrite takes
+/// `query_log::FILE` as a store.
 #[test]
 fn the_copies_go_before_the_look() {
     let dir = tempfile::tempdir().unwrap();

@@ -24,7 +24,6 @@ pub(super) const SPEC: Spec = Spec {
     tables: &["things", "keyed", "counted"],
     application_id: APPLICATION_ID,
     check: Check::Integrity,
-    lists: false,
     blockers: &[],
 };
 

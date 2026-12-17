@@ -361,32 +361,30 @@ fn fragment(path: &Path, table: &str, by: u8) {
 }
 
 /// A copy whose page holds a wrong count of fragmented bytes reads row by row, and the check of the
-/// copy refuses it: the integrity check of a small store, and the quick check of the query log.
-/// Breaks: no integrity check, or no quick check (the row comparison passes, and the copy is
-/// published).
+/// copy refuses it: the integrity check of the store. Break: no integrity check (the row comparison
+/// passes, and the copy is published).
 #[test]
 fn a_copy_that_fails_its_check_is_deleted() {
-    for check in [Check::Integrity, Check::Quick] {
-        let (dir, path) = fixture("NONE", 4096, true);
-        let before = dump(&path);
-        let copy = dir.path().join(format!("{FILE}{COPY_SUFFIX}"));
-        hooks::at(move |gate, _| {
-            if gate == Gate::Copied {
-                fragment(&copy, "keyed", 3);
-            }
-        });
-        let spec = Spec { check, ..SPEC };
-        let result = rewrite_in(dir.path(), &spec);
-        hooks::clear();
-        assert_eq!(
-            left_of(&result),
-            Some(Left::SameRows),
-            "{check:?}: {result:?}"
-        );
-        assert!(result.unwrap_err().to_string().contains("check"));
-        assert_eq!(dump(&path), before);
-        assert_eq!(sides(dir.path()), Vec::<String>::new(), "{check:?}");
-    }
+    let check = Check::Integrity;
+    let (dir, path) = fixture("NONE", 4096, true);
+    let before = dump(&path);
+    let copy = dir.path().join(format!("{FILE}{COPY_SUFFIX}"));
+    hooks::at(move |gate, _| {
+        if gate == Gate::Copied {
+            fragment(&copy, "keyed", 3);
+        }
+    });
+    let spec = Spec { check, ..SPEC };
+    let result = rewrite_in(dir.path(), &spec);
+    hooks::clear();
+    assert_eq!(
+        left_of(&result),
+        Some(Left::SameRows),
+        "{check:?}: {result:?}"
+    );
+    assert!(result.unwrap_err().to_string().contains("check"));
+    assert_eq!(dump(&path), before);
+    assert_eq!(sides(dir.path()), Vec::<String>::new(), "{check:?}");
 }
 
 /// The steps run in the order of their flushes: the fold and the flush of the directory after it,
