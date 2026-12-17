@@ -25,7 +25,7 @@ plain bytes.
 | `crates/state`             | The SQLite stores but the query log, with the backup, the restore and the rewrite        |
 | `crates/zone-store`        | The zone files of the state root: the journals, the learned stubs and the zone clock     |
 | `crates/sqlite-base`       | What every SQLite store shares: the open and the migration of a file, and its error      |
-| `crates/query-log`         | The query log and its statistics: the writer, the folds, the reads, where the store runs |
+| `crates/query-log`         | The query log and its statistics: the segments, the writer, the rollups, the reads, where the store runs |
 | `crates/pipeline`          | The request pipeline that every transport shares                                         |
 | `crates/server`            | The transport adapters: UDP, TCP, DNS over TLS, DNS over HTTPS and DNS over QUIC         |
 | `crates/http3-quic`        | HTTP/3 on QUIC for the listeners: the glue of h3 on quinn, and its bounds. No DNS        |
@@ -57,7 +57,7 @@ the cache, the zone engine, DNSSEC validation and the blocking engine.
 
 Proven libraries carry the rest. tokio runs the async work, rustls does TLS, quinn does QUIC, and
 hyper and axum serve HTTP. ring and RustCrypto give the cryptographic primitives. SQLite holds the
-state and the query log.
+state. The query log keeps files of its own, and zstd compresses their frames.
 
 ## Who writes what
 

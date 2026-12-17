@@ -27,10 +27,14 @@ Nothing has to stop. Each database is copied through SQLite's own backup interfa
 is consistent against a live one, and a generation never changes after it is written.
 
 Each database is copied in one pass, from one snapshot. The copy holds the database as it was when
-its pass began. The server keeps answering and writing meanwhile, so a busy query log does not hold
-the backup up. What the server writes during the pass stays in the write-ahead log (the `-wal` file
-beside the database) until the pass ends. The server folds it in afterwards. A pass reads the
-whole file, so a large query log takes seconds to copy, and longer on a slow disk.
+its pass began. The server keeps answering and writing meanwhile. What the server writes during the
+pass stays in the write-ahead log (the `-wal` file beside the database) until the pass ends. The
+server folds it in afterwards. A pass reads the whole file, so a large database takes longer to
+copy on a slow disk.
+
+The query log is no database. The backup copies each file of its tree as it is. Meanwhile the
+server adds new rows at the end of the newest files
+([What is in the archive, and what is not](#what-is-in-the-archive-and-what-is-not)).
 
 The backup stages all that goes into the archive in a staging folder of its own. The folder is
 beside the archive where no other user can change a part of the path of the folder of the archive:
@@ -322,18 +326,18 @@ the restore leaves the whole tree in the archive, and the tree here stays.
   service keeps it, a reboot empties it, and no archive ever holds it.
 
 An archive holds the query log as the backup's copy of it ended, which is before the backup writes
-the archive. The copy starts again when the log changes under it, so a copy that a redaction
-overtakes ends with the cleared log. A copy that ended before the redaction holds the values that
-the redaction cleared, even when the archive ended after it. A restore of that archive brings
-them back. Delete such archives, or redact again after the restore.
+the archive. While the copy runs, a redaction writes no file of the tree. A request for a redaction
+then waits up to 20 seconds for the end of the copy. Past that it answers 429 `busy`, and nothing is
+cleared: ask again after the backup. So the archive holds the tree before the redaction, the tree
+after it, or the job of the redaction with the files that the job still owes. The restored server
+runs such a job at its start.
+A copy of the tree before the redaction holds the values that the redaction cleared, even when the
+archive ended after it. A restore of that archive brings them back. Delete such archives, or redact
+again after the restore.
 
-When the scrub of a redaction ends, no free page of the query log holds a value that the redaction
-cleared. The log says `the query log gave back its free pages and cut its write-ahead log`, and
-`dns_querylog_scrub_pending` reads 0. That holds for the file at that moment, not for later. The
-unused space inside the pages in use can still hold copies of cleared values. A prune after the
-scrub can free such a page with its copy in it, and that prune owes no new scrub. So start the
-backup soon after the scrub ends. The copy can still hold cleared values in the unused space of its
-pages in use, and in a page that a prune freed since.
+A redaction writes each file that holds a cleared value again, as a new file, and renames it over
+the old one. So after its 200 answer, no file of the tree holds a value that it cleared. A backup
+that starts after that answer carries none.
 [What a redaction clears from the file](query-log.md#what-a-redaction-clears-from-the-file) says
 what a redaction clears.
 

@@ -1857,12 +1857,13 @@ keeps answering and the list keeps whatever it held. The line says each where it
 read them without the exit code changing.
 
 The line names the state of the query log after the blocklists, and the `query_log` field of
-`--json` holds the same word. `opening` means the server is still opening the log database, which
-after an upgrade can take minutes. The rows of those queries wait in memory. `ready` means the
-database is open and the routes of the log answer. A later write that fails shows as lost rows in
-the server log, not in this field. `off` means the database did not open, so nothing is written
-until the next start, and the log routes answer 503. The exit code stays zero in all three, because
-DNS answers without the log. [While the log opens](query-log.md#while-the-log-opens) says more.
+`--json` holds the same word. `opening` means the server is still opening the log: it checks the
+place of the log and opens its files. The rows of those queries wait in memory. `ready` means the
+log is open and the routes of the log answer. A later write that fails does not change this
+field: where the log then takes no row until a restart, `telemetry.writes_stopped` of `--json`
+says so, and the line adds `query log writes stopped`. `off` means the log did not open, so
+nothing is written until the next start, and the log routes answer 503. The exit code stays zero in
+all three, because DNS answers without the log. [While the log opens](query-log.md#while-the-log-opens) says more.
 
 A query log in memory says so, and a log that is off says why, in the word of
 `telemetry.off.reason` of `--json`:
@@ -2184,9 +2185,8 @@ must rewrite such a file runs the older build, which still has those words.
 
 SQLite leaves copies of old values inside the pages of a file that stay in use. Such copies sit in a
 page that it rebuilds. They sit in a free page that comes back as part of the free list. They sit in
-the end of a page that a new row reuses. A redaction of the query log and the removal of an account
-zero what they free. These copies still stay ([The query log](query-log.md) and
-[Accounts](accounts.md) say which). A release before those fixes left more. `rewrite` writes each
+the end of a page that a new row reuses. The removal of an account zeroes what it frees. These copies
+still stay ([Accounts](accounts.md) says which). A release before that fix left more. `rewrite` writes each
 store again as a new file that holds its rows and nothing else. It checks it against the old file
 row by row, and puts it in place. Every row stays, with its number, so a cursor of the history of
 the accounts still works, and nobody is logged out. A store also gets incremental auto-vacuum, where
@@ -2235,5 +2235,5 @@ What stays out of reach:
 - an archive taken before, which a restore brings back, so run the rewrite after a restore too;
 - what the server writes after the rewrite.
 
-Run it when it matters, such as after a redaction, after an account was removed, and before a backup
-that leaves the machine.
+Run it when it matters, such as after an account was removed, and before a backup that leaves the
+machine. A redaction of the query log needs no rewrite: it writes each file of the log again itself.

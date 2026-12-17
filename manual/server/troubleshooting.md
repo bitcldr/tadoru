@@ -4711,8 +4711,8 @@ The ledger refuses the delete of a pending row. For such a row, restore an archi
 | 409    | A revision that moved, a tag from before a restore or an upgrade, an empty `If-Match`, or a change refused before                                                                                                                                                                                                                                                                                                 | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                                                                                                                                                                                                       |
 | 413    | The body passes the limit of the route (`body-too-large`)                                                                                                                                                                                                                                                                                                                                                         | Send a smaller body. The answer names the limit                                                                                                                                                                                                                                          |
 | 422    | A setting the server cannot use                                                                                                                                                                                                                                                                                                                                                                                   | Read the `setting` and `line` in the problem document                                                                                                                                                                                                                                    |
-| 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)                                                                                                                                                                                                                                                                                                                | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                                                                                                                                                                                                    |
-| 503    | The query log is off (`unavailable`), the query log is still opening its database (`query-log-starting`), a change did not settle in time (`still-writing`), a check of a change did not finish in time (`still-checking`), too many changes or checks wait (`too-many-changes`: at most four checks wait at once, so a save keeps at least four places), the server is stopping (`stopping`), a redaction waited 20 seconds for the writer of the query log (`still-clearing`), a redaction of `client` came before the privacy settings were read (`privacy-not-read`, see [A redaction answers privacy-not-read](#a-redaction-answers-privacy-not-read)), a read of the accounts did not end within 3 seconds (`accounts-busy`), too many bodies arrive at once (`busy`), two comparisons of revisions run already (`busy-comparing`), the request ran out of time with nothing recorded (`out-of-time`), the ledger did not answer for a key (`ledger-unread`), or a proxy left `api_trust` and its connection closes (no body, `Connection: close`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions` and look for the command that the answer names, or for that name with `#` and a revision after it, a later attempt of a change sent with no key. After `still-checking`, send the check again: a check writes nothing. After `stopping`, send it again once the server is back. After a proxy left `api_trust`, its next connection is served as one client. A change that answered `still-writing` keeps its body counted until it ends, so a `busy` after a `still-writing` means that the write path is held: wait for that change to settle. Otherwise, and after `query-log-starting`, try again in a moment |
+| 429    | Too many failed attempts with this credential, too many attempts at once (`too-many-in-flight`), or a redaction that the writer of the query log did not take within 20 seconds, as while a backup holds the log (`busy`) | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second. For a redaction, nothing was cleared: ask again |
+| 503    | The query log is off (`unavailable`), the query log is still starting (`query-log-starting`), a change did not settle in time (`still-writing`), a check of a change did not finish in time (`still-checking`), too many changes or checks wait (`too-many-changes`: at most four checks wait at once, so a save keeps at least four places), the server is stopping (`stopping`), a redaction runs, 64 requests of a redaction wait already, or the job of a redaction did not end within 20 seconds (`still-clearing`), a redaction of `client` came before the privacy settings were read (`privacy-not-read`, see [A redaction answers privacy-not-read](#a-redaction-answers-privacy-not-read)), a read of the accounts did not end within 3 seconds (`accounts-busy`), too many bodies arrive at once (`busy`), two comparisons of revisions run already (`busy-comparing`), the request ran out of time with nothing recorded (`out-of-time`), the ledger did not answer for a key (`ledger-unread`), or a proxy left `api_trust` and its connection closes (no body, `Connection: close`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions` and look for the command that the answer names, or for that name with `#` and a revision after it, a later attempt of a change sent with no key. After `still-checking`, send the check again: a check writes nothing. After `stopping`, send it again once the server is back. After a proxy left `api_trust`, its next connection is served as one client. A change that answered `still-writing` keeps its body counted until it ends, so a `busy` after a `still-writing` means that the write path is held: wait for that change to settle. Otherwise, and after `query-log-starting`, try again in a moment. For a job of a redaction that did not end, do not ask again: read `GET /api/queries` to see whether the column is clear |
 
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
@@ -4889,98 +4889,67 @@ and the socket still gives the whole report.
 
 ## The query log answers query-log-starting
 
-`GET /api/queries`, `POST /api/queries/redact`, `GET /api/stats/hourly`, `GET /api/stats/top` and
-`GET /api/stats/top-blocked` answer 503 `query-log-starting` while the query log opens its
-database. After an upgrade, the
-server brings that database up to date in the background, and that can take minutes for a large
-log. The server answers DNS meanwhile. The rows of those queries wait in memory until the log is
-open, 4096 of them at most. Past that, a row is lost, and `dns_querylog_dropped_total` counts it
-with `reason="queue_full"`. A redaction asked in that time clears nothing, so ask for it again
-once the log is open.
+`GET /api/queries`, `POST /api/queries/redact`, `GET /api/stats/hourly`, `GET /api/stats/top`,
+`GET /api/stats/top-blocked` and `GET /api/stats/latency` answer 503 `query-log-starting` while
+the query log starts. The start reads the segments of the log and counts the hour that is open.
+The server answers DNS meanwhile. The rows of those queries wait in memory. Where the queue of the
+log is full, at 4096 rows or 16 MiB, a row is lost, and `dns_querylog_dropped_total` counts it with
+`reason="queue_full"`. A redaction asked in that time gets the same answer and clears nothing, so
+ask for it again once the log is ready.
 
-The server log says `the query log is open` once it is, and `took_ms` says how long the open took.
-Where rows were lost meanwhile, the warning `the query log lost N rows while it opened, because its
-queue was full` follows it. Try again in a moment. Where the open failed, the routes answer 503 `unavailable` instead, and the
-error line `the query log could not be opened` says why. Every query then counts as a lost row,
-with `reason="log_off"`.
+Try again in a moment. The server log says `the query log is ready` once the log is ready, and
+`tree` names its directory. A start can wait, and the routes answer `query-log-starting` while it
+does:
 
-A stop while the log opens waits 5 seconds for it. Past them, the server exits, the step of the
-upgrade that ran does not commit, and the rows that waited in memory are lost. The next start runs
-the upgrade again from the last step that committed.
+| The line | What it means | What to do |
+| --- | --- | --- |
+| `the start of the query log waits for a backup` | A `tadoru backup` holds the files of the log. The start tries again each second | Nothing. The start goes on once the backup ends |
+| `the start of the query log waits for room: it prunes and tries again each minute, and where the seals cover no segment that can go, it needs a larger retention_mib` | The start found no room for a step, as [The query log has no room](#the-query-log-has-no-room) says | Free space on the disk of the log, or raise `retention_mib` and restart the server |
 
-The upgrade to this build copies the query log once, to give each row an identifier. That copy is
-most of the time the log takes to open after the upgrade. After the copy, the log gives the space
-of the old copy back to the disk, about 100 ms of it before it is open, and the rest in steps of
-about 100 ms between batches of rows once it is open. A stop in that part leaves the upgrade done.
-The next start gives back the rest where the file is still mostly free space. Below that, the free
-space stays in the file, and new rows take it.
+Where the start cannot run the log, the error line `telemetry is off at this start, so no query and
+no statistic is recorded. DNS answers` says why in its `reason`. The routes then answer 503
+`unavailable` instead, and every query counts as a lost row, with `reason="log_off"`.
+
+A stop while the log starts waits 5 seconds for it in all. Past them, the server says `the limit of
+the stop ended before the query log started`, and the rows that waited in memory are lost. The
+next start reads the segments again.
 
 ## The query log loses rows as queue_full
 
 `dns_querylog_dropped_total{reason="queue_full"}` counts the rows that came while the queue of the
-query log was full. The query log page says how many rows of its range were lost. The writer takes
-rows off the queue between its batches, and a turn of the writer that takes more than a second,
-past its wait for rows, says so at most once a minute:
-`a turn of the query log writer took N ms, so rows waited in its queue`. `lost` counts the rows
-that a full queue lost in the slow turns since the last line, and it is a warning where that count
-is above 0. `parts` names each part of the turn that took 10 ms or more:
+query log was full. The queue holds 4096 rows or 16 MiB at most. The query log page says how many
+rows of its range were lost. A query never waits for the log. One thread takes the rows off the
+queue. One writer writes them to the open segment every 60 seconds, or sooner at 4096 rows or
+4 MiB, with one sync. A new row shows to the reads within a second, before its write.
 
-| Part        | What took the time                                                                 |
-| ----------- | ---------------------------------------------------------------------------------- |
-| `write`     | The write of a batch of rows. A slow disk                                           |
-| `prune`     | The prune and the give-back of free space. See `rows_by_age` and `rows_by_size`    |
-| `fold`      | A fold that a route asked for                                                       |
-| `redact`    | A clear of a column, which can take minutes                                         |
-| `fold turn` | The publication of the hourly counts, every five minutes                            |
-| `scrub`     | The scrub of the file after a clear or a start                                      |
-| `flush`     | Batches written before a fold or a clear                                            |
-| `drops`     | The record of the lost rows                                                         |
-| `other`     | The rest of the turn                                                                |
+Rows wait longer where the disk is slow. Two fields of the health say so:
 
-`slow_turns` counts the slow turns since the last line, and `wal_bytes` is the size of the
-write-ahead log. No such line does not rule out a writer that fell behind: a turn under a second
-can still fill the queue in a burst, and the line of the slow turns of a minute comes only at the
-next slow turn after it. A burst of queries faster than the writer often comes from one device, and
-the busiest devices of the query log page show it.
+| Field                     | What it says                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| `telemetry.lag`           | The age in seconds of the oldest question that waits in the queue, where it is 1 second or more |
+| `telemetry.writes_behind` | The age in seconds of the oldest row that no sync covers, where it is more than two flushes     |
 
-## The query log is off after an upgrade
+Once the writes fall behind, the server log warns
+`the query log writes behind: the oldest row that no sync covers is older than two flushes`.
+`age_s` gives that age. Once they catch up, it says `the query log writes are no longer behind`.
+`dns_querylog_sync_seconds` gives the time of each sync, and a sync of seconds points at a slow
+disk. A burst of queries faster than the writer often comes from one device, and the busiest
+devices of the query log page show it.
 
-The upgrade to this build copies the query log once. Before the copy, the server checks two things.
-Where either fails, the copy does not begin, nothing of it is written, and the query log stays at
-the version it had before the upgrade. The log stays off for this run
-of the server, its routes answer 503 `unavailable`, and each query counts in
-`dns_querylog_dropped_total` with `reason="log_off"`. The server answers DNS all the same. The next
-start checks again.
+## The query log is empty after an upgrade
 
-The server log has the line `the query log could not be opened, so nothing is recorded`, and its
-`error` says which check failed:
+An older build kept the query log and its statistics in `telemetry.sqlite`, in the state root. This
+build keeps them in the tree `telemetry/`, and never reads, writes, copies or deletes
+`telemetry.sqlite`. After an upgrade from such a build, the query log and the statistics start
+empty. The rows of before stay in the old file. DNS answers all the same.
 
-| The error says                                                         | What to do                                                       |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `... needs N bytes free on its file system, where M are free`           | Free space on the disk of the state root, then start the server again. Or stop the server and move `telemetry.sqlite` out of the state root, with `telemetry.sqlite-wal` and `telemetry.sqlite-shm` beside it where they are there: the server starts an empty log, and the old rows and statistics are gone |
-| `... depends on the table queries, and the upgrade would drop or change it` | Somebody added a trigger, an index, a view or a table to `telemetry.sqlite` by hand. Stop the server, remove the object that the error names with `sqlite3`, and start the server again |
-
-The copy needs about twice the size of the query log, and 8 MiB more. Lowering `max_size` does not
-help, because the log prunes nothing while it is off.
-
-The upgrade also builds an index for the sort by time taken, after the copy. It checks the room
-for it in the same way, and the first row of the table above is its refusal too. The index needs
-about 128 bytes for each row of the log, and 8 MiB more, less the free pages already in the file.
-Where it refuses, the steps before it stay done, so the next start checks the room of the index
-alone.
-
-The check does not count the temporary files of the copy. When the copy builds an index larger than
-about 128 MiB, which a log near the default limit of 512 MiB can have, SQLite sorts part of it in
-temporary files. It puts them in the first of these that it can write: `SQLITE_TMPDIR`, `TMPDIR`,
-`/var/tmp`, `/usr/tmp`, `/tmp`. Where that is a small file system, or one in memory, the copy can
-fail when it is full, and the log is off for the run. Point `SQLITE_TMPDIR` at a directory on a
-disk with room for about a third of the size of the log. Set it in the environment of the service,
-because the server ignores `TMPDIR` when it runs with the capability to bind port 53. Under the
-systemd unit, add the directory to `ReadWritePaths` too.
-
-`could not read the free space of the state root, so the upgrade of the query log runs without the
-check` is a warning. The copy runs. Where the disk fills during it, the copy is undone, and the
-error of the log says `database or disk is full`.
+At each start, the server log warns `these files hold the query log of an older build, which this
+build never reads, writes or deletes. Move them out of the way to keep the old rows, or delete
+them`. `files` names each file. The server looks for `telemetry.sqlite`, its side files, the
+copies that a rewrite of an older build left, and the files that an older build moved aside. It
+looks in the state root, and in the directory of a query log in memory that `telemetry.place`
+names. To end the warning, stop the server, and move those files out of that directory or delete
+them. Only an older build reads them.
 
 A restore of an archive of an older build that holds `telemetry.sqlite` says `this archive holds
 telemetry.sqlite, the query log of an older build, which this server no longer reads`. The restore
@@ -5052,12 +5021,12 @@ server answers DNS with each of them but the last, which stops the start.
 | `this start cannot tell whether telemetry.place is the record of this state root, so it writes nothing. The query log on the disk runs in the state root, and one in memory is off` | The server could not read the device and the inode of its state root, which tie `telemetry.place` to it, and `reason` says why, such as a refusal of the system. The file is not damaged. On the disk the health gives `old_copy` as not known, and in memory `telemetry.off.reason` is `place_unrecorded` | Fix what `reason` names, such as the mode or the owner of the state root or of a directory above it, and start the server again. Do not delete `telemetry.place`: the next start that reads the state root takes it as before |
 | `telemetry.place was written for another state root, so this state root takes a new id. Nothing is deleted` | As the line above, where no store of that record is in the runtime root of this start, or where it went with a reboot. It also comes after a reboot that gave the disk of the state root another device number. The query log on the disk keeps its rows: only its id changes | Nothing |
 | `telemetry.place could not be written, so the next start writes or syncs it again` | A write of the file failed, and `error` says why, such as a full disk or a state root that the server cannot write. `renamed=true` says that the file holds the new place, and only the sync of the state root failed | Free space on the disk of the state root, or fix its owner. The next start writes the file again, or, where it holds the new place already, syncs the state root |
-| `the old copy of the query log is still at its old place. The server does not use it and never deletes it. Check the directory, and delete the files named by hand` | A change of `telemetry_storage` left the query log and the statistics of before at the old place. `directory` is its absolute path, `files` names each file with its octets, and `bytes` is the room in all. `boot_unknown=true` says that the boot of the machine is not known, so the server cannot show that this is the copy that it left | Check that `directory` is the one that this server left. Do not run a `tadoru backup` meanwhile: a backup reads the store of the state root. Then delete each file that `files` names, in `directory`, and nothing else. In the state root, never delete the directory itself. In the runtime root, the directory `telemetry-<id>` holds the old copy alone, so it can go as a whole. The server does not use the copy, so it can run meanwhile. Within about a minute it sees that the copy is gone, says `the old copy of the query log is gone`, and ends its record. A copy in memory also goes with a reboot |
-| `the old place of the query log does not read, so the server cannot tell whether its old copy is there, and keeps the record of it` | The server could not read the old place, and `reason` says why: a refusal of the system, or a runtime root that is missing, that is another mount than the one that held the copy, or that is another directory than the one that held the copy. The last comes where the runtime root was renamed aside, swapped for a new directory on the same mount, or deleted and made again, or where `--runtime-dir` names another directory, in one boot: after a change of place, or after a start in memory under the new root, which keeps the store under the old one as its old copy. The server knows the runtime root by its device and inode, so a link or a bind mount of the same directory is the same root. These three reasons say that the copy can still be at its old path, not that it is there: a runtime root deleted with its store, as a unit without `RuntimeDirectoryPreserve=yes` does at a stop, or a new tmpfs that a container mounts at each start, leaves nothing, and the server cannot tell that from a root renamed aside. For a copy in memory, the line and the health name a `directory` only where the server read the directory of the copy, by its device and inode, and found it apart from the store that runs and from the state root. So they name none for these three reasons, nor for a refusal before that read: the path under the runtime root of now is not where the copy was, it can be the store that runs, and it can even sit inside the state root. A runtime root moved with the server stopped is not followed. Three limits stay. Where the boot of the machine is not known, no runtime root is compared. Where an older build moved a store from memory to the disk, its record holds no runtime root, so that old copy is judged by the device alone: a swap of its runtime root then ends the record, and the old copy stays, unreported, until a reboot. And while the server runs, a runtime root of the copy brought back at its path ends the record, since the path of the store that runs then leads to the copy: the next start records the store that ran as the old copy again | Fix what `reason` names, such as the owner of the directory, or bring back the runtime root of the copy at its path: the next look then reports the copy. Where you moved the runtime root on purpose, delete the old copy at its old path by hand: the record of it ends at the next reboot, or once that root is back at its path and the copy is gone, or at once where you stop the server and delete `telemetry.place` while the query log is on the disk. Where the runtime root went with its store, nothing is left to delete, and the record ends at the next reboot: keep the runtime root from a stop to the next start, as the unit does. The server looks again once a minute |
+| `the old copy of the query log is still at its old place. The server does not use it and never deletes it. Check the directory, and delete the files named by hand` | A change of `telemetry_storage` left the query log and the statistics of before at the old place. `directory` is its absolute path. `files` names the first 64 names, in the order of their bytes, each with its octets, and counts the rest as `and N more`. `bytes` is the room of all of them. A link, a folder 16 levels down, and a folder on another device count as one name each, and the server does not go into them. `boot_unknown=true` says that the boot of the machine is not known, so the server cannot show that this is the copy that it left | Check that `directory` is the one that this server left. Do not run a `tadoru backup` meanwhile: a backup reads the store of the state root. Then delete each file that `files` names, in `directory`, and nothing else. Where `files` counts more names, list the rest in `directory` by hand. In the state root, never delete the directory itself. In the runtime root, the directory `telemetry-<id>` holds the old copy alone, so it can go as a whole. The server does not use the copy, so it can run meanwhile. Within about a minute it sees that the copy is gone, says `the old copy of the query log is gone`, and ends its record. A copy in memory also goes with a reboot |
+| `the old place of the query log does not read, so the server cannot tell whether its old copy is there, and keeps the record of it` | The server could not read the old place, and `reason` says why: a refusal of the system, an old place that holds more than 100,000 names, which the look does not read past, or a runtime root that is missing, that is another mount than the one that held the copy, or that is another directory than the one that held the copy. The last comes where the runtime root was renamed aside, swapped for a new directory on the same mount, or deleted and made again, or where `--runtime-dir` names another directory, in one boot: after a change of place, or after a start in memory under the new root, which keeps the store under the old one as its old copy. The server knows the runtime root by its device and inode, so a link or a bind mount of the same directory is the same root. These three reasons say that the copy can still be at its old path, not that it is there: a runtime root deleted with its store, as a unit without `RuntimeDirectoryPreserve=yes` does at a stop, or a new tmpfs that a container mounts at each start, leaves nothing, and the server cannot tell that from a root renamed aside. For a copy in memory, the line and the health name a `directory` only where the server read the directory of the copy, by its device and inode, and found it apart from the store that runs and from the state root. So they name none for these three reasons, nor for a refusal before that read: the path under the runtime root of now is not where the copy was, it can be the store that runs, and it can even sit inside the state root. A runtime root moved with the server stopped is not followed. Three limits stay. Where the boot of the machine is not known, no runtime root is compared. Where an older build moved a store from memory to the disk, its record holds no runtime root, so that old copy is judged by the device alone: a swap of its runtime root then ends the record, and the old copy stays, unreported, until a reboot. And while the server runs, a runtime root of the copy brought back at its path ends the record, since the path of the store that runs then leads to the copy: the next start records the store that ran as the old copy again | Fix what `reason` names, such as the owner of the directory, or bring back the runtime root of the copy at its path: the next look then reports the copy. Where you moved the runtime root on purpose, delete the old copy at its old path by hand: the record of it ends at the next reboot, or once that root is back at its path and the copy is gone, or at once where you stop the server and delete `telemetry.place` while the query log is on the disk. Where the runtime root went with its store, nothing is left to delete, and the record ends at the next reboot: keep the runtime root from a stop to the next start, as the unit does. The server looks again once a minute |
 | `the runtime root is another directory than the one that held the query log in memory in this boot, so the store that it held can still be under the old runtime root, or went with it. The server reports it as an old copy that it cannot read until a reboot, and never deletes it` | A start in memory found that the runtime root is not the directory that held its store in this boot, by its device and inode: it was renamed aside, swapped for another directory or mount, or deleted and made again, or `--runtime-dir` names another directory. The store runs in the directory `directory_name` under the runtime root of now, and starts empty where `starts_empty=true`. `telemetry.place` keeps the store under the old root as its old copy, and the health gives it as an `old_copy` that does not read, with no directory. The server cannot tell whether the old root still stands | Where the old runtime root still stands, such as one renamed aside or the directory that `--runtime-dir` named before, find `directory_name` in it, check that no process holds its files, for example with `fuser -v` on each file, and delete it by hand. The record ends at the next reboot, or once that root is back at its path and the copy is gone. Where the root went with its store, nothing is left to delete: keep the runtime root from a stop to the next start, as the unit does with `RuntimeDirectoryPreserve=yes` |
 | `the record of the query log keeps one old copy only, so the server no longer reports this other copy of the query log, which can still be at its old place, such as an old runtime root. Check for its directory there by hand` | `telemetry.place` holds one old copy, and a start found a second one. Either a start in memory under a runtime root that replaced the old one in this boot found an old copy in the record already, and keeps that one, or a change of place records the store that ran last, and drops an older copy in memory beside it. Where the runtime root goes with its store at each stop, as in a unit without `RuntimeDirectoryPreserve=yes` or a container with a new tmpfs at each start, the line comes at each start from the second one on, since the record keeps the first store. `directory_name` names the copy that the server no longer reports, and `root` says where it was: `runtime` for the runtime root | Look for `directory_name` under the old runtime root, check that no process holds its files, and delete it by hand. The server never reports it again, and a reboot empties it. Delete the copy that the server still reports too, as its own line says |
 | `the old place of the query log is, holds or sits inside the state root or the directory of the store that runs, so the server reports nothing there, and the record of an old copy ends` | The runtime root and the state root lead to one directory, or one is inside the other, so the old place of a change takes in the store that runs or the state root | Nothing: the server keeps the store that runs and ends the record. Give the state root and the runtime root two directories of their own, neither inside the other |
-| `telemetry.place could not record where the query log runs (...), so the log is off at this start. The next start tries again` | The start changes the place of the query log, or its directory after a reboot, and the write or the sync of `telemetry.place` failed, or the sync of the state root after its read failed. The log takes no row at this start, so the file always names the place of the rows that the backup, the restore and the rewrite read | Free space on the disk of the state root, or fix its owner, and start the server again |
+| `telemetry.place could not record where the query log runs (...), so the log is off at this start. The next start tries again` | The start changes the place of the query log, or its directory after a reboot, and the write or the sync of `telemetry.place` failed, or the sync of the state root after its read failed. The log takes no row at this start, so the file always names the place of the rows that the backup and the restore read | Free space on the disk of the state root, or fix its owner, and start the server again |
 | `the query log is in memory, and a backup carries only a query log in the state root. The archive carries no query log` | `tadoru backup --include-telemetry` found that `telemetry.place` names the runtime root. The files of the query log in the state root are an old copy, which no archive carries | Nothing. Where you need the log in an archive, keep it on the disk |
 | `telemetry.place is damaged: ..., so where the query log is cannot be known` | `tadoru backup` or `tadoru restore` left the query log out, because the file does not read. On the disk the log still runs in the state root | Stop the server, delete `telemetry.place`, and start the server once, as the first row says |
 | `the restored configuration keeps the query log in memory, so the restore leaves the query log here as it is, and the query log of the archive is left out` | `tadoru restore` found a `node.toml` in the archive that keeps the query log in memory. A restore puts a query log only in the state root | Nothing. The query log here keeps its rows |
@@ -5074,65 +5043,123 @@ server answers DNS with each of them but the last, which stops the start.
 A query log in memory keeps its room, `telemetry_memory_mib`, from its start to the next one. The
 hourly counts take one half of the room, and the rows the other half, or `retention_mib` where that
 is less. A room under 128 MiB turns the query log off at the start, with the reason `below_least`.
-An upgrade of the store that does not fit the room drops the store at a start, which then starts
-empty. DNS answers with each line below.
+Retention deletes the oldest segments to keep the rows in their half, as on the disk. Where no
+segment can go, the log writes no row, as [The query log has no room](#the-query-log-has-no-room)
+says. DNS answers with each line below.
 
 | The line | What it means | What to do |
 | --- | --- | --- |
 | `telemetry is off at this start, so no query and no statistic is recorded. DNS answers` | A start in memory could not run the store, and `reason` says why. The `telemetry.off.reason` of the health names it in one word, among those that [the schema](api.md#schema-offreason) lists, such as `not_memory`, the runtime root is not on a tmpfs; `ramfs`, it is on ramfs, which has no size; `unbounded`, its tmpfs has no size; `no_room`, the tmpfs has less free room, with the store that it holds, than `telemetry_memory_mib`; `below_least`, `telemetry_memory_mib` is under 128 MiB; `one_directory`, the runtime root is the state root; `open_path`, another user can change a directory on the way to the runtime root; `place_unread`, `telemetry.place` does not read; `not_linux`, memory needs Linux. Nothing is written to the disk in its place | Give the runtime root a tmpfs of its own with a size past `telemetry_memory_mib` ([Install](install.md#the-query-log-in-memory)), raise the room to 128 MiB or more as the reason says, or set `telemetry_storage = "disk"`. Then restart the server |
-| `the query log in memory writes no row now, and counts each row that it drops. DNS answers` | The store in memory has no room for the next write, and `reason` says why: the store with what a checkpoint owes would pass `telemetry_memory_mib`, the tmpfs has less free room than the write needs, SQLite found the tmpfs full, or a checkpoint failed while a reader held the log. The health gives `telemetry.full`, or `telemetry.unmeasured` where the room could not be measured. Each row dropped counts under `store_full` or `store_unmeasured` | Nothing where it ends on its own: the line `the query log in memory writes rows again` comes once a checkpoint gives the room back. Where it stays, give the tmpfs more room than `telemetry_memory_mib`, or lower `retention_mib` |
-| `telemetry is off from this pass until a restart, so no query and no statistic is recorded. The rows of the store stay. DNS answers`, with a `reason` that names the guard of memory | After the measure of a redaction, the writer of the query log in memory could not put back the guard that bounds the memory of its statements, because SQLite had no memory for it. The writer stops there, so no statement that the guard bounds runs without it. The redaction answers its error and clears nothing. The `telemetry.off.reason` of the health is `store_file`. The rows of the store stay | The process ran short of memory. Find what takes the memory of the machine, then restart the server |
-| `the query log in memory starts empty at the new version, and its rows and statistics are gone` | The upgrade of the store to a new version of this build needs more room than the room has, with the store that it holds, and `reason` names the version, the octets that it needs and those that the room has. The rows of before are gone. A copy at an upgrade needs about twice the table | Nothing for the rows. To keep the rows at the next upgrade, raise `telemetry_memory_mib`, or lower `retention_days` or `retention_mib`, before you upgrade |
-| `a reset of the query log in memory that a stop left had removed nothing, so the start measures the upgrade again` | A stop came while a start dropped the store, before it removed a file. The store was whole, so this start measured its upgrade again. Where it fits now, the rows stay. Where it does not, the line above follows | Nothing |
-| `the marker of a reset of the query log in memory cannot tell whether its removal began, so the start finishes the reset` | A stop or a crash came while a start dropped the store, and the marker that it left is of an older build, or does not read. The start cannot tell the store of before from an empty one that the reset made, so it drops it | Nothing. The query log starts empty |
+| `the oldest month file of the rollups went for room` | The month files, which hold the hourly counts and the lists of the busiest names, keep to their half of the room. A new count did not fit, so the oldest month file was deleted, and `path` names it. The statistics of that month are gone. In this run, `telemetry.rollups_from` gives the oldest month, `YYYY-MM`, that the counts still reach, and `tadoru health` says `query log counts from` that month | Raise `telemetry_memory_mib`, or lower `stats_retention_days`, then restart the server |
+| `the daily lists of a day found no room in memory, and drop` | The lists of the busiest names of a past day did not fit the half of the month files. `day` names the day, which then has no lists | As the line above |
 
-## The scrub of the query log does not end
+## The query log has no room
 
-After a redaction, and at each start, the server scrubs the files of the query log, as
-[The query log](query-log.md#what-a-redaction-clears-from-the-file) says. While it runs,
-`dns_querylog_scrub_pending` reads 1. These lines say why it has not ended:
+The query log keeps to its bound: `retention_mib` on the disk, and in memory its half of
+`telemetry_memory_mib`, or `retention_mib` where that is less. Before a write, the log asks whether
+the write fits. At the bound, retention deletes the oldest sealed segments. Where no segment can go
+yet, the write is refused. A full disk gives the same, before the bound: where the file system refuses
+the room of a write, for want of space or past the quota of the user, the write is refused, and it
+wrote nothing. The rows and the counts of that flush drop, and
+`dns_querylog_dropped_total` counts them with `reason="store_full"`. The health gives
+`telemetry.full` with the reason `log_room`, and `tadoru health` says `query log full`. It ends once
+the room comes back. DNS answers all the same.
 
-| The server log says                                                                 | What it means and what to do |
-| ----------------------------------------------------------------------------------- | ---------------------------- |
-| `a reader holds the query log's write-ahead log, so the bytes that a redaction cleared can stay in its files until that reader ends` | A read holds the write-ahead log. The scrub goes on when it ends. A backup and the measure of the lists end on their own. Close a `sqlite3` shell that you left open on `telemetry.sqlite` |
-| `could not scrub the query log, so the bytes that its deletions left stay in its files until the next try` | A step failed, often on a full disk. Its `error` says why, and `free_bytes` says how much free space of the file is left to give back. The server tries again a minute later. Free space on the disk of the state root |
-| `the query log was made without auto-vacuum, so its free pages keep what earlier deletions left` | A warning, and the scrub has ended: `dns_querylog_scrubs_total` counts it with `outcome="limited"`. The file was made by hand or by another program, so its free pages cannot be given back. To clear them, stop the server and move `telemetry.sqlite` out of the state root, with the `-wal` and `-shm` beside it: the server starts an empty log |
+| The line | What it means | What to do |
+| --- | --- | --- |
+| `the start of the query log waits for room: it prunes and tries again each minute, and where the seals cover no segment that can go, it needs a larger retention_mib` | The start found no room for a step. It prunes, and tries again each minute. The routes answer 503 `query-log-starting` meanwhile | Free space on the disk of the log. Where the disk has room, raise `retention_mib`, then restart the server |
+| `an append of the query log failed` | A write of a frame to the open segment failed for a reason other than room, such as an error of the disk. A full disk does not give this line: where the file system refuses the room of the write, the log has no room, as the start of this section says. The writer cuts the segment back to its last whole frame, and tries again later. The rows wait meanwhile, and past their bound the queue fills and rows drop as `queue_full`. Where the cut fails too, the writes stop until a restart, as [The query log writes nothing more until a restart](#the-query-log-writes-nothing-more-until-a-restart) says. Where a seal of a month file finds no space, the health gives `telemetry.full` with `log_room` | Free space on the disk of the log |
+| `the seal of an hour was not written, and waits` | A write of the seal of the hourly counts failed, and `error` says why, such as no room. While the seal waits, every question drops, and counts as dropped. The health gives `telemetry.rollups_waits`, and `tadoru health` says `query log counts wait` | Fix what `error` names, such as free space on the disk of the log |
+| `the seal of a segment of the query log waits for room` | The open segment found no room for its trailer. It stays open, and takes no row until the room comes back. `number` names the segment | Free space on the disk of the log |
+| `the disk of the store has less room than the bounds of the query log and the rollups` | A warning at the start. The free room of the disk, with what the log and the month files hold, is `held`. That is less than `needed`, the bound of the log and the room of the hourly counts of `stats_retention_days` together. The log can fill the disk before it reaches its own bound | Free space on the disk, or lower `retention_mib` or `stats_retention_days`, then restart the server |
+| `the measure of a file of the query log failed, and the log takes no growth until a measure works` | The log did not get the blocks of a file after a sync. `path` names the file, and `error` says why. The log takes no row until a measure works | Fix what `error` names, such as the owner or the mode of the file |
+| `a file of the query log took more blocks than its charge, so its file system is not one where the charge is a bound, and the log takes no growth until the prune brings it within its target` | The file system gave a file more blocks than the log asked for. The prune deletes old segments until the log is back within its target. Then the line `the query log is back within its target, and takes growth again` comes | Nothing |
 
-A redaction that fails changes no row, and says `could not clear a column` with its error. Its
-scrub still runs, and cuts the write-ahead log that it grew.
+## The query log writes nothing more until a restart
 
-A query log in memory that turns off at a pass, with the line `telemetry is off from this pass
-until a restart`, stops its scrub there: `dns_querylog_scrub_pending` reads 0, and the bytes that a
-redaction cleared can stay in the files of the store until the next start scrubs them.
+The error line `the query log writes nothing more until a restart` says that a step of the log
+failed, and that no try clears it. `why` names the step and its error. First, the writer repairs
+a sync that fails: it cuts the segment back and writes it again. The warning
+`a write or a sync of the query log failed, and the segment was cut back and written again` says
+so. Where that repair fails too, `why` says `a sync failed (...), and so did its repair: ...`.
+Other steps are the start of the log, an append, the seal of a segment, and the job file of a
+redaction. After a fault of the server, `why` says `the writer thread of the query log panicked`
+or `the intake thread of the query log panicked`.
+
+From then on, the log takes no row until a restart, and `dns_querylog_dropped_total` counts each
+lost row. The health gives `telemetry.writes_stopped` with the problem, and `tadoru health` says
+`query log writes stopped`. A redaction answers 503 `unavailable`, and clears nothing. DNS answers
+all the same.
+
+Fix what `why` names, such as a full or failing disk, then restart the server. The next start reads
+the segments again. It cuts a torn tail of the newest one, and says
+`the torn tail of the newest segment is cut`.
+
+## A file of the query log is damaged
+
+Damage to a file of the query log stays in one frame. A read passes over a frame that does not
+read, and the answer of `GET /api/queries` counts its rows in `unreadable`. The health lists each
+piece of damage that the starts and the reads of the run found, 64 at most, under
+`telemetry.damaged`. `tadoru health` then says `query log damaged`.
+`dns_querylog_damaged_frames_total` counts the damaged frames. DNS answers all the same.
+
+A start moves a segment or a month file with no valid frame into `set-aside/`, in the tree of the
+log. `set-aside/` holds 16 files at most, and an eighth of the bound of the log. The reads do not
+read its files. `telemetry.set_aside` lists each file with its new name, or with the `reason` why it
+stayed in place. A redaction deletes the files of `set-aside/`.
+
+| The line | What it means | What to do |
+| --- | --- | --- |
+| `a segment of the query log with no valid frame is set aside` | `segment` names the file, and `to` its name in `set-aside/` | Nothing |
+| `a segment of the query log with no valid frame stays in log/` | The move did not run, and `why` says why, such as a `set-aside/` that holds its 16 files already | Nothing |
+| `a month file of the rollups with no valid frame is set aside` | `file` names the month file, and `to` its name in `set-aside/`. Its hourly counts are gone | Nothing |
+| `a month file of the rollups with no valid frame is not set aside, and keeps its bytes until a write of its month` | As the line above, where the move did not run, and `why` says why | Nothing |
+| `set-aside/ held more than its bound: its oldest files went` | A start found `set-aside/` past its bound, and deleted its oldest files. `deleted` and `failed` count them | Nothing |
+| `the rollups write nothing in this run` | The hourly counts take no new seal in this run. `why` names the cause: a month file of a later version, or a segment that does not read to its end. It says `... holds a frame of a later version` after a return to an older build. The log still takes its rows, and the next start of a build that reads the file counts them. The health gives `telemetry.rollups_stopped`, and `tadoru health` says `query log counts stopped` | Run the build that wrote the file. A redaction also deletes each file of a later version, and names it, and the counts start again |
+
+## A redaction does not end
+
+A redaction runs alone. While it runs, every route of the query log and of the statistics answers
+503 `still-clearing`, with `Retry-After: 1`. A job that waits for room goes on by itself, and the
+health says why under `telemetry.redaction_waits`, with `query log redaction waits` in
+`tadoru health`. A job that stopped or stalled gives `telemetry.redaction_stopped`, and
+`tadoru health` says `query log redaction stopped`. Where more than 3 starts went on with the
+job from its step 1, `telemetry.redaction_restarts` counts them, and `tadoru health` says, for
+example, `query log redaction restarted 5 times`. These lines say that the job of a redaction
+stopped:
+
+| The line | What it means | What to do |
+| --- | --- | --- |
+| `the job of a redaction stops in this run` | Step 1 of the job, which lists the files and deletes those that no build can clear, failed, and `why` says why. The job did not go past a file that it did not delete. The routes answer `still-clearing` until a restart, and the next start goes on with the job | Fix what `why` names, such as the disk, then restart the server |
+| `the job of a redaction stalls in this run` | A step after the seal of the open segment failed again and again, and `why` names it. The next start goes on with the job | As the line above |
+| `a job of a redaction restarts in a loop` | A start found the job at its step 1 again, after several starts, and `starts` counts them | Read the lines of the job of a redaction before it, and fix what they name |
 
 ## A redaction answers privacy-not-read
 
 `POST /api/queries/redact` of `client` answers 503 with the type `/problems/privacy-not-read`
 where the query log has not read the privacy settings yet. Nothing was cleared, and nothing was
-written down. The server log says `refused to clear a column before the privacy settings are read`.
+written down.
 
 | The detail says                                                                     | What it means and what to do |
 | ----------------------------------------------------------------------------------- | ---------------------------- |
-| `the query log has not read the privacy settings yet` | A redaction of `client` first keeps the counts of each hour from the rows that wait. Those counts follow `store_clients`, and the lists of the same fold follow `store_names`. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Where it comes, the configuration was not loaded. Report it with that log line. A redaction of `name` does not wait for the settings |
+| `the query log has not read the privacy settings yet` | A redaction of `client` first keeps the counts of each hour by the privacy settings. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Where it comes, the configuration was not loaded. Report it with the server log. A redaction of `name` does not wait for the settings |
 
 ## A redaction answers no-room
 
-`POST /api/queries/redact` answers 507 with the type `/problems/no-room` where the disk does not
-hold what the redaction can write. Nothing was cleared, and nothing was written down. The server
-log says `could not clear a column`, with the same figures.
+`POST /api/queries/redact` answers 507 with the type `/problems/no-room` where the query log has no
+room for the job of a redaction. Nothing was cleared, and nothing was written down. The detail says
+`the query log has no room for the job of a redaction`.
 
-| The detail says                                                                     | What it means and what to do |
-| ----------------------------------------------------------------------------------- | ---------------------------- |
-| `a redaction of ... can write up to N bytes on the disk of the query log, where M are free` | The disk of the state root is short. Free some space there and ask again. A smaller `retention_mib` lets the prune remove old rows and give their space back first, which also makes the redaction smaller |
-| `... bytes of temporary files in the temporary directory of the query log, where M are free` | SQLite's temporary directory is on another disk, and that disk is short. Free space there, or start the server with `SQLITE_TMPDIR` set to a directory with room |
+A redaction writes each segment again as a new file, and then renames it over the old one. So it
+needs room for one more segment, and 64 KiB more, within the bound of the log: `retention_mib` on
+the disk, or in memory the room of the rows, as [The query log in memory](#the-query-log-in-memory)
+says. The check is of that bound alone. Where the write of its job file fails, as on a full disk,
+the answer is 500 with the type `/problems/storage` instead. In memory, a redaction with `purge`
+needs room in the half of the month files too. Where that room refuses it, the server log says
+`the room of the month files refused a purge`.
 
-The figure is an upper bound. Where the disk is nearly full, the server measures the rows and the
-index of the column for at most 5 seconds; on a very large log that measure can run out of time,
-and the server then refuses with the larger first figure. A first figure far past the size of the
-log can mean that many rows, or rows in many hours, wait for the fold of the hours. Where the
-server log says that more rows wait for the fold of the hours than the first figure of a redaction
-reads, wait a few minutes for the fold to catch up, and ask again. [The query log](query-log.md#privacy)
-says how the figure is made.
+Free some space on the disk of the log, and ask again. Or raise `retention_mib` or
+`telemetry_memory_mib`, restart the server, and ask again.
 
 ## The write-ahead log of the accounts is not cut
 
@@ -5286,7 +5313,9 @@ The server checks a read of the query log in this order, and answers with the fi
    `400`, or `400` with the type `/problems/bad-cursor`.
 7. A read of the list above gets one of the two places within a second: `429` with the type
    `/problems/busy`.
-8. The log has opened its database: `503` with the type `/problems/query-log-starting`.
+8. The start of the log is done: `503` with the type `/problems/query-log-starting` while it starts, or
+   `/problems/unavailable` where it is off.
+9. No redaction runs: `503` with the type `/problems/still-clearing` and `Retry-After: 1`.
 
 A filter that reads but finds no row is not refused. A row written with a privacy setting off
 holds no value for that filter: with `store_names` off, `name` finds no new row. Older rows keep

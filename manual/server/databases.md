@@ -1,13 +1,15 @@
 # The databases
 
-The server keeps its state in two SQLite files in the [state root](glossary.md#state-root). This page names each
-file, says what it is for, and lists the tables in it: what one row holds, why the table exists, and how long a row
-stays. Read it to know what a backup carries, what a delete costs, and where a piece of data lives.
+The server keeps its state in one SQLite file in the [state root](glossary.md#state-root), and the query log in a tree
+of files beside it. This page names each file, says what it is for, and lists the tables in it: what one row holds,
+why the table exists, and how long a row stays. Read it to know what a backup carries, what a delete costs, and where
+a piece of data lives.
 
 You never write these files by hand. Every change goes through a command of the server or of the `tadoru` tool.
 [Backup and restore](backup.md) says how the files travel, and [The query log](query-log.md) says what the log holds.
 
-Each file has its own database, so a busy or damaged one cannot stop another. A failed query log does not stop DNS.
+The query log keeps its rows out of the state file, so a busy or damaged log cannot stop a part of it. A failed query
+log does not stop DNS.
 
 The state file, `state.sqlite`, is the file that takes the other stores in as parts. A part is a set of tables with
 one owner and one schema version. It holds five parts: `auth`, the accounts, `control`, the
@@ -16,10 +18,9 @@ one owner and one schema version. It holds five parts: `auth`, the accounts, `co
 
 ## The files
 
-Every file uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so a reader does not block the writer. Each of them has the
-side files `-wal` and `-shm` while the server runs, and mode 0600. `telemetry.sqlite` has a
-table `schema_version`. It holds the number of each step that made the schema. `state.sqlite` has a table
-`schema_parts` instead, with the version of each part. A build refuses a file with a newer schema than its own. A part
+`state.sqlite` uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so a reader does not block the writer. It has the
+side files `-wal` and `-shm` while the server runs, and mode 0600. It has a table
+`schema_parts`, with the version of each part. A build refuses a file with a newer schema than its own. A part
 of `state.sqlite` that the server can make again, `record_times` or `query_log`, comes back empty instead.
 
 `synchronous` says how much a power cut can lose. `FULL` flushes on every commit, so a committed write survives.
@@ -29,19 +30,23 @@ of `state.sqlite` that the server can make again, `record_times` or `query_log`,
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
 | `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `control`: the history of changes and the audit of the serial witness. Its part `record_times`: when each record of a zone last changed on this node. Its part `serials`: the serial witness of the zones of this node. Its part `query_log`: the id of the store of the query log, the end of its reserved ids, and the records of its redactions | The parts `auth`, `control` and `serials`, as `parts/auth.sqlite`, `parts/control.sqlite` and `parts/serials.sqlite`, and the part `query_log` as `parts/query_log.sqlite` where the archive carries the tree of the query log and the part reads | Puts the parts `auth` and `control` of the copy in place, merges the copy of the part `serials` into the part of the node, and empties the part `record_times`. The part `query_log` comes from the side of the tree of the query log: from the archive where the restore places the tree of the archive, empty where that archive carries no part, and the part of the node where the restore keeps the tree of the node | Yes | WAL, `FULL` for `auth`, `FULL` for `control`, `FULL` for `serials`, `FULL` for `query_log`, `NORMAL` for `record_times` | Cells and the pages it frees   |
 | `telemetry.sqlite`    | The query log and the hourly statistics of an older build   | Never. With `--include-telemetry` the archive carries the tree of the query log, `telemetry/`, and says that it leaves this file out | Never. It holds back the file of an archive of an older build, and the file here stays | No     | WAL, `NORMAL`    | Cells in pages still in use    |
+| `telemetry/`          | The query log and its hourly statistics: the segments of the rows under `log/`, the month files of the counts under `rollups/`, and the job of a redaction that waits. No SQLite file holds them | With `--include-telemetry`, the segments, the month files and the job of a redaction | Puts the tree of the archive in place of the tree here. It does so only where the restored configuration keeps the query log on the disk | No | No journal. The writer appends whole frames and syncs them at each flush | No delete inside a file. A redaction writes each file again with the value cleared, and retention deletes whole segments |
+
+With `telemetry_storage = "memory"`, the same tree is `telemetry-<id>/` in the
+[runtime root](glossary.md#runtime-root), and no archive holds it.
 
 A secret file holds what proves a person. The part `auth` of `state.sqlite` keeps a verifier for each password: an
 argon2id hash with its own salt. It keeps a SHA-256 hash of each token and of each session cookie. The forgery token of a
 session is in the file in plain text, so the file is secret. The backup encrypts its copy of the part when you give it a
-passphrase. `telemetry.sqlite` is
+passphrase. The tree `telemetry/` is
 not secret, but it can hold names and client addresses. [The query log](query-log.md) says how to limit that.
 
 What a delete leaves differs by file. `state.sqlite` zeroes the pages that a delete frees. The server also tries to
 cut its `-wal` after each delete of a verifier or a session. A reader or a failure can block the cut. Older copies then stay in the `-wal`, and the server
-retries at its start and every minute. `telemetry.sqlite` zeroes only the cells inside pages that stay in use. A freed
-page, an overflow page and an old frame of the `-wal` keep their bytes until the space is reused. A redaction of the query
-log scrubs its free pages and cuts its `-wal` ([The query log](query-log.md) says how). In every file, the unused space
-inside a page that stays in use can keep a copy of old bytes until the file is rewritten.
+retries at its start and every minute. In `state.sqlite`, the unused space
+inside a page that stays in use can keep a copy of old bytes until the file is rewritten. The query log deletes
+nothing inside a file. A redaction writes each file that holds a cleared value again, as a new file. Then it renames
+the new file over the old one ([The query log](query-log.md) says how). Retention deletes whole segments.
 `tadoru rewrite`, with the server stopped, writes `state.sqlite` again, with every row and none of
 those copies ([The command line](cli.md#tadoru-rewrite) says how). The file then has a new inode,
 and its next open puts it back in WAL mode. No command rewrites `telemetry.sqlite` of an older
@@ -56,7 +61,7 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 | `<file>-wal`, `-shm`  | The write-ahead log and its index. They are part of the database. Never delete them by hand: a `-wal` can hold committed writes that the main file lacks. SQLite removes both at a clean close. |
 | `<file>.damaged`      | A file that a start found damaged and moved aside, kept for a person. A second one is `<file>.damaged.2`. The server never reads it. |
 | `<file>.new`          | The new file that a start makes after a loss, before it renames it into place. A start deletes one it finds. |
-| `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `state.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. |
+| `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `state.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. They leave the copies of `telemetry.sqlite` that an older build left. |
 | `<file>.rewrite-aside-...` | For a moment while `tadoru rewrite` puts its copy in place: the copy, or the file it replaced. The next rewrite and the next start delete it, or put it back where another program wrote that file. Where they cannot prove which file holds the rows, both stay, a rewrite refuses the store, and the server does not start until you keep one. |
 | `state.sqlite.new`    | The new state file that a start makes, on a first start or for a salvage, before it puts it in place. A start deletes one that no publication names. |
 | `state.sqlite.aside`  | The marker of a publication: a new state file takes the place of the old one while it stands. A start after a crash reads it to finish the publication, so leave it. While it stands, nothing opens the state file. |

@@ -36,8 +36,9 @@ the door of a query is the listen address that it arrived on.
 
 ## Fold
 
-To sum rows into fewer rows. The server folds the query log into hourly counts every five minutes, and a fold of the
-write-ahead log of a database merges it back into the file of the database.
+To merge the changes that wait beside a file into the file. A fold of the write-ahead log of a database merges it back
+into the file of the database. An older build also folded the rows of the query log into hourly counts. This build
+counts each hour in the rollups of the query log, and folds no row.
 
 ## Group
 
@@ -52,8 +53,8 @@ order that it ran, with the [revision](#revision) that it made, if it made one.
 ## Pass
 
 One run of a task that repeats, from its start to its end. A pass of a backup copies one database. A pass of the writer
-of the query log writes what waits at least every half second, and sooner when a batch fills. A pass over a list reads
-and checks it.
+of the query log appends what waits every 60 seconds, and sooner at 4,096 rows or 4 MiB, with one sync. A pass over a
+list reads and checks it.
 
 ## Revision
 

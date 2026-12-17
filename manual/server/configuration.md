@@ -2037,10 +2037,13 @@ The hourly counts are apart from `retention_mib`: `stats_retention_days` alone k
 any days go with any room, and the counts never push the rows out.
 
 Before you go back to a build without these two settings, remove both from `server.toml`, because
-the older build refuses a key it does not know. It then prunes to its own fixed limits, 512 MiB
-and 400 days of counts, at its first prune. If you want to keep more than that, copy
-`telemetry.sqlite` aside first, with the server stopped, because no archive carries that file
-([Backup and restore](backup.md)), or accept the prune.
+the older build refuses a key it does not know. Such a build keeps its query log in
+`telemetry.sqlite`, and never reads the tree `telemetry/`. This build leaves `telemetry.sqlite` as
+it is, so the older build finds the log of before the upgrade, with no row that this build wrote.
+It then prunes that file to its own fixed limits, 512 MiB and 400 days of counts, at its first
+prune. If you want to keep more than that, copy `telemetry.sqlite` aside first, with the server
+stopped, because no archive carries that file ([Backup and restore](backup.md)), or accept the
+prune.
 
 ### Taking a broken name out of validation
 
