@@ -756,3 +756,40 @@ fn a_move_into_the_log_again_on_a_stopped_tree_is_refused_as_stopped() {
     );
     assert_eq!(account.usage(), once);
 }
+
+/// The value of the sample `name` of the page of `handle`, or 0 where the page has none.
+fn sample(handle: &metrics_exporter_prometheus::PrometheusHandle, name: &str) -> f64 {
+    handle
+        .render()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)?
+                .strip_prefix(' ')?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0.0)
+}
+
+/// The report of the account sets the gauge of the bytes to its charge and the gauge of the
+/// segments to its count of segment files, and both follow the delete of a segment. Break: add
+/// the count to the gauge in place of setting it.
+#[test]
+fn the_report_of_the_account_follows_its_charge_and_its_segments() {
+    let (_root, _tree, account) = bound(16 << 20);
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let first = account.add(&segment(1), (1, 1), 8192);
+    account.add(&segment(2), (1, 2), 4096);
+    account.add("log/other", (1, 3), 4096);
+    metrics::with_local_recorder(&recorder, || account.report());
+    assert_eq!(sample(&handle, crate::telemetry::SEGMENTS), 2.0);
+    assert_eq!(sample(&handle, crate::telemetry::BYTES), 16_384.0);
+    assert_eq!(account.retire(&segment(1)), Some(first));
+    account.retired(first, true);
+    metrics::with_local_recorder(&recorder, || account.report());
+    assert_eq!(sample(&handle, crate::telemetry::SEGMENTS), 1.0);
+    assert_eq!(sample(&handle, crate::telemetry::BYTES), 8192.0);
+    assert_eq!(account.usage().bytes, 8192);
+}

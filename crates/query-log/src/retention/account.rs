@@ -411,6 +411,16 @@ impl Account {
         }
     }
 
+    /// Set the gauges of the room of the log and of its count of segment files from the account.
+    pub(crate) fn report(&self) {
+        let (bytes, segments) = {
+            let book = self.book();
+            (book.total, book.segments)
+        };
+        metrics::gauge!(crate::telemetry::BYTES).set(bytes as f64);
+        metrics::gauge!(crate::telemetry::SEGMENTS).set(segments as f64);
+    }
+
     /// The charge of a write from `at` for `len` bytes to a file whose allocated blocks end at
     /// `end`, in bytes.
     #[must_use]

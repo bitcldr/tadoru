@@ -44,6 +44,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[cfg(test)]
+mod metrics_tests;
+#[cfg(test)]
 mod months_tests;
 mod redact;
 mod retain;
@@ -71,6 +73,7 @@ use crate::rollup::{
     StartBound, StartError, hour_of, latest_of, target_before,
 };
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
+use crate::telemetry;
 use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
 pub(crate) use redact::TICK;
@@ -247,6 +250,40 @@ pub(super) fn untiled(open: &OpenSegment) -> bool {
 /// a crash: the writes stop, and the gaps of the panic cover the time from the least time that the
 /// panic can lose to the stop, or to the largest such time where it is later.
 pub(crate) fn run(
+    shared: Arc<Shared>,
+    (tree, part_at): (Tree, super::PartAt),
+    (settings, reads): (&Settings, Arc<Reads>),
+    waker: std::sync::mpsc::SyncSender<super::Item>,
+) {
+    #[cfg(test)]
+    if let Some(recorder) = recorder_of(&tree) {
+        return metrics::with_local_recorder(&*recorder, || {
+            run_writer(shared, (tree, part_at), (settings, reads), waker);
+        });
+    }
+    run_writer(shared, (tree, part_at), (settings, reads), waker);
+}
+
+/// The recorder of the metrics that a test gives the writer of each start on the tree of a root,
+/// as the writer thread records into no recorder of the test thread.
+#[cfg(test)]
+pub(crate) static RECORDERS: std::sync::Mutex<
+    Vec<(std::path::PathBuf, Arc<dyn metrics::Recorder + Send + Sync>)>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// The recorder that a test gave the writer of a start on `tree`.
+#[cfg(test)]
+fn recorder_of(tree: &Tree) -> Option<Arc<dyn metrics::Recorder + Send + Sync>> {
+    RECORDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(path, _)| path == tree.path())
+        .map(|(_, recorder)| Arc::clone(recorder))
+}
+
+/// [`run`], in the recorder of the metrics of the thread.
+fn run_writer(
     shared: Arc<Shared>,
     (tree, part_at): (Tree, super::PartAt),
     (settings, reads): (&Settings, Arc<Reads>),
@@ -824,6 +861,7 @@ impl Writer {
 
     /// The turns of the writer, until a stop drains what waits.
     fn serve(&mut self) {
+        self.retain.account.report();
         loop {
             if self.shared.stopped.get().is_some() {
                 return;
@@ -840,6 +878,8 @@ impl Writer {
                     self.flush();
                     if self.drained() {
                         tracing::debug!(target: TARGET, "the query log wrote what waited at the stop");
+                        // The last turn: no later one reports what its drain wrote.
+                        self.retain.account.report();
                         return;
                     }
                 }
@@ -863,6 +903,8 @@ impl Writer {
                         Err(_) => {}
                     }
                     tracing::warn!(target: TARGET, "the limit of the stop ended before the query log wrote what waited");
+                    // The last turn: no later one reports what its sync or its repair changed.
+                    self.retain.account.report();
                     return;
                 }
             }
@@ -874,6 +916,9 @@ impl Writer {
             self.retain.feed_uncounted(self.open_not_in_full);
             // What the daily lists owe, as the closes and the job of the turn left it.
             self.publish_lists();
+            // The gauges of the account, as the syncs, the rolls, the prune and the job of the
+            // turn left it.
+            self.retain.account.report();
         }
     }
 
@@ -1810,6 +1855,9 @@ impl Writer {
         self.open = Some(open);
         // Each segment starts at one in 1.
         self.runs = Some(Runs::new());
+        // The head of the new segment is in, after the seal of the one before: the gauges show
+        // both, also where no turn ends soon, as in a step of a redaction.
+        self.retain.account.report();
         Ok(())
     }
 
@@ -1822,13 +1870,18 @@ impl Writer {
             return Ok(());
         }
         let unsynced = open.unsynced_bytes();
+        let began = std::time::Instant::now();
         if let Err(error) = open.sync() {
             tracing::warn!(target: TARGET, %error, "a sync of the query log failed");
-            open.repair().map_err(|again| {
+            let repaired = open.repair();
+            metrics::histogram!(telemetry::SYNC_SECONDS).record(began.elapsed().as_secs_f64());
+            repaired.map_err(|again| {
                 Fault::Stop(format!(
                     "a sync failed ({error}), and so did its repair: {again}"
                 ))
             })?;
+        } else {
+            metrics::histogram!(telemetry::SYNC_SECONDS).record(began.elapsed().as_secs_f64());
         }
         self.shared.free_pending(unsynced);
         Ok(())
@@ -1852,6 +1905,7 @@ impl Writer {
             freed += std::mem::take(&mut self.counts_bytes);
             state.in_flight = None;
         }
+        let covered = self.published;
         if let Some(open) = &self.open {
             let entries = open.entries();
             if let Some(last) = entries.last().filter(|_| entries.len() > self.published) {
@@ -1864,6 +1918,9 @@ impl Writer {
         self.shared.publish(&state);
         drop(state);
         self.shared.free_pending(freed);
+        if let Some(open) = &self.open {
+            count_synced(&open.entries()[covered..self.published]);
+        }
     }
 
     fn stop(&mut self, why: String) {
@@ -1877,6 +1934,18 @@ impl Writer {
         self.retain.feed_uncounted(self.open_not_in_full);
         self.open = None;
         stop(&self.shared, why);
+    }
+}
+
+/// Count the frames of `entries`, which a sync just covered, by their kind, and the rows of the
+/// frames of rows: a row counts once, when a sync covers its frame.
+fn count_synced(entries: &[crate::frame::IndexEntry]) {
+    for entry in entries {
+        metrics::counter!(telemetry::FRAMES, telemetry::KIND => telemetry::kind_label(entry.kind))
+            .increment(1);
+        if entry.kind == crate::frame::Kind::Rows {
+            metrics::counter!(telemetry::ROWS).increment(u64::from(entry.rows));
+        }
     }
 }
 

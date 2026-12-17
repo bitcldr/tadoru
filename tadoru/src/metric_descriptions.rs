@@ -31,6 +31,10 @@ pub(crate) fn with_buckets(builder: PrometheusBuilder) -> Result<PrometheusBuild
         .set_buckets_for_metric(
             Matcher::Full(config::ZONEMD_SECONDS.to_owned()),
             config::ZONEMD_SECONDS_BUCKETS,
+        )?
+        .set_buckets_for_metric(
+            Matcher::Full(querylog::SYNC_SECONDS.to_owned()),
+            querylog::SYNC_SECONDS_BUCKETS,
         )
 }
 
@@ -161,10 +165,11 @@ pub(crate) fn register() {
         pipeline::LEDGER_ROWS_CAPPED => "Earlier-process ledger timestamps brought back to the current process's frame time by a committed batch.",
         pipeline::LEDGER_PRUNE_FAILURES => "Ledger prune batches that fail before they commit.",
         pipeline::ACME_ORDERS => "Completed ACME certificate orders, by result: issued, failed, or rate_limited.",
-        querylog::ROWS => "Rows written to the query log.",
+        querylog::ROWS => "Rows written to the query log. The store of segments counts the rows of a frame once a sync covers it.",
         querylog::DROPPED => "Query log rows lost before queuing or during writing, by reason: queue_full, write_failed, or log_off.",
         querylog::DAMAGED_FRAMES => "Frames of the query log that an index names and that do not read: each once in a run, and again at each sighting once the run keeps 16,384 pieces of evidence.",
-        querylog::SCRUBS => "Scrubs of the query log files that ended, by outcome: complete, or limited for a file without auto-vacuum.",
+        querylog::FRAMES => "Frames that the writer of the query log appended to its segments and a sync covered, by kind: head, rows, counts, gap, run, or hourly_lists. The head of a new segment counts at the next sync of the writer, so a scrape can show the new segment before its head counts. The frames that a start writes, and the gaps that the writer writes after a panic, are not counted.",
+        querylog::SCRUBS => "Scrubs of the files of the query log database of today that ended, by outcome: complete, or limited for a file without auto-vacuum.",
         config::SERIAL_MOVES => "Moves of a zone serial past the last serial that its apex served, by reason: behind, same-serial-other-records, undefined, or digest-version.",
         witness::WITNESS_FAILURES => "Writes of the serial witness that fail, including refused writes and writes that fail after their commit.",
         api::TLS_HANDSHAKE_FAILURES => "Management TLS handshakes that fail, by door (api or console) and reason.",
@@ -217,10 +222,11 @@ pub(crate) fn register() {
         pipeline::JOURNAL_TRANSACTIONS => "Journal transactions beyond each zone's base, by zone identifier. A removed zone remains at zero until the process ends.",
         pipeline::LEDGER_PRUNE_START_HOLD => "Ledger prune start hold at the last batch: 1 during the hold, and 0 after it. Failed batches also update this value.",
         pipeline::ACME_NEXT_ATTEMPT => "Next planned ACME order or renewal information request, as Unix time in seconds.",
-        querylog::BYTES => "Disk space used by the query log, in bytes.",
-        querylog::WAL_BYTES => "Size of the write-ahead log of the query log at the last prune, in bytes. On the disk it does not count against retention_mib.",
+        querylog::BYTES => "Disk space used by the query log, in bytes. The store of segments gives the charge of its files under log/, set-aside/ included, and of the files that a prune deleted while a read holds them.",
+        querylog::WAL_BYTES => "Size of the write-ahead log of the query log database of today at the last prune, in bytes. On the disk it does not count against retention_mib.",
+        querylog::SEGMENTS => "Segment files of the query log that its account counts.",
+        querylog::SCRUB_PENDING => "1 while the query log database of today still scrubs its files after a redaction or a start, and 0 once the scrub ended.",
         auth::LOG_CUT_PENDING => "1 while the write-ahead log of the state file holds frames that the last cut of the server could not take, and 0 after a cut.",
-        querylog::SCRUB_PENDING => "1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
         zone_store::telemetry::ZONE_CLOCK_HELD => "1 while the zone clock is held, and 0 otherwise. No record expires while it holds.",
         config::EXPIRY_BLOCKED => "1 for the reason that holds a record of a zone past its expiry time, by zone identifier and reason, and 0 for a reason that held it before.",
@@ -235,6 +241,7 @@ pub(crate) fn register() {
         resolver::UPSTREAM_DURATION => "Time an upstream takes to answer, in seconds, by upstream address and protocol. The quantile label identifies each summary quantile.",
         witness::WITNESS_SYNC => "Time of each write of the serial witness that reaches its commit, including its sync, in seconds.",
         config::ZONEMD_SECONDS => "Time of each ZONEMD verification that hashed a copy of a zone, in seconds.",
+        querylog::SYNC_SECONDS => "Time of each sync of the frames that the writer of the query log appended to its open segment, its repair included, in seconds. The sync of a new head and the syncs of a seal are not timed.",
     );
 }
 
@@ -293,10 +300,10 @@ mod tests {
         ));
     }
 
-    /// The exporter of the binary shows the histograms of the queries, of the witness and of
-    /// ZONEMD with their bucket edges, and the time of the upstreams, which has none, as a
-    /// summary. Break: drop the edges of the witness or of ZONEMD, and its time comes as a
-    /// summary.
+    /// The exporter of the binary shows the histograms of the queries, of the witness, of ZONEMD
+    /// and of the syncs of the query log with their bucket edges, and the time of the upstreams,
+    /// which has none, as a summary. Break: drop the edges of the witness, of ZONEMD or of the
+    /// syncs, and its time comes as a summary.
     #[test]
     fn the_histograms_carry_their_buckets() {
         let recorder = with_buckets(PrometheusBuilder::new())
@@ -306,6 +313,7 @@ mod tests {
         with_local_recorder(&recorder, || {
             histogram!("dns_zone_witness_sync_seconds").record(0.002);
             histogram!("dns_zonemd_verification_seconds").record(0.2);
+            histogram!("dns_querylog_sync_seconds").record(0.004);
             histogram!("dns_query_duration_seconds", "transport" => "udp").record(0.002);
             histogram!("dns_upstream_duration_seconds").record(0.002);
         });
@@ -328,6 +336,14 @@ mod tests {
         );
         assert!(
             text.contains("dns_zonemd_verification_seconds_bucket{le=\"0.1\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_querylog_sync_seconds_bucket{le=\"0.005\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_querylog_sync_seconds_bucket{le=\"0.001\"} 0\n"),
             "{text}"
         );
         assert!(
@@ -403,6 +419,7 @@ mod tests {
                     "dns_query_duration_seconds"
                         | "dns_upstream_duration_seconds"
                         | "dns_zone_witness_sync_seconds"
+                        | "dns_querylog_sync_seconds"
                 ) {
                     histogram!(name.clone()).record(0.001);
                 } else {

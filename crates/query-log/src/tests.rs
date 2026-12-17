@@ -1428,6 +1428,9 @@ fn every_metric_name_follows_the_convention() {
         telemetry::ROWS,
         telemetry::DROPPED,
         telemetry::BYTES,
+        telemetry::SEGMENTS,
+        telemetry::FRAMES,
+        telemetry::SYNC_SECONDS,
         telemetry::WAL_BYTES,
         telemetry::SCRUB_PENDING,
         telemetry::SCRUBS,
@@ -1441,6 +1444,12 @@ fn every_metric_name_follows_the_convention() {
     assert!(telemetry::ROWS.ends_with("_total"), "a counter says so");
     assert!(telemetry::DROPPED.ends_with("_total"), "a counter says so");
     assert!(!telemetry::BYTES.ends_with("_total"), "a gauge does not");
+    assert!(!telemetry::SEGMENTS.ends_with("_total"), "a gauge does not");
+    assert!(telemetry::FRAMES.ends_with("_total"), "a counter says so");
+    assert!(
+        telemetry::SYNC_SECONDS.ends_with("_seconds"),
+        "a histogram of time says its unit"
+    );
     assert!(
         !telemetry::WAL_BYTES.ends_with("_total"),
         "a gauge does not"
