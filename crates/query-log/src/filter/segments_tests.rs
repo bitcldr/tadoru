@@ -402,3 +402,76 @@ fn a_scan_that_the_time_stops_never_says_that_no_name_matches() {
         Names::Some(_)
     ));
 }
+
+/// The candidates of `names` in an order of their own, so a search in parts and a search of one
+/// dictionary compare.
+fn sorted(names: Names) -> Names {
+    match names {
+        Names::Some(mut bits) => {
+            bits.sort_unstable();
+            Names::Some(bits)
+        }
+        other => other,
+    }
+}
+
+/// A dictionary in parts, as the open segment publishes it, gives the names of one dictionary of
+/// the same names, for each of the 1,024 combinations of the filters. The bound of the candidates
+/// holds for the names of all the parts, and the time is asked at each step of the names across
+/// the parts. Breaks: count the candidates of each part on its own; ask the time at each step of
+/// a part alone.
+#[test]
+fn a_dictionary_in_parts_gives_the_names_of_one_dictionary() {
+    let mut rng = StdRng::seed_from_u64(0x7061_7274);
+    let rows: Vec<QueryRow> = (0..400).map(|n| query(&mut rng, n)).collect();
+    let held = held(&rows, 1);
+    let every = views(&held);
+    let whole = dictionary(&every);
+    let mut parts = vec![Dictionary::default(); 3];
+    for at in 0..whole.len() {
+        parts[rng.random_range(0..3)].push(whole.get(at));
+    }
+    assert!(parts.iter().all(|part| !part.is_empty()), "three parts");
+    for mask in 0..1024u16 {
+        let filter = filter_of(&mut rng, mask);
+        let one = filter.names_of(Some(&whole), &mut || false).unwrap();
+        let split = filter
+            .names_of_parts(Some(parts.as_slice()), &mut || false)
+            .unwrap();
+        assert_eq!(sorted(split), sorted(one), "{filter:?}");
+    }
+    let filter = Filter {
+        name_contains: NamePart::new("match"),
+        ..Filter::default()
+    };
+    for count in [MATCHED_NAMES, MATCHED_NAMES + 1] {
+        let mut parts = vec![Dictionary::default(); 3];
+        for n in 0..count {
+            parts[n % 3].push(&format!("n{n:05}.match.test."));
+        }
+        let found = filter
+            .names_of_parts(Some(parts.as_slice()), &mut || false)
+            .unwrap();
+        match found {
+            Names::Some(candidates) if count == MATCHED_NAMES => {
+                assert_eq!(candidates.len(), count);
+            }
+            Names::Unknown if count > MATCHED_NAMES => {}
+            other => panic!("{count}: {other:?}"),
+        }
+    }
+    let mut parts = vec![Dictionary::default(); 3];
+    for n in 0..1800 {
+        parts[n / 600].push(&format!("n{n:05}.test."));
+    }
+    let mut asked = 0;
+    let stopped = filter.names_of_parts(Some(parts.as_slice()), &mut || {
+        asked += 1;
+        true
+    });
+    assert_eq!(stopped, Err(super::segments::Stopped));
+    assert_eq!(
+        asked, 1,
+        "the time is asked after the first step of the names"
+    );
+}

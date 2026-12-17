@@ -276,18 +276,30 @@ impl<'w, C> Walk<'w, C> {
     }
 
     /// The frames of rows of the open segment of the snapshot that can hold a row of the filters,
-    /// by their blooms alone: the snapshot holds no dictionary of the names of the open segment.
-    pub(super) fn open_frames(&self) -> Vec<(FrameRef, &'w IndexEntry)> {
-        let Some(open) = self.published.open else {
+    /// by their blooms and the dictionary of the names of the segment, where the snapshot holds
+    /// it. Each step of its scan counts as work of the filters. A search that the time of the
+    /// page stops leaves the frames to their blooms, so it never says that no name matches, and
+    /// the bound of the page then ends it before its next decode. With no dictionary, only a name
+    /// alone gives its candidate, and every other filter of the name keeps each frame.
+    pub(super) fn open_frames(&mut self) -> Vec<(FrameRef, &'w IndexEntry)> {
+        let published = self.published;
+        let Some(open) = published.open else {
             return Vec::new();
         };
         let filter = self.ask.filter;
-        // With no dictionary, only a name alone gives its candidate, and every other filter of the
-        // name decodes each frame.
-        let names = filter
-            .names_of(None, &mut || false)
-            .unwrap_or(Names::Unknown);
-        self.published
+        let names = match &published.names {
+            Some(names) => {
+                let bounds = self.bounds;
+                let spent = &mut *self.spent;
+                filter
+                    .names_of_parts(Some(names.parts()), &mut || spent.worked_out(&bounds))
+                    .unwrap_or(Names::Unknown)
+            }
+            None => filter
+                .names_of(None, &mut || false)
+                .unwrap_or(Names::Unknown),
+        };
+        published
             .frames
             .iter()
             .flat_map(|frames| frames.iter())
@@ -439,6 +451,7 @@ impl<'w, C> Walk<'w, C> {
         frame: &FrameRef,
         ranked: &dyn Fn(&frame::Row<'_>) -> Option<Rank>,
     ) -> Result<Option<Vec<(Rank, Owned)>>, Fault> {
+        hooks::decoded(self.reads.tree.path(), frame.segment, frame.number);
         self.spent.decodes += 1;
         self.spent.examined += frame.rows as usize;
         let read = self.open(frame.segment).and_then(|(reading, _)| {

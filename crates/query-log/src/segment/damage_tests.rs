@@ -257,6 +257,7 @@ fn a_frame_of_a_sealed_segment_that_does_not_read_is_passed_over_and_counted() {
     let snapshots = Arc::new(std::sync::Mutex::new(Arc::new(crate::reads::Published {
         open: Some(open.number()),
         frames: vec![Arc::from(open.entries().to_vec())],
+        names: None,
         synced: Some(50),
         chunks: Vec::new(),
         issued: 50,
@@ -1392,6 +1393,7 @@ fn a_seeded_loop_of_hits_over_every_structure_keeps_the_rest_of_the_log() {
             let snapshots = Arc::new(std::sync::Mutex::new(Arc::new(crate::reads::Published {
                 open: Some(open.number()),
                 frames: vec![Arc::from(open.entries().to_vec())],
+                names: None,
                 synced: Some(last),
                 chunks: Vec::new(),
                 issued: last,

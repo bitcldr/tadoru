@@ -199,6 +199,7 @@ impl Opened {
         let published = Arc::new(Published::<()> {
             open: Some(started.open.number()),
             frames: vec![Arc::from(started.open.entries().to_vec())],
+            names: None,
             synced: started.report.last_id,
             chunks: Vec::new(),
             issued: started.report.last_id.unwrap_or(0),

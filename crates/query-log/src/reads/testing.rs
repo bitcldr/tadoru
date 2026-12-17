@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::{Ask, Bounds, Published, ReadError, Reads, View};
 use crate::durable::Tree;
 use crate::frame::{Body, Client, IndexEntry, Row};
-use crate::index::Catalog;
+use crate::index::{Catalog, OpenNames, fresh_of};
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::page::{Cursor, Order, Page};
 use crate::segment::{OpenSegment, Place, Rule, Sealed, remove_segment, segment_bytes};
@@ -102,6 +102,11 @@ pub(crate) struct TestLog {
     /// The segment of the snapshot and its synced frames.
     open_number: Option<u64>,
     frames: Vec<Arc<[IndexEntry]>>,
+    /// The dictionary of the names of the open segment, as the writer keeps it.
+    names: OpenNames,
+    /// Whether the snapshot holds that dictionary, as the writer publishes it. Without it, the
+    /// reads pass over the frames of the open segment by their blooms alone.
+    pub(crate) open_names: bool,
     /// The sealed segments that stand, oldest first.
     pub(crate) sealed: Vec<(u64, Place)>,
     waiting: Vec<Row<'static>>,
@@ -143,6 +148,7 @@ impl TestLog {
         let empty = Arc::new(Published {
             open: None,
             frames: Vec::new(),
+            names: None,
             synced: None,
             chunks: Vec::new(),
             issued: 0,
@@ -155,6 +161,8 @@ impl TestLog {
             open: None,
             open_number: None,
             frames: Vec::new(),
+            names: OpenNames::default(),
+            open_names: true,
             sealed: Vec::new(),
             waiting: Vec::new(),
             chunks: Vec::new(),
@@ -186,6 +194,10 @@ impl TestLog {
         let snapshot = Arc::new(Published {
             open: self.open_number,
             frames: self.frames.clone(),
+            names: self
+                .names
+                .covering(self.open_number, &self.frames)
+                .filter(|_| self.open_names),
             synced: self.synced,
             chunks,
             issued: self.next_id - 1,
@@ -217,6 +229,7 @@ impl TestLog {
         self.open = Some(open);
         self.open_number = Some(number);
         self.frames.clear();
+        self.names = OpenNames::opened(number);
         self.publish();
     }
 
@@ -277,9 +290,11 @@ impl TestLog {
             return;
         }
         let open = self.open.as_mut().expect("an open segment");
+        let fresh = fresh_of(&open.names.set, &rows);
         open.append(&Body::Rows(rows.clone())).unwrap();
         open.sync().unwrap();
         let entry = open.entries().last().unwrap().clone();
+        self.names.add(fresh, entry.number);
         self.frames.push(Arc::from(vec![entry]));
         for row in &rows {
             self.rows.get_mut(&row.id).unwrap().segment = Some(open.number());
@@ -400,11 +415,43 @@ pub(crate) fn read(
     answer.recv().expect("the read answers")
 }
 
+/// Run `asked` on a thread of the reads, with each frame that it decodes noted. Its answer, and
+/// the frames that it decoded, by their segment and their number, in their order.
+pub(crate) fn read_noting(
+    reads: &Arc<Reads>,
+    snapshots: &Snapshots,
+    asked: Asked,
+) -> (Result<Page, ReadError>, Vec<(u64, u32)>) {
+    let decoded = super::hooks::Decoded::default();
+    let answer = started(reads, snapshots, asked, Some(Arc::clone(&decoded)))
+        .map_err(ReadError::Busy)
+        .and_then(|answer| {
+            answer
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the read answers within a minute")
+        });
+    let decoded = decoded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    (answer, decoded)
+}
+
 /// Start `asked` on a thread of the reads.
 pub(crate) fn start(
     reads: &Arc<Reads>,
     snapshots: &Snapshots,
     asked: Asked,
+) -> Result<std::sync::mpsc::Receiver<Result<Page, ReadError>>, super::Busy> {
+    started(reads, snapshots, asked, None)
+}
+
+/// [`start`], with each frame that the read decodes noted in `decoded` where it is given.
+fn started(
+    reads: &Arc<Reads>,
+    snapshots: &Snapshots,
+    asked: Asked,
+    decoded: Option<super::hooks::Decoded>,
 ) -> Result<std::sync::mpsc::Receiver<Result<Page, ReadError>>, super::Busy> {
     let held = Arc::clone(reads);
     let snapshots = Arc::clone(snapshots);
@@ -420,9 +467,15 @@ pub(crate) fn start(
             filter: &asked.filter,
         };
         let keep = Arc::clone(&asked.keep);
-        super::hooks::keeping(Box::new(move |row| keep(row)), || {
-            held.page_within(slot, &take, view, &ask, asked.bounds)
-        })
+        let page = || {
+            super::hooks::keeping(Box::new(move |row| keep(row)), || {
+                held.page_within(slot, &take, view, &ask, asked.bounds)
+            })
+        };
+        match decoded {
+            Some(decoded) => super::hooks::noting(decoded, page),
+            None => page(),
+        }
     })
 }
 

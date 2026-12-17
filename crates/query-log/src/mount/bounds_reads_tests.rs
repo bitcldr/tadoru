@@ -100,6 +100,7 @@ fn overlapping(log: &TestLog, segments: u64, frames: u64) -> Vec<i64> {
     *log.snapshots.lock().unwrap() = Arc::new(Published {
         open: None,
         frames: Vec::new(),
+        names: None,
         synced: Some(issued),
         chunks: Vec::new(),
         issued,

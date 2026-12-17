@@ -5,6 +5,8 @@
 //! passes over holds no row that [`Filter::matches`] takes. A bloom can say yes for a frame that
 //! holds no such row, and the read then decodes the frame and finds none.
 
+use std::borrow::Borrow;
+
 use dns_proto::Name;
 
 use super::Filter;
@@ -134,31 +136,48 @@ impl Filter {
         names: Option<&Dictionary>,
         out_of_time: &mut dyn FnMut() -> bool,
     ) -> Result<Names, Stopped> {
+        self.names_of_parts(names.map(std::slice::from_ref), out_of_time)
+    }
+
+    /// [`Filter::names_of`] for a dictionary in parts, each sorted on its own, with no name in two
+    /// parts, as the dictionary of the open segment. The time is asked each [`SCAN_STEP`] names
+    /// across the parts, and [`MATCHED_NAMES`] holds for the names of all of them.
+    pub(crate) fn names_of_parts<D: Borrow<Dictionary>>(
+        &self,
+        parts: Option<&[D]>,
+        out_of_time: &mut dyn FnMut() -> bool,
+    ) -> Result<Names, Stopped> {
         if !self.names_asked() {
             return Ok(Names::Every);
         }
         // One name alone is its own one candidate, with no dictionary.
         if let Some(asked) = self.name.as_ref().filter(|asked| asked.zone.is_none()) {
-            let held = names.is_none_or(|names| names.contains(&asked.name));
+            let held = parts
+                .is_none_or(|parts| parts.iter().any(|part| part.borrow().contains(&asked.name)));
             return Ok(match held && self.name_matches(&asked.name) {
                 true => Names::Some(vec![name_bits(&asked.name)]),
                 false => Names::NoName,
             });
         }
-        let Some(names) = names else {
+        let Some(parts) = parts else {
             return Ok(Names::Unknown);
         };
         let mut matched = Vec::new();
-        for at in 0..names.len() {
-            if at % SCAN_STEP == 0 && at > 0 && out_of_time() {
-                return Err(Stopped);
-            }
-            let name = names.get(at);
-            if self.name_matches(name) {
-                if matched.len() == MATCHED_NAMES {
-                    return Ok(Names::Unknown);
+        let mut scanned = 0usize;
+        for part in parts {
+            let part = part.borrow();
+            for at in 0..part.len() {
+                if scanned.is_multiple_of(SCAN_STEP) && scanned > 0 && out_of_time() {
+                    return Err(Stopped);
                 }
-                matched.push(name_bits(name));
+                scanned += 1;
+                let name = part.get(at);
+                if self.name_matches(name) {
+                    if matched.len() == MATCHED_NAMES {
+                        return Ok(Names::Unknown);
+                    }
+                    matched.push(name_bits(name));
+                }
             }
         }
         Ok(match matched.is_empty() {

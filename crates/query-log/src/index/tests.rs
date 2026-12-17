@@ -533,3 +533,36 @@ fn a_count_of_the_catalog_stops_below_the_open_number() {
     assert_eq!(catalog.carrying(crate::Column::Name, Some(4)).0, 15);
     assert_eq!(catalog.carrying(crate::Column::Name, None).0, 15);
 }
+
+/// The dictionary of the open segment goes with a snapshot only where it is of the segment of the
+/// snapshot and holds the names of its last frame: names that stop short of a frame, of another
+/// segment, or of no segment, give none, so the reads keep the blooms of those frames. Each part
+/// stays as it was published, sorted, and no name is in two parts. Break: give the names
+/// whatever the frames.
+#[test]
+fn the_names_of_the_open_segment_go_only_with_the_frames_that_they_cover() {
+    let chunks = |numbers: &[u32]| -> Vec<Arc<[IndexEntry]>> {
+        numbers
+            .iter()
+            .map(|number| Arc::from(vec![frame(*number, (1, 1), (0, 0), 0)]))
+            .collect()
+    };
+    let mut names = OpenNames::opened(4);
+    assert!(names.covering(Some(4), &[]).is_some(), "no frame yet");
+    names.add(vec!["b.test.".into(), "a.test.".into()], 1);
+    let before = names.covering(Some(4), &chunks(&[0, 1])).unwrap();
+    names.add(vec!["c.test.".into()], 3);
+    assert!(names.covering(Some(4), &chunks(&[0, 1])).is_none());
+    assert!(names.covering(Some(4), &chunks(&[0, 1, 2, 3, 4])).is_none());
+    assert!(names.covering(Some(5), &chunks(&[0, 1, 2, 3])).is_none());
+    assert!(names.covering(None, &chunks(&[0, 1, 2, 3])).is_none());
+    let after = names.covering(Some(4), &chunks(&[0, 1, 2, 3])).unwrap();
+    assert_eq!(after.len(), 3);
+    assert!(after.contains("c.test.") && !before.contains("c.test."));
+    assert_eq!(before.parts()[0].get(0), "a.test.");
+    assert!(Arc::ptr_eq(&before.parts()[0], &after.parts()[0]));
+    assert!(OpenNames::default().covering(None, &[]).is_none());
+    let whole = OpenNames::whole(7, &["a.test.", "b.test."], Some(9));
+    assert!(whole.covering(Some(7), &chunks(&[9])).is_some());
+    assert!(whole.covering(Some(7), &chunks(&[8])).is_none());
+}

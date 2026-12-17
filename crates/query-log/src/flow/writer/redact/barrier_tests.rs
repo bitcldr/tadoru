@@ -390,6 +390,7 @@ fn on_disk() -> Arc<Published<()>> {
     Arc::new(Published {
         open: None,
         frames: Vec::new(),
+        names: None,
         synced: Some(1 << 62),
         chunks: Vec::new(),
         issued: 1 << 62,

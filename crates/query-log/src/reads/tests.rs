@@ -573,6 +573,7 @@ fn a_row_that_a_chunk_and_a_frame_both_hold_comes_once() {
         *snapshot = Arc::new(super::Published {
             open: snapshot.open,
             frames: snapshot.frames.clone(),
+            names: snapshot.names.clone(),
             synced: snapshot.synced,
             chunks: vec![Arc::new(super::testing::Chunk { rows })],
             issued: snapshot.issued,
@@ -655,6 +656,7 @@ fn the_catalog_of_a_start_reads_every_row_of_the_log() {
     let snapshots = Arc::new(std::sync::Mutex::new(Arc::new(super::Published {
         open: Some(started.open.number()),
         frames: vec![Arc::from(started.open.entries().to_vec())],
+        names: None,
         synced: started.report.last_id,
         chunks: Vec::new(),
         issued: started.report.last_id.unwrap_or(0),

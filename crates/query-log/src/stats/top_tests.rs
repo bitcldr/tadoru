@@ -95,6 +95,7 @@ pub(super) fn empty_published() -> Arc<Published<()>> {
     Arc::new(Published {
         open: None,
         frames: Vec::new(),
+        names: None,
         synced: None,
         chunks: Vec::new(),
         issued: 0,
@@ -698,6 +699,7 @@ fn an_interrupted_walk_of_an_index_is_busy() {
     let published = Arc::new(Published {
         open: Some(1),
         frames,
+        names: None,
         synced: None,
         chunks: Vec::<()>::new(),
         issued: 0,

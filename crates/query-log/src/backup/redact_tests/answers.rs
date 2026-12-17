@@ -82,6 +82,7 @@ pub(super) fn read_back(root: &Path, from: i64, now: i64) -> Answers {
     let snapshots = Arc::new(Mutex::new(Arc::new(Published {
         open: Some(started.open.number()),
         frames: vec![Arc::from(started.open.entries().to_vec())],
+        names: None,
         synced: newest,
         chunks: Vec::new(),
         issued: newest.unwrap_or(0),

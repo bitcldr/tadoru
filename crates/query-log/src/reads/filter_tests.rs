@@ -565,13 +565,14 @@ fn a_page_of_the_time_taken_never_passes_a_row_at_its_edge() {
 }
 
 /// A segment whose trailer no longer reads gives its index from its frames with no dictionary,
-/// and the open segment has none in the snapshot: a name alone, a subtree and a part of a name
-/// still give every row that matches, in both. Break: answer `NoName` for a segment with no
-/// dictionary.
+/// and the open segment has none in the snapshot, as after the read of the disk that follows a
+/// panic of the writer: a name alone, a subtree and a part of a name still give every row that
+/// matches, in both. Break: answer `NoName` for a segment with no dictionary.
 #[test]
 fn the_name_filters_read_the_segments_with_no_dictionary_whole() {
     let mut log = TestLog::new(INDEX_CACHE);
     log.make = varied;
+    log.open_names = false;
     log.open_at(DAY);
     for frame in 0..4i64 {
         let times: Vec<i64> = (0..12).map(|n| DAY + frame * 20_000 + n * 1_000).collect();

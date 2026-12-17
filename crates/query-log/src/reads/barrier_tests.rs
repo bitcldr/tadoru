@@ -386,6 +386,7 @@ fn the_reads_and_the_stats_of_no_flow_pair() {
                 let published = Arc::new(super::Published::<()> {
                     open: None,
                     frames: Vec::new(),
+                    names: None,
                     synced: None,
                     chunks: Vec::new(),
                     issued: 0,

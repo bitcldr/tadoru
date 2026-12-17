@@ -151,6 +151,7 @@ fn a_newer_read_of_a_snapshot_with_no_open_segment_passes_no_row_that_waits() {
         Arc::new(Published {
             open: None,
             frames: Vec::new(),
+            names: None,
             synced: snapshot.synced,
             chunks: snapshot.chunks.clone(),
             issued: snapshot.issued,

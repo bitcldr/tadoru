@@ -16,6 +16,7 @@ use super::held::Held;
 use crate::Switches;
 use crate::counted::Span;
 use crate::frame::IndexEntry;
+use crate::index::OpenNames;
 use crate::part::Ids;
 use crate::writer::{Dropped, Loss};
 
@@ -82,6 +83,9 @@ pub struct Snapshot {
     pub(crate) synced: Option<u64>,
     pub(crate) segment: Option<u64>,
     pub(crate) frames: Vec<Arc<[IndexEntry]>>,
+    /// The dictionary of the names of that segment, where it holds the names of each of its
+    /// frames of the snapshot.
+    pub(crate) names: Option<OpenNames>,
 }
 
 /// The `Debug` of a snapshot holds no row and no frame: only its counts and its ids.
@@ -93,6 +97,7 @@ impl std::fmt::Debug for Snapshot {
             .field("synced", &self.synced)
             .field("segment", &self.segment)
             .field("frames", &self.frames().count())
+            .field("names", &self.names.as_ref().map(OpenNames::len))
             .finish()
     }
 }
@@ -146,6 +151,8 @@ pub(crate) struct State {
     pub(crate) synced: Option<u64>,
     pub(crate) segment: Option<u64>,
     pub(crate) frames: Vec<Arc<[IndexEntry]>>,
+    /// The dictionary of the names of the open segment, which the writer changes with `frames`.
+    pub(crate) names: OpenNames,
     /// The intake drained the queue at a stop, and takes no more items.
     pub(crate) drained: bool,
     /// The pause of a redaction: the writer asks for it, and the intake acks it.
@@ -173,6 +180,7 @@ impl std::fmt::Debug for State {
             .field("synced", &self.synced)
             .field("segment", &self.segment)
             .field("frames", &self.frames.len())
+            .field("names", &self.names.len())
             .field("drained", &self.drained)
             .field("pause", &self.pause)
             .field("redaction", &self.redaction)
@@ -909,13 +917,16 @@ impl Shared {
     }
 
     /// Set the snapshot of `state`, inside its lock, so a chunk and the frame of its rows change
-    /// places in one swap.
+    /// places in one swap. The dictionary of the names goes with it only where it holds the names
+    /// of the last frame of the snapshot: a step that sets the frames alone, as the read of the
+    /// disk after a panic, leaves the reads to the blooms of the frames.
     pub(crate) fn publish(&self, state: &State) {
         let snapshot = Arc::new(Snapshot {
             chunks: state.chunks.clone(),
             synced: state.synced,
             segment: state.segment,
             frames: state.frames.clone(),
+            names: state.names.covering(state.segment, &state.frames),
         });
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = snapshot;
         #[cfg(test)]

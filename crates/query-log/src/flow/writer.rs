@@ -63,6 +63,7 @@ use crate::frame::{
     Body, CountGroup, Counters, Gap, GapCause, HeadBound, MAX_HEADER, Position, Row, Run,
     Unwritable,
 };
+use crate::index::{OpenNames, fresh_of};
 use crate::part::{Ids, Part};
 use crate::reads::Reads;
 use crate::rollup::{
@@ -134,6 +135,8 @@ pub(crate) struct Writer {
     next_number: u64,
     /// The entries of the open segment that the snapshot holds.
     published: usize,
+    /// The names that the frames of the open segment past the snapshot added to its dictionary.
+    unpublished_names: Vec<Box<str>>,
     /// The last id of the rows that a frame holds, synced or not.
     written: Option<u64>,
     /// The count groups that the writer took and did not write yet, one for each hour, and the
@@ -485,6 +488,7 @@ impl Writer {
             size_bound,
             next_number: open.number() + 1,
             published: open.entries().len(),
+            unpublished_names: Vec::new(),
             open: Some(open),
             written: None,
             counts: BTreeMap::new(),
@@ -798,7 +802,8 @@ impl Writer {
             state.synced = before_run;
         }
         state.segment = self.open.as_ref().map(OpenSegment::number);
-        // The frames of a segment that the start took up again are on the disk.
+        // The frames of a segment that the start took up again are on the disk, and so are the
+        // names of their rows.
         state.frames = self
             .open
             .as_ref()
@@ -806,6 +811,10 @@ impl Writer {
             .filter(|entries| !entries.is_empty())
             .map(|entries| vec![entries.into()])
             .unwrap_or_default();
+        state.names = self.open.as_ref().map_or_else(OpenNames::default, |open| {
+            let through = open.entries().last().map(|entry| entry.number);
+            OpenNames::whole(open.number(), &open.names.sorted(), through)
+        });
         self.shared.publish(&state);
         drop(state);
         self.shared.free_pending(freed);
@@ -1583,6 +1592,12 @@ impl Writer {
                     Err(error) => refused = Some(error),
                 }
             }
+            // The names that the frame adds to the dictionary of the segment, known before the
+            // append adds them.
+            let fresh = match (body, &refused) {
+                (Body::Rows(rows), None) => fresh_of(&open.names.set, rows),
+                _ => Vec::new(),
+            };
             let appended = match refused {
                 Some(error) => Err(error),
                 None => open.append(body),
@@ -1591,6 +1606,7 @@ impl Writer {
                 Ok(at) => {
                     let grew = open.unsynced_bytes().saturating_sub(before);
                     self.shared.add_pending(grew);
+                    self.unpublished_names.extend(fresh);
                     return Ok(at);
                 }
                 Err(AppendError::SealFirst(rule)) => {
@@ -1786,9 +1802,11 @@ impl Writer {
         let mut state = self.shared.lock();
         state.segment = Some(open.number());
         state.frames.clear();
+        state.names = OpenNames::opened(open.number());
         self.shared.publish(&state);
         drop(state);
         self.published = 0;
+        self.unpublished_names.clear();
         self.open = Some(open);
         // Each segment starts at one in 1.
         self.runs = Some(Runs::new());
@@ -1836,7 +1854,9 @@ impl Writer {
         }
         if let Some(open) = &self.open {
             let entries = open.entries();
-            if entries.len() > self.published {
+            if let Some(last) = entries.last().filter(|_| entries.len() > self.published) {
+                let fresh = std::mem::take(&mut self.unpublished_names);
+                state.names.add(fresh, last.number);
                 state.frames.push(entries[self.published..].into());
                 self.published = entries.len();
             }

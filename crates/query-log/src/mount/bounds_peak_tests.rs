@@ -459,6 +459,7 @@ pub(super) fn page_of_the_most(
     let published = Arc::new(Published {
         open: None,
         frames: Vec::new(),
+        names: None,
         synced: Some(MOST_SEGMENTS),
         chunks: vec![vec![row]],
         issued: MOST_SEGMENTS + 1,

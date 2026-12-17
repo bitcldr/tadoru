@@ -45,6 +45,8 @@ mod flow_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
+mod names_tests;
+#[cfg(test)]
 mod rank_tests;
 #[cfg(test)]
 mod snapshot_tests;
@@ -79,7 +81,9 @@ pub use threads::Slot;
 use crate::Filter;
 use crate::durable::Tree;
 use crate::frame::{IndexEntry, Position, Row};
-use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD, SegmentEntry, Uncounted};
+use crate::index::{
+    Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD, OpenNames, SegmentEntry, Uncounted,
+};
 use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
 use crate::segment::{Damaged, First, Place, Reading, SegmentError, first};
 use threads::Threads;
@@ -115,6 +119,9 @@ pub struct Published<C> {
     pub open: Option<u64>,
     /// The entries of the synced frames of that segment, in their order.
     pub frames: Vec<Arc<[IndexEntry]>>,
+    /// The dictionary of the names of that segment, where it holds the names of each frame of
+    /// `frames`. With none, the reads pass over the frames of that segment by their blooms alone.
+    pub names: Option<OpenNames>,
     /// The last id that a sync covered, of this run or of the log at its start.
     pub synced: Option<u64>,
     /// The rows that wait, in chunks, their ids rising.
@@ -130,6 +137,7 @@ impl<C> std::fmt::Debug for Published<C> {
         f.debug_struct("Published")
             .field("open", &self.open)
             .field("frames", &self.frames.len())
+            .field("names", &self.names.as_ref().map(OpenNames::len))
             .field("synced", &self.synced)
             .field("chunks", &self.chunks.len())
             .field("issued", &self.issued)

@@ -10,7 +10,8 @@
 //! dictionary of its names, from its trailer, kept in a cache of [`INDEX_CACHE`] bytes, the least
 //! used out first ([`Cache`]). Each index counts against the bound until the last read that holds
 //! it lets it go, also after it left the cache. A read that needs one past the bound is refused as busy. The index of the open
-//! segment is not here: the writer publishes it with its snapshot.
+//! segment and the dictionary of its names are not here: the writer publishes them with its
+//! snapshot ([`OpenNames`]).
 
 mod cache;
 mod catalog;
@@ -22,7 +23,8 @@ mod tests;
 pub use cache::{Cache, CacheFull, Loaded, SegmentIndex};
 pub(crate) use catalog::Uncounted;
 pub use catalog::{Carried, Catalog, Copied, SegmentEntry};
-pub use names::Dictionary;
+pub(crate) use names::fresh_of;
+pub use names::{Dictionary, OpenNames};
 
 use crate::frame;
 

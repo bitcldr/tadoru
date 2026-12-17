@@ -1203,6 +1203,7 @@ fn published(shared: &Shared) -> Arc<Published<Arc<Chunk>>> {
     Arc::new(Published {
         open: snapshot.segment(),
         frames: snapshot.frames.clone(),
+        names: snapshot.names.clone(),
         synced: snapshot.synced().max(framed),
         chunks: snapshot.chunks.clone(),
         issued,
