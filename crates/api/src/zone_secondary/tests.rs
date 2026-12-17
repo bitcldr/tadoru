@@ -560,6 +560,58 @@ async fn a_witness_behind_stop_stays_stopped_and_keeps_its_copy() {
     );
 }
 
+/// A zone that the serial witness stops names the cause in `witness_stop`, as a code, for each
+/// word of a stop and for a stop that comes after another one. A secondary with no copy, and one
+/// whose copy expired, name no cause, and neither does a stopped zone whose reason holds no word
+/// of the witness. Break: no code for a word, a code from the first stop alone, or a code for each
+/// stop.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_stop_of_the_witness_names_its_cause_in_its_own_field() {
+    let cases = crate::zones::WITNESS_STOP_CASES
+        .iter()
+        .map(|(_, reason, code)| (*reason, Some(*code)))
+        .chain([
+            (zone::Zone::UNLOADED, None),
+            (config::STOP_EXPIRED, None),
+            ("the journal of zone copy-test does not read", None),
+        ]);
+    for (text, code) in cases {
+        let served = served();
+        served.load(7, "");
+        let view = served.manager.zones().zone_view().unwrap();
+        let mut statuses = view.zones().unwrap().clone();
+        let reason: Arc<str> = Arc::from(text);
+        let status = statuses.get_mut(&copy_id()).unwrap();
+        status.stopped = true;
+        status.serving = Some((config::ZoneState::Stopped, Arc::clone(&reason)));
+        let mut snapshot = (*view.snapshot).clone();
+        snapshot.zones = Arc::new(
+            snapshot
+                .zones
+                .with_stopped(&[(copy_id(), Arc::clone(&reason))]),
+        );
+        config::publish_view_for_tests(
+            &served.manager,
+            config::command::view::ZoneView::for_tests(
+                Arc::new(snapshot),
+                Ok(statuses),
+                Some(&view),
+            ),
+        );
+        let row = served.one().await;
+        assert_eq!(
+            row["serving"] == "stopped",
+            code.is_some() || text.contains("journal"),
+            "{text}: {row}"
+        );
+        match code {
+            Some(code) => assert_eq!(row["witness_stop"], code, "{text}: {row}"),
+            None => assert!(row.get("witness_stop").is_none(), "{text}: {row}"),
+        }
+    }
+}
+
 /// A secondary is `pending` where no report is wired, and where the report does not hold it.
 /// Break: `unloaded` as the state of a zone that nothing reports.
 #[tokio::test]

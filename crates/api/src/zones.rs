@@ -23,6 +23,67 @@ use crate::routes::{ZoneState, now_seconds, tagged};
 use crate::unsigned::unsigned_seconds;
 use crate::{ApiState, auth};
 
+/// The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`
+/// give it beside `reason`, whose words can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WitnessStopCode {
+    /// The serial of the zone is at or past the bound of its history.
+    Bound,
+    /// The row of the zone in the serial witness came from a restore.
+    Fenced,
+    /// The serial witness was lost, so nothing says which serials the zone used.
+    HistoryLost,
+    /// The zone waits for the serial witness: a write of it failed, or its serial is behind the
+    /// serial that the witness holds.
+    Waits,
+    /// A journal of the zone does not read to its end, so a freeze that was made is not known.
+    FreezeUncertain,
+    /// A secondary zone whose copy is behind the serial that the witness holds.
+    Behind,
+}
+
+/// Each word that starts a reason of a stop of the serial witness, the reason that a stopped zone
+/// can carry, and the code that the zone shows. The reason of the compound stop comes after
+/// another stop.
+#[cfg(test)]
+pub(crate) const WITNESS_STOP_CASES: [(&str, &str, &str); 7] = [
+    ("witness-bound", "witness-bound: why", "bound"),
+    ("witness-fenced", "witness-fenced: why", "fenced"),
+    (
+        "witness-history-lost",
+        "witness-history-lost: why",
+        "history_lost",
+    ),
+    ("witness", "witness: why", "waits"),
+    (
+        "freeze-uncertain",
+        "freeze-uncertain: why",
+        "freeze_uncertain",
+    ),
+    ("witness-behind", "witness-behind: why", "behind"),
+    (
+        "witness-fenced",
+        "the journal does not read. The serial witness stops it too: witness-fenced: why",
+        "fenced",
+    ),
+];
+
+impl WitnessStopCode {
+    /// The code of the stop that `reason`, the reason of a stopped zone, names, or `None` where
+    /// the serial witness does not stop the zone.
+    pub(crate) fn of(reason: &str) -> Option<Self> {
+        Some(match config::WitnessStop::of(reason)? {
+            config::WitnessStop::Bound => Self::Bound,
+            config::WitnessStop::Fenced => Self::Fenced,
+            config::WitnessStop::HistoryLost => Self::HistoryLost,
+            config::WitnessStop::Waits => Self::Waits,
+            config::WitnessStop::FreezeUncertain => Self::FreezeUncertain,
+            config::WitnessStop::Behind => Self::Behind,
+        })
+    }
+}
+
 /// One zone of an operator, as the server runs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneRow {
@@ -51,6 +112,11 @@ pub struct ZoneRow {
     /// Why the zone is not served as usual, in plain words. Present with `serving` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The cause of the stop, where the serial witness stops the zone: a code that a client reads
+    /// in place of the words of `reason`. Absent for every other state and for every other stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub witness_stop: Option<WitnessStopCode>,
     /// The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
     /// its own, and for a secondary zone that holds no copy yet.
     #[serde(
@@ -219,6 +285,7 @@ impl ZoneRow {
             frozen_since: None,
             serving: (!zone.enabled()).then_some(ZoneState::Off),
             reason: (!zone.enabled()).then(|| String::from(crate::zone_local_root::OFF_WORDS)),
+            witness_stop: None,
             serial: None,
             records: None,
             records_off: None,
@@ -914,6 +981,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         reason: (!stub.enabled()).then(|| {
             String::from("`zone.toml` turns the stub zone off, so no walk starts at its servers")
         }),
+        witness_stop: None,
         serial: None,
         records: None,
         records_off: None,
@@ -1171,6 +1239,9 @@ fn row_of(
             Some(stop) => stop.words().to_owned(),
             None => reason.to_owned(),
         }),
+        witness_stop: serving
+            .filter(|(state, _)| *state == config::ZoneState::Stopped)
+            .and_then(|(_, reason)| WitnessStopCode::of(reason)),
         serial: zone.held_soa().map(|soa| soa.serial),
         records: zone.stopped().is_none().then(|| zone.records()),
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),

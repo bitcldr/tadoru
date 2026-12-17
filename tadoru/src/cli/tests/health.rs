@@ -83,6 +83,7 @@ fn the_health_line_reads_the_states_the_route_writes() {
         zone: String::from("z"),
         state,
         reason: String::from("r"),
+        witness_stop: None,
         note: (state == api::routes::ZoneHealthState::Frozen).then(|| String::from("n")),
     };
     let health = serde_json::to_value(api::routes::Health {

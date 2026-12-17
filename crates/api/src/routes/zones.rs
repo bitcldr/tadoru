@@ -119,6 +119,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_records::request::NoteItem,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
+        crate::zones::WitnessStopCode,
         crate::zones::StubRow,
         crate::zones::StubKind,
         crate::zones::StubState,

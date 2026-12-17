@@ -473,6 +473,56 @@ fn a_stop_reads_as_the_word_of_its_reason() {
     assert_eq!(stop_word("witnessed: why"), None);
 }
 
+/// Each word of a stop of the witness is one cause, and the cause of a reason is that of its first
+/// word, or of the word after another stop. A reason with no such word has none. The gauge counts
+/// each cause but `Behind`, which a secondary that waits for the witness at its start holds.
+/// Break: drop a word from the table, read the first stop alone, or count `Behind` in the gauge.
+#[test]
+fn a_reason_names_its_cause_of_the_witness() {
+    use super::super::WitnessStop;
+    use crate::command::copies::STOP_WITNESS_BEHIND;
+
+    let table = [
+        (STOP_BOUND, WitnessStop::Bound),
+        (STOP_FENCED, WitnessStop::Fenced),
+        (STOP_HISTORY_LOST, WitnessStop::HistoryLost),
+        (STOP_WAITS, WitnessStop::Waits),
+        (STOP_FREEZE_UNCERTAIN, WitnessStop::FreezeUncertain),
+        (STOP_WITNESS_BEHIND, WitnessStop::Behind),
+    ];
+    for (word, stop) in table {
+        assert_eq!(stop.word(), word);
+        assert_eq!(
+            WitnessStop::of(&format!("{word}: why")),
+            Some(stop),
+            "{word}"
+        );
+        let after = with_witness_stop("the journal does not read", &format!("{word}: why"));
+        assert_eq!(WitnessStop::of(&after), Some(stop), "{after}");
+        assert_eq!(WitnessStop::of(&format!("{word} why")), None, "{word}");
+    }
+    assert_eq!(WitnessStop::of("unloaded"), None);
+    assert_eq!(WitnessStop::of("the journal does not read"), None);
+    assert_eq!(stop_word("witness-behind: why"), None);
+    let behind = |reason: &str| {
+        let (_dir, _manager, live) = super::waits::waiting();
+        let id = zone::ZoneId::new("lab-test").unwrap();
+        let zones = live
+            .snapshot()
+            .zones
+            .with_stopped(&[(id, Arc::from(reason))]);
+        seen(|| set_stop_gauge(&zones)).1
+    };
+    let metrics = behind(&format!("{STOP_WITNESS_BEHIND}: why"));
+    for word in STOP_WORDS {
+        assert_eq!(stops(&metrics, word), Some(0.0), "{word}: {metrics}");
+    }
+    assert_eq!(
+        stops(&behind(&format!("{STOP_FENCED}: why")), STOP_FENCED),
+        Some(1.0)
+    );
+}
+
 /// What is left of a history: 2^31 - 1 serials past its first serial, none at its last one, and
 /// none past it, across the wrap of the serial space.
 #[test]

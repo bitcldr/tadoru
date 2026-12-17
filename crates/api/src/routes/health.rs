@@ -447,6 +447,11 @@ pub struct ZoneHealth {
     pub state: ZoneHealthState,
     /// Why, in plain words.
     pub reason: String,
+    /// The cause of the stop, where the serial witness stops the zone: a code that a client reads
+    /// in place of the words of `reason`. Absent for every other state and for every other stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub witness_stop: Option<crate::zones::WitnessStopCode>,
     /// What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses
     /// every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone
     /// in another state that is frozen too carries it in that entry. The time of the freeze is on
@@ -540,6 +545,9 @@ fn zone_health(
                     Some(stop) => stop.words().to_owned(),
                     None => reason.to_string(),
                 },
+                witness_stop: (status == config::ZoneState::Stopped)
+                    .then(|| crate::zones::WitnessStopCode::of(&reason))
+                    .flatten(),
                 note: None,
             }
         })
@@ -589,6 +597,7 @@ fn with_frozen(
                 zone: zone.id().to_string(),
                 state: ZoneHealthState::Frozen,
                 reason: String::from("frozen, so it takes no update until its thaw"),
+                witness_stop: None,
                 note: note(freeze.since),
             }),
         }

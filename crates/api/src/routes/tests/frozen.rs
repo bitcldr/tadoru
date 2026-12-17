@@ -21,6 +21,7 @@ fn a_freeze_is_noted_after_a_day() {
         zone: String::from("frozen-zone"),
         state: super::super::ZoneHealthState::AtFiles,
         reason: String::from("r"),
+        witness_stop: None,
         note: None,
     };
     let listed = super::super::with_frozen(&view.snapshot.zones, vec![at_files], 1_000_000, None);

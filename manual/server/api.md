@@ -9090,6 +9090,15 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 
+<a id="schema-witnessstopcode"></a>
+
+### WitnessStopCode
+
+The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`
+give it beside `reason`, whose words can change.
+
+One of `bound`, `fenced`, `history_lost`, `waits`, `freeze_uncertain`, `behind`.
+
 <a id="schema-zoneclockhealth"></a>
 
 ### ZoneClockHealth
@@ -9184,6 +9193,7 @@ A zone that takes no dynamic update as its journal says, or a zone that `zone.to
 | `note` | string | no | What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone in another state that is frozen too carries it in that entry. The time of the freeze is on `GET /api/zones`, which needs a credential, as `frozen_since`. |
 | `reason` | string | yes | Why, in plain words. |
 | `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. |
+| `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 
 <a id="schema-zonehealthstate"></a>
@@ -9242,6 +9252,7 @@ One zone of an operator, as the server runs it.
 | `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy expired. Absent where the zone answers from its records and takes the changes that its state says. It follows the stop that the server published: a copy whose deadline passed answers until its stop is published, a moment later. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
 | `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |
+| `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
 
 <a id="schema-zonestate"></a>
 

@@ -42,6 +42,7 @@ mod thaw;
 pub(super) mod writer;
 
 use crate::command::WitnessHandle;
+use crate::command::copies::STOP_WITNESS_BEHIND;
 pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
@@ -244,8 +245,8 @@ pub(super) fn with_witness_stop(stop: &str, reason: &str) -> String {
 /// The words between the reason of another stop and the reason of the witness in one reason.
 const STOPS_TOO: &str = "The serial witness stops it too: ";
 
-/// The first word of each reason of a stop of the witness, in the order of the labels of
-/// [`crate::telemetry::WITNESS_STOPS`].
+/// The first word of each reason of a stop of the witness that the gauge counts, in the order of
+/// the labels of [`crate::telemetry::WITNESS_STOPS`]. [`WitnessStop::Behind`] is not one of them.
 const STOP_WORDS: [&str; 5] = [
     STOP_BOUND,
     STOP_FENCED,
@@ -254,18 +255,72 @@ const STOP_WORDS: [&str; 5] = [
     STOP_WAITS,
 ];
 
-/// The stop of the serial witness that `reason`, the reason of a stopped zone, names: the word
-/// that starts it, or that starts the part after [`STOPS_TOO`] where another stop comes first.
-/// `None` where the witness does not stop the zone. A word counts with its colon, so `witness`
-/// does not take a reason that starts with `witness-bound`.
+/// The cause of a stop of the serial witness, which a reason names as its first word and a colon.
+/// A reader of a reason takes the cause from this type, and never from its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WitnessStop {
+    /// The serial of the zone is at or past the bound of its history ([`STOP_BOUND`]).
+    Bound,
+    /// The row of the zone came from a restore ([`STOP_FENCED`]).
+    Fenced,
+    /// The serial witness was lost ([`STOP_HISTORY_LOST`]).
+    HistoryLost,
+    /// The zone waits for the witness ([`STOP_WAITS`]).
+    Waits,
+    /// A journal of the zone does not read to its end ([`STOP_FREEZE_UNCERTAIN`]).
+    FreezeUncertain,
+    /// A secondary zone whose copy is behind the witness ([`STOP_WITNESS_BEHIND`]).
+    Behind,
+}
+
+impl WitnessStop {
+    /// Each cause with the word that starts its reason.
+    const WORDS: [(Self, &'static str); 6] = [
+        (Self::Bound, STOP_BOUND),
+        (Self::Fenced, STOP_FENCED),
+        (Self::HistoryLost, STOP_HISTORY_LOST),
+        (Self::Waits, STOP_WAITS),
+        (Self::FreezeUncertain, STOP_FREEZE_UNCERTAIN),
+        (Self::Behind, STOP_WITNESS_BEHIND),
+    ];
+
+    /// The cause that `reason`, the reason of a stopped zone, names: the word that starts it, or
+    /// that starts the part after [`STOPS_TOO`] where another stop comes first. `None` where the
+    /// witness does not stop the zone. A word counts with its colon, so `witness` does not take a
+    /// reason that starts with `witness-bound`.
+    #[must_use]
+    pub fn of(reason: &str) -> Option<Self> {
+        let named = |text: &str| {
+            Self::WORDS.into_iter().find_map(|(stop, word)| {
+                text.strip_prefix(word)
+                    .is_some_and(|rest| rest.starts_with(':'))
+                    .then_some(stop)
+            })
+        };
+        named(reason).or_else(|| named(reason.split_once(STOPS_TOO)?.1))
+    }
+
+    /// The word that starts the reason of this cause.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Bound => STOP_BOUND,
+            Self::Fenced => STOP_FENCED,
+            Self::HistoryLost => STOP_HISTORY_LOST,
+            Self::Waits => STOP_WAITS,
+            Self::FreezeUncertain => STOP_FREEZE_UNCERTAIN,
+            Self::Behind => STOP_WITNESS_BEHIND,
+        }
+    }
+}
+
+/// The word of the stop of the witness that `reason` names, for the gauge: as [`WitnessStop::of`],
+/// and `None` for [`WitnessStop::Behind`], which the gauge does not count.
 fn stop_word(reason: &str) -> Option<&'static str> {
-    let named = |text: &str| {
-        STOP_WORDS.into_iter().find(|word| {
-            text.strip_prefix(*word)
-                .is_some_and(|rest| rest.starts_with(':'))
-        })
-    };
-    named(reason).or_else(|| named(reason.split_once(STOPS_TOO)?.1))
+    match WitnessStop::of(reason)? {
+        WitnessStop::Behind => None,
+        stop => Some(stop.word()),
+    }
 }
 
 /// Set [`crate::telemetry::WITNESS_STOPS`] from `zones`, the zones that serve now: for each of the

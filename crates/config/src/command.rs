@@ -479,7 +479,8 @@ pub use witness::{
 pub use witness::{
     MoveOutcome, OpenedWitness, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST,
     STOP_WAITS, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
-    WitnessStartError, WitnessStarted, command_settle_line, open_started, witness_list,
+    WitnessStartError, WitnessStarted, WitnessStop, command_settle_line, open_started,
+    witness_list,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use witness::{WitnessCommandStop, stop_next_witness_command_for_tests};

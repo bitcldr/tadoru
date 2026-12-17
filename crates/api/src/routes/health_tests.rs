@@ -1007,6 +1007,38 @@ async fn health_names_each_zone_that_takes_no_update() {
     );
 }
 
+/// A zone that the serial witness stops carries the cause in `witness_stop`, as a code, for each
+/// word of a stop and for a stop after another one, in the health as in `GET /api/zones`. A zone
+/// in another state, a stop of no witness, and a secondary with no copy carry none. Break: the
+/// code on one route alone, a code for each stop, or a code for a state other than `stopped`.
+#[test]
+fn a_stop_of_the_witness_names_its_cause_in_the_health() {
+    let id = |name: &str| zone::ZoneId::new(name).unwrap();
+    let secondary: std::collections::HashSet<zone::ZoneId> = [id("copy-test")].into();
+    for (_, reason, code) in crate::zones::WITNESS_STOP_CASES {
+        let stops = vec![(
+            id("copy-test"),
+            config::ZoneState::Stopped,
+            std::sync::Arc::from(reason),
+        )];
+        let listed = serde_json::to_value(zone_health(stops, &secondary)).unwrap();
+        assert_eq!(listed[0]["witness_stop"], code, "{reason}: {listed}");
+        assert_eq!(listed[0]["reason"], reason, "{listed}");
+    }
+    let none = |status, reason: &str| {
+        let stops = vec![(id("copy-test"), status, std::sync::Arc::from(reason))];
+        serde_json::to_value(zone_health(stops, &secondary)).unwrap()
+    };
+    for listed in [
+        none(config::ZoneState::Stopped, zone::Zone::UNLOADED),
+        none(config::ZoneState::Stopped, config::STOP_EXPIRED),
+        none(config::ZoneState::Stopped, "the journal does not read"),
+        none(config::ZoneState::AtFiles, "witness-fenced: why"),
+    ] {
+        assert!(listed[0].get("witness_stop").is_none(), "{listed}");
+    }
+}
+
 /// On a TCP door, `/api/health` with no credential is `Liveness` alone, a credential that
 /// proves nobody is 401 and clears a dead cookie, and a credential of any role gets the whole
 /// report. The socket gives the whole report to every caller.
