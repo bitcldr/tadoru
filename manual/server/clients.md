@@ -396,6 +396,12 @@ because it carries no zone anywhere.
 A file this server cannot use is refused whole, and the last good configuration keeps serving.
 The message names the file, the key, and both clients where two of them collide.
 
+A refusal of one client names its place in the file, with the index of the client from 0, such as
+`client[2].subnets`. A refusal of the client as a whole, such as a client with no selector, names
+`client[2]`. A selector that two clients name is refused at the later client, and an address that
+one client writes bare and another writes as a subnet of one address is refused at the client of
+the subnet. A refusal of a group names the group, such as `group.kids.mode`.
+
 Two clients cannot name one selector. That covers one address, one subnet, and one
 `arrived_on` address. It also covers one address written once bare and once as a whole subnet,
 such as `10.0.0.1` and `10.0.0.1/32`. A name is one client too, so one name twice is refused,

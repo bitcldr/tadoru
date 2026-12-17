@@ -22,5 +22,5 @@ fn the_selectors_of_a_client_are_counted_together() {
     let Err(Some(error)) = clients(&client([30, 30, most - 59])) else {
         panic!("one selector past the bound passes");
     };
-    assert_eq!(error.setting.as_deref(), Some("client"), "{error}");
+    assert_eq!(error.setting.as_deref(), Some("client[0]"), "{error}");
 }

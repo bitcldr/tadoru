@@ -333,173 +333,13 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
 
     let mut table = Clients::default();
 
-    for client in named {
-        let text = client.name.unwrap_or_default();
-        let name = ClientName::new(&text).map_err(|problem| {
-            ConfigError::invalid(
-                file,
-                "name",
-                format!("{text} is not a client name: {problem}"),
-            )
-        })?;
-        if name.is_fallback() {
-            return Err(ConfigError::invalid(
-                file,
-                "name",
-                format!(
-                    "names a client {name}, which is the name every query that matches no \
-                     selector already has. Give this one a name of its own"
-                ),
-            ));
-        }
-        // The group before the client is added, because `Clients::add` takes it: one call
-        // puts a client in a table and in a group, so no client is ever momentarily in a
-        // group the file did not ask for. A client with no `group` key is in the default
-        // group, which is index zero whether the file declares it or not.
-        let mut group = GroupId::DEFAULT;
-        if let Some(text) = &client.group {
-            let wanted = GroupName::new(text).map_err(|problem| {
-                ConfigError::invalid(
-                    file,
-                    "group",
-                    format!("gives the client {name} the group {text}, which is not a group name: {problem}"),
-                )
-            })?;
-            let at = groups.iter().position(|held| held.name == wanted);
-            let Some(found) = at.and_then(GroupId::at) else {
-                return Err(ConfigError::invalid(
-                    file,
-                    "group",
-                    format!(
-                        "puts the client {name} in the group {wanted}, and no [[group]] in this \
-                         file declares it"
-                    ),
-                ));
-            };
-            group = found;
-        }
-
-        // Added before its selectors are read, so a refusal about one of them can say
-        // which client it is about. A version of this added the name after the
-        // selectors, and then a client that named one address twice was refused with
-        // `default` as the other client. Found by review.
-        let id = match table.add(name.clone(), group) {
-            Ok(id) => id,
-            Err(NotAdded::Already(_)) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "name",
-                    format!("names the client {name} twice, and one name is one client"),
-                ));
-            }
-            Err(NotAdded::Full) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "client",
-                    format!("names more clients than one revision can number, at {name}"),
-                ));
-            }
-        };
-
-        let addresses = client.addresses.unwrap_or_default();
-        let subnets = client.subnets.unwrap_or_default();
-        let arrived_on = client.arrived_on.unwrap_or_default();
-        let selectors = addresses.len() + subnets.len() + arrived_on.len();
-        if selectors == 0 {
-            return Err(ConfigError::invalid(
-                file,
-                "client",
-                format!(
-                    "gives the client {name} no selector, so no query can ever be it. Name an \
-                     address, a subnet or an arrived_on address"
-                ),
-            ));
-        }
-        if selectors > MAX_SELECTORS {
-            return Err(ConfigError::invalid(
-                file,
-                "client",
-                format!(
-                    "gives the client {name} {selectors} selectors, and one client carries \
-                     {MAX_SELECTORS}"
-                ),
-            ));
-        }
-
-        for written in &addresses {
-            let address = one_address(written, file, "addresses")?;
-            if let Err(before) = table.claim_address(address, id) {
-                return Err(names_it_twice(
-                    file,
-                    "addresses",
-                    &table,
-                    before,
-                    id,
-                    format!("the address {written}"),
-                ));
-            }
-        }
-
-        for written in &subnets {
-            let net = IpNet::parse(written).ok_or_else(|| {
-                ConfigError::invalid(
-                    file,
-                    "subnets",
-                    format!("{written} is not an address or a subnet"),
-                )
-            })?;
-            crate::check::refuse_a_link_local(net.address(), written, file, "subnets")?;
-            crate::check::not_a_mapped_range(file, "subnets", written, net)?;
-            if net.prefix() == 0 {
-                return Err(ConfigError::invalid(
-                    file,
-                    "subnets",
-                    format!(
-                        "gives the client {name} the subnet {written}, which every address of \
-                         its family is inside. That is what the default client already means, \
-                         and it hides every arrived_on selector"
-                    ),
-                ));
-            }
-            // A prefix wider than `fe80::/10` holds every link-local address without
-            // being one, so checking the network address alone let `fe00::/8` in.
-            // Found by review.
-            if net.contains(IpAddr::V6(crate::check::LINK_LOCAL)) {
-                return Err(ConfigError::invalid(
-                    file,
-                    "subnets",
-                    format!(
-                        "gives the client {name} the subnet {written}, which holds the whole \
-                         of fe80::/10. A link-local address names a different machine on \
-                         every link, so no rule is about one"
-                    ),
-                ));
-            }
-            if let Err(before) = table.claim_subnet(net, id) {
-                return Err(names_it_twice(
-                    file,
-                    "subnets",
-                    &table,
-                    before,
-                    id,
-                    format!("the subnet {net}"),
-                ));
-            }
-        }
-
-        for written in &arrived_on {
-            let address = one_address(written, file, "arrived_on")?;
-            if let Err(before) = table.claim_arrived_on(address, id) {
-                return Err(names_it_twice(
-                    file,
-                    "arrived_on",
-                    &table,
-                    before,
-                    id,
-                    format!("the listening address {written}"),
-                ));
-            }
-        }
+    // The id of each client in the order of the file, so that a refusal that knows an id alone
+    // finds the place of its client.
+    let mut placed: Vec<ClientId> = Vec::with_capacity(named.len());
+    for (at, client) in named.into_iter().enumerate() {
+        let id =
+            client_of(client, file, &groups, &mut table).map_err(|error| in_client(error, at))?;
+        placed.push(id);
     }
 
     // A subnet that is one address, and an exact address that is the same one. Those
@@ -512,10 +352,18 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
         by_subnet,
     }) = table.written_twice()
     {
+        // The place is the client of the subnet, whichever of the two comes first.
+        let place = |id: ClientId| {
+            let at = placed
+                .iter()
+                .position(|held| *held == id)
+                .unwrap_or_default();
+            format!("client[{at}].subnets")
+        };
         if by_address == by_subnet {
             return Err(ConfigError::invalid(
                 file,
-                "subnets",
+                &place(by_subnet),
                 format!(
                     "gives the client {} both the address {} and the subnet {net}, which are \
                      one address written twice",
@@ -526,7 +374,7 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
         }
         return Err(names_it_twice(
             file,
-            "subnets",
+            &place(by_subnet),
             &table,
             by_address,
             by_subnet,
@@ -538,6 +386,199 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
         clients: table,
         groups,
     })
+}
+
+/// One raw `[[client]]`, checked and added to `table`, with the id it got.
+///
+/// A refusal names the member alone. [`validate`] puts the place of the client before it, as
+/// `client[2].subnets`, with [`in_client`].
+fn client_of(
+    client: raw::Client,
+    file: &Path,
+    groups: &[GroupConfig],
+    table: &mut Clients,
+) -> Result<ClientId, ConfigError> {
+    let text = client.name.unwrap_or_default();
+    let name = ClientName::new(&text).map_err(|problem| {
+        ConfigError::invalid(
+            file,
+            "name",
+            format!("{text} is not a client name: {problem}"),
+        )
+    })?;
+    if name.is_fallback() {
+        return Err(ConfigError::invalid(
+            file,
+            "name",
+            format!(
+                "names a client {name}, which is the name every query that matches no \
+                 selector already has. Give this one a name of its own"
+            ),
+        ));
+    }
+    // The group before the client is added, because `Clients::add` takes it: one call
+    // puts a client in a table and in a group, so no client is ever momentarily in a
+    // group the file did not ask for. A client with no `group` key is in the default
+    // group, which is index zero whether the file declares it or not.
+    let mut group = GroupId::DEFAULT;
+    if let Some(text) = &client.group {
+        let wanted = GroupName::new(text).map_err(|problem| {
+            ConfigError::invalid(
+                file,
+                "group",
+                format!(
+                    "gives the client {name} the group {text}, which is not a group name: {problem}"
+                ),
+            )
+        })?;
+        let at = groups.iter().position(|held| held.name == wanted);
+        let Some(found) = at.and_then(GroupId::at) else {
+            return Err(ConfigError::invalid(
+                file,
+                "group",
+                format!(
+                    "puts the client {name} in the group {wanted}, and no [[group]] in this \
+                     file declares it"
+                ),
+            ));
+        };
+        group = found;
+    }
+
+    // Added before its selectors are read, so a refusal about one of them can say
+    // which client it is about. A version of this added the name after the
+    // selectors, and then a client that named one address twice was refused with
+    // `default` as the other client. Found by review.
+    let id = match table.add(name.clone(), group) {
+        Ok(id) => id,
+        Err(NotAdded::Already(_)) => {
+            return Err(ConfigError::invalid(
+                file,
+                "name",
+                format!("names the client {name} twice, and one name is one client"),
+            ));
+        }
+        Err(NotAdded::Full) => {
+            return Err(ConfigError::invalid(
+                file,
+                "client",
+                format!("names more clients than one revision can number, at {name}"),
+            ));
+        }
+    };
+
+    let addresses = client.addresses.unwrap_or_default();
+    let subnets = client.subnets.unwrap_or_default();
+    let arrived_on = client.arrived_on.unwrap_or_default();
+    let selectors = addresses.len() + subnets.len() + arrived_on.len();
+    if selectors == 0 {
+        return Err(ConfigError::invalid(
+            file,
+            "client",
+            format!(
+                "gives the client {name} no selector, so no query can ever be it. Name an \
+                 address, a subnet or an arrived_on address"
+            ),
+        ));
+    }
+    if selectors > MAX_SELECTORS {
+        return Err(ConfigError::invalid(
+            file,
+            "client",
+            format!(
+                "gives the client {name} {selectors} selectors, and one client carries \
+                 {MAX_SELECTORS}"
+            ),
+        ));
+    }
+
+    for written in &addresses {
+        let address = one_address(written, file, "addresses")?;
+        if let Err(before) = table.claim_address(address, id) {
+            return Err(names_it_twice(
+                file,
+                "addresses",
+                table,
+                before,
+                id,
+                format!("the address {written}"),
+            ));
+        }
+    }
+
+    for written in &subnets {
+        let net = IpNet::parse(written).ok_or_else(|| {
+            ConfigError::invalid(
+                file,
+                "subnets",
+                format!("{written} is not an address or a subnet"),
+            )
+        })?;
+        crate::check::refuse_a_link_local(net.address(), written, file, "subnets")?;
+        crate::check::not_a_mapped_range(file, "subnets", written, net)?;
+        if net.prefix() == 0 {
+            return Err(ConfigError::invalid(
+                file,
+                "subnets",
+                format!(
+                    "gives the client {name} the subnet {written}, which every address of \
+                     its family is inside. That is what the default client already means, \
+                     and it hides every arrived_on selector"
+                ),
+            ));
+        }
+        // A prefix wider than `fe80::/10` holds every link-local address without
+        // being one, so checking the network address alone let `fe00::/8` in.
+        // Found by review.
+        if net.contains(IpAddr::V6(crate::check::LINK_LOCAL)) {
+            return Err(ConfigError::invalid(
+                file,
+                "subnets",
+                format!(
+                    "gives the client {name} the subnet {written}, which holds the whole \
+                     of fe80::/10. A link-local address names a different machine on \
+                     every link, so no rule is about one"
+                ),
+            ));
+        }
+        if let Err(before) = table.claim_subnet(net, id) {
+            return Err(names_it_twice(
+                file,
+                "subnets",
+                table,
+                before,
+                id,
+                format!("the subnet {net}"),
+            ));
+        }
+    }
+
+    for written in &arrived_on {
+        let address = one_address(written, file, "arrived_on")?;
+        if let Err(before) = table.claim_arrived_on(address, id) {
+            return Err(names_it_twice(
+                file,
+                "arrived_on",
+                table,
+                before,
+                id,
+                format!("the listening address {written}"),
+            ));
+        }
+    }
+
+    Ok(id)
+}
+
+/// `error`, a refusal of the client at `at` in the file, with its setting put in the place of that
+/// client: `client[2].subnets` for the member `subnets`, and `client[2]` for the client as a whole.
+/// A `[[source]]` does the same in `blocking.toml`. The words stay as they were.
+fn in_client(mut error: ConfigError, at: usize) -> ConfigError {
+    error.setting = Some(match error.setting.as_deref() {
+        None | Some("client") => format!("client[{at}]"),
+        Some(member) => format!("client[{at}].{member}"),
+    });
+    error
 }
 
 /// Check every `[[group]]`, with `default` at index zero whatever the file says.
@@ -876,6 +917,10 @@ fn name_of(table: &Clients, id: ClientId) -> &str {
         .name(id)
         .map_or(ClientName::FALLBACK, ClientName::as_str)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod place_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

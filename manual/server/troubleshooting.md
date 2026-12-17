@@ -482,13 +482,13 @@ where this server read the whole body, and a read that stopped at the size limit
 
 ## A client this server cannot name
 
-`clients.toml` holds entries rather than settings, so most refusals name the client. A file
-that is not TOML at all still names a line, and a file past the count names the count. One
-query matches an address, a subnet and an `arrived_on` address at once, and the fixed order
-settles that. The refusal an operator meets most is one selector given to two clients:
+`clients.toml` holds entries rather than settings, so most refusals name the client by its place,
+such as `client[1].addresses`, with the index from 0. A file that is not TOML at all still names a
+line, and a file past the count names the count. One query matches an address, a subnet and an
+`arrived_on` address at once, and the fixed order settles that. The refusal an operator meets most is one selector given to two clients:
 
 ```
-tadoru: ./data/config/clients.toml, setting addresses: gives the address 192.168.1.42 to the client kids-tablet and to the client office, and one query is one client
+tadoru: ./data/config/clients.toml, setting client[1].addresses: gives the address 192.168.1.42 to the client kids-tablet and to the client office, and one query is one client
 ```
 
 The whole list:
@@ -555,7 +555,7 @@ A group renamed in a `PATCH /api/clients` while a client still names the old nam
 of that last row:
 
 ```
-setting group: puts the client tablet in the group kids, and no [[group]] in this file declares it
+setting client[0].group: puts the client tablet in the group kids, and no [[group]] in this file declares it
 ```
 
 Send the `group` list and the `client` list in one body, with the new name in both. The two are

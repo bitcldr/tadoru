@@ -459,11 +459,11 @@ mod tests {
 
         /// The setting that a refusal of `setting` names. A refusal of a source names its key
         /// and the id in its message, and one of an entry names the array. The count of the
-        /// selectors of a client is the client's, so a refusal of a long list names `client`. A
+        /// selectors of a client is the client's, so a refusal of a long list names `client[0]`. A
         /// group names itself in a refusal of a key, apart from its name and its two lists.
         fn named(self, setting: &str) -> String {
             match (self, setting) {
-                (Self::Client, "addresses" | "subnets" | "arrived_on") => "client".to_string(),
+                (Self::Client, "addresses" | "subnets" | "arrived_on") => "client[0]".to_string(),
                 (Self::Group, "name" | "allow" | "block") => setting.to_string(),
                 (Self::Group, _) => format!("group.kids.{setting}"),
                 _ => self.named_in_place(setting),
@@ -478,9 +478,9 @@ mod tests {
                 | Self::Node
                 | Self::Blocking
                 | Self::Clients
-                | Self::Client
                 | Self::Group => setting.to_string(),
                 Self::Source => format!("source[0].{setting}"),
+                Self::Client => format!("client[0].{setting}"),
                 Self::Entry => "block".to_string(),
                 Self::Forward => format!("forward[0].{setting}"),
                 Self::Anchor => format!("negative_trust_anchor[0].{setting}"),

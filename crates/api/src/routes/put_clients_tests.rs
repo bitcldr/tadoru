@@ -331,31 +331,31 @@ async fn a_file_that_clients_cannot_take_is_refused() {
         ("{\"client\": []}".into(), None, "clients.toml"),
         (
             "[[client]]\nname = \"default\"\naddresses = [\"192.0.2.30\"]\n".into(),
-            Some("name"),
+            Some("client[0].name"),
             "clients.toml",
         ),
         (
             "[[client]]\nname = \"Big TV\"\naddresses = [\"192.0.2.30\"]\n".into(),
-            Some("name"),
+            Some("client[0].name"),
             "clients.toml",
         ),
-        (client(""), Some("client"), "clients.toml"),
+        (client(""), Some("client[0]"), "clients.toml"),
         (
             format!(
                 "{}\n[[client]]\nname = \"box\"\naddresses = [\"192.0.2.30\"]\n",
                 client("addresses = [\"192.0.2.30\"]")
             ),
-            Some("addresses"),
+            Some("client[1].addresses"),
             "clients.toml",
         ),
         (
             client("addresses = [\"192.0.2.30\"]\ngroup = \"nobody\"\n"),
-            Some("group"),
+            Some("client[0].group"),
             "clients.toml",
         ),
         (
             client(&format!("addresses = [{selectors}]\n")),
-            Some("client"),
+            Some("client[0]"),
             "clients.toml",
         ),
         (

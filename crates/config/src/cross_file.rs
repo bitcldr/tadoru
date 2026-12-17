@@ -2068,7 +2068,6 @@ mod tests {
                 "{error}"
             );
         }
-
         // A prefix of zero stays legal here, because it is the durable way to stop blocking for
         // everybody. Review found the first version of this change refusing it.
         let raw: crate::raw::Blocking =
@@ -2086,7 +2085,8 @@ mod tests {
             let raw: crate::raw::Clients = toml::from_str(&text).expect("valid TOML");
             let error = crate::clients::validate(raw, Path::new(crate::clients::FILE))
                 .expect_err("that matches no client");
-            assert_eq!(error.setting.as_deref(), Some(setting), "{line}");
+            let setting = format!("client[0].{setting}");
+            assert_eq!(error.setting.as_deref(), Some(setting.as_str()), "{line}");
             assert_eq!(
                 error.problem.contains(range),
                 line.contains("::/120"),

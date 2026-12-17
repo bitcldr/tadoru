@@ -418,31 +418,31 @@ async fn a_body_that_clients_cannot_take_is_refused() {
             r#"{"client": [{"name": "default", "addresses": ["192.0.2.30"]}]}"#.into(),
             refused,
             "default",
-            Some("name"),
+            Some("client[0].name"),
         ),
         (
             r#"{"client": [{"name": "Big TV", "addresses": ["192.0.2.30"]}]}"#.into(),
             refused,
             "not a client name",
-            Some("name"),
+            Some("client[0].name"),
         ),
         (
             r#"{"client": [{"name": "tv"}]}"#.into(),
             refused,
             "tv",
-            Some("client"),
+            Some("client[0]"),
         ),
         (
             r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"]}, {"name": "box", "addresses": ["192.0.2.30"]}]}"#.into(),
             refused,
             "192.0.2.30",
-            Some("addresses"),
+            Some("client[1].addresses"),
         ),
         (
             r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"], "group": "nobody"}]}"#.into(),
             refused,
             "no [[group]] in this file declares it",
-            Some("group"),
+            Some("client[0].group"),
         ),
         (
             group(r#""sources": "every""#),
@@ -586,7 +586,7 @@ async fn a_group_is_renamed_with_its_clients_in_one_body() {
         "{}",
         answer.body
     );
-    assert_eq!(answer.json()["setting"], "group");
+    assert_eq!(answer.json()["setting"], "client[0].group");
     assert_eq!(text(&manager).as_deref(), Some(FILE));
 
     let count = generations(&manager);

@@ -128,7 +128,7 @@ fn a_client_that_the_check_refuses_changes_nothing() {
     let Err(CommandError::Invalid(error)) = answer else {
         panic!("{answer:?}");
     };
-    assert_eq!(error.setting.as_deref(), Some("name"), "{error}");
+    assert_eq!(error.setting.as_deref(), Some("client[0].name"), "{error}");
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(applied.revision)

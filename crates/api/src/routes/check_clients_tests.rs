@@ -69,8 +69,8 @@ async fn tag(router: &axum::Router) -> String {
     call(router, read()).await.tag.unwrap()
 }
 
-/// A refusal to compare: the content type, the body, the end of the setting that it names (none
-/// where it names a line), and the file that it names.
+/// A refusal to compare: the content type, the body, the setting that it names (none where it names
+/// a line), and the file that it names.
 type Case = (
     (&'static str, &'static str),
     String,
@@ -169,25 +169,37 @@ async fn the_check_says_what_its_save_says() {
         (
             JSON,
             r#"{"client": [{"name": "default", "addresses": ["192.0.2.30"]}]}"#.into(),
-            Some("name"),
+            Some("client[0].name"),
             "clients.toml",
         ),
         (
             JSON,
             r#"{"client": [{"name": "tv"}]}"#.into(),
-            Some("client"),
+            Some("client[0]"),
             "clients.toml",
         ),
         (
             JSON,
             r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"]}, {"name": "box", "addresses": ["192.0.2.30"]}]}"#.into(),
-            Some("addresses"),
+            Some("client[1].addresses"),
+            "clients.toml",
+        ),
+        (
+            JSON,
+            r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"]}, {"name": "box", "addresses": ["192.0.2.31"]}, {"name": "hub", "subnets": ["192.0.2.0/24", "nonsense"]}]}"#.into(),
+            Some("client[2].subnets"),
+            "clients.toml",
+        ),
+        (
+            JSON,
+            r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"]}, {"name": "box", "subnets": ["192.0.2.30/32"]}]}"#.into(),
+            Some("client[1].subnets"),
             "clients.toml",
         ),
         (
             JSON,
             r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"], "group": "nobody"}]}"#.into(),
-            Some("group"),
+            Some("client[0].group"),
             "clients.toml",
         ),
         (
@@ -230,6 +242,12 @@ async fn the_check_says_what_its_save_says() {
         (TEXT, "nosuch = 1\n".into(), None, "clients.toml"),
         (
             TEXT,
+            "[[client]]\nname = \"tv\"\naddresses = [\"192.0.2.30\"]\n\n[[client]]\nname = \"box\"\nsubnets = [\"nonsense\"]\n".into(),
+            Some("client[1].subnets"),
+            "clients.toml",
+        ),
+        (
+            TEXT,
             kids("sources = \"all\"\nmode = \"loud\"\n"),
             Some("group.kids.mode"),
             "clients.toml",
@@ -263,10 +281,9 @@ async fn the_check_says_what_its_save_says() {
         assert_eq!(problem(&checked), problem(&saved), "{body}");
         let named = checked.json();
         match setting {
-            Some(setting) => assert!(
-                named["setting"]
-                    .as_str()
-                    .is_some_and(|named| named.ends_with(setting)),
+            Some(setting) => assert_eq!(
+                named["setting"].as_str(),
+                Some(*setting),
                 "{body}: {}",
                 checked.body
             ),
