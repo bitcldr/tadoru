@@ -164,6 +164,9 @@ struct Work {
     gone_done: bool,
     /// The wait of step 6 set its reason in the health.
     gone_waiting: bool,
+    /// The count of the failed closes of the writer (`Writer::close_failures`) that step 3.8 took
+    /// into its tries, past the end of the hour of its due. None until its first look there.
+    closes_seen: Option<u64>,
     /// The segment whose parts wait for room, and the room that they need: bytes, and slots of
     /// the count. Each look checks it against the account before a hold or a read.
     room_need: Option<(u64, (u64, u64))>,
@@ -198,6 +201,7 @@ impl Work {
             gone_hours: Vec::new(),
             gone_done: false,
             gone_waiting: false,
+            closes_seen: None,
             split_warned: Vec::new(),
             room_warned: Vec::new(),
             room_need: None,
@@ -250,7 +254,7 @@ enum Step {
     Epoch,
     /// Step 2: the wait until each send of the old epoch is kept or counted.
     Drain(u64),
-    /// Step 3.1: the end of an hour with no share of early seals, then the hold.
+    /// Step 3.1: the hold. A day with no share of early seals waits at step 3.8, not here.
     Hold,
     /// Step 3.2: the pause, asked, until its ack.
     Pausing,
@@ -451,6 +455,21 @@ impl std::fmt::Debug for Redaction {
 }
 
 impl Redaction {
+    /// The hour of the due of the job, where it waits at step 3.8 for the seal of that hour.
+    pub(super) fn close_due(&self) -> Option<i64> {
+        match self.work.as_ref()?.step {
+            Step::Close(due) => Some(due.hour),
+            _ => None,
+        }
+    }
+
+    /// Whether the job stalled in this run.
+    fn stalled(&self) -> bool {
+        self.work
+            .as_ref()
+            .is_some_and(|work| work.step == Step::Stalled)
+    }
+
     /// The hold of the job, where it holds one now.
     pub(crate) const fn held(&self) -> Option<&BackupsOut> {
         self.held.as_ref()
@@ -935,7 +954,12 @@ impl Writer {
         self.shared
             .redaction_starts
             .store(file.starts, std::sync::atomic::Ordering::Release);
-        self.redaction.work = Some(Work::new(file, step, step == Step::Files));
+        let mut work = Work::new(file, step, step == Step::Files);
+        // A job at step 3.8 counts each failed close of this run past the end of its hour.
+        if matches!(step, Step::Close(_)) {
+            work.closes_seen = Some(0);
+        }
+        self.redaction.work = Some(work);
         // Each split of the job takes the bound of its wait in this run now, from the time of its
         // roll.
         self.set_split_deadlines();
@@ -1689,22 +1713,17 @@ impl Writer {
         self.go_to(Step::Drain(old));
     }
 
-    /// Step 3, up to the pause: the end of an hour that takes no early seal, then the hold, then
-    /// the ask of the pause. No pause comes before the hold. A lock that is busy or fails holds
-    /// nothing and changes no file, so the job looks again at the next tick, with no count.
+    /// Step 3, up to the pause: the hold, then the ask of the pause. No pause comes before the
+    /// hold. A lock that is busy or fails holds nothing and changes no file, so the job looks
+    /// again at the next tick, with no count. A day with no share of early seals pauses at once
+    /// too, and its line is the pause: step 3.8 then waits for the ordinary close of the hour of
+    /// `due`. A wait here, before the pause, would follow the open hour from hour to hour where a
+    /// flush counts a question of the next hour before the job looks.
     fn step_hold(&mut self) {
-        let now = self.shared.clock.wall_ms();
         // In memory mode, the frames of the start count first, in the flushes, as a try of the
         // job, so that no try of the window of a purge writes what the start still owes.
         if self.replay_turn() {
             return;
-        }
-        if let Some(rollups) = self.rollups.as_ref()
-            && let Some(due) = rollups.seal_due()
-            && rollups.share_left(due.hour) == 0
-            && hour_of(now) <= due.hour
-        {
-            return self.look_later();
         }
         match self.take_hold() {
             Held::Taken => {}
@@ -1825,8 +1844,18 @@ impl Writer {
         {
             return self.go_back("a close of step 3 waits");
         }
-        // 3.4: now that every frame up to the line is counted.
-        let due = self.rollups.as_ref().and_then(|rollups| rollups.seal_due());
+        // 3.4: now that every frame up to the line is counted. A day with no share left takes no
+        // early seal, so the job waits for the ordinary close of the last hour that holds a question
+        // up to the line: a question of the next hour that came before the clock passed into it
+        // keeps its counts in a seal before step 4 clears its row.
+        let due = self.rollups.as_ref().and_then(|rollups| {
+            let open = rollups.seal_due();
+            let day = open.or_else(|| rollups.seal_due_whole())?;
+            match rollups.share_left(day.hour) {
+                0 => rollups.seal_due_whole(),
+                _ => open,
+            }
+        });
         // 3.5
         let columns = self
             .redaction
@@ -1947,6 +1976,10 @@ impl Writer {
         match boundary.due {
             Some(due) => {
                 self.go_to(Step::Close(due));
+                let failures = self.close_failures;
+                if let Some(work) = self.redaction.work.as_mut() {
+                    work.closes_seen = Some(failures);
+                }
                 self.step_close(due);
             }
             None => self.go_to(Step::Rewrite),
@@ -1955,7 +1988,10 @@ impl Writer {
 
     /// Step 3.8: the hour of `due` seals early, or by its ordinary close once the day has no
     /// share left, so that a seal covers each question of the boundary. Each try is an early
-    /// close, which first runs a seal that waits. A seal that waits counts a try whatever the
+    /// close, which first runs a seal that waits. Where the day has no share left, or the hour of
+    /// `due` ended, each try is an ordinary close, so no early seal of the next hour is spent for
+    /// nothing, as at midnight. Past the end of that hour, a close that failed in another turn of
+    /// the writer, as a flush, counts one try too, once. A seal that waits counts a try whatever the
     /// share, and the next try comes when that seal goes again. A seal that waits for a backup,
     /// which holds the lock for the repair of a month file, counts none. An error of the layer of
     /// files that no try clears stalls the job at once. A day with no share left waits for the
@@ -1982,18 +2018,62 @@ impl Writer {
             return self.go_to(Step::Rewrite);
         };
         let now = self.shared.clock.wall_ms();
+        // A due with no position is covered by an ordinary close alone, as on a day with no share
+        // left.
+        let no_share = rollups.share_left(due.hour) == 0 || due.covers.is_none();
+        let past = hour_of(now) > due.hour;
+        // Each close past the end of the hour of `due` that failed counts one try of the job,
+        // whichever turn ran it: a flush can run the ordinary close of that hour before the job
+        // looks, more than once between two looks. The writer counts each such close when it
+        // fails, so a later step back of the clock does not hide it.
+        let failures = self.close_failures;
+        let fresh = self.redaction.work.as_mut().map_or(0, |work| {
+            let seen = *work.closes_seen.get_or_insert(failures);
+            work.closes_seen = Some(failures);
+            failures.saturating_sub(seen)
+        });
+        if fresh > 0 {
+            let lasting = self
+                .rollups
+                .as_ref()
+                .and_then(crate::rollup::Rollups::waits_on_files)
+                .is_some_and(lasting);
+            for _ in 0..fresh {
+                self.failed_try(
+                    Operation::Close,
+                    "the close of the hours of the rollups waits",
+                    lasting,
+                );
+                if self.redaction.stalled() {
+                    return;
+                }
+            }
+            if let Some(again) = self.seal_waits {
+                self.redaction.next_look = self.redaction.next_look.max(again);
+            }
+            return;
+        }
         match self.seal_waits {
             // The seal goes again at this time, not before: the last try met this wait.
             Some(again) if self.shared.clock.mono() < again => {
                 self.redaction.next_look = again;
                 return;
             }
-            None if rollups.share_left(due.hour) == 0 && hour_of(now) <= due.hour => {
+            None if no_share && hour_of(now) <= due.hour => {
                 return self.look_later();
             }
             _ => {}
         }
-        let closed = self.close_early(now);
+        // Past the end of the hour, or with no share left, the close is the ordinary one: an
+        // early close would seal the next hour early for nothing.
+        let closed = if no_share || past {
+            self.close_by(now, None, false)
+        } else {
+            self.close_early(now)
+        };
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.closes_seen = Some(self.close_failures);
+        }
         if self
             .rollups
             .as_ref()

@@ -106,6 +106,22 @@ impl Rollups {
         })
     }
 
+    /// The last hour that holds a question the rollups counted, with no position: only the
+    /// ordinary close of that hour covers it, and that close seals each hour before it too. It is
+    /// the next hour where that hour counted a question, as a question of the next hour that came
+    /// before the clock passed into it, else the open hour where it counted one.
+    #[must_use]
+    pub fn seal_due_whole(&self) -> Option<Due> {
+        let next = self.counting.next();
+        let open = self.counting.open();
+        let hour = match (next.is_empty(), open.is_empty()) {
+            (false, _) => next.start(),
+            (true, false) => open.start(),
+            (true, true) => return None,
+        };
+        Some(Due { hour, covers: None })
+    }
+
     /// Whether a seal of the hour of `due` that the rollups committed covers its position: its
     /// early seal, or the seal that ended it.
     #[must_use]

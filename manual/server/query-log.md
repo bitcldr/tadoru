@@ -842,8 +842,18 @@ user takes the request that waits.
 
 An hour that a redaction sealed before its end has more than one seal, so it carries
 `"estimated": true` in `/api/stats/hourly`. A UTC day takes 8 such early seals at most. A ninth
-redaction in a day waits for the end of the hour that is open. The routes answer 503 until then,
-up to an hour.
+redaction in a day pauses the log and seals its open segment at once, as any redaction does, but
+it does not seal an hour early. Where the hour that is open holds a question from before the
+pause, it waits for the ordinary close of that hour, up to an hour. Where a question of the next
+hour came before the pause, it waits for the close of that next hour, up to two hours. With no
+question in either hour, it does not wait. The routes answer 503 meanwhile, and the clear of the
+files after the wait can make the 503 last longer. A question of the next hour counts in that next
+hour. A row that comes after the pause comes after the redaction, so it keeps a value only where
+the privacy setting keeps it, also in the same hour. A request that comes during the wait runs in
+the next job. Where that next job is a ninth redaction of the same UTC day too, it can wait for
+the close of its own hour, so the routes can answer 503 for about two hours. Where the disk has no
+room for the seal of the hour, the redaction tries again each minute. After 60 tries it stops, and
+`telemetry.redaction_stopped` in the health says why. A restart goes on with it.
 
 The redaction first checks the room of the log. It refuses where the log has no room within its
 bound for one more segment, past what it holds now. The answer is 507 with the type
@@ -859,9 +869,10 @@ of `/api/queries` says whether the column is clear.
 ### What a redaction clears from the file
 
 The answer of a redaction means two things. The values are cleared from every row of every file of
-the log, and the change is on the disk. With `purge`, the same holds for the lists of the hours and
-of the days. A segment that a redaction wrote again holds no copy of a cleared value. The redaction
-wrote a new file, and did not change the old one in place.
+the log that came before the redaction paused the log, and the change is on the disk. With
+`purge`, the same holds for the lists of the hours and of the days. A segment that a redaction
+wrote again holds no copy of a cleared value. The redaction wrote a new file, and did not change
+the old one in place.
 
 A redaction cannot reach these:
 

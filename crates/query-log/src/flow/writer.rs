@@ -182,6 +182,10 @@ pub(crate) struct Writer {
     /// A seal of the rollups waits for room: the close goes again at this time of the monotonic
     /// clock, and nothing is appended until it passes.
     seal_waits: Option<Duration>,
+    /// The closes of the rollups in this run, past the end of the hour of the due of a job at step
+    /// 3.8, that waited for a reason other than a backup, as a seal with no room or a lock that
+    /// does not open. Step 3.8 counts each one as a try.
+    close_failures: u64,
     /// A close stopped for a backup with nothing of it on the disk: it goes again at this time of
     /// the monotonic clock. No barrier: the flush and the intake go on.
     busy_again: Option<Duration>,
@@ -551,6 +555,7 @@ impl Writer {
             runs: None,
             rows_one_in: None,
             seal_waits: None,
+            close_failures: 0,
             busy_again: None,
             lock_unmade: None,
             close_first: None,
@@ -720,6 +725,18 @@ impl Writer {
                 self.lock_still_unmade()
             }
             Closed::Waits(why) => {
+                // A lock that a backup holds is no failure. A lock that does not open is one.
+                let backup = self
+                    .rollups
+                    .as_ref()
+                    .is_some_and(crate::rollup::Rollups::waits_for_backup);
+                let past = self
+                    .redaction
+                    .close_due()
+                    .is_some_and(|hour| crate::rollup::hour_of(now) > hour);
+                if !backup && past {
+                    self.close_failures += 1;
+                }
                 match (stall, busy, barrier) {
                     (Some(again), true, _) => self.busy_again = Some(again),
                     (Some(again), false, true) => self.seal_waits = Some(again),
@@ -1819,6 +1836,14 @@ impl Writer {
     #[cfg(test)]
     pub(in crate::flow) fn open_next_as_a_flush(&mut self) -> bool {
         self.open_next().is_ok()
+    }
+
+    /// [`Self::close`] of the hours before the hour of the clock, as a flush runs it after its
+    /// sync, for a test.
+    #[cfg(test)]
+    pub(in crate::flow) fn close_as_a_flush(&mut self) {
+        let now = self.shared.clock.wall_ms();
+        self.close(now, None);
     }
 
     /// Open the next segment where none is open.
