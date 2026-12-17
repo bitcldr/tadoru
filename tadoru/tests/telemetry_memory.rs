@@ -578,15 +578,21 @@ fn a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers() {
 
 /// A log in memory at `ready`, with the least room of 128 MiB, on a small tmpfs of its own, which a
 /// file of the test then fills: the log is `full` with the reason `log_room`, and DNS answers. Once
-/// the file goes, the log writes again.
+/// the file goes, the log writes again. The open segment holds the room that its open gave it, so
+/// the client asks for names of about 250 octets that compress little, with no rate limit, until
+/// the rows pass that room and a write meets the full mount. That segment then takes its head in
+/// its own file, so no segment file stands empty. Breaks: the head that found no room is
+/// `Broken`, and the writes stop; a new file at each try, and the first stands empty.
 #[test]
 #[ignore = "needs TADORU_TEST_SMALL_TMPFS, a writable directory on a tmpfs of 128 to 192 MiB"]
 fn dns_answers_while_the_store_in_memory_is_full() {
     let small = mount_of("TADORU_TEST_SMALL_TMPFS");
     assert_eq!(file_system(&small), "tmpfs", "{}", small.display());
     let roots = Roots::under("memory-full", &small);
+    // No rate limit for the client of the test, which asks many names quickly.
     let (server, listen) = roots.start(
-        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n",
+        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n\
+         rate_bypass = [\"127.0.0.1/32\"]\n",
         "stats_retention_days = 30\n",
     );
     assert_eq!(ask(&listen), 3);
@@ -602,8 +608,13 @@ fn dns_answers_while_the_store_in_memory_is_full() {
         while file.write_all(&block).is_ok() {}
     }
     let mut full = serde_json::Value::Null;
+    let mut n = 0_u32;
     roots.wait("the store full", || {
-        let _ = ask(&listen);
+        for _ in 0..500 {
+            let id = u16::try_from(n % 60_000).expect("an id");
+            let _ = ask_within(&listen, id, &scattered(n), Duration::from_secs(1));
+            n += 1;
+        }
         full = roots.telemetry()["full"].clone();
         !full.is_null()
     });
@@ -616,7 +627,45 @@ fn dns_answers_while_the_store_in_memory_is_full() {
         let _ = ask(&listen);
         roots.telemetry().get("full").is_none()
     });
+    // The segment whose head waited for room took its head in its own file: no segment file of
+    // the tree stands empty, as one would that a later file took the place of.
+    let mut folders = vec![roots.runtime.clone()];
+    let mut segments = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a folder of the runtime root") {
+            let entry = entry.expect("an entry");
+            let path = entry.path();
+            let kind = entry.file_type().expect("a type");
+            if kind.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "seg") {
+                segments += 1;
+                let length = entry.metadata().expect("its metadata").len();
+                assert!(length > 0, "{} stands empty", path.display());
+            }
+        }
+    }
+    assert!(segments >= 2, "the log rolled to no new segment");
     drop(server);
+}
+
+/// A name of about 250 octets under `test.`, which the server answers itself (RFC 6761), whose
+/// labels of letters and digits come from a generator seeded by `n`, so that the rows of many of
+/// them compress little.
+fn scattered(n: u32) -> String {
+    const SIGNS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut state = u64::from(n).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut label = || {
+        (0..60)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                char::from(SIGNS[usize::try_from(state % 36).expect("an index")])
+            })
+            .collect::<String>()
+    };
+    format!("{}.{}.{}.{}.test.", label(), label(), label(), label())
 }
 
 /// Ask for `name` once, and wait for its answer until `deadline`: the code, or `None`.

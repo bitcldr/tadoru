@@ -380,6 +380,9 @@ fn kernel_release() -> Option<String> {
         .map(|release| release.trim().to_owned())
 }
 
+/// The refusals of a call that found no room or no quota: it gave no block.
+const ROOM_REFUSALS: &[Errno] = &[Errno::NOSPC, Errno::DQUOT];
+
 /// Whether `error` is one of `errnos`.
 fn is(error: &io::Error, errnos: &[Errno]) -> bool {
     errnos
@@ -1719,6 +1722,12 @@ impl Appending {
                     Err(error) if unsupported(&error) => {
                         charged.unsupported.store(true, Ordering::Release);
                     }
+                    // The file system gave no block and the write did not run: the charge of this
+                    // write goes back, so a wait for room does not fill the account.
+                    Err(error) if is(&error, ROOM_REFUSALS) => {
+                        charged.account.untake(charged.generation, bytes);
+                        return Err(self.failed(Step::Allocate)(error));
+                    }
                     Err(error) => return Err(self.failed(Step::Allocate)(error)),
                 }
             }
@@ -1849,7 +1858,7 @@ impl Appending {
     /// A stopped tree, or the call that failed, such as for want of room. A file system with no
     /// such call is no error: it gives [`Room::Unsupported`].
     pub fn allocate(&self, at: u64, len: u64) -> Result<Room, DurableError> {
-        let (at, len) = match &self.charged {
+        let (at, len, charge) = match &self.charged {
             Some(charged) => {
                 let end = charged.end.load(Ordering::Acquire);
                 let to = at.saturating_add(len);
@@ -1866,9 +1875,9 @@ impl Appending {
                     .map_err(|why| self.no_room(why))?;
                 // From the end of the blocks that the file holds, so they stay one run from its
                 // start.
-                (end, to - end)
+                (end, to - end, bytes)
             }
-            None => (at, len),
+            None => (at, len, 0),
         };
         let allocated = self.shared.run(Op::Allocate(self.file.as_fd(), at, len))?;
         if let Some(charged) = &self.charged {
@@ -1878,6 +1887,11 @@ impl Appending {
                 // blocks, and the measure after its sync settles the charge of this call.
                 Err(error) if unsupported(error) => {
                     charged.unsupported.store(true, Ordering::Release);
+                }
+                // The file system refused the room: no block was given, so the charge of this
+                // call goes back, and a wait for room does not fill the account.
+                Err(error) if is(error, ROOM_REFUSALS) => {
+                    charged.account.untake(charged.generation, charge);
                 }
                 Err(_) => {}
             }

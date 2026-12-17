@@ -416,6 +416,7 @@ segment/damaged.rs Aside moved
 segment/damaged.rs DarkBound known
 segment/folders.rs Source of
 segment/open.rs SegmentError is_no_room
+segment/open.rs impl std fmt Display for HeadWaits
 segment/start.rs Known covered
 stats.rs impl Drop for Taken
 stats.rs impl From crate durable DurableError for StatsError

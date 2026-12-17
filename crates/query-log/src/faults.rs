@@ -8,4 +8,4 @@ pub use crate::frame::{Fault, Refusal, Unwritable};
 pub use crate::index::CacheFull;
 pub use crate::retention::NoRoom;
 pub use crate::rollup::MonthError;
-pub use crate::segment::SegmentError;
+pub use crate::segment::{HeadWaits, SegmentError};

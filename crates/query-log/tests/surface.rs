@@ -1458,6 +1458,7 @@ const EXPORTS: &[(&str, &str, &str)] = &[
     ("faults.rs", "index::CacheFull", "CacheFull"),
     ("faults.rs", "retention::NoRoom", "NoRoom"),
     ("faults.rs", "rollup::MonthError", "MonthError"),
+    ("faults.rs", "segment::HeadWaits", "HeadWaits"),
     ("faults.rs", "segment::SegmentError", "SegmentError"),
     ("flow.rs", "retention::AsideRoom", "AsideRoom"),
     ("flow.rs", "retention::Bound", "Bound"),

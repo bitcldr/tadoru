@@ -1364,3 +1364,37 @@ fn the_publish_gives_the_starts_of_the_next_job() {
     assert_eq!(run.flow().health().redaction_restarts, None);
     assert_eq!(job_file(&run).unwrap().id, 9);
 }
+
+/// A job whose boundary seals its segment while the next segment finds no room for its head for
+/// more than 60 turns of the job: the boundary waits with the head, lets go of its hold and spends
+/// no try, so the job does not stall, and it ends once the room comes back. The test gives 400
+/// refusals at once, and steps the clock for 90 seconds, past the 60 tries of a second each that
+/// stall a job, before they are spent. Break: spend a try of the boundary on each wait for room,
+/// and the job stalls after 60 of them.
+#[test]
+fn a_boundary_whose_next_head_waits_past_60_turns_ends_once_room_comes_back() {
+    const REFUSALS: usize = 400;
+    let run = with_rows();
+    let next = "telemetry/log/2026/12/03/002.seg";
+    for _ in 0..REFUSALS {
+        run.recorder.fail(Step::Allocate, next, Errno::NOSPC);
+    }
+    open_gate(&run);
+    let ticket = ask(&run, "admin");
+    let began = Instant::now();
+    for _ in 0..90 {
+        run.step(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            stalled(&run).is_none(),
+            "the job stalled: {:?}",
+            stalled(&run)
+        );
+        assert!(began.elapsed() < PATIENCE, "the test took too long");
+    }
+    let waited = failures(&run, Step::Allocate, next);
+    assert!(waited > 2, "the head did not wait: {waited} refusals");
+    assert_eq!(until_done(&run, ticket), Cleared { record_lost: false });
+    assert!(stalled(&run).is_none());
+    assert_eq!(failures(&run, Step::Allocate, next), REFUSALS);
+}

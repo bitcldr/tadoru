@@ -469,3 +469,206 @@ fn a_run_with_the_rollups_off_keeps_no_carrier() {
     });
     assert_eq!(heads(&run), [(2, HeadBound::Unknown)]);
 }
+
+/// A roll by the day whose new segment finds no room for its head: ten refusals of the room of its
+/// `fallocate`, which its open and several of its next tries meet, so a try after the open waits
+/// again. The writes do not stop, the log says that it is full and drops its rows, and the file of
+/// the new segment stands alone in the folder of its day. Once the refusals are spent, its head
+/// goes into that same file under the same number, the log is no longer full, and its rows reach
+/// the disk. Breaks: a head that finds no room twice is `Broken` again, and the writes stop; the
+/// writer opens a new file at each try, and a second file takes the number; a try after the open
+/// that waits again stops the writes.
+#[test]
+fn a_new_segment_whose_head_finds_no_room_waits_for_room_under_its_number() {
+    let run = Run::started();
+    send(&run, 0, 2, NOW + 1);
+    taken(&run);
+    run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 2);
+    let next = "telemetry/log/2026/12/04/001.seg";
+    for _ in 0..10 {
+        run.recorder.fail(
+            crate::durable::Step::Allocate,
+            next,
+            rustix::io::Errno::NOSPC,
+        );
+    }
+    run.clock.step_wall(24 * HOUR);
+    // One row at each look, so each turn of the writer has input to write.
+    let next_row = std::cell::Cell::new(10_u64);
+    let ask = || {
+        let n = next_row.get();
+        next_row.set(n + 1);
+        send(&run, n, 1, NOW + 24 * HOUR + 1 + i64::try_from(n).unwrap());
+    };
+    run.flush_until("a log full for the head of its next segment", |flow| {
+        ask();
+        flow.health().full
+    });
+    let health = run.flow().health();
+    assert_eq!(health.writes_stopped, None, "{health:?}");
+    let folder = run.root.path().join("telemetry/log/2026/12/04");
+    let names = || -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    assert_eq!(names(), ["001.seg"]);
+    run.flush_until("the log writes again", |flow| {
+        ask();
+        !flow.health().full
+    });
+    let n = next_row.get();
+    send(&run, n, 3, NOW + 24 * HOUR + 1 + i64::try_from(n).unwrap());
+    taken(&run);
+    run.flush_until("the rows of after the wait on the disk", |_| {
+        let ids = run.ids_on_disk();
+        ids.len() >= 5
+    });
+    assert_eq!(run.flow().health().writes_stopped, None);
+    assert_eq!(names(), ["001.seg"], "a second file took the number");
+    // Each refusal fired, so the tries after the open waited too.
+    let failed = format!("fallocate {next} failed");
+    let refusals = run
+        .recorder
+        .lines(0)
+        .iter()
+        .filter(|line| **line == failed)
+        .count();
+    assert_eq!(refusals, 10);
+    assert_eq!(
+        heads(&run)
+            .iter()
+            .map(|(number, _)| *number)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
+
+/// A head that waits for room under a bounded account, for 12 refusals, past the 4 turns at which
+/// the charges of its refused `fallocate` calls would reach the limit: each refusal gives its charge back, so each
+/// turn tries the call again and the account never refuses first, the same file takes its head
+/// once the refusals are spent, and the prune takes no real segment for bytes that no file holds.
+/// Break: keep the charge of a refused `fallocate`, and the account refuses each later try before
+/// its call, so the log stays full.
+#[test]
+fn a_head_that_waits_for_room_keeps_no_charge_of_its_refusals() {
+    const REFUSALS: usize = 12;
+    let mut run = Run::started();
+    send(&run, 0, 2, NOW + 1);
+    taken(&run);
+    run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 2);
+    assert!(run.stop());
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let used = crate::retention::bind(&tree, Policy::of(1 << 40, run.size_bound))
+        .unwrap()
+        .usage()
+        .bytes;
+    drop(tree);
+    run.policy = Some(Policy {
+        limit: used + 4 * segment::ROOM_STEP,
+        target: used + 2 * segment::ROOM_STEP,
+        max_segments: 8,
+    });
+    run.start(free());
+    run.until_started();
+    let next = "telemetry/log/2026/12/04/001.seg";
+    for _ in 0..REFUSALS {
+        run.recorder.fail(
+            crate::durable::Step::Allocate,
+            next,
+            rustix::io::Errno::NOSPC,
+        );
+    }
+    run.clock.step_wall(24 * HOUR);
+    let next_row = std::cell::Cell::new(10_u64);
+    let ask = || {
+        let n = next_row.get();
+        next_row.set(n + 1);
+        send(&run, n, 1, NOW + 24 * HOUR + 1 + i64::try_from(n).unwrap());
+    };
+    run.flush_until("a log full for the head of its next segment", |flow| {
+        ask();
+        flow.health().full
+    });
+    run.flush_until("the log writes again", |flow| {
+        ask();
+        !flow.health().full
+    });
+    let failed = format!("fallocate {next} failed");
+    let refusals = run
+        .recorder
+        .lines(0)
+        .iter()
+        .filter(|line| **line == failed)
+        .count();
+    assert_eq!(refusals, REFUSALS, "a try met the account before its call");
+    assert_eq!(run.flow().health().writes_stopped, None);
+    let numbers: Vec<u64> = heads(&run).iter().map(|(number, _)| *number).collect();
+    assert!(
+        numbers.contains(&1),
+        "the prune took a real segment: {numbers:?}"
+    );
+    assert!(numbers.contains(&2), "{numbers:?}");
+}
+
+/// A store at its most segment files once the file of a head that waits stands: each try of that
+/// head uses the slot that its file holds already, so no try prunes a segment for a slot, and
+/// segments 1 and 2 stay once segment 3 takes its head. Break: prune for a slot before a try of
+/// the head that waits, and segment 1 goes.
+#[test]
+fn a_try_of_a_head_that_waits_prunes_no_segment() {
+    let mut run = Run::started();
+    send(&run, 0, 2, NOW + 1);
+    taken(&run);
+    run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 2);
+    assert!(run.stop());
+    run.policy = Some(Policy {
+        limit: 1 << 40,
+        target: 1 << 40,
+        max_segments: 3,
+    });
+    run.start(free());
+    run.until_started();
+    let next_row = std::cell::Cell::new(10_u64);
+    let ask = |day: i64| {
+        let n = next_row.get();
+        next_row.set(n + 1);
+        send(
+            &run,
+            n,
+            1,
+            NOW + day * 24 * HOUR + 1 + i64::try_from(n).unwrap(),
+        );
+    };
+    run.clock.step_wall(24 * HOUR);
+    run.flush_until("segment 2 open", |_| {
+        ask(1);
+        heads(&run).len() == 2
+    });
+    let next = "telemetry/log/2026/12/05/001.seg";
+    for _ in 0..8 {
+        run.recorder.fail(
+            crate::durable::Step::Allocate,
+            next,
+            rustix::io::Errno::NOSPC,
+        );
+    }
+    run.clock.step_wall(24 * HOUR);
+    run.flush_until("a log full for the head of segment 3", |flow| {
+        ask(2);
+        flow.health().full
+    });
+    run.flush_until("the log writes again", |flow| {
+        ask(2);
+        !flow.health().full
+    });
+    let numbers: Vec<u64> = heads(&run).iter().map(|(number, _)| *number).collect();
+    assert_eq!(numbers, [1, 2, 3], "a try of the head pruned a segment");
+}

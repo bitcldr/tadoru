@@ -492,6 +492,53 @@ impl Writer {
             why,
             lasting,
         };
+        // A wait for room spends no try: the step goes again, as a part that finds no room does.
+        let room = |why: String| Failed {
+            write: Write::Room,
+            why,
+            lasting: false,
+        };
+        // A roll whose head past the reserve waited for room reserved its numbers already. The
+        // rule holds while that head is the one that waits, or the open segment, where a flush
+        // opened it meanwhile: the head goes again where it waits, and the numbers stand where
+        // the roll of the same total put them. Any other head means a later roll: the record is
+        // stale, and goes.
+        if let Some((next, reserved)) = self.reserve_waits.take() {
+            let open_now = self.open.as_ref().map(segment::OpenSegment::number);
+            let waiting = self.head_waits.as_ref().map(|waits| waits.number());
+            if open_now == Some(next) || waiting == Some(next) {
+                if reserved != total {
+                    return Err(failed(
+                        "the reserve that waited for room has another total".to_owned(),
+                        false,
+                    ));
+                }
+                if open_now != Some(next) {
+                    match self.open_next() {
+                        Ok(()) => {}
+                        Err(Fault::NoRoom) => {
+                            self.reserve_waits = Some((next, reserved));
+                            return Err(room(String::from(
+                                "the head of the segment past the reserve waits for room",
+                            )));
+                        }
+                        Err(Fault::Stop(why)) => {
+                            self.redaction.held = None;
+                            self.stop(why.clone());
+                            return Err(failed(why, true));
+                        }
+                        Err(Fault::Lasting(why)) => return Err(failed(why, true)),
+                        Err(fault) => {
+                            return Err(failed(
+                                format!("the open past the reserve: {fault:?}"),
+                                false,
+                            ));
+                        }
+                    }
+                }
+                return Ok(next - total);
+            }
+        }
         let Some(open) = self.open.as_ref().map(segment::OpenSegment::number) else {
             return Err(failed("no segment is open".to_owned(), false));
         };
@@ -505,6 +552,13 @@ impl Writer {
                 return Err(failed(why, true));
             }
             Err(Fault::Lasting(why)) => return Err(failed(why, true)),
+            // The seal ended and the numbers are reserved; the head past them waits for room.
+            Err(Fault::NoRoom) if self.open.is_none() => {
+                self.reserve_waits = Some((open + total + 1, total));
+                return Err(room(String::from(
+                    "the head of the segment past the reserve waits for room",
+                )));
+            }
             Err(fault) => return Err(failed(format!("the roll: {fault:?}"), false)),
         }
         match self.open.as_ref().map(segment::OpenSegment::number) {

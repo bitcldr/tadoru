@@ -93,6 +93,7 @@ fn segment_kind(error: &SegmentError) -> FaultKind {
             FaultKind::Damaged
         }
         SegmentError::BackupsHold(_) => FaultKind::Busy,
+        SegmentError::HeadWaits(_) => FaultKind::NoRoom,
         SegmentError::Store(_) | SegmentError::Read { .. } | SegmentError::Clock(_) => {
             FaultKind::Io
         }

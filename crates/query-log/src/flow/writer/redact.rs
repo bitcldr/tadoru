@@ -1920,6 +1920,12 @@ impl Writer {
                     let why = format!("the open of the next segment: {why}");
                     return self.failed_try(Operation::Boundary, &why, true);
                 }
+                // The head of the next segment waits for room: the job waits with it, lets go of
+                // the hold, and spends no try.
+                Err(Fault::NoRoom) => {
+                    self.redaction.held = None;
+                    return self.look_later();
+                }
                 Err(fault) => {
                     let why = format!("the open of the next segment: {fault:?}");
                     return self.failed_try(Operation::Boundary, &why, false);

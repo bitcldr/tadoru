@@ -629,3 +629,199 @@ fn a_start_in_the_hour_of_a_split_counts_no_question_twice() {
         .sum();
     assert_eq!(queries, ids.len() as u64);
 }
+
+/// The refusals of the room of `fallocate` at `path` that fired in `run`.
+fn refusals(run: &Run, path: &str) -> usize {
+    let failed = format!("fallocate {path} failed");
+    run.recorder
+        .lines(0)
+        .iter()
+        .filter(|line| **line == failed)
+        .count()
+}
+
+/// The roll of the reserve whose head past the reserve waits for room for more than the 60 tries,
+/// a second apart, that stall a job: the reserve waits with no try, so the job does not stall, and
+/// once the room comes back the job names the parts, each under a number below the open segment,
+/// and no number is on two files. Break: count a wait for room of the reserve as a try, and the
+/// job stalls.
+#[test]
+fn a_reserve_whose_head_waits_past_60_tries_ends_with_its_parts_below_the_open_segment() {
+    const REFUSALS: usize = 300;
+    let run = started(&gaps_and_rows());
+    let before = written_ids(&walk(&run, Column::Name, u64::MAX));
+    let path = Arc::new(std::sync::Mutex::new(String::new()));
+    run.flow().shared().redaction_hooks.before_roll.set({
+        let (run_root, recorder, path) = (
+            run.root.path().to_path_buf(),
+            Arc::clone(&run.recorder),
+            Arc::clone(&path),
+        );
+        let clock = Arc::clone(&run.clock);
+        move || {
+            let mut path = path.lock().unwrap();
+            if !path.is_empty() {
+                return;
+            }
+            *path = next_place_at(&run_root, clock.wall_ms());
+            for _ in 0..REFUSALS {
+                recorder.fail(
+                    crate::durable::Step::Allocate,
+                    &path,
+                    rustix::io::Errno::NOSPC,
+                );
+            }
+        }
+    });
+    let ticket = run
+        .flow()
+        .redact(
+            Column::Name,
+            false,
+            "admin",
+            NOW,
+            crate::flow::testing::PATIENCE,
+        )
+        .unwrap();
+    open_gate(&run);
+    crate::flow::testing::until("the head past the reserve waits", || {
+        run.step(Duration::from_millis(100));
+        run.flow().health().full
+    });
+    // More than the 60 tries, a second apart, that stall a job.
+    for second in 0..120 {
+        send(&run, 7_000 + second, 1, run.clock.wall_ms());
+        run.step(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(run.flow().health().redaction_stopped, None);
+    }
+    let path = path.lock().unwrap().clone();
+    let mut row = 8_000;
+    while refusals(&run, &path) < REFUSALS {
+        send(&run, row, 1, run.clock.wall_ms());
+        row += 1;
+        run.step(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(run.flow().health().redaction_stopped, None);
+    }
+    let job = step_until_job(&run, "the reserve", |job| !job.split.is_empty());
+    let open = run.flow().snapshot().segment().unwrap();
+    for split in &job.split {
+        assert!(split.last() < open, "{split:?} is not below {open}");
+    }
+    until_parts(&run, job.split[0].segment, 9_000);
+    until_done(&run, ticket);
+    let after = walk(&run, Column::Name, 0);
+    assert!(
+        after.heads.values().all(|files| *files == 1),
+        "{:?}",
+        after.heads
+    );
+    for id in &before {
+        assert_eq!(after.ids.get(id), Some(&1), "row {id}");
+    }
+}
+
+/// The roll of the reserve whose head past the reserve waits for room, which the writer opens, as
+/// its flush opens a segment, while the job waits for its next look: that look takes the reserve of
+/// that roll, with no second roll, and names its parts just below that head. Break: roll again
+/// where a segment is open, as a record that holds only while no segment is open does.
+#[test]
+fn a_flush_that_opens_the_head_past_a_reserve_leaves_the_reserve_to_the_job() {
+    let run = started(&gaps_and_rows());
+    let rolls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let path = Arc::new(std::sync::Mutex::new(String::new()));
+    run.flow().shared().redaction_hooks.before_roll.set({
+        let (run_root, recorder, rolls, path) = (
+            run.root.path().to_path_buf(),
+            Arc::clone(&run.recorder),
+            Arc::clone(&rolls),
+            Arc::clone(&path),
+        );
+        let clock = Arc::clone(&run.clock);
+        move || {
+            if rolls.fetch_add(1, Ordering::AcqRel) == 0 {
+                // The two refusals of the open of the head, its write and its try again.
+                let path = {
+                    let mut path = path.lock().unwrap();
+                    *path = next_place_at(&run_root, clock.wall_ms());
+                    path.clone()
+                };
+                for _ in 0..2 {
+                    recorder.fail(
+                        crate::durable::Step::Allocate,
+                        &path,
+                        rustix::io::Errno::NOSPC,
+                    );
+                }
+            }
+        }
+    });
+    let ticket = run
+        .flow()
+        .redact(
+            Column::Name,
+            false,
+            "admin",
+            NOW,
+            crate::flow::testing::PATIENCE,
+        )
+        .unwrap();
+    open_gate(&run);
+    // The two refusals fired: the head past the reserve waits, and the job looks again a minute
+    // later.
+    crate::flow::testing::until("the head past the reserve waits", || {
+        run.step(Duration::from_millis(100));
+        let path = path.lock().unwrap().clone();
+        !path.is_empty() && refusals(&run, &path) == 2
+    });
+    // The open of a flush, on the writer, before the next look of the job, a minute later.
+    let (answer, answered) = std::sync::mpsc::channel();
+    *run.flow().shared().on_writer.lock().unwrap() =
+        Some(Box::new(move |writer: &mut crate::flow::writer::Writer| {
+            let _ = answer.send(writer.open_next_as_a_flush());
+        }));
+    assert!(
+        answered
+            .recv_timeout(crate::flow::testing::PATIENCE)
+            .unwrap(),
+        "the head did not open"
+    );
+    let head = run.flow().snapshot().segment().unwrap();
+    assert!(job_file(&run).is_some_and(|job| job.split.is_empty()));
+    let job = step_until_job(&run, "the reserve", |job| !job.split.is_empty());
+    assert_eq!(rolls.load(Ordering::Acquire), 1, "the job rolled again");
+    let last = job.split.iter().map(Split::last).max().unwrap();
+    assert_eq!(last + 1, head, "{:?}", job.split);
+    until_parts(&run, job.split[0].segment, 9_000);
+    until_done(&run, ticket);
+    let after = walk(&run, Column::Name, 0);
+    assert!(
+        after.heads.values().all(|files| *files == 1),
+        "{:?}",
+        after.heads
+    );
+}
+
+/// [`next_place`] for the log under `root` at the wall time `now`.
+fn next_place_at(root: &std::path::Path, now: i64) -> String {
+    let day = Place::of_day(now, 1).unwrap();
+    let folder = root.join("telemetry").join(day.folder());
+    let most = std::fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.strip_suffix(".seg"))
+                        .and_then(|digits| digits.parse::<u32>().ok())
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let place = Place::of_day(now, most + 1).unwrap();
+    format!("telemetry/{}", place.path())
+}

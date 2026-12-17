@@ -34,6 +34,10 @@ pub enum SegmentError {
     /// An earlier write or sync of the segment failed, so the state of its end is not known.
     #[error("the segment {0} takes no more writes, because a write or a sync of it failed")]
     Broken(String),
+    /// The head of a new segment found no room twice: the file stands under its number with no
+    /// head, and [`HeadWaits::retry`] writes the head into the same file once room comes back.
+    #[error("{0}")]
+    HeadWaits(Box<HeadWaits>),
     /// A backup holds the lock that a segment written whole needs: the one record of a loss waits
     /// for it, and the start can be tried again once the backup ends.
     #[error("{0}")]
@@ -57,10 +61,11 @@ pub enum SegmentError {
 }
 
 impl SegmentError {
-    /// Whether the account of the log refused a step for room, so nothing was written.
+    /// Whether a step found no room, so nothing was written: the account of the log refused it,
+    /// or the file system refused the room of a `fallocate` for want of room or of quota.
     #[must_use]
-    pub const fn is_no_room(&self) -> bool {
-        matches!(self, Self::Durable(error) if error.is_no_room())
+    pub fn is_no_room(&self) -> bool {
+        matches!(self, Self::Durable(error) if finds_no_room(error))
     }
 }
 
@@ -150,6 +155,64 @@ pub(crate) struct Rows {
     pub(crate) last_id: Option<u64>,
 }
 
+/// Whether `error` says that the room ran out and nothing changed: the account of the log refused
+/// the step, or the file system refused the room of a `fallocate` for want of room or of quota. A
+/// write that failed so can have written a part, so it is no such refusal.
+fn finds_no_room(error: &DurableError) -> bool {
+    match error {
+        DurableError::NoRoom { .. } => true,
+        DurableError::Failed {
+            step: crate::durable::Step::Allocate,
+            source,
+            ..
+        } => source.raw_os_error().is_some_and(|code| {
+            code == rustix::io::Errno::NOSPC.raw_os_error()
+                || code == rustix::io::Errno::DQUOT.raw_os_error()
+        }),
+        _ => false,
+    }
+}
+
+/// A new segment whose head found no room: its file stands under its number, with no head, until
+/// [`Self::retry`] writes the head into it.
+#[derive(Debug)]
+pub struct HeadWaits {
+    segment: OpenSegment,
+    head: Body<'static>,
+    error: DurableError,
+}
+
+impl std::fmt::Display for HeadWaits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the head of {} waits for room: {}",
+            self.segment.place.path(),
+            self.error
+        )
+    }
+}
+
+impl HeadWaits {
+    /// The number of the segment.
+    #[must_use]
+    pub(crate) const fn number(&self) -> u64 {
+        self.segment.number
+    }
+
+    /// Write the head into the same file again: the segment, or the wait again where it still
+    /// finds no room.
+    ///
+    /// # Errors
+    ///
+    /// [`SegmentError::HeadWaits`] where the head still finds no room, and else
+    /// [`SegmentError::Broken`].
+    pub(crate) fn retry(self) -> Result<OpenSegment, SegmentError> {
+        let Self { segment, head, .. } = self;
+        segment.head_again(head)
+    }
+}
+
 /// The segment that the writer appends to.
 #[derive(Debug)]
 pub struct OpenSegment {
@@ -212,8 +275,33 @@ impl OpenSegment {
     ///
     /// # Errors
     ///
-    /// As [`Self::open`].
+    /// As [`Self::open`]: a head that found no room twice is [`SegmentError::Broken`] too.
     pub fn open_with(
+        tree: &Tree,
+        place: Place,
+        number: u64,
+        store: [u8; 16],
+        at: (i64, u64),
+        bound: HeadBound,
+    ) -> Result<Self, SegmentError> {
+        Self::open_or_wait(tree, place, number, store, at, bound).map_err(|error| match error {
+            SegmentError::HeadWaits(waits) => SegmentError::Broken(format!(
+                "{}: the head: {}",
+                waits.segment.place.path(),
+                waits.error
+            )),
+            error => error,
+        })
+    }
+
+    /// [`Self::open_with`], where a head that finds no room twice gives
+    /// [`SegmentError::HeadWaits`]: the file stands under its number, and the caller writes its
+    /// head again once room comes back, so no second file takes the number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_with`], and [`SegmentError::HeadWaits`].
+    pub(crate) fn open_or_wait(
         tree: &Tree,
         place: Place,
         number: u64,
@@ -250,21 +338,53 @@ impl OpenSegment {
             tail: Vec::new(),
         };
         // The file stands from here on: a head that failed is repaired once, and a second failure
-        // is `Broken`, so the caller never makes a second file of the same number.
-        let broken = |error: &dyn std::fmt::Display| {
-            SegmentError::Broken(format!("{}: the head: {error}", place.path()))
-        };
+        // is `Broken`, so the caller never makes a second file of the same number. A second
+        // failure for room keeps the file and its number for a later try of the same head.
         if let Err(error) = segment.append(&head) {
             tracing::warn!(target: TARGET, segment = %place.path(), %error, "the write of the head of a segment failed, and goes again");
-            segment.repair().map_err(|again| broken(&again))?;
-            segment.append(&head).map_err(|again| broken(&again))?;
+            return segment.head_again(head);
         }
-        if let Err(error) = segment.sync() {
-            tracing::warn!(target: TARGET, segment = %place.path(), %error, "the sync of the head of a segment failed, and goes again");
-            segment.repair().map_err(|again| broken(&again))?;
+        segment.sync_head()
+    }
+
+    /// The broken segment of a head that failed with `error`.
+    fn broken_head(&self, error: &dyn std::fmt::Display) -> SegmentError {
+        SegmentError::Broken(format!("{}: the head: {error}", self.place.path()))
+    }
+
+    /// Repair the file of a head that failed, and write `head` again: a failure for room keeps
+    /// the file, with its number, as [`SegmentError::HeadWaits`], and any other is `Broken`.
+    fn head_again(mut self, head: Body<'static>) -> Result<Self, SegmentError> {
+        if let Err(again) = self.repair() {
+            return Err(self.broken_head(&again));
         }
-        tracing::debug!(target: TARGET, segment = %place.path(), number, "a segment opened");
-        Ok(segment)
+        match self.append(&head) {
+            Ok(_) => self.sync_head(),
+            Err(AppendError::Segment(SegmentError::Durable(error))) if finds_no_room(&error) => {
+                tracing::warn!(target: TARGET, segment = %self.place.path(), %error, "the head of a segment found no room, and waits for room");
+                if let Err(again) = self.repair() {
+                    return Err(self.broken_head(&again));
+                }
+                Err(SegmentError::HeadWaits(Box::new(HeadWaits {
+                    segment: self,
+                    head,
+                    error,
+                })))
+            }
+            Err(again) => Err(self.broken_head(&again)),
+        }
+    }
+
+    /// Sync the head that the segment holds: a sync that fails is repaired once.
+    fn sync_head(mut self) -> Result<Self, SegmentError> {
+        if let Err(error) = self.sync() {
+            tracing::warn!(target: TARGET, segment = %self.place.path(), %error, "the sync of the head of a segment failed, and goes again");
+            if let Err(again) = self.repair() {
+                return Err(self.broken_head(&again));
+            }
+        }
+        tracing::debug!(target: TARGET, segment = %self.place.path(), number = self.number, "a segment opened");
+        Ok(self)
     }
 
     /// When the writer opened the segment, from its head.
@@ -501,8 +621,9 @@ impl OpenSegment {
         }
         self.grow(len)?;
         if let Err(error) = self.file.write_at(self.written_end, &bytes) {
-            // A refusal for room wrote nothing: the segment stays live.
-            if !error.is_no_room() {
+            // A refusal for room wrote nothing, also one of the file system at the `fallocate` of
+            // the write: the segment stays live, by the same rule as [`SegmentError::is_no_room`].
+            if !finds_no_room(&error) {
                 self.break_at(Failed::Write);
             }
             return Err(SegmentError::from(error).into());

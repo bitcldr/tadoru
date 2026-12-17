@@ -202,6 +202,9 @@ fn a_failed_write_or_sync_leaves_the_segment_taking_no_more_writes() {
     }
 }
 
+/// A `fallocate` that the file system refuses for room writes nothing, leaves the segment live,
+/// and is a refusal for room, so the writer waits for room and repairs nothing. Break: count only
+/// a refusal of the account as no room.
 #[test]
 fn a_failed_fallocate_writes_nothing_and_the_segment_goes_on() {
     let (_root, recorder, tree) = store();
@@ -222,6 +225,11 @@ fn a_failed_fallocate_writes_nothing_and_the_segment_goes_on() {
         matches!(refused, Err(AppendError::Segment(SegmentError::Durable(_)))),
         "{refused:?}"
     );
+    // A refusal of the room of the file system wrote nothing, so the writer waits for room.
+    assert!(
+        matches!(&refused, Err(AppendError::Segment(error)) if error.is_no_room()),
+        "{refused:?}"
+    );
     assert_eq!(segment.written_end, ROOM_STEP - 1);
     assert!(
         recorder
@@ -230,6 +238,37 @@ fn a_failed_fallocate_writes_nothing_and_the_segment_goes_on() {
             .all(|line| !line.starts_with("write"))
     );
     assert!(!segment.broken);
+}
+
+/// A write whose own `fallocate` the file system refuses for room, where the segment takes no
+/// step of room and the frame passes the room that the file holds: it writes nothing, leaves the
+/// segment live, and is a refusal for room by the same rule as the writer's, so neither layer
+/// repairs it. Break: mark the segment broken by the rule of a refusal of the account alone.
+#[test]
+fn a_failed_write_fallocate_leaves_the_segment_live() {
+    let (_root, recorder, tree) = store();
+    let _account =
+        crate::retention::bind(&tree, crate::retention::Policy::of(1 << 40, ROOM_STEP)).unwrap();
+    let mut segment = opened(&tree, DAY, 1);
+    if segment.room_end.is_none() {
+        return;
+    }
+    // No step of room: the write allocates its frame alone, past the room of the file.
+    segment.room_end = None;
+    segment.written_end = ROOM_STEP;
+    segment.durable_end = segment.written_end;
+    recorder.fail(
+        Step::Allocate,
+        "telemetry/log/2026/12/03/001.seg",
+        Errno::NOSPC,
+    );
+    let refused = segment.append(&rows(1, 1, DAY));
+    assert!(
+        matches!(&refused, Err(AppendError::Segment(error)) if error.is_no_room()),
+        "{refused:?}"
+    );
+    assert!(!segment.broken, "the refusal broke the segment");
+    assert_eq!(segment.written_end, ROOM_STEP);
 }
 
 /// The paths of the folders of a model of a tree, below `telemetry/log`.

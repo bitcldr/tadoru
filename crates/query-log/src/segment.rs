@@ -64,7 +64,7 @@ pub use folders::{SET_ASIDE_FILES, set_aside, stamp};
 pub(crate) use heads::{HeadOf, Heads, heads};
 #[cfg(test)]
 pub(crate) use open::holds;
-pub use open::{AppendError, OpenSegment, SegmentError};
+pub use open::{AppendError, HeadWaits, OpenSegment, SegmentError};
 pub(crate) use open::{clear_column, entry};
 pub(crate) use read::after_panic;
 pub(crate) use read::{First, Footing, Frames, Reading, first, footing, min_head_len};
@@ -82,7 +82,7 @@ pub use start::{
 };
 #[cfg(any(test, feature = "bench-internals"))]
 pub use start::{Report, start};
-pub(crate) use start::{free_slots, open_next_beside};
+pub(crate) use start::{free_slots, open_next_or_wait};
 
 use crate::frame::NAME_BLOOM_BYTES;
 

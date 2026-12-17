@@ -651,6 +651,10 @@ pub(crate) fn uncounted(
 /// names its number, the scan reached the end of its input, its frames fit the bounds of an index,
 /// and it holds no damaged bytes, which can be rows of any count.
 fn counted_in_full(known: &Known) -> bool {
+    // A file of no byte holds no row.
+    if known.shape == Shape::Kept(Kept::Empty) {
+        return true;
+    }
     known.number.is_some()
         && known.input_known
         && !matches!(
@@ -815,6 +819,27 @@ mod tests {
             assert_eq!(numbers(&tree), kept, "an open head of {bound:?}");
             assert_eq!(retained.is_some(), kept.len() < 3, "{bound:?}");
         }
+    }
+
+    /// A file of no byte that a start kept, as a cut head whose delete a backup held back, holds
+    /// no row: the count of the files that a count does not read in full leaves it out, where a
+    /// file whose head does not read counts. Break: count an empty file as a file with no head.
+    #[test]
+    fn an_empty_file_is_no_file_that_a_count_does_not_read_in_full() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = crate::durable::Tree::make(root.path(), "telemetry", free()).unwrap();
+        let place = segment::Place::of_day(NOW, 1).unwrap();
+        tree.make_folders(&place.folder()).unwrap();
+        drop(tree.create(&place.path()).unwrap());
+        let segments = segment::survey(&tree).unwrap();
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].shape, Shape::Kept(Kept::Empty));
+        assert!(segments[0].covered(None), "{segments:?}");
+        assert_eq!(super::not_in_full(&segments), 0);
+        let mut no_head = segments[0].clone();
+        no_head.shape = Shape::Kept(Kept::NoHead);
+        no_head.input_known = false;
+        assert_eq!(super::not_in_full(&[no_head]), 1);
     }
 
     /// Step 1 of a redaction takes each segment whose input is not known in full or that has no

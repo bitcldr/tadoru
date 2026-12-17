@@ -627,6 +627,19 @@ impl Account {
         Ok(())
     }
 
+    /// Give back `bytes` that [`Self::take`] charged to the file `generation` for a step that took
+    /// no block, as a `fallocate` that the file system refused for want of room. The charges of
+    /// earlier steps that no measure settled yet stay.
+    pub fn untake(&self, generation: u64, bytes: u64) {
+        let mut book = self.book();
+        let Some(entry) = book.entries.get_mut(&generation) else {
+            return;
+        };
+        let back = bytes.min(entry.reserved);
+        entry.reserved -= back;
+        book.total = book.total.saturating_sub(back);
+    }
+
     /// Settle the file `generation` after a sync of it that worked: its measure takes the place of
     /// its charges. A measure that failed keeps them, and refuses growth until a later one works.
     /// A measure past them refuses growth until the log is back within its target. Whether the

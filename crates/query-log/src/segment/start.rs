@@ -58,6 +58,10 @@ pub enum Kept {
     Unknown,
     /// Its head does not read, so its number in the log is not known.
     NoHead,
+    /// It holds no byte: a head that was cut before its write, whose delete a backup held back.
+    /// It holds no input, so a count reads it in full, and the prune takes it as a file with no
+    /// number.
+    Empty,
     /// Its frames pass a bound of the index or of the names of a segment.
     Bounds,
     /// A seal covers frame numbers past any that it can still write.
@@ -673,7 +677,7 @@ pub fn survey(tree: &Tree) -> Result<Vec<Known>, SegmentError> {
         let facts = scan_facts(&read);
         let trailer_next = trailer_next(&read);
         let (shape, entries, damaged, marked) = match read {
-            Read::Empty => (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new(), false),
+            Read::Empty => (Shape::Kept(Kept::Empty), Vec::new(), Vec::new(), false),
             Read::Sealed(entries, marked, _) => (Shape::Sealed, entries, Vec::new(), marked),
             Read::Kept(kept, scan) => {
                 let (entries, damaged) =
@@ -919,7 +923,7 @@ pub(super) fn settle(
                 return Ok(None);
             }
             (
-                Shape::Kept(Kept::NoHead),
+                Shape::Kept(Kept::Empty),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -1107,6 +1111,39 @@ pub(crate) fn open_next_beside(
     };
     let place = new_place_beside(tree, &start, taken)?;
     OpenSegment::open_with(
+        tree,
+        place,
+        number,
+        start.store,
+        (start.now, start.size_bound),
+        bound,
+    )
+}
+
+/// [`open_next_beside`], where a head that finds no room twice gives
+/// [`SegmentError::HeadWaits`]: its file stands under `number`, and the caller writes its head
+/// again once room comes back, through [`super::HeadWaits::retry`].
+///
+/// # Errors
+///
+/// As [`open_next`], and [`SegmentError::HeadWaits`].
+pub(crate) fn open_next_or_wait(
+    tree: &Tree,
+    store: [u8; 16],
+    number: u64,
+    (now, size_bound): (i64, u64),
+    bound: HeadBound,
+    taken: &[Place],
+) -> Result<OpenSegment, SegmentError> {
+    let start = Start {
+        store,
+        now,
+        covered: None,
+        size_bound,
+        bound,
+    };
+    let place = new_place_beside(tree, &start, taken)?;
+    OpenSegment::open_or_wait(
         tree,
         place,
         number,

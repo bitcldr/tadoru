@@ -135,6 +135,13 @@ pub(crate) struct Writer {
     size_bound: u64,
     /// The segment that takes the appends, or none between a seal and the open of the next one.
     open: Option<OpenSegment>,
+    /// The next segment whose head found no room: its file stands under its number, and the next
+    /// open writes its head again in it, so no second file takes the number.
+    head_waits: Option<Box<segment::HeadWaits>>,
+    /// The roll of the reserve of a split whose head past the reserve waited for room: the number
+    /// of that head, and the total of the numbers that it reserved. It holds only while that head
+    /// waits or is the open segment; the reserve takes it, and drops it where another head stands.
+    reserve_waits: Option<(u64, u64)>,
     next_number: u64,
     /// The entries of the open segment that the snapshot holds.
     published: usize,
@@ -527,6 +534,8 @@ impl Writer {
             published: open.entries().len(),
             unpublished_names: Vec::new(),
             open: Some(open),
+            head_waits: None,
+            reserve_waits: None,
             written: None,
             counts: BTreeMap::new(),
             counts_bytes: 0,
@@ -1806,26 +1815,46 @@ impl Writer {
         }
     }
 
+    /// [`Self::open_next`], as a flush opens the next segment, for a test: whether it opened.
+    #[cfg(test)]
+    pub(in crate::flow) fn open_next_as_a_flush(&mut self) -> bool {
+        self.open_next().is_ok()
+    }
+
     /// Open the next segment where none is open.
     fn open_next(&mut self) -> Result<(), Fault> {
         if self.open.is_some() {
             return Ok(());
         }
-        if self.retain.needs_slot() {
-            self.prune(true);
-        }
         let now = self.shared.clock.wall_ms();
         // The places that a split of a redaction named for its parts stay theirs.
         let taken = self.redaction.split_places();
-        let open = segment::open_next_beside(
-            &self.tree,
-            self.store,
-            self.next_number,
-            (now, self.size_bound),
-            self.head_bound(),
-            &taken,
-        )
-        .map_err(|error| match error {
+        // A segment whose head found no room takes its head again in its own file, in the slot
+        // of the count that it holds already: only a new file prunes for a slot.
+        let opened = match self.head_waits.take() {
+            Some(waits) => waits.retry(),
+            None => {
+                if self.retain.needs_slot() {
+                    self.prune(true);
+                }
+                segment::open_next_or_wait(
+                    &self.tree,
+                    self.store,
+                    self.next_number,
+                    (now, self.size_bound),
+                    self.head_bound(),
+                    &taken,
+                )
+            }
+        };
+        let open = opened.map_err(|error| match error {
+            // The file stands under its number with no head: the log takes no input, as a write
+            // that finds no room, and the next open writes the head into the same file.
+            SegmentError::HeadWaits(waits) => {
+                tracing::debug!(target: TARGET, number = waits.number(), "the head of the next segment of the query log waits for room");
+                self.head_waits = Some(waits);
+                Fault::NoRoom
+            }
             // The file of the head stands with a head that no sync covers: a second try would
             // name its number twice.
             SegmentError::Broken(why) => Fault::Stop(format!("the head of segment {}: {why}", self.next_number)),

@@ -1464,3 +1464,36 @@ fn a_seeded_loop_of_hits_over_every_structure_keeps_the_rest_of_the_log() {
         }
     }
 }
+
+/// An empty file, a head cut before its write, whose delete a backup holds back at the start:
+/// the start keeps it as a file of no byte, which holds no input and so stands covered, for the
+/// prune to take later as a file with no number, and not as a file whose head does not read.
+/// Break: keep it as a file with no head.
+#[test]
+fn an_empty_file_that_a_backup_keeps_stays_as_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let held = Arc::new(AtomicBool::new(false));
+    let tree = Tree::make(
+        root.path(),
+        "telemetry",
+        crate::flow::testing::switch(Arc::clone(&held)),
+    )
+    .unwrap();
+    put(&tree, "log/2026/12/01/001.seg", &[]);
+    put(&tree, "log/2026/12/02/001.seg", &head(1));
+    held.store(true, Ordering::Release);
+    let sink = Damaged::new();
+    let log = begin_into(&tree, NOW, &sink);
+    assert_eq!(
+        shape_of(&log, "log/2026/12/01/001.seg"),
+        Shape::Kept(Kept::Empty)
+    );
+    let empty = log
+        .segments
+        .iter()
+        .find(|known| known.place.path() == "log/2026/12/01/001.seg")
+        .unwrap();
+    assert!(empty.input_known && empty.covered(None), "{empty:?}");
+    assert!(log.report.empty_deleted.is_empty(), "{:?}", log.report);
+    assert!(exists(root.path(), "log/2026/12/01/001.seg"));
+}
