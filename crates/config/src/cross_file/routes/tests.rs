@@ -848,3 +848,97 @@ fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
     assert!(!logged.contains("served as before"), "{logged}");
     assert!(!logged.contains("WARN"), "{logged}");
 }
+
+/// A `node.toml` from `text`.
+fn node_of(text: &str) -> crate::Node {
+    let raw: crate::raw::Node = toml::from_str(text).unwrap();
+    crate::Node::validate(raw, Path::new("node.toml")).unwrap()
+}
+
+/// The nodes of the table of `entry_usable`: no proxy, an HTTP proxy and a SOCKS5 proxy for the
+/// forwarders, and a SOCKS5 proxy whose bypass holds `10.0.0.0/8` and the name `example`.
+fn nodes_of_the_table() -> [(&'static str, crate::Node); 4] {
+    [
+        ("direct", node_of("")),
+        (
+            "http",
+            node_of(
+                "outbound_proxy = \"http://127.0.0.1:3128\"\noutbound_proxy_for = [\"forwarders\"]\n",
+            ),
+        ),
+        ("socks5", node_of(NODE_SOCKS)),
+        (
+            "bypass",
+            node_of(
+                "outbound_proxy = \"socks5://127.0.0.1:9050\"\n\
+                 outbound_proxy_for = [\"forwarders\"]\n\
+                 outbound_proxy_bypass = [\"10.0.0.0/8\", \"example\"]\n",
+            ),
+        ),
+    ]
+}
+
+/// `entry_usable` answers as a save of that one entry does, for an encrypted entry with no
+/// addresses on a SOCKS5 proxy, on an HTTP proxy and with no proxy, QUIC and HTTP/3 over each, a
+/// name under `onion`, a split and an entry that does not read, and each answer is the one that
+/// the table writes. The table pins the values, so a rule that both sides lose does not pass.
+/// Break: answer `true` for the named form on every route, or ignore the proxy kind for QUIC, or
+/// let `entry_usable` read `Routes::direct()`.
+#[test]
+fn an_entry_is_usable_where_a_save_of_it_passes() {
+    let onion = "https://dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.onion/dns-query";
+    let onion_listed = format!("{onion} (192.0.2.1)");
+    // The entry, and whether it is usable on [direct, http, socks5, bypass].
+    let table: [(&str, [bool; 4]); 12] = [
+        ("192.0.2.1", [true, true, true, true]),
+        ("tcp://192.0.2.1", [true, true, true, true]),
+        ("tls://dns.example (192.0.2.1)", [true, true, true, true]),
+        ("https://dns.example/dns-query (192.0.2.1)", [true; 4]),
+        ("quic://dns.example (192.0.2.1)", [true, false, false, true]),
+        (
+            "h3://dns.example/dns-query (192.0.2.1)",
+            [true, false, false, true],
+        ),
+        // No addresses: only a SOCKS5 proxy looks the name up. QUIC has no named form.
+        ("tls://dns.other", [false, false, true, true]),
+        ("quic://dns.other", [false, false, false, false]),
+        // A name under onion is reached through Tor alone: with no addresses on SOCKS5, never
+        // with addresses.
+        (onion, [false, false, true, true]),
+        (&onion_listed, [false, false, false, false]),
+        // Two addresses that the bypass splits: 10.0.0.1 is direct, 192.0.2.1 is not.
+        (
+            "tls://dns.other (192.0.2.1, 10.0.0.1)",
+            [true, true, true, false],
+        ),
+        ("not an entry://", [false, false, false, false]),
+    ];
+    for (name, node) in nodes_of_the_table() {
+        let at = ["direct", "http", "socks5", "bypass"]
+            .iter()
+            .position(|word| *word == name)
+            .unwrap();
+        for (entry, expected) in table {
+            let saved =
+                crate::check_file_routed(Path::new(FILE), &forwarders(&[entry]), node.routes())
+                    .is_ok();
+            assert_eq!(saved, expected[at], "save of {entry} on {name}");
+            assert_eq!(
+                crate::entry_usable(&node, entry),
+                saved,
+                "{entry} on {name}"
+            );
+        }
+    }
+}
+
+/// A listed entry under `onion` is never usable, on any route, as a save refuses it.
+/// Break: judge the entry as `Judged::Running`, which keeps a listed entry under `onion`.
+#[test]
+fn a_listed_entry_under_onion_is_never_usable() {
+    let listed = "https://dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.onion/dns-query (192.0.2.1)";
+    for (name, node) in nodes_of_the_table() {
+        assert!(!crate::entry_usable(&node, listed), "{name}");
+        assert!(read(&forward(&[listed]), node.routes()).is_err(), "{name}");
+    }
+}

@@ -944,13 +944,13 @@ curl -s -X POST --unix-socket $S -H "$A" \
 The public forwarders, in the order that the console shows them.
 
 Role: any role, as the other reads of the settings. The table is fixed by the release, and
-`in_use` is the one field that reads the running revision. The socket proves nobody here.
+`in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.
 
 This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`ForwarderCatalogEntry`](#schema-forwardercatalogentry) as `application/json` | Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use |
+| 200 | array of [`ForwarderCatalogEntry`](#schema-forwardercatalogentry) as `application/json` | Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use. `usable` lists the transports whose every entry the routes of the running revision take, as a save of `forwarders` does. It says that a save takes the entries. Whether the proxy lets their port through shows at query time |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -1004,7 +1004,13 @@ curl -s --unix-socket $S -H "$A" \
     ],
     "operator": "Cloudflare",
     "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
-    "service": "1.1.1.1"
+    "service": "1.1.1.1",
+    "usable": [
+      "udp",
+      "tls",
+      "https",
+      "h3"
+    ]
   }
 ]
 ```
@@ -6274,6 +6280,7 @@ One public service, a profile of one operator.
 | `operator` | string | yes | Who runs the service. |
 | `privacy` | string | yes | The page of its privacy policy, `https`. |
 | `service` | string | yes | The name of the service, from the page of its operator. |
+| `usable` | array of [`ForwarderTransport`](#schema-forwardertransport) | yes | The transports whose every entry the routes of the running revision take, in the order of `entries`. A save of `forwarders` refuses the entries of a transport that is not here: `quic` and `h3` where a proxy carries the forwarders, for one. The server decides it, so the console copies no rule of the routes. It says that a save takes the entries. Whether the proxy lets their port through shows at query time. |
 
 <a id="schema-forwarderfilter"></a>
 

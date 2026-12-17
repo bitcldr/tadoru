@@ -144,9 +144,9 @@ pub use command::{
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
-pub use cross_file::KeptOnion;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use cross_file::take_onion_as_an_older_build_for_tests;
+pub use cross_file::{KeptOnion, entry_usable};
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use node::without_whole_family_refusal;
 // Re-exported so a caller that builds a command does not need `tadoru-core`

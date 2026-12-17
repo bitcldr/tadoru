@@ -2058,7 +2058,11 @@ fn not_a_network(entry: &str) -> String {
 ///
 /// An encrypted entry refused for no list of addresses alone is held as its text, for the check
 /// across the files to give it its route ([`Entry`]).
-fn unrouted_entry(file: &Path, setting: String, text: &str) -> Result<Entry, ConfigError> {
+pub(crate) fn unrouted_entry(
+    file: &Path,
+    setting: String,
+    text: &str,
+) -> Result<Entry, ConfigError> {
     let read = match tadoru_core::Forwarder::parse(text) {
         Ok(read) => Some(read),
         Err(tadoru_core::ForwarderError::NoAddressList) => None,

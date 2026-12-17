@@ -19,7 +19,8 @@ use tadoru_core::{
 };
 
 use crate::error::ConfigError;
-use crate::server::{Entry, Server, Unrouted, entry_refused, shown_forwarder};
+use crate::node::Node;
+use crate::server::{Entry, Server, Unrouted, entry_refused, shown_forwarder, unrouted_entry};
 
 /// The `Server` of `server`, each forwarder on its route by `routes`, or the refusal of the first
 /// entry that its route does not take. The check of one file passes [`Routes::direct`]. The read
@@ -118,6 +119,27 @@ pub(crate) enum Judged {
     /// value out of a text that a write took, such as the anchors of the generation that runs,
     /// judges it so too: it serves nothing, so it warns of nothing.
     History,
+}
+
+/// Whether the routes of `node` take the entry `text` of a list of forwarders, in the form that an
+/// operator writes it. It answers as a save of `server.toml` with that one entry in `forwarders`
+/// does, because it runs the same check of one entry on its route ([`entry_routed`]): an entry
+/// that reads, that its route takes whole, that is not of QUIC or HTTP/3 over a proxy, that is not
+/// a name under `onion` with addresses, and that has its list of addresses where its route is not
+/// a SOCKS5 proxy. The console and the catalog of forwarders read it, so none copies the rule.
+pub fn entry_usable(node: &Node, text: &str) -> bool {
+    let file = Path::new("server.toml");
+    let Ok(entry) = unrouted_entry(file, "forwarders[0]".to_owned(), text) else {
+        return false;
+    };
+    entry_routed(
+        file,
+        Routing::Node(node.routes()),
+        Judged::New,
+        entry,
+        &mut Vec::new(),
+    )
+    .is_ok()
 }
 
 /// One entry on its route, or its refusal. The refusal names `server.toml` and the entry, and

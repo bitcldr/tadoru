@@ -3,7 +3,8 @@
 //!
 //! The table is built into the server, in [`config::catalog::FORWARDERS`], so the route fetches
 //! nothing and reads no file. The one thing it reads at the request is the running snapshot, to say
-//! which transports of each profile the running revision uses already (`in_use`).
+//! which transports of each profile the running revision uses already (`in_use`), and which ones its
+//! routes take (`usable`).
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -130,6 +131,12 @@ pub struct ForwarderCatalogEntry {
     /// `forwarders` list, or the `to` of one `[[forward]]`. Two entries are the same where they
     /// read to the same transport, name, port, path and set of addresses. The order does not count.
     pub in_use: Vec<ForwarderTransport>,
+    /// The transports whose every entry the routes of the running revision take, in the order of
+    /// `entries`. A save of `forwarders` refuses the entries of a transport that is not here: `quic`
+    /// and `h3` where a proxy carries the forwarders, for one. The server decides it, so the
+    /// console copies no rule of the routes. It says that a save takes the entries. Whether the
+    /// proxy lets their port through shows at query time.
+    pub usable: Vec<ForwarderTransport>,
 }
 
 /// Where an entry sends its queries. Two entries are the same where the reader gives them the same
@@ -193,8 +200,21 @@ fn held(lists: &[Vec<Destination>], entries: &[&str]) -> bool {
             .any(|list| wanted.iter().all(|one| list.contains(one)))
 }
 
+/// Whether a save takes every one of `entries`, the entries of one transport, on the routes of
+/// `node`. A transport with no entry is not usable.
+fn usable_transport(entries: &[&str], node: &config::node::Node) -> bool {
+    !entries.is_empty()
+        && entries
+            .iter()
+            .all(|entry| config::entry_usable(node, entry))
+}
+
 /// The entry of one profile, with the transports of it that `lists` hold.
-fn entry_of(profile: &ForwarderProfile, lists: &[Vec<Destination>]) -> ForwarderCatalogEntry {
+fn entry_of(
+    profile: &ForwarderProfile,
+    lists: &[Vec<Destination>],
+    node: &config::node::Node,
+) -> ForwarderCatalogEntry {
     ForwarderCatalogEntry {
         id: profile.id().to_owned(),
         operator: profile.operator().to_owned(),
@@ -219,19 +239,25 @@ fn entry_of(profile: &ForwarderProfile, lists: &[Vec<Destination>]) -> Forwarder
             .filter(|offered| held(lists, offered.entries()))
             .map(|offered| offered.transport().into())
             .collect(),
+        usable: profile
+            .entries()
+            .iter()
+            .filter(|offered| usable_transport(offered.entries(), node))
+            .map(|offered| offered.transport().into())
+            .collect(),
     }
 }
 
 /// The public forwarders, in the order that the console shows them.
 ///
 /// Role: any role, as the other reads of the settings. The table is fixed by the release, and
-/// `in_use` is the one field that reads the running revision. The socket proves nobody here.
+/// `in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.
 #[utoipa::path(
     get,
     path = "/api/forwarders/catalog",
     tag = "configuration",
     responses(
-        (status = 200, body = Vec<ForwarderCatalogEntry>, description = "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use", example = json!([{"id": "cloudflare", "operator": "Cloudflare", "service": "1.1.1.1", "filters": [], "dnssec": "yes", "ecs": "no", "entries": [{"transport": "udp", "entries": ["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]}, {"transport": "tls", "entries": ["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "https", "entries": ["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "h3", "entries": ["h3://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}], "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/", "homepage": "https://developers.cloudflare.com/1.1.1.1/", "as_of": "2026-12-17", "in_use": ["tls"]}])),
+        (status = 200, body = Vec<ForwarderCatalogEntry>, description = "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use. `usable` lists the transports whose every entry the routes of the running revision take, as a save of `forwarders` does. It says that a save takes the entries. Whether the proxy lets their port through shows at query time", example = json!([{"id": "cloudflare", "operator": "Cloudflare", "service": "1.1.1.1", "filters": [], "dnssec": "yes", "ecs": "no", "entries": [{"transport": "udp", "entries": ["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]}, {"transport": "tls", "entries": ["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "https", "entries": ["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "h3", "entries": ["h3://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}], "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/", "homepage": "https://developers.cloudflare.com/1.1.1.1/", "as_of": "2026-12-17", "in_use": ["tls"], "usable": ["udp", "tls", "https", "h3"]}])),
         (status = 401, body = crate::problem::Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
     ),
 )]
@@ -245,12 +271,12 @@ pub(crate) async fn read_forwarder_catalog(
     }
     let snapshot = state.live.snapshot();
     let lists = lists_of(&snapshot.server);
-    drop(snapshot);
     let entries: Vec<ForwarderCatalogEntry> = FORWARDERS
         .iter()
-        .map(|profile| entry_of(profile, &lists))
+        .map(|profile| entry_of(profile, &lists, &snapshot.node))
         .collect();
-    // No entity tag: the table follows the release, and `in_use` the running revision.
+    drop(snapshot);
+    // No entity tag: the table follows the release, and `in_use` and `usable` the running revision.
     Json(entries).into_response()
 }
 
@@ -520,7 +546,7 @@ mod tests {
         let lists = [everything];
         let answer: Vec<ForwarderCatalogEntry> = FORWARDERS
             .iter()
-            .map(|profile| entry_of(profile, &lists))
+            .map(|profile| entry_of(profile, &lists, &config::Node::default()))
             .collect();
         for (shown, profile) in answer.iter().zip(FORWARDERS) {
             let all: Vec<ForwarderTransport> = profile
@@ -570,7 +596,7 @@ mod tests {
         example["in_use"] = serde_json::json!([]);
         assert_eq!(
             example,
-            serde_json::to_value(entry_of(&FORWARDERS[0], &[])).unwrap()
+            serde_json::to_value(entry_of(&FORWARDERS[0], &[], &config::Node::default())).unwrap()
         );
     }
 
@@ -605,6 +631,203 @@ mod tests {
                 transport.label()
             );
         }
+    }
+
+    /// `usable_transport` on an HTTP proxy: one entry that a save refuses (a name with no addresses,
+    /// which only SOCKS5 takes) makes the transport not usable, and so does an empty list.
+    /// Break: `any` in place of `all`, or drop the `is_empty` guard.
+    #[test]
+    fn a_transport_is_usable_only_where_every_entry_is_taken_and_there_is_one() {
+        let raw: config::raw::Node = toml::from_str(HTTP_PROXY).unwrap();
+        let node = config::node::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let taken = "tls://dns.example (192.0.2.1)";
+        let refused = "tls://dns.other";
+        assert!(config::entry_usable(&node, taken));
+        assert!(!config::entry_usable(&node, refused));
+        assert!(usable_transport(&[taken], &node));
+        assert!(!usable_transport(&[taken, refused], &node));
+        assert!(!usable_transport(&[refused, taken], &node));
+        assert!(!usable_transport(&[], &node));
+    }
+
+    /// `submit` of `content` for `path`, whose refusal is the answer.
+    fn try_replace(
+        manager: &config::ConfigManager,
+        path: &str,
+        content: &str,
+    ) -> Result<(), config::CommandError> {
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new(format!(
+                        "write-{path}-{}",
+                        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ))
+                    .unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: PathBuf::from(path),
+                        content: content.to_owned(),
+                    },
+                },
+                200,
+            )
+            .map(|_| ())
+    }
+
+    /// The words of `usable` of one profile.
+    fn usable(body: &serde_json::Value, id: &str) -> Vec<String> {
+        entry(body, id)["usable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|word| word.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The transports that a profile offers, in the order of its entries.
+    fn offered(profile: &ForwarderProfile) -> Vec<&'static str> {
+        profile
+            .entries()
+            .iter()
+            .map(|one| one.transport().label())
+            .collect()
+    }
+
+    const HTTP_PROXY: &str =
+        "outbound_proxy = \"http://127.0.0.1:3128\"\noutbound_proxy_for = [\"forwarders\"]\n";
+
+    /// With no proxy, every transport of every profile is usable, in the order of `entries`.
+    /// Break: start `usable` from nothing, or drop the filter that keeps the usable ones.
+    #[tokio::test]
+    async fn with_no_proxy_every_transport_is_usable() {
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let router = crate::testing::router(state, crate::Door::Api);
+        let (_, _, body) = get(&router, Some(&token)).await;
+        for profile in FORWARDERS {
+            assert_eq!(
+                usable(&body, profile.id()),
+                offered(profile),
+                "{}",
+                profile.id()
+            );
+        }
+    }
+
+    /// With an HTTP proxy for the forwarders, `h3` is not usable, because a proxy carries TCP
+    /// alone, and `udp`, `tcp`, `tls` and `https` are, for every profile that offers them: the
+    /// resolver sends a plain entry over TCP through a proxy, and a save takes it. Break: read `Routes::direct()` in place of
+    /// the routes of the node of the snapshot.
+    #[tokio::test]
+    async fn an_http_proxy_takes_away_the_udp_only_transports() {
+        let (_dir, state, manager, token) = crate::testing::served();
+        try_replace(&manager, "node.toml", HTTP_PROXY).unwrap();
+        let router = crate::testing::router(state, crate::Door::Api);
+        let (_, _, body) = get(&router, Some(&token)).await;
+        let mut seen = std::collections::BTreeSet::new();
+        for profile in FORWARDERS {
+            let expected: Vec<&str> = offered(profile)
+                .into_iter()
+                .filter(|word| !matches!(*word, "h3" | "quic"))
+                .collect();
+            seen.extend(expected.iter().copied());
+            assert_eq!(usable(&body, profile.id()), expected, "{}", profile.id());
+        }
+        // The profiles offer some of the transports that stay, so the list is not empty by chance.
+        assert!(
+            ["udp", "tls", "https"]
+                .iter()
+                .all(|word| seen.contains(word)),
+            "{seen:?}"
+        );
+        assert!(
+            FORWARDERS
+                .iter()
+                .any(|profile| offered(profile).contains(&"h3")),
+            "no profile offers h3"
+        );
+    }
+
+    /// A bypass that holds the addresses of one profile gives that profile a direct route, so its
+    /// `h3` is usable, and the addresses of another service do not give it one. Break: read the
+    /// routes of `Node::default()` in `read_forwarder_catalog`.
+    #[tokio::test]
+    async fn a_bypass_of_the_addresses_of_one_profile_gives_it_a_direct_route() {
+        let (_dir, state, manager, token) = crate::testing::served();
+        let addresses = [
+            "1.1.1.1/32",
+            "1.0.0.1/32",
+            "2606:4700:4700::1111/128",
+            "2606:4700:4700::1001/128",
+        ];
+        let quoted: Vec<String> = addresses.iter().map(|a| format!("{a:?}")).collect();
+        try_replace(
+            &manager,
+            "node.toml",
+            &format!(
+                "{HTTP_PROXY}outbound_proxy_bypass = [{}]\n",
+                quoted.join(", ")
+            ),
+        )
+        .unwrap();
+        let router = crate::testing::router(state, crate::Door::Api);
+        let (_, _, body) = get(&router, Some(&token)).await;
+        let cloudflare = FORWARDERS.iter().find(|p| p.id() == "cloudflare").unwrap();
+        assert_eq!(usable(&body, "cloudflare"), offered(cloudflare));
+        // The addresses of another service give no direct route to this one.
+        try_replace(
+            &manager,
+            "node.toml",
+            &format!("{HTTP_PROXY}outbound_proxy_bypass = [\"9.9.9.9/32\"]\n"),
+        )
+        .unwrap();
+        let (_, _, body) = get(&router, Some(&token)).await;
+        assert!(!usable(&body, "cloudflare").iter().any(|word| word == "h3"));
+    }
+
+    /// For each profile and each proxy setting of a table, a save of the entries of a transport
+    /// that `usable` lists passes, and a save of one that it does not list is refused. Break:
+    /// let `usable` read another rule than the save, such as a rule that refuses `https`.
+    #[tokio::test]
+    async fn a_save_passes_for_a_usable_transport_and_is_refused_for_the_others() {
+        let settings = [
+            "",
+            HTTP_PROXY,
+            "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\n",
+            "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\noutbound_proxy_bypass = [\"1.1.1.1/32\", \"1.0.0.1/32\", \"2606:4700:4700::1111/128\", \"2606:4700:4700::1001/128\"]\n",
+        ];
+        let (_dir, state, manager, token) = crate::testing::served();
+        let router = crate::testing::router(state, crate::Door::Api);
+        let mut refused = 0;
+        for setting in settings {
+            // A server with the default forwarders, so the node can change under it.
+            try_replace(&manager, "server.toml", "").unwrap();
+            try_replace(&manager, "node.toml", setting).unwrap();
+            let (_, _, body) = get(&router, Some(&token)).await;
+            for profile in FORWARDERS {
+                let usable = usable(&body, profile.id());
+                for one in profile.entries() {
+                    let list: Vec<String> =
+                        one.entries().iter().map(|e| format!("{e:?}")).collect();
+                    let saved = try_replace(
+                        &manager,
+                        "server.toml",
+                        &format!("forwarders = [{}]\n", list.join(", ")),
+                    );
+                    let word = one.transport().label();
+                    assert_eq!(
+                        saved.is_ok(),
+                        usable.iter().any(|u| u == word),
+                        "{} {word} on {setting:?}: {saved:?}",
+                        profile.id()
+                    );
+                    refused += usize::from(saved.is_err());
+                    try_replace(&manager, "server.toml", "").unwrap();
+                }
+            }
+        }
+        assert!(refused > 0, "no setting refused a transport");
     }
 
     mod erased {
