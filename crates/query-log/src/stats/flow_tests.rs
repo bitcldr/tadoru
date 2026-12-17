@@ -130,7 +130,9 @@ fn send_many(run: &Run, from: u64, count: u64, at: i64) {
 }
 
 /// Step the clock by flushes until the files of `run` hold `count` rows, then until the writer
-/// built a view after them.
+/// built a view after them and ended that turn. The count of the views rises before a build, and
+/// the view goes into the slot only at the end of it: a read before the end of the turn can find
+/// the slot with no view of the rows.
 fn viewed(run: &Run, count: usize) {
     taken(run);
     let before = built(run);
@@ -138,6 +140,7 @@ fn viewed(run: &Run, count: usize) {
     run.step_until("a view of the rows", VIEW_EVERY * 2, |_| {
         built(run) > before
     });
+    settled(run);
 }
 
 /// The leases of the barrier of `run` that are out.

@@ -279,6 +279,9 @@ fn the_rollups_start_again_after_the_delete_of_a_month_file_with_a_settled_mark(
     run.recorder.fail(Step::SyncData, &month, Errno::IO);
     send(&run, 20, 2, NOW + 5_000);
     taken(&run);
+    // The intake shows the late rows before the clock passes the end of the next hour: else the
+    // close of that hour can come first, with no correction, and the failed syncs fall on its
+    // seal, which its next try takes, so no mark stays settled.
     step_shown(&run, Duration::from_secs(3_600));
     run.step_until("the failed syncs", Duration::from_secs(120), |_| {
         failures(&run, Step::SyncData, &month) == 2
