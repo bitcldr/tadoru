@@ -4856,6 +4856,26 @@ what a convert does.
 this setting". Convert the zone instead. `name` gets the same refusal: no route changes the apex of a
 zone, so delete the zone and make it again.
 
+## A new zone that POST /api/zones refuses
+
+Each refusal of `POST /api/zones` names the key of the body in `setting`, so a client puts the words
+under that field. `detail` gives the words.
+
+| Status | `type`         | `setting`                              | Means                                                                                     |
+| ------ | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 422    | `invalid-zone` | `id`                                   | The `id` is not an id of lower-case letters, digits and hyphens                           |
+| 409    | `zone-exists`  | `id`                                   | A zone with this `id` exists. Choose another id                                           |
+| 422    | `invalid-zone` | `name`, or `name_server`               | The name does not read, or holds a character outside ASCII                                |
+| 422    | `invalid-zone` | `servers[2].name`                      | The name of the third server of a stub does not read. The index counts from 0             |
+| 422    | `invalid-zone` | the key                                | A key of another kind, or a list past its bound, on a primary or a stub                   |
+| 422    | `invalid-zone` | `primaries`, `servers`, `kind`, `serial` | The lists of a stub: both lists name `primaries`, neither list names `kind`, an empty list names that list, and `serial` on a stub names `serial` |
+| 422    | `new-zone`     | `name_server`                          | No name server in the request or in `zones.name_server`, or one that is no host name      |
+| 422    | `new-zone`     | `addresses`                            | An address is missing for a name server inside the zone, is given for one outside it, is given twice, or there are more than 16 |
+| 422    | `new-zone`     | `name`                                 | The RNAME, which is `zones.responsible` on the name of the zone, is longer than 255 bytes |
+
+A body that does not read as JSON, with an unknown key or a value of the wrong type, is
+`unreadable-body` and names no setting.
+
 ## The API answers accounts-busy
 
 A request that reads the accounts answers 503 `accounts-busy` where its reads do

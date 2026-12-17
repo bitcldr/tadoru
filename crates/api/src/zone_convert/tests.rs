@@ -746,7 +746,10 @@ pub(crate) fn damage_the_running_record(manager: &config::ConfigManager, damage:
 /// Put in place a view of `snapshot` at the revision that runs, as a view that does not hold what
 /// the running files hold, so a request passes the check of the route and meets the applier.
 #[cfg(debug_assertions)]
-fn view_at_running(manager: &config::ConfigManager, view: &config::command::view::ZoneView) {
+pub(crate) fn view_at_running(
+    manager: &config::ConfigManager,
+    view: &config::command::view::ZoneView,
+) {
     let snapshot = config::Snapshot {
         revision: running(manager),
         ..(*view.snapshot).clone()

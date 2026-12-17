@@ -181,34 +181,37 @@ async fn a_secondary_needs_one_to_eight_primaries() {
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
-/// The refusals of a primary and of a stub keep their words and name no setting, as before the
-/// secondary came. Break: the setting of a secondary given to every kind, or the words of a
+/// The refusals of a primary and of a stub keep their words, and name their key in `setting`.
+/// Break: the words of a secondary given to every kind, a refusal with no key, or the words of a
 /// secondary on a stub with nine primaries.
 #[tokio::test]
 async fn the_refusals_of_a_primary_and_a_stub_keep_their_words() {
     let served = operator();
     let router = served.router();
     let nine: Vec<String> = (1..=9).map(|last| format!("192.0.2.{last}")).collect();
-    for (body, words) in [
+    for (body, key, words) in [
         (
             json!({"id": "made-test", "name": "made.test", "primaries": ["192.0.2.53"]}),
+            "primaries",
             "it names primaries or servers, the keys of a stub, and the zone is a primary. Set \
              \"kind\": \"stub\", or leave them out",
         ),
         (
             json!({"id": "made-test", "name": "made.test", "kind": "stub", "name_server": "ns.made.test"}),
+            "name_server",
             "it names name_server or addresses, the keys of a primary, and the zone is a stub. \
              Write the servers of the stub in servers, or its primaries in primaries",
         ),
         (
             json!({"id": "made-test", "name": "made.test", "kind": "stub", "primaries": nine}),
+            "primaries",
             "it names 9 primaries, and a stub holds 8",
         ),
     ] {
         let (status, answer) = refusal(&router, &body).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
         assert_eq!(answer["detail"], words, "{body}");
-        assert!(answer.get("setting").is_none(), "{answer}");
+        assert_eq!(answer["setting"], key, "{answer}");
     }
 }
 

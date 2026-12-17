@@ -257,9 +257,9 @@ pub struct NewStubServer {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists, the local root included (`zone-exists`, with `setting` `id`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -314,9 +314,10 @@ pub async fn create(
                     caller: &caller,
                     turned_off: Vec::new(),
                     refine: |error| match error {
-                        config::CommandError::Exists(inner) => {
-                            Some(zone_exists(&zone_of(&inner.file)))
-                        }
+                        config::CommandError::Exists(inner) => Some(Problem {
+                            setting: Some(String::from("id")),
+                            ..zone_exists(&zone_of(&inner.file))
+                        }),
                         _ => None,
                     },
                     base: Some(base),
@@ -359,9 +360,8 @@ fn new_zone(
             detail,
         )
     };
-    // The kind first, from which keys are there, so each refusal speaks of the kind asked for. A
-    // catalog and a secondary zone name the key in `setting`. The refusals of a primary and of a
-    // stub keep their words alone, as they answered before the catalog came.
+    // The kind first, from which keys are there, so each refusal speaks of the kind asked for.
+    // Each refusal of the body names its key in `setting`, on every kind.
     // The keys that the sync of a secondary catalog zone writes in each member first, on every
     // kind and as `null` too: no request makes a member.
     for (key, sent) in [
@@ -379,16 +379,8 @@ fn new_zone(
             });
         }
     }
-    let named = matches!(
-        asked.kind,
-        NewZoneKind::Catalog
-            | NewZoneKind::Secondary
-            | NewZoneKind::LocalRoot
-            | NewZoneKind::SecondaryCatalog
-    );
     let made = KindKeys::of_new(asked).made().map_err(|refusal| Problem {
-        setting: (named || matches!(refusal.key, "member_names" | "max_members"))
-            .then(|| refusal.key.to_owned()),
+        setting: Some(refusal.key.to_owned()),
         ..unusable(refusal.words)
     })?;
     // `zonemd` next, a key of a secondary alone, named in `setting` on every kind.
@@ -400,20 +392,28 @@ fn new_zone(
     // of a primary are a refusal of the defaults here, as they were before the convert.
     match bound_of(made) {
         Some(Bound::Addresses(count)) => {
-            return Err(new_zone_refused(
+            return Err(named_by_key(
                 &config::zone_defaults::NewZoneError::TooManyAddresses { count },
             ));
         }
         Some(bound) => {
             return Err(Problem {
-                setting: named.then(|| bound.key().to_owned()),
+                setting: Some(bound.key().to_owned()),
                 ..unusable(bound.words())
             });
         }
         None => {}
     }
-    let id = zone::ZoneId::new(&asked.id)
-        .map_err(|why| unusable(format!("{:?} is not the id of a zone: {why}", asked.id)))?;
+    let named = |key: &str, problem: Problem| Problem {
+        setting: Some(key.to_owned()),
+        ..problem
+    };
+    let id = zone::ZoneId::new(&asked.id).map_err(|why| {
+        named(
+            "id",
+            unusable(format!("{:?} is not the id of a zone: {why}", asked.id)),
+        )
+    })?;
     // The local root is the name `.` alone, as `zone.toml` judges it, named in `setting`. Before
     // the read of the name, so a name that does not read is this refusal too.
     if asked.kind == NewZoneKind::LocalRoot && asked.name != "." {
@@ -424,7 +424,7 @@ fn new_zone(
             ))
         });
     }
-    let apex = name_of("", &asked.name).map_err(unusable)?;
+    let apex = name_of("", &asked.name).map_err(|words| named("name", unusable(words)))?;
     // The name `.` is the local root alone.
     if asked.kind != NewZoneKind::LocalRoot && apex.is_root() {
         return Err(Problem {
@@ -437,12 +437,15 @@ fn new_zone(
     }
     let name_server = match asked.name_server.as_deref() {
         None => None,
-        Some(text) => Some(name_of("the name server ", text).map_err(unusable)?),
+        Some(text) => Some(
+            name_of("the name server ", text)
+                .map_err(|words| named("name_server", unusable(words)))?,
+        ),
     };
     // A zone of this id: a primary, a stub or the local root. A race with another writer is
     // decided under the lock, where the file exists.
     if held_id(snapshot, &id) {
-        return Err(zone_exists(id.as_str()));
+        return Err(named("id", zone_exists(id.as_str())));
     }
     let directory = FilePath::new(zone_store::zones::DIR).join(id.as_str());
     let file = |name: &str, content: String| config::Payload::CreateFile {
@@ -461,7 +464,7 @@ fn new_zone(
                     asked.serial.map(Into::into),
                     now,
                 )
-                .map_err(|error| new_zone_refused(&error))?;
+                .map_err(|error| named_by_key(&error))?;
             vec![
                 file(
                     config::zones::META,
@@ -479,13 +482,20 @@ fn new_zone(
                 toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter()))
             ),
         )],
-        Made::Static(servers) => vec![
-            file(config::zones::META, meta_text(&asked.name, "stub", None)),
-            file(
-                config::zones::RECORDS,
-                static_records(snapshot, &apex, servers).map_err(unusable)?,
-            ),
-        ],
+        Made::Static(servers) => {
+            // The name of each server first, so a refusal names the place of its entry.
+            for (at, server) in servers.iter().enumerate() {
+                name_of("the server ", &server.name)
+                    .map_err(|words| named(&format!("servers[{at}].name"), unusable(words)))?;
+            }
+            vec![
+                file(config::zones::META, meta_text(&asked.name, "stub", None)),
+                file(
+                    config::zones::RECORDS,
+                    static_records(snapshot, &apex, servers).map_err(unusable)?,
+                ),
+            ]
+        }
         // The applier checks the name of a catalog zone and builds its records.
         Made::Catalog => vec![file(
             config::zones::META,
@@ -539,6 +549,27 @@ fn new_zone(
         )],
     };
     Ok(config::Payload::Batch(files))
+}
+
+/// The refusal of the defaults for `error`, with the key of the body that it is about in
+/// `setting`. Only `POST /api/zones` names it: the import and the convert of a zone share
+/// [`new_zone_refused`], and their bodies have other keys.
+fn named_by_key(error: &config::zone_defaults::NewZoneError) -> Problem {
+    use config::zone_defaults::NewZoneError as Error;
+    let key = match error {
+        Error::TooManyAddresses { .. }
+        | Error::NoAddress { .. }
+        | Error::AddressOutside { .. }
+        | Error::AddressTwice { .. } => "addresses",
+        Error::NotAHost { .. } | Error::NoNameServer => "name_server",
+        // The RNAME is the `responsible` of `[zones]` on the apex, so a long apex makes it too
+        // long. The words say both.
+        Error::LongRname { .. } => "name",
+    };
+    Problem {
+        setting: Some(key.to_owned()),
+        ..new_zone_refused(error)
+    }
 }
 
 /// The `zonemd` of a new zone that `made` makes, where `word`, the `zonemd` of the request, names
@@ -1687,6 +1718,11 @@ mod serial_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_changes/kind_keys_tests.rs"]
 mod kind_keys_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/new_zone_setting_tests.rs"]
+mod new_zone_setting_tests;
 
 #[cfg(test)]
 mod tests;

@@ -74,6 +74,8 @@ async fn an_import_with_a_name_makes_the_zone() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(problem_type(&body), "/problems/zone-exists");
+    // The import names no setting, where `POST /api/zones` names `id`.
+    assert!(!body.contains("\"setting\""), "{body}");
     let (status, _, body) = call(
         &router,
         put("other-zone", "?name=a..b", &[], text("x.test", 1, "")),
