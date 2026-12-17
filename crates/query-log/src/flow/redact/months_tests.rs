@@ -15,13 +15,14 @@ use super::fault_tests::{
     attach_again, frames_under, hour_of, job_file, later_frame, step_until_job, synced,
 };
 use super::rewrite_tests::{sealed, stalled, tries_of};
+use super::split_tests::settled;
 use super::step_one_tests::later_segment;
 use super::tries_tests::moded;
 use super::{JOB_FILE, job_bytes};
 use crate::Column;
 use crate::durable::Tree;
 use crate::flow::clock::Manual;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken};
+use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, step_shown, taken};
 use crate::frame::{self, Body, Boundary, Cursor, Job, Mark, Phase, Request};
 use crate::keep_out::KeepBackupsOut;
 use crate::rollup::{month_of, month_path, parse_month, read_month};
@@ -334,16 +335,19 @@ fn a_backup_after_the_read_of_a_month_file_loses_no_seal_and_no_mark() {
     assert!(!ended(&run.telemetry()));
     send(&run, 100, 3, DAY1 + 10 * HOUR + 5_000);
     taken(&run);
-    run.step(Duration::from_secs(3_700));
-    // The backup holds the seal and the mark off.
-    assert!(!ended(&run.telemetry()));
-    assert_eq!(marks(&run.telemetry()), marks_before);
+    // The late rows show before the clock passes the end of the hour, so the close of the hour
+    // counts them and takes the mark of their day. Else the mark waits for the close after it.
+    step_shown(&run, Duration::from_secs(3_700));
+    settled(&run);
+    // A plain seal and mark need no hold of prune.lock, so they come while the backup holds it.
+    assert!(ended(&run.telemetry()));
+    assert!(marks(&run.telemetry()) > marks_before);
     mode.store(0, Ordering::Release);
-    run.step_until(
-        "the seal and the mark of the wait",
-        Duration::from_secs(300),
-        |_| ended(&run.telemetry()) && marks(&run.telemetry()) > marks_before,
-    );
+    // Once the backup ends, the file still holds both.
+    run.step(Duration::from_secs(5));
+    settled(&run);
+    assert!(ended(&run.telemetry()));
+    assert!(marks(&run.telemetry()) > marks_before);
     assert_eq!(job.cursor.unwrap().number, number_of(month_of(NOW)));
     let keys = daily_name_keys(&run.telemetry());
     assert!(keys.is_empty(), "{keys:?}");
