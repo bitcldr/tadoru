@@ -12,10 +12,10 @@
 tadoru/data
 passphrase
 
-# Benchmarks and profiling. Python leaves __pycache__ beside bench/queries.py the first time
+# Benchmarks and profiling. Python leaves __pycache__ beside tools/bench/queries.py the first time
 # anything imports it. flamegraph run by hand writes where it starts: flamegraph.svg, with
 # cargo-flamegraph.trace from xctrace on macOS, or perf.data from perf on Linux. perf renames the
-# file of the run before to perf.data.old. bench/profile.sh writes into its scratch directory.
+# file of the run before to perf.data.old. tools/bench/profile.sh writes into its scratch directory.
 __pycache__/
 /flamegraph.svg
 /cargo-flamegraph.trace

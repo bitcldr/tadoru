@@ -10,7 +10,7 @@
 # What it does not test: a real /proc, a real Pi, and a file owned by a user other than this one and
 # root. Those are read on the machines of the manual test.
 #
-#   bash bench/side-test.sh
+#   bash tools/bench/side-test.sh
 
 set -euo pipefail
 
@@ -506,7 +506,7 @@ live() {
 	[ -n "$state" ] && [ "${state#Z}" = "$state" ]
 }
 
-samples="$here/../crates/blocklist/tests/lists"
+samples="$here/../../crates/blocklist/tests/lists"
 S="$tmp/scratch"
 mkdir -p "$S"
 common=(--scratch "$S" --listen 192.0.2.5:5300 --upstream 192.0.2.7:5301 --lists "$samples" --generator 192.0.2.9 --wait 3 --grace 2)

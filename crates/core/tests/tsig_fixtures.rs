@@ -1,6 +1,6 @@
 //! The TSIG fixtures in `tests/fixtures/tsig/`: signed exchanges that BIND 9.20, dig, nsupdate and
-//! dnspython recorded, so that no code of this server wrote them. `differential/tsig-record.sh`
-//! records them, and `differential/README.md` says how. The checks of a request and of a stream
+//! dnspython recorded, so that no code of this server wrote them. `tools/differential/tsig-record.sh`
+//! records them, and `tools/differential/README.md` says how. The checks of a request and of a stream
 //! read them with no network.
 //!
 //! This file holds each fixture to its form, so that a fixture is never dead data:

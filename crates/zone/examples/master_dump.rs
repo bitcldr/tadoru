@@ -1,5 +1,5 @@
 //! Print the records that the reader of this build reads from one master file, one to a line, as
-//! `named-checkzone -D` prints them, or the refusal. `differential/layouts.sh` compares the two
+//! `named-checkzone -D` prints them, or the refusal. `tools/differential/layouts.sh` compares the two
 //! readings.
 //!
 //! ```text

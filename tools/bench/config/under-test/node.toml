@@ -1,4 +1,4 @@
-# The server under test. `bench/run.sh` copies this file, so edit the copy for one run and this one
+# The server under test. `tools/bench/run.sh` copies this file, so edit the copy for one run and this one
 # for every run.
 #
 # See manual/server/benchmarks.md.

@@ -71,7 +71,7 @@ whole page:
 | `server/observability.md`   | Every metric that the server records                                                         |
 | `server/zones.md`           | The record types, directives and limits, the layout, and each `tadoru zone` command it names |
 | `server/backup.md`          | The backup boundary, a downgrade, a pending change in an archive, and a frozen journal       |
-| `server/benchmarks.md`      | Each command and flag of `bench/run.sh` that an operator runs                                |
+| `server/benchmarks.md`      | Each command and flag of `tools/bench/run.sh` that an operator runs                          |
 | `server/troubleshooting.md` | The words of some refusals, where a test makes the refusal and compares them                 |
 | `server/rfcs.md`            | The count of its rows, which the `README.md` of the repository says                          |
 | `server/query-log.md`       | Every source label that a row of the query log can hold                                      |

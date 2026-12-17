@@ -4,7 +4,7 @@
 # checks of both machines, the query files with their sums, `facts.md`, and the plan. It runs no
 # load. The loop that runs the plan is a later part, and it calls `run_plan` where this stops.
 #
-#   ./bench/compare.sh \
+#   ./tools/bench/compare.sh \
 #     --server bench@192.168.1.2 --listen 192.168.1.2:5300 \
 #     --generator 192.168.1.3 --machine x86 \
 #     --reference /home/bench/bench-reference.sh --lists /home/bench/bench-lists \
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo=$(CDPATH='' cd -- "$here/.." && pwd)
+repo=$(CDPATH='' cd -- "$here/../.." && pwd)
 
 SERVER=""
 SERVER_REPO="$repo"
@@ -414,8 +414,8 @@ check_there() {
 		remote git -C "$SERVER_REPO" rev-parse --short HEAD
 		remote git -C "$SERVER_REPO" status --porcelain
 		remote "$SERVER_REPO/target/release/tadoru" --version
-		remote test -f "$SERVER_REPO/bench/side.sh"
-		remote bash "$SERVER_REPO/bench/side.sh" check-adapter --reference "$REFERENCE"
+		remote test -f "$SERVER_REPO/tools/bench/side.sh"
+		remote bash "$SERVER_REPO/tools/bench/side.sh" check-adapter --reference "$REFERENCE"
 		for file in "${LIST_FILES[@]}"; do remote test -r "$LISTS/$file"; done
 		remote df -T -- "$SCRATCH"
 		remote ss -H -lun
@@ -433,8 +433,8 @@ check_there() {
 	where=$(printf '%s\n' "$there_version" | sed -n 's/.*(\([0-9a-fA-F]\{7,40\}\)).*/\1/p')
 	[ -n "$where" ] || die "tadoru --version on $SERVER names no commit"
 	same_commit "$where" "$HEAD_FULL" || die "tadoru --version on $SERVER names $where, and the head is $HEAD_SHORT. Build the release there"
-	remote test -f "$SERVER_REPO/bench/side.sh" || die "$SERVER_REPO/bench/side.sh is not on $SERVER"
-	remote bash "$SERVER_REPO/bench/side.sh" check-adapter --reference "$REFERENCE" >&2 ||
+	remote test -f "$SERVER_REPO/tools/bench/side.sh" || die "$SERVER_REPO/tools/bench/side.sh is not on $SERVER"
+	remote bash "$SERVER_REPO/tools/bench/side.sh" check-adapter --reference "$REFERENCE" >&2 ||
 		die "the adapter file $REFERENCE on $SERVER is refused"
 	for file in "${LIST_FILES[@]}"; do
 		remote test -r "$LISTS/$file" || die "$LISTS/$file is not readable on $SERVER"
@@ -458,7 +458,7 @@ build_query_files() {
 	if [ "$DRY_RUN" -eq 1 ]; then
 		printf 'would copy %s from %s, and check its sum there\n' "$BLOCKED_LIST" "$SERVER"
 		printf 'would run: python3 %s/queries.py --out %s --blocklist %s\n' "$here" "$dir" "$list"
-		remote python3 "$SERVER_REPO/bench/queries.py" --out "$SCRATCH/files" --blocklist "$LISTS/$BLOCKED_LIST"
+		remote python3 "$SERVER_REPO/tools/bench/queries.py" --out "$SCRATCH/files" --blocklist "$LISTS/$BLOCKED_LIST"
 		for file in "${QUERY_FILES[@]}"; do
 			printf 'would compare the sha256 of %s here and there\n' "$file"
 		done
@@ -472,7 +472,7 @@ build_query_files() {
 	python3 "$here/queries.py" --out "$dir" --blocklist "$list" --self-test >"$dir/queries.log" 2>&1 ||
 		die "queries.py failed here, see $dir/queries.log"
 	remote mkdir -p "$SCRATCH/files"
-	remote python3 "$SERVER_REPO/bench/queries.py" --out "$SCRATCH/files" --blocklist "$LISTS/$BLOCKED_LIST" >/dev/null ||
+	remote python3 "$SERVER_REPO/tools/bench/queries.py" --out "$SCRATCH/files" --blocklist "$LISTS/$BLOCKED_LIST" >/dev/null ||
 		die "queries.py failed on $SERVER"
 	: >"$dir/sums.txt"
 	for file in "${QUERY_FILES[@]}"; do
@@ -499,7 +499,7 @@ write_facts() {
 	say "step 5: facts.md"
 	if [ "$DRY_RUN" -eq 1 ]; then
 		printf 'would run: bash %s/side.sh facts, here and on %s, and write %s\n' "$here" "$SERVER" "$file"
-		remote bash "$SERVER_REPO/bench/side.sh" facts --state "$SCRATCH" --binary "$SERVER_REPO/target/release/tadoru" --reference "$REFERENCE"
+		remote bash "$SERVER_REPO/tools/bench/side.sh" facts --state "$SCRATCH" --binary "$SERVER_REPO/target/release/tadoru" --reference "$REFERENCE"
 		return 0
 	fi
 	dev_here=$(iface_of "$(ip -o route get "${SERVER#*@}" 2>/dev/null || true)")
@@ -526,7 +526,7 @@ write_facts() {
 		echo "## The server machine ($MACHINE)"
 		echo
 		echo '```'
-		remote bash "$SERVER_REPO/bench/side.sh" facts ${dev_there:+--net "$dev_there"} --state "$SCRATCH" \
+		remote bash "$SERVER_REPO/tools/bench/side.sh" facts ${dev_there:+--net "$dev_there"} --state "$SCRATCH" \
 			--binary "$SERVER_REPO/target/release/tadoru" --reference "$REFERENCE"
 		echo '```'
 		echo

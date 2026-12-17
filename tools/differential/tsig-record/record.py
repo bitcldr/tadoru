@@ -430,7 +430,7 @@ def version(argv):
 
 def write(out, file, tools, key, exchanges):
     fixture = {
-        "recorded_by": "differential/tsig-record.sh",
+        "recorded_by": "tools/differential/tsig-record.sh",
         "tools": tools,
         "fudge": FUDGE,
         "key": fixture_key(key),

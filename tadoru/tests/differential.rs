@@ -1,4 +1,4 @@
-//! What the differential test against BIND in `differential/` must be true of.
+//! What the differential test against BIND in `tools/differential/` must be true of.
 //!
 //! The test itself needs BIND in a container, so it runs by hand and from a workflow that runs by
 //! hand, not here. What this file holds is the fixture, so the day somebody runs it, it runs:
@@ -16,7 +16,7 @@
 //!   list of its own or of `server.toml`, so the control of the NOTIFY has none, and holds the SOA
 //!   record whose REFRESH `run.sh` rewrites.
 //!
-//! See `differential/README.md`.
+//! See `tools/differential/README.md`.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -29,23 +29,23 @@ use dns_proto::{Name, RecordType};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
-/// `differential/` in the workspace root.
+/// `tools/differential/` in the workspace root.
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the workspace root is one directory up")
-        .join("differential")
+        .join("tools/differential")
 }
 
 /// The zone directories, sorted, so a failure names the same one every run.
 fn zone_directories() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(fixture().join("zones"))
-        .expect("differential/zones is there")
+        .expect("tools/differential/zones is there")
         .map(|entry| entry.expect("an entry").path())
         .filter(|path| path.is_dir())
         .collect();
     found.sort();
-    assert!(!found.is_empty(), "differential/zones holds no zone");
+    assert!(!found.is_empty(), "tools/differential/zones holds no zone");
     found
 }
 
@@ -361,4 +361,78 @@ fn the_zone_that_notifies_bind_has_no_list_and_the_soa_that_run_sh_rewrites() {
         1,
         "{notified}: not one SOA line in the form that run.sh rewrites: {rewritten:?}"
     );
+}
+
+/// The workspace root, two levels above this crate's own directory of tests.
+fn workspace() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the workspace root is one directory up")
+        .to_path_buf()
+}
+
+/// `--help` of the two scripts that an operator starts exits 0 and prints its own header.
+#[test]
+fn each_script_prints_its_help() {
+    for (script, header) in [
+        (
+            "tools/differential/run.sh",
+            "Compare the answers of this server with those of BIND",
+        ),
+        ("tools/bench/run.sh", "Usage: run.sh serve"),
+    ] {
+        let output = Command::new("bash")
+            .arg(workspace().join(script))
+            .arg("--help")
+            .output()
+            .expect("bash runs");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{script} --help exits with {:?}",
+            output.status
+        );
+        assert!(
+            said.contains(header),
+            "{script} --help does not print {header:?}:\n{said}"
+        );
+    }
+}
+
+/// A script of `tools/` finds the top of the repository from its own folder with a `repo=` line.
+/// The directory that line names must hold the workspace `Cargo.toml`, so a folder that moves one
+/// level fails here rather than on the night that runs the script.
+#[test]
+fn each_script_of_tools_finds_the_workspace_root() {
+    let mut seen = 0;
+    for folder in std::fs::read_dir(workspace().join("tools")).expect("tools/") {
+        let folder = folder.expect("an entry").path();
+        if !folder.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&folder).expect("a folder of tools/") {
+            let file = file.expect("an entry").path();
+            if file.extension().is_none_or(|ext| ext != "sh") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("a script");
+            let Some(line) = text.lines().find(|line| line.starts_with("repo=")) else {
+                continue;
+            };
+            let relative = line
+                .split("\"$here/")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_else(|| panic!("{}: the repo= line has no $here path", file.display()));
+            let manifest = std::fs::read_to_string(folder.join(relative).join("Cargo.toml"))
+                .unwrap_or_else(|_| panic!("{}: {relative} holds no Cargo.toml", file.display()));
+            assert!(
+                manifest.contains("[workspace]"),
+                "{}: {relative} is not the workspace root",
+                file.display()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen >= 6, "found only {seen} scripts with a repo= line");
 }

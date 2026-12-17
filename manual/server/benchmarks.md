@@ -1,7 +1,7 @@
 # Measure how fast it answers
 
 Run a load against your own server and write the numbers down. Two machines, one
-switch, and about ten minutes. Everything the run needs is in `bench/` in the
+switch, and about ten minutes. Everything the run needs is in `tools/bench/` in the
 source tree.
 
 A number from this tells you whether your hardware keeps up with your network.
@@ -59,7 +59,7 @@ On the machine that serves, where `192.168.1.2` is its own address and
 ```bash
 cd /path/to/tadoru
 cargo build --release
-./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
+./tools/bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
 ```
 
 It writes the query files, starts two servers, and waits. The second one holds
@@ -70,7 +70,7 @@ On the machine that sends:
 
 ```bash
 cd /path/to/tadoru
-./bench/run.sh load --server 192.168.1.2:5300 --generator 192.168.1.3
+./tools/bench/run.sh load --server 192.168.1.2:5300 --generator 192.168.1.3
 ```
 
 Pass the same `--generator` to both sides. The serving side puts that address in
@@ -87,7 +87,7 @@ takes about five minutes.
 To try it on one machine, which is not the target:
 
 ```bash
-./bench/run.sh load --local
+./tools/bench/run.sh load --local
 ```
 
 Every block from that says so in its own first line.
@@ -140,8 +140,8 @@ Two runs of the same load, one with the lists and one without. The difference is
 what the test costs per query.
 
 ```bash
-./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
-./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3 --no-blocking
+./tools/bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
+./tools/bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3 --no-blocking
 ```
 
 By default the run reads sample lists from the source tree, and those samples
@@ -149,7 +149,7 @@ hold about a thousand rules each. A real list holds two hundred thousand, and
 the size changes the answer. For a number you keep, point it at full lists:
 
 ```bash
-./bench/run.sh serve --lists /path/to/lists --generator 192.168.1.3
+./tools/bench/run.sh serve --lists /path/to/lists --generator 192.168.1.3
 ```
 
 That directory needs `hagezi-pro.txt`, `oisd-domainswild2.txt` and
@@ -165,8 +165,8 @@ A profile of an idle server shows an idle server, so this drives the load
 itself:
 
 ```bash
-./bench/run.sh serve &
-./bench/profile.sh --server 127.0.0.1:5300 --duration 60
+./tools/bench/run.sh serve &
+./tools/bench/profile.sh --server 127.0.0.1:5300 --duration 60
 ```
 
 It needs `flamegraph`, which is `cargo install flamegraph`. On Linux it also

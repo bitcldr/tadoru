@@ -15,5 +15,5 @@ paths-ignore:
   - "**/fuzz/**"
   - "**/fuzzing/**"
   - "**/benches/**"
-  - bench/**
-  - differential/**
+  - tools/bench/**
+  - tools/differential/**

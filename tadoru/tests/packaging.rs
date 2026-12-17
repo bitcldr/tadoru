@@ -1031,11 +1031,11 @@ fn every_job_runs_on_a_hosted_runner_by_version() {
         !root().join("packaging/runner.sh").exists(),
         "packaging/runner.sh is back"
     );
-    let script =
-        std::fs::read_to_string(root().join("differential/run.sh")).expect("differential/run.sh");
+    let script = std::fs::read_to_string(root().join("tools/differential/run.sh"))
+        .expect("tools/differential/run.sh");
     assert!(
         !script.contains("TEST_LABEL"),
-        "differential/run.sh labels for a recovery"
+        "tools/differential/run.sh labels for a recovery"
     );
 }
 
@@ -1458,6 +1458,48 @@ fn the_map_of_the_workflows_names_each_file() {
         assert!(!files.contains(&gone.to_owned()), "{gone} is back");
         assert!(!map.contains(gone), "the map names {gone}");
     }
+}
+
+/// Each path that a workflow, the CodeQL config or an ignore file gives under `tools/` is there, and none gives the
+/// old places `bench/` and `differential/` at the root. A script that a job runs from a path that
+/// moved fails at night, on the one run that nothing else exercises.
+#[test]
+fn each_tool_path_of_a_workflow_is_there() {
+    let mut files = vec![
+        root().join(".github/codeql/codeql-config.yml"),
+        root().join(".dockerignore"),
+        root().join(".gitignore"),
+    ];
+    for entry in std::fs::read_dir(root().join(".github/workflows")).expect("the workflows") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_some_and(|ext| ext == "yml") {
+            files.push(path);
+        }
+    }
+    let mut seen = 0;
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("a workflow");
+        for word in text.split(|c: char| c.is_whitespace() || "\"'`(),".contains(c)) {
+            let word = word.strip_prefix("./").unwrap_or(word);
+            if !["tools/", "bench/", "differential/"]
+                .iter()
+                .any(|start| word.starts_with(start))
+                || word.contains(['$', '{'])
+            {
+                continue;
+            }
+            let path = word
+                .trim_end_matches(['.', ':', ';'])
+                .trim_end_matches("**");
+            seen += 1;
+            assert!(
+                root().join(path).exists(),
+                "{} names {path}, and it is not there",
+                file.display()
+            );
+        }
+    }
+    assert!(seen > 10, "found only {seen} paths under tools/");
 }
 
 /// The workflow lint holds both installers to POSIX sh, after the lint of the workflows. A shell

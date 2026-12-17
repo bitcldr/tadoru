@@ -2,7 +2,7 @@
 
 This server and BIND serve the same zones, and both answer the same list of questions. Each
 answer must agree in its response code, its AA, TC and RA bits, and the records of each section,
-in any order. The test holds the zone lookup that [the zones page of the manual](../manual/server/zones.md)
+in any order. The test holds the zone lookup that [the zones page of the manual](../../manual/server/zones.md)
 describes: cuts, glue, DS at a cut, wildcards and DNAME.
 
 BIND runs in a container, so `cargo test` does not run it. `scheduled.yml` runs it each Sunday, and a run by hand
@@ -15,7 +15,7 @@ You need `docker`, `dig` and `python3`. The forms with BIND as the primary also 
 
 ```bash
 cargo build --release --bin tadoru
-./differential/run.sh
+./tools/differential/run.sh
 ```
 
 The script starts this server on 127.0.0.1:5300 and BIND on 127.0.0.1:5301, asks both every
@@ -34,9 +34,9 @@ answers each question as this server does. The workflow runs every form of this 
 ## BIND as a secondary
 
 ```bash
-./differential/run.sh --secondary
-./differential/run.sh --control
-./differential/run.sh --notify-control
+./tools/differential/run.sh --secondary
+./tools/differential/run.sh --control
+./tools/differential/run.sh --notify-control
 ```
 
 `--secondary` makes BIND a secondary of every zone of the fixture, the zone with an ANAME included.
@@ -75,9 +75,9 @@ and log the refusal. The exit status is 0 where it does, and no question is aske
 ## BIND as the primary
 
 ```bash
-./differential/run.sh --bind-primary
-./differential/run.sh --bind-notify-control
-./differential/run.sh --bind-control
+./tools/differential/run.sh --bind-primary
+./tools/differential/run.sh --bind-notify-control
+./tools/differential/run.sh --bind-control
 ```
 
 `--bind-primary` turns the other forms round: BIND serves each zone of the fixture from a copy of its
@@ -194,11 +194,11 @@ the design file and in this file before `compare.py` allows it.
 
 `layouts.sh` asks a narrower question than `run.sh`: how each reader reads a file, rather than how
 each server answers. It decides the rule of an entry that opens with `(` on a line before its
-first word (see [the zones page of the manual](../manual/server/zones.md)). Some of those files are refused by one
+first word (see [the zones page of the manual](../../manual/server/zones.md)). Some of those files are refused by one
 reader, so they cannot be zones of `run.sh`, which needs both servers to read every zone.
 
 ```bash
-./differential/layouts.sh
+./tools/differential/layouts.sh
 ```
 
 `layouts/cases.py` writes 93 small zones. Each holds the record `above`, then one AAAA record in an
@@ -218,7 +218,7 @@ data of `tadoru-core`. The tests of TSIG there read them with no network, each a
 signed, so the code never checks a MAC only against itself.
 
 ```bash
-./differential/tsig-record.sh
+./tools/differential/tsig-record.sh
 ```
 
 It builds the image of `bind/`, then the image of `tsig-record/`, which adds dig and nsupdate of the

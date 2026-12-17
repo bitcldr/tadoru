@@ -714,7 +714,7 @@ fn a_line_that_starts_with_a_space_takes_the_owner_above_it() {
     assert_eq!(read[1].name, name("nas.home.arpa"));
 }
 
-/// The cases of `differential/layouts/cases.py`, by name and in its order: one AAAA record in
+/// The cases of `tools/differential/layouts/cases.py`, by name and in its order: one AAAA record in
 /// an entry that opens with `(`, after the head and the record `above`.
 fn paren_cases() -> Vec<(String, String)> {
     let after = [
@@ -792,7 +792,7 @@ enum Decided {
 use Decided::{Owner, Refusal};
 
 /// Every case of the probe of a `(` that opens an entry reads as the table says. The table is
-/// written from two runs of `differential/layouts.sh` against BIND 9.20, on the reader of
+/// written from two runs of `tools/differential/layouts.sh` against BIND 9.20, on the reader of
 /// 9d9f03d and on this one.
 ///
 /// A read row is the owner that the reader of 9d9f03d gave the AAAA record, where it read the

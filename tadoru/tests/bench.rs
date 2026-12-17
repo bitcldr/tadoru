@@ -1,4 +1,4 @@
-//! What the benchmark harness in `bench/` must be true of.
+//! What the benchmark harness in `tools/bench/` must be true of.
 //!
 //! The harness is scripts and a configuration fixture, so nothing compiles it and nothing else
 //! notices when it drifts. Three things are worth holding:
@@ -6,9 +6,9 @@
 //! - Every fixture file still validates. A setting that is renamed in `crates/config/` leaves the
 //!   fixture refused, and the first sign of that would otherwise be a failed run on the day
 //!   somebody wanted a number.
-//! - `bench/run.sh` prints the numbers that a record of a run holds, in the order of the table of
+//! - `tools/bench/run.sh` prints the numbers that a record of a run holds, in the order of the table of
 //!   records of the benchmark. Recording a run is meant to be a copy rather than a formatting job.
-//! - The query files match their claim, which `bench/queries.py --self-test` asserts.
+//! - The query files match their claim, which `tools/bench/queries.py --self-test` asserts.
 //!
 //! The runs themselves are not here and not in CI. A shared runner's numbers say more about the
 //! runner than about this server.
@@ -30,9 +30,9 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// One file under `bench/`, as text.
+/// One file under `tools/bench/`, as text.
 fn bench(name: &str) -> String {
-    let path = root().join("bench").join(name);
+    let path = root().join("tools/bench").join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
@@ -56,7 +56,7 @@ fn every_fixture_file_validates() {
         "config/upstream/clients.toml",
     ];
     for name in files {
-        let path = root().join("bench").join(name);
+        let path = root().join("tools/bench").join(name);
         let output = Command::new(BINARY)
             .arg("config")
             .arg("validate")
@@ -65,7 +65,7 @@ fn every_fixture_file_validates() {
             .expect("the binary runs");
         assert!(
             output.status.success(),
-            "bench/{name} is refused:\n{}{}",
+            "tools/bench/{name} is refused:\n{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
@@ -137,7 +137,7 @@ fn listen_of(text: &str) -> String {
 }
 
 /// The numbers that a record of a run holds, in order: a copy of the table under "Results" of the
-/// benchmark record. A number that a record gains changes that table, this list and `bench/run.sh`
+/// benchmark record. A number that a record gains changes that table, this list and `tools/bench/run.sh`
 /// together.
 const RECORD_ROWS: [&str; 10] = [
     "Queries per second",
@@ -152,7 +152,7 @@ const RECORD_ROWS: [&str; 10] = [
     "Cache hit ratio the server reports",
 ];
 
-/// `bench/run.sh` prints the numbers the record says it holds, in that order.
+/// `tools/bench/run.sh` prints the numbers the record says it holds, in that order.
 ///
 /// The two are meant to be one shape, so copying a run into the record needs no editing. This is
 /// the test that keeps a number added on one side from being missing on the other.
@@ -161,11 +161,11 @@ fn the_record_block_holds_what_the_record_says_it_holds() {
     let printed = printed_rows(&bench("run.sh"));
     assert_eq!(
         printed, RECORD_ROWS,
-        "bench/run.sh prints {printed:?} and a record holds {RECORD_ROWS:?}"
+        "tools/bench/run.sh prints {printed:?} and a record holds {RECORD_ROWS:?}"
     );
 }
 
-/// The row labels `bench/run.sh` prints, in the order it prints them.
+/// The row labels `tools/bench/run.sh` prints, in the order it prints them.
 fn printed_rows(script: &str) -> Vec<String> {
     script
         .lines()
@@ -217,7 +217,7 @@ fn the_prefill_reads_the_hot_names_and_not_the_measured_file() {
 /// `manual/server/cli.md` and `manual/server/configuration.md` are held to.
 ///
 /// It is the operator's half of the script rather than all of it. `--binary`, `--scratch` and the
-/// sizing flags are for somebody changing the harness, and `bench/README.md` has those.
+/// sizing flags are for somebody changing the harness, and `tools/bench/README.md` has those.
 #[test]
 fn the_manual_page_names_what_an_operator_runs() {
     let page = std::fs::read_to_string(root().join("manual/server/benchmarks.md"))
@@ -237,13 +237,30 @@ fn the_manual_page_names_what_an_operator_runs() {
     ] {
         assert!(
             script.contains(spoken),
-            "bench/run.sh no longer takes {spoken}, and the page still teaches it"
+            "tools/bench/run.sh no longer takes {spoken}, and the page still teaches it"
         );
         assert!(
             page.contains(spoken),
-            "bench/run.sh takes {spoken} and manual/server/benchmarks.md never says so"
+            "tools/bench/run.sh takes {spoken} and manual/server/benchmarks.md never says so"
         );
     }
+
+    // Each script that the page tells an operator to run is where the page says it is.
+    let mut named = 0;
+    for word in page.split(|c: char| c.is_whitespace() || "\"'`(),".contains(c)) {
+        let word = word.strip_prefix("./").unwrap_or(word);
+        if word.starts_with("tools/bench/") || word.starts_with("bench/") {
+            named += 1;
+            assert!(
+                root().join(word).exists(),
+                "manual/server/benchmarks.md names {word}, and it is not there"
+            );
+        }
+    }
+    assert!(
+        named >= 2,
+        "the page names only {named} files of tools/bench/"
+    );
 
     // Every row of the record block, so an operator can read what the run printed. The same labels
     // the benchmark record documents, held by
@@ -276,13 +293,13 @@ fn the_query_files_match_their_intent() {
         //
         // A skip is invisible in a log, so `.github/workflows/ci.yml` asserts python3 is there
         // before it runs the tests. That is what keeps this from passing everywhere for nothing.
-        println!("skipped: python3 is not on the path, so bench/queries.py cannot run here");
+        println!("skipped: python3 is not on the path, so tools/bench/queries.py cannot run here");
         return;
     };
 
     let out = tempfile::tempdir().expect("a temporary directory");
     let output = Command::new(&python)
-        .arg(root().join("bench/queries.py"))
+        .arg(root().join("tools/bench/queries.py"))
         .arg("--out")
         .arg(out.path())
         .args(["--hot", "50", "--mixed", "1000", "--hit-ratio", "0.95"])
@@ -307,7 +324,7 @@ fn the_query_files_match_their_intent() {
 
     // A bad ratio has to fail, or the self-test is decoration. 1.5 is not a share.
     let refused = Command::new(&python)
-        .arg(root().join("bench/queries.py"))
+        .arg(root().join("tools/bench/queries.py"))
         .arg("--out")
         .arg(out.path())
         .args(["--hit-ratio", "1.5"])
@@ -319,7 +336,7 @@ fn the_query_files_match_their_intent() {
     );
 }
 
-/// `bench/run.sh` with `--assemble-only` for one mode, into a fresh scratch directory.
+/// `tools/bench/run.sh` with `--assemble-only` for one mode, into a fresh scratch directory.
 ///
 /// The roots are written and nothing starts, so the test needs no `dig` and no free port. It
 /// returns `None` where `python3` is missing, which `queries.py` needs for the zone records, and
@@ -328,7 +345,7 @@ fn assembled(args: &[&str]) -> Option<tempfile::TempDir> {
     python()?;
     let scratch = tempfile::tempdir().expect("a temporary directory");
     let output = Command::new("bash")
-        .arg(root().join("bench/run.sh"))
+        .arg(root().join("tools/bench/run.sh"))
         .args(args)
         .arg("--assemble-only")
         .arg("--scratch")
@@ -366,7 +383,9 @@ fn the_forward_of_a_root_without_an_upstream_points_at_the_upstream_option() {
         "--group",
         "five",
     ]) else {
-        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        println!(
+            "skipped: python3 is not on the path, so tools/bench/run.sh cannot assemble a root"
+        );
         return;
     };
 
@@ -395,7 +414,9 @@ fn the_root_of_the_upstream_mode_alone_validates() {
         "--upstream-metrics",
         "127.0.0.1:9199",
     ]) else {
-        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        println!(
+            "skipped: python3 is not on the path, so tools/bench/run.sh cannot assemble a root"
+        );
         return;
     };
 
@@ -443,7 +464,9 @@ fn the_root_of_the_upstream_mode_alone_validates() {
 #[test]
 fn the_default_serve_holds_both_roots_and_the_upstream_serves_no_metrics() {
     let Some(scratch) = assembled(&["serve"]) else {
-        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        println!(
+            "skipped: python3 is not on the path, so tools/bench/run.sh cannot assemble a root"
+        );
         return;
     };
     assert!(
@@ -468,7 +491,7 @@ fn the_options_that_contradict_the_mode_are_refused() {
         ),
     ] {
         let output = Command::new("bash")
-            .arg(root().join("bench/run.sh"))
+            .arg(root().join("tools/bench/run.sh"))
             .args(args)
             .output()
             .expect("bash runs");
@@ -486,7 +509,9 @@ fn the_options_that_contradict_the_mode_are_refused() {
 fn the_comment_lines_are_dropped_from_the_samples_alone() {
     // The default directory is the samples of the repository, so every comment line goes.
     let Some(sampled) = assembled(&["serve", "--no-upstream"]) else {
-        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        println!(
+            "skipped: python3 is not on the path, so tools/bench/run.sh cannot assemble a root"
+        );
         return;
     };
     let list = read(&sampled, "under-test/config/blocklists/hagezi-pro.txt");
@@ -539,7 +564,7 @@ fn the_fixture_thins_the_upstream_log_and_leaves_the_cache_size_alone() {
     );
 }
 
-/// `bench/side-test.sh` passes: the readings and the processes of `bench/side.sh`.
+/// `tools/bench/side-test.sh` passes: the readings and the processes of `tools/bench/side.sh`.
 ///
 /// The readings use a fake /proc and /sys under a temporary directory. The processes are stand-ins
 /// that the script starts and ends itself. It needs no root, no real server and no fixed port. It
@@ -548,13 +573,13 @@ fn the_fixture_thins_the_upstream_log_and_leaves_the_cache_size_alone() {
 #[test]
 fn the_readings_of_the_server_side_pass_their_own_test() {
     let output = Command::new("bash")
-        .arg(root().join("bench/side-test.sh"))
+        .arg(root().join("tools/bench/side-test.sh"))
         .output()
         .expect("bash runs");
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && said.contains(" 0 failed"),
-        "bench/side-test.sh failed:\n{said}{}",
+        "tools/bench/side-test.sh failed:\n{said}{}",
         String::from_utf8_lossy(&output.stderr)
     );
     // A test that ran nothing passes too. The count says it ran.
@@ -568,7 +593,7 @@ fn the_readings_of_the_server_side_pass_their_own_test() {
     let floor = if said.contains("skipped:") { 100 } else { 200 };
     assert!(
         passed >= floor,
-        "bench/side-test.sh ran only {passed} checks"
+        "tools/bench/side-test.sh ran only {passed} checks"
     );
 }
 
@@ -600,7 +625,7 @@ fn the_roots_of_start_tadoru_validate_with_a_console() {
             .expect("the stand-in is made executable");
     }
     let output = Command::new("bash")
-        .arg(root().join("bench/side.sh"))
+        .arg(root().join("tools/bench/side.sh"))
         .args(["start", "tadoru", "--prepare-only", "--scratch"])
         .arg(scratch.path())
         .args(["--listen", "127.0.0.1:5399", "--upstream", "127.0.0.1:5398"])
@@ -683,7 +708,7 @@ fn the_wait_of_run_sh_takes_no_error_text_of_dig_for_an_answer() {
     );
 }
 
-/// The adapter template defines each function that `bench/side.sh` calls, and no other.
+/// The adapter template defines each function that `tools/bench/side.sh` calls, and no other.
 ///
 /// The two lists are written apart, and a function that one has and the other lacks makes
 /// `check-adapter` refuse the file that the template teaches an operator to write.
@@ -748,12 +773,12 @@ fn the_scripts_name_what_they_need() {
         for tool in needs {
             assert!(
                 script.contains(tool),
-                "bench/{name} never mentions {tool}, which it cannot run without"
+                "tools/bench/{name} never mentions {tool}, which it cannot run without"
             );
         }
         assert!(
             script.contains("set -euo pipefail"),
-            "bench/{name} runs on after a step fails"
+            "tools/bench/{name} runs on after a step fails"
         );
     }
 
@@ -766,12 +791,12 @@ fn the_scripts_name_what_they_need() {
     );
 }
 
-// ---- bench/compare.sh: the plan and the refusals -------------------------------------------
+// ---- tools/bench/compare.sh: the plan and the refusals -------------------------------------------
 //
 // Every run here is a dry run in a repository of its own, so nothing starts, no machine is reached,
 // and the tree of this checkout, which may have changes, does not decide the result.
 
-/// A git repository in a temporary directory, with `bench/compare.sh` committed in it.
+/// A git repository in a temporary directory, with `tools/bench/compare.sh` committed in it.
 struct Checkout {
     dir: tempfile::TempDir,
     /// Beside the repository, so a file of the test never makes its tree dirty.
@@ -781,10 +806,13 @@ struct Checkout {
 impl Checkout {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let bench = dir.path().join("bench");
-        std::fs::create_dir_all(&bench).expect("a bench directory");
-        std::fs::copy(root().join("bench/compare.sh"), bench.join("compare.sh"))
-            .expect("compare.sh is copied");
+        let bench = dir.path().join("tools/bench");
+        std::fs::create_dir_all(&bench).expect("a tools/bench directory");
+        std::fs::copy(
+            root().join("tools/bench/compare.sh"),
+            bench.join("compare.sh"),
+        )
+        .expect("compare.sh is copied");
         let aside = tempfile::tempdir().expect("a temporary directory");
         let checkout = Self { dir, aside };
         checkout.git(&["init", "-q"]);
@@ -831,7 +859,7 @@ impl Checkout {
         let head = self.git(&["rev-parse", "HEAD"]);
         let binary = self.binary_naming(&head[..12]);
         Command::new("bash")
-            .arg(self.dir.path().join("bench/compare.sh"))
+            .arg(self.dir.path().join("tools/bench/compare.sh"))
             .args([
                 "--dry-run",
                 "--server",
@@ -1142,7 +1170,7 @@ fn a_binary_of_another_commit_is_refused() {
     let checkout = Checkout::new();
     let other = checkout.binary_naming("0123456789ab");
     let refused = Command::new("bash")
-        .arg(checkout.dir.path().join("bench/compare.sh"))
+        .arg(checkout.dir.path().join("tools/bench/compare.sh"))
         .args([
             "--dry-run",
             "--server",
@@ -1228,7 +1256,7 @@ fn the_flags_are_checked() {
     for (missing, _) in required {
         let mut command = Command::new("bash");
         command
-            .arg(checkout.dir.path().join("bench/compare.sh"))
+            .arg(checkout.dir.path().join("tools/bench/compare.sh"))
             .arg("--dry-run");
         for (flag, value) in required {
             if flag != missing {

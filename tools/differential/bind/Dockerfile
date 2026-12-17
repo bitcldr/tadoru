@@ -1,4 +1,4 @@
-# BIND for the differential test against this server. See differential/README.md.
+# BIND for the differential test against this server. See tools/differential/README.md.
 #
 # Debian's own package rather than the image of ISC. The base image comes from the public mirror
 # of Amazon rather than Docker Hub, which limits the pulls of an address, and a shared runner

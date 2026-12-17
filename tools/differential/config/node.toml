@@ -1,5 +1,5 @@
 # The server under test of the differential test against BIND. `run.sh` rewrites `listen` to the
-# port it chose. See differential/README.md.
+# port it chose. See tools/differential/README.md.
 
 listen = ["127.0.0.1:5300"]
 allow_recursion = ["127.0.0.0/8", "::1/128"]

@@ -958,7 +958,7 @@ jobs:
       # Small on purpose. The point is that every line runs, not that the numbers mean anything.
       - name: A whole run, all four loads
         run: |
-          ./bench/run.sh load --local \
+          ./tools/bench/run.sh load --local \
             --hot 100 --mixed 500 --blocked 100 --loads "hot mixed blocked cold" \
             --rate 2000 --length 3 --warmup 1 \
             --scratch "${RUNNER_TEMP}/bench" | tee "${RUNNER_TEMP}/record.md"
@@ -1081,7 +1081,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # BIND runs in a container that `differential/run.sh` builds and removes, on ports 5300, 5301
+      # BIND runs in a container that `tools/differential/run.sh` builds and removes, on ports 5300, 5301
       # and 5302 of the loopback. The image of the runner may lack dig.
       - name: Install dig
         run: |
@@ -1102,28 +1102,28 @@ jobs:
         run: cargo build --release --bin tadoru
 
       - name: Ask both servers
-        run: ./differential/run.sh
+        run: ./tools/differential/run.sh
 
       - name: Ask both servers, with BIND on the exports of this server
-        run: ./differential/run.sh --exports
+        run: ./tools/differential/run.sh --exports
 
       - name: Ask both servers, with BIND a secondary over AXFR and NOTIFY
-        run: ./differential/run.sh --secondary
+        run: ./tools/differential/run.sh --secondary
 
       - name: Check that a zone with no transfer rule does not load in BIND
-        run: ./differential/run.sh --control
+        run: ./tools/differential/run.sh --control
 
       - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
-        run: ./differential/run.sh --notify-control
+        run: ./tools/differential/run.sh --notify-control
 
       - name: Ask both servers, with BIND the primary and this server its secondary
-        run: ./differential/run.sh --bind-primary
+        run: ./tools/differential/run.sh --bind-primary
 
       - name: Check that the second BIND keeps its serial when this server has no notify list
-        run: ./differential/run.sh --bind-notify-control
+        run: ./tools/differential/run.sh --bind-notify-control
 
       - name: Check that a copy stays unloaded when BIND refuses this server
-        run: ./differential/run.sh --bind-control
+        run: ./tools/differential/run.sh --bind-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}

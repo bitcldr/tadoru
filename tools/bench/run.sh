@@ -23,7 +23,7 @@
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo=$(CDPATH='' cd -- "$here/.." && pwd)
+repo=$(CDPATH='' cd -- "$here/../.." && pwd)
 
 MODE=""
 SCRATCH="${TMPDIR:-/tmp}/tadoru-bench"
@@ -288,7 +288,7 @@ rewrite() {
 	grep -qF "$line" "$file" || die "$file did not take '$line'"
 }
 
-# The config roots of this run, from the templates in bench/config/. A copy rather than the template
+# The config roots of this run, from the templates in tools/bench/config/. A copy rather than the template
 # itself, because the server writes the config root: it projects the running generation into it.
 #
 # The roots are the instances that the run holds (`HAS_UNDER`, `HAS_UP`). A run of one instance
@@ -870,7 +870,7 @@ serve | upstream)
 	watch_servers
 	;;
 load)
-	command -v dnsperf >/dev/null || die "dnsperf is not installed. bench/README.md says how"
+	command -v dnsperf >/dev/null || die "dnsperf is not installed. tools/bench/README.md says how"
 	command -v dig >/dev/null || die "dig is needed for the correctness check"
 	NETWORK_NOTE="named by whoever ran this"
 	LOADS_NOTE=""

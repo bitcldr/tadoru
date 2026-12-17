@@ -5,10 +5,10 @@
 # BIND, the tools and the relay that keeps each message run in one container with no network, so
 # nothing listens beyond the loopback of the container, and no port of the machine is published.
 # tsig-record/record.py says what each fixture holds. The container is removed at the end, and the
-# fixtures replace those of the output directory whole. differential/README.md says how the tests
+# fixtures replace those of the output directory whole. tools/differential/README.md says how the tests
 # of tadoru-core read them.
 #
-#   ./differential/tsig-record.sh
+#   ./tools/differential/tsig-record.sh
 #
 # Options:
 #   --out DIR       where the fixtures go. Default crates/core/tests/fixtures/tsig
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/.." && pwd)
+repo=$(cd "$here/../.." && pwd)
 OUT="$repo/crates/core/tests/fixtures/tsig"
 BASE=""
 IMAGE="tadoru-differential-bind"

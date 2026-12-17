@@ -184,7 +184,7 @@ fn fixture(path: &Path) -> Fixture {
     );
     assert_eq!(
         text(fields, "recorded_by", &file),
-        "differential/tsig-record.sh",
+        "tools/differential/tsig-record.sh",
         "{file}: the script that recorded it"
     );
     Fixture {

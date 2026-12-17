@@ -83,7 +83,7 @@ read from `dns_querylog_dropped_total` before and after it. A server that drops 
 per query than one that keeps them, so a rate with a count above zero is not a rate to compare with
 one of zero. The line says what a failed scrape, an absent series and a counter that went down (a
 restart in the window) leave unknown, and prints no window count in those cases. `scrape-test.sh`
-holds that logic: run it with `bash bench/scrape-test.sh`.
+holds that logic: run it with `bash tools/bench/scrape-test.sh`.
 
 `dnsperf` reports no latency percentiles. A record carries the average with its minimum and maximum,
 and the standard deviation, because those are what the tool gives.

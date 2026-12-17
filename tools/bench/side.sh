@@ -25,7 +25,7 @@
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo=$(CDPATH='' cd -- "$here/.." && pwd)
+repo=$(CDPATH='' cd -- "$here/../.." && pwd)
 
 ROOT="${SIDE_ROOT:-}"
 NOT_READABLE="not readable"

@@ -4,7 +4,7 @@
 # variables of run.sh: here, BINARY, OURS, THEIRS, SECOND, IMAGE, CONTAINER, SECOND_CONTAINER,
 # SCRATCH, PID, ids, names, anames, leave, NOTIFIED, DROPPED, NOTIFIED_WAIT, REFRESH, WAIT, and
 # BIND_RUN: empty for the whole run, `refused` for the control of the refusal, `notify` for the
-# control of the NOTIFY of the chain. differential/README.md says what each step checks.
+# control of the NOTIFY of the chain. tools/differential/README.md says what each step checks.
 #
 # The zones. example.test has a REFRESH of a day, so only a NOTIFY moves a copy of it that soon. It
 # carries the first copy, the change by IXFR, the NOTIFY and the chain to the second BIND.

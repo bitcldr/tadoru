@@ -3,10 +3,10 @@
 #
 # Starts this server on the fixture, starts BIND in a container on the same zone files, asks both
 # every question of questions.txt, and prints where they differ. The exit status is that of
-# compare.py: 0 where every answer agrees. differential/README.md says what each file is for.
+# compare.py: 0 where every answer agrees. tools/differential/README.md says what each file is for.
 #
 #   cargo build --release --bin tadoru
-#   ./differential/run.sh
+#   ./tools/differential/run.sh
 #
 # Options:
 #   --binary PATH   the tadoru to run. Default target/release/tadoru
@@ -41,7 +41,7 @@
 #                   the answers to questions.txt, which must agree; BIND stopped, so that the copy
 #                   turns retrying and then expired and answers SERVFAIL, and BIND started again;
 #                   EDNS EXPIRE; and a primary behind the copy, beside what the second BIND does
-#                   in the same case. The exit status is 0 where each holds. differential/README.md
+#                   in the same case. The exit status is 0 where each holds. tools/differential/README.md
 #                   has each step.
 #   --bind-notify-control
 #                   The control of the chain of --bind-primary: example.test of this server has no
@@ -59,7 +59,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/.." && pwd)
+repo=$(cd "$here/../.." && pwd)
 BINARY="$repo/target/release/tadoru"
 OURS=5300
 THEIRS=5301
@@ -91,6 +91,7 @@ die() {
 
 while [ $# -gt 0 ]; do
 	case "$1" in
+	-h | --help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	--binary) BINARY="$2"; shift 2 ;;
 	--ours) OURS="$2"; shift 2 ;;
 	--theirs) THEIRS="$2"; shift 2 ;;
@@ -179,7 +180,7 @@ trap 'stop; exit 130' INT TERM
 
 # BIND as the primary, and this server as its secondary: a run of its own, in bind-primary.sh.
 if [ -n "$BINDPRIMARY" ]; then
-	# shellcheck source=differential/bind-primary.sh
+	# shellcheck source=tools/differential/bind-primary.sh
 	. "$here/bind-primary.sh"
 	bind_primary
 	exit 0

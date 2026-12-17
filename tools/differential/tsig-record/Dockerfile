@@ -1,4 +1,4 @@
-# The tools of the TSIG record, on the BIND of bind/Dockerfile. See differential/README.md.
+# The tools of the TSIG record, on the BIND of bind/Dockerfile. See tools/differential/README.md.
 #
 # dig and nsupdate come from the same release of Debian as named, so the server and the tools are
 # one version of BIND, which the fixtures name. faketime moves the clock of dig for BADTIME.

@@ -7,7 +7,7 @@
 # layouts/compare.py. The probe decides nothing: the exit status is 0 where both readers ran on
 # every case, each with the status 0 for a reading or 1 for a refusal.
 #
-#   ./differential/layouts.sh
+#   ./tools/differential/layouts.sh
 #
 # Options:
 #   --base IMAGE    the image BIND is installed on. Default the Debian of bind/Dockerfile
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/.." && pwd)
+repo=$(cd "$here/../.." && pwd)
 BASE=""
 KEEP=""
 IMAGE="tadoru-differential-bind"

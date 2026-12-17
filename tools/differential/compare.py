@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ask two servers the same questions, and say where their answers differ.
 
-The differential test against BIND (differential/README.md). Each line of the questions file is a
+The differential test against BIND (tools/differential/README.md). Each line of the questions file is a
 name, a type, and options: `rd` where the question sets the recursion bit, and `noedns` where it
 carries no EDNS, so the answer has 512 bytes. `dig` asks both servers over UDP, and does not retry
 over TCP, so a truncated answer is compared as it arrived. This script compares what came back:

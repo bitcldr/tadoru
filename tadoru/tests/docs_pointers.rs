@@ -935,16 +935,16 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
         ".github/release.yml",
         "packaging/Dockerfile",
         "packaging/release/Release.Dockerfile",
-        "bench/run.sh",
-        "bench/queries.py",
+        "tools/bench/run.sh",
+        "tools/bench/queries.py",
         "crates/state/fuzz/.gitignore",
         "crates/query-log/src/lib.rs",
         "crates/api/src/reference.rs",
         "tadoru/src/main.rs",
         "packaging/tadoru.service",
-        "differential/zones/example-test/records.zone",
+        "tools/differential/zones/example-test/records.zone",
         "crates/cert-files/testdata/pkcs12/write.c",
-        "differential/questions.txt",
+        "tools/differential/questions.txt",
     ] {
         assert!(
             files.iter().any(|file| file == path),
@@ -1299,12 +1299,12 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         "crates/state/fuzz/.gitignore",
         ".github/workflows/ci.yml",
         "packaging/release/Release.Dockerfile",
-        "bench/queries.py",
+        "tools/bench/queries.py",
         "xtask/src/dev.rs",
         "packaging/tadoru.service",
-        "differential/zones/example-test/records.zone",
+        "tools/differential/zones/example-test/records.zone",
         "crates/cert-files/testdata/pkcs12/write.c",
-        "differential/questions.txt",
+        "tools/differential/questions.txt",
     ] {
         assert!(kept(path), "{path}");
     }

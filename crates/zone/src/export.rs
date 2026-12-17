@@ -977,9 +977,9 @@ MiXeD    IN A     192.168.1.33
     #[test]
     fn every_zone_of_the_bind_fixture_reads_back() {
         let zones =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../differential/zones");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/differential/zones");
         let mut read = 0;
-        for entry in std::fs::read_dir(&zones).expect("differential/zones is there") {
+        for entry in std::fs::read_dir(&zones).expect("tools/differential/zones is there") {
             let directory = entry.expect("an entry").path();
             let meta = std::fs::read_to_string(directory.join("zone.toml")).expect("zone.toml");
             let apex = meta
