@@ -622,6 +622,19 @@ impl Flow {
         ask: &Ask<'_>,
         permit: impl Send + 'static,
     ) -> Result<PageBody, ReadError> {
+        let order = ask.order;
+        let (page, lease) = self.page_leased(ask, permit, 2 * READ_TIME)?;
+        Ok(PageBody::new(page, order, lease))
+    }
+
+    /// The page of [`Self::page_holding`], typed, with the share of the lease of its read. The
+    /// caller waits up to `wait` for the answer of the read.
+    fn page_leased(
+        &self,
+        ask: &Ask<'_>,
+        permit: impl Send + 'static,
+        wait: Duration,
+    ) -> Result<(crate::Page, Lease), ReadError> {
         let reads = Arc::clone(&self.reads);
         let shared = Arc::clone(&self.shared);
         let filter = ask.filter.clone();
@@ -671,12 +684,30 @@ impl Flow {
                 Ok((page, lease))
             })
             .map_err(ReadError::Busy)?;
-        match answer.recv_timeout(2 * READ_TIME) {
-            Ok(Ok((page, lease))) => Ok(PageBody::new(page, order, lease)),
-            Ok(Err(error)) => Err(error),
+        match answer.recv_timeout(wait) {
+            Ok(answer) => answer,
             Err(RecvTimeoutError::Timeout) => Err(ReadError::Busy(Busy::NoProgress)),
             Err(RecvTimeoutError::Disconnected) => Err(ReadError::Fault(Fault::ended())),
         }
+    }
+
+    /// [`Self::page`] as the typed page, with no body and no lease past the call, for the fixtures
+    /// of the tests (`testing::rows`), which read every field of each row. The read is the read of
+    /// [`Self::page`]: on a thread of the reads, behind the barrier, with the rows of the published
+    /// snapshot and of the synced frames, each row as the privacy of the read lets it hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::page`], and [`ReadError::Busy`] where the read gives no answer within `within`,
+    /// or twice [`READ_TIME`] where that is less: the budget that is left to the caller.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn page_of_tests(
+        &self,
+        ask: &Ask<'_>,
+        within: Duration,
+    ) -> Result<crate::Page, ReadError> {
+        self.page_leased(ask, (), within.min(2 * READ_TIME))
+            .map(|(page, _lease)| page)
     }
 
     /// The hours from `from` to `to` that hold questions, oldest first, as the body of the JSON of
@@ -700,6 +731,27 @@ impl Flow {
             .hourly_leased(from, to, now)
             .map_err(|error| cleared(&self.shared, error))?;
         Ok(HourlyBody::new(hours, lease))
+    }
+
+    /// [`Self::hourly`] as the typed hours, with no body and no lease past the call, for the
+    /// fixtures of the tests (`testing::questions`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::hourly`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn hourly_of_tests(
+        &self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<crate::HourStats>, StatsError> {
+        look(&self.shared, self.stats.lease().as_ref())?;
+        let now = self.shared.clock.wall_ms();
+        let (hours, _lease) = self
+            .stats
+            .hourly_leased(from, to, now)
+            .map_err(|error| cleared(&self.shared, error))?;
+        Ok(hours)
     }
 
     /// The response time of the hours from `from` to `to`, as the body of the JSON of `GET

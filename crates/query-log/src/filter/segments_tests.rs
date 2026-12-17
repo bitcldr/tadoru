@@ -1,5 +1,5 @@
 //! The filters on the rows of the segment log (`segments.rs`): each combination of filters takes
-//! the rows that the database of today takes, and no bloom, dictionary or dictionary of clients
+//! the rows that the rules of the manual take, and no bloom, dictionary or dictionary of clients
 //! passes over a segment or a frame that holds a row of the filter.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,7 +10,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use dns_proto::Name;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use rusqlite::{Connection, OpenFlags};
 
 use super::segments::MATCHED_NAMES;
 use super::{Filter, NameFilter, NamePart, Names, Values};
@@ -19,11 +18,7 @@ use crate::frame::{self, Before, Body, IndexEntry, Read, Row};
 use crate::index::{Dictionary, SegmentEntry};
 use crate::segment::{Place, Sealed, entry};
 use crate::testing as t;
-use crate::writer::write_batch;
-use crate::{
-    Cursor, Kind, Live, PolicyState, Privacy, QueryFacts, QueryRow, Reader, Retention, Source,
-    Switches, TelemetryStore,
-};
+use crate::{Kind, PolicyState, Privacy, QueryFacts, QueryRow, Source};
 
 /// The names of the rows, as a query names them: in mixed case, under and beside a zone, an
 /// escaped dot in a label, and `%`, `_` and `\` in a label.
@@ -85,8 +80,13 @@ fn pick<T: Copy>(rng: &mut StdRng, from: &[T]) -> T {
 
 /// A row of random columns at `at`.
 fn query(rng: &mut StdRng, at: i64) -> QueryRow {
+    t::row(facts_of(rng, at))
+}
+
+/// The facts of a row of random columns at `at`.
+fn facts_of(rng: &mut StdRng, at: i64) -> QueryFacts<'static> {
     let named = rng.random_ratio(9, 10).then(|| pick(rng, &NAMES));
-    t::row(QueryFacts {
+    QueryFacts {
         client: pick(rng, &clients()),
         client_name: pick(rng, &CLIENT_NAMES).map(t::client),
         client_group: pick(rng, &GROUPS).map(t::group),
@@ -103,7 +103,7 @@ fn query(rng: &mut StdRng, at: i64) -> QueryRow {
             pick(rng, &RCODES),
             pick(rng, &SOURCES),
         )
-    })
+    }
 }
 
 /// The rows of a frame from `rows`, with the ids from `first`, as the intake and the writer hold
@@ -123,32 +123,6 @@ fn views(held: &[Held]) -> Vec<Row<'_>> {
     held.iter()
         .map(|row| row.view(Privacy::STORE_ALL))
         .collect()
-}
-
-/// A query log of today that holds `rows`, with ids from 1.
-fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
-    let dir = tempfile::tempdir().unwrap();
-    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    let path = telemetry.store.path().unwrap().to_path_buf();
-    drop(telemetry);
-    let privacy = Switches::default();
-    privacy.set(Privacy::STORE_ALL);
-    write_batch(
-        &Connection::open(&path).unwrap(),
-        rows,
-        &privacy,
-        &Live::default(),
-    )
-    .unwrap();
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    (
-        dir,
-        Reader {
-            connection: connection.into(),
-            privacy: std::sync::Arc::default(),
-            live: std::sync::Arc::default(),
-        },
-    )
 }
 
 /// Some of `from`, one to three of them.
@@ -179,31 +153,121 @@ fn filter_of(rng: &mut StdRng, mask: u16) -> Filter {
     }
 }
 
+/// The labels of the name `text` in presentation form, each folded to lower case, with the root
+/// left out: a dot ends a label unless an odd count of backslashes stands before it.
+fn labels(text: &str) -> Vec<String> {
+    let mut labels = vec![String::new()];
+    let mut escapes = 0;
+    for c in text.chars() {
+        if c == '.' && escapes % 2 == 0 {
+            labels.push(String::new());
+            escapes = 0;
+            continue;
+        }
+        escapes = if c == '\\' { escapes + 1 } else { 0 };
+        labels.last_mut().unwrap().push(c.to_ascii_lowercase());
+    }
+    labels.retain(|label| !label.is_empty());
+    labels
+}
+
+/// Whether the row of `facts` matches `filter`, by the rules of the filters of a page that
+/// `manual/server/query-log.md` gives, with both switches on, and with no code of the crate:
+///
+/// - `name`, whole: the same labels, in any case. A subtree: the name or a name under it, on a
+///   boundary of labels, so an escaped dot ends no label.
+/// - `name_contains`: the part is in the text of the name as the log writes it, in lower case,
+///   with its last dot and its escapes. `%`, `_` and `\` are plain characters.
+/// - `client`: the same address, an IPv4-mapped address apart from its IPv4 form. `client_name`
+///   and `group`: the same text.
+/// - `qtype`, `rcode`, `source` and `policy`: one of the values. `failure=true`: a question, not
+///   blocked, with a code other than NOERROR and NXDOMAIN, and `false` every other row.
+/// - A row with no value for a filter matches no value of it, and every filter must match.
+fn by_the_rules(filter: &Filter, facts: &QueryFacts<'_>) -> bool {
+    let text = facts
+        .name
+        .as_ref()
+        .map(|name| name.to_string().to_ascii_lowercase());
+    let name_ok = filter.name.as_ref().is_none_or(|asked| {
+        let Some(text) = &text else { return false };
+        let row = labels(text);
+        let zone = labels(&asked.name);
+        match &asked.zone {
+            None => row == zone,
+            Some(_) => row.len() >= zone.len() && row[row.len() - zone.len()..] == zone[..],
+        }
+    });
+    let part_ok = filter.name_contains.as_ref().is_none_or(|part| {
+        text.as_ref()
+            .is_some_and(|text| text.contains(part.0.as_str()))
+    });
+    let qtype = facts.qtype.map_or(0, |qtype| qtype.value());
+    let rcode = facts.rcode.value();
+    let failed =
+        facts.kind == Kind::Query && facts.source != Source::Blocked && rcode != 0 && rcode != 3;
+    name_ok
+        && part_ok
+        && filter
+            .client
+            .is_none_or(|asked| facts.client == Some(asked))
+        && filter
+            .qtype
+            .as_ref()
+            .is_none_or(|codes| codes.0.contains(&qtype))
+        && filter
+            .rcode
+            .as_ref()
+            .is_none_or(|codes| codes.0.contains(&rcode))
+        && filter.failure.is_none_or(|asked| asked == failed)
+        && filter
+            .source
+            .as_ref()
+            .is_none_or(|sources| sources.0.contains(&facts.source))
+        && filter
+            .policy
+            .as_ref()
+            .is_none_or(|policies| policies.0.contains(&facts.policy))
+        && filter.group.as_ref().is_none_or(|asked| {
+            facts
+                .client_group
+                .as_ref()
+                .is_some_and(|group| group.as_str() == asked)
+        })
+        && filter.client_name.as_ref().is_none_or(|asked| {
+            facts
+                .client_name
+                .as_ref()
+                .is_some_and(|name| name.as_str() == asked)
+        })
+}
+
 /// For each of the 1,024 combinations of the ten filters, with random values, the rows of a
-/// frame that `Filter::matches` takes are the rows that the database of today gives for the same
-/// filter. A control holds that the filters take some rows and leave others. Breaks: drop the
-/// check of the labels of a subtree, and the escaped dot comes in; let `failure` take rcode 3.
+/// frame that `Filter::matches` takes are the rows that the rules of the manual take
+/// ([`by_the_rules`], which reads the facts of the rows and no code of the filters). A control
+/// holds that the filters take some rows and leave others. Breaks: drop the check of the labels
+/// of a subtree, and the escaped dot comes in. Let `failure` take rcode 3, and a line fails.
 #[test]
-fn a_filter_matches_a_row_of_the_log_as_it_matches_the_row_in_the_database() {
+fn a_filter_matches_a_row_of_the_log_as_the_rules_of_the_manual_say() {
     let mut rng = StdRng::seed_from_u64(0x6669_6c74);
-    let rows: Vec<QueryRow> = (0..400).map(|n| query(&mut rng, 1_000 + n)).collect();
-    let (_dir, reader) = written(&rows);
+    let facts: Vec<QueryFacts<'static>> = (0..400).map(|n| facts_of(&mut rng, 1_000 + n)).collect();
+    let rows: Vec<QueryRow> = facts.iter().cloned().map(t::row).collect();
     let held = held(&rows, 1);
     let rows = views(&held);
     let mut narrowed = 0;
     for mask in 0..1024u16 {
         for _ in 0..3 {
             let filter = filter_of(&mut rng, mask);
-            let page = reader
-                .filtered(i64::MIN, i64::MAX, &filter, Cursor::Newest, 1000)
-                .unwrap();
-            let database: BTreeSet<u64> = page.rows.iter().map(|row| row.id as u64).collect();
+            let rules: BTreeSet<u64> = (1..)
+                .zip(&facts)
+                .filter(|(_, facts)| by_the_rules(&filter, facts))
+                .map(|(id, _)| id)
+                .collect();
             let log: BTreeSet<u64> = rows
                 .iter()
                 .filter(|row| filter.matches(row))
                 .map(|row| row.id)
                 .collect();
-            assert_eq!(log, database, "{filter:?}");
+            assert_eq!(log, rules, "{filter:?}");
             narrowed += usize::from(!log.is_empty() && log.len() < rows.len());
         }
     }

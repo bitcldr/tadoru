@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicU64;
 
 use rusqlite::params;
-use tadoru_core::{ClientName, UnixMillis};
+use tadoru_core::UnixMillis;
 
 use super::*;
 use crate::testing as t;
@@ -114,151 +114,6 @@ fn the_writer_writes_every_name_in_lower_case() {
             (None, None),
         ]
     );
-}
-
-/// Every string a caller hands over is cut to the bound before it joins the queue, and a
-/// typed fact is bounded by its type: the longest name, a client or group name of its most
-/// octets, an upstream and a state word are stored whole.
-///
-/// The bound is what makes a full queue bound memory, so a column added without a
-/// `cut` is a column a caller can fill the queue with. `client_name` was that column
-/// for one revision of this file. Found by review. The path is left out whole past its
-/// bound, because a cut would leave JSON that does not parse. Break: drop a `cut` from
-/// `QueryRow::new`, and its column comes back whole.
-#[test]
-fn a_caller_cannot_queue_a_string_past_the_bound() {
-    let dir = tempfile::tempdir().unwrap();
-    let telemetry = opened(dir.path(), Retention::default());
-    // Past the wider of the two bounds, so one string tests every column of text.
-    let huge = "a".repeat(MAX_CHAIN_TEXT * 2);
-    let most = "a".repeat(ClientName::MAX);
-
-    telemetry.log.record(t::row(QueryFacts {
-        client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
-        name: Some(t::longest_name(0)),
-        client_name: Some(t::client(&most)),
-        client_group: Some(t::group(&most)),
-        upstream: Some(t::upstream(&format!("{}.example:853", "h".repeat(63)))),
-        dnssec: Some(t::dnssec("indeterminate")),
-        block_group: Some(t::group(&most)),
-        block_list: Some(huge.clone()),
-        block_rule: Some(huge.clone()),
-        block_name: Some(huge.clone()),
-        chain: Some(huge.clone()),
-        // Past the bound of the path, which is left out whole rather than cut.
-        path: Some("a".repeat(MAX_PATH_TEXT + 1)),
-        ..t::facts(1_000, 1, 0, Source::Forwarded)
-    }));
-    let reader = telemetry.store.reader().unwrap();
-    wait_for_rows(&reader, 1);
-
-    let answered = reader.between(0, 2_000, None, 10).unwrap();
-    let stored = &answered.rows[0];
-    for (column, held, whole) in [
-        ("name", stored.name.as_deref(), 1004),
-        (
-            "client_name",
-            stored.client_name.as_deref(),
-            ClientName::MAX,
-        ),
-        (
-            "client_group",
-            stored.client_group.as_deref(),
-            ClientName::MAX,
-        ),
-        ("upstream", stored.upstream.as_deref(), 63 + 12),
-        ("dnssec", stored.dnssec.as_deref(), "indeterminate".len()),
-        (
-            "block_group",
-            stored.block_group.as_deref(),
-            ClientName::MAX,
-        ),
-    ] {
-        assert_eq!(
-            held.map(str::len),
-            Some(whole),
-            "{column} was not stored whole"
-        );
-    }
-    assert_eq!(
-        stored.block_list.as_deref().map(str::len),
-        Some(MAX_ROW_TEXT),
-        "block_list was not cut to the bound"
-    );
-    assert_eq!(
-        stored.block_name.as_deref().map(str::len),
-        Some(MAX_NAME_TEXT),
-        "block_name was not cut to the name bound"
-    );
-    assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
-    assert_eq!(stored.path, None, "a path past its bound was queued");
-    // The rule holds a pattern, which is longer than a name.
-    assert_eq!(
-        stored.block_rule.as_deref().map(str::len),
-        Some(MAX_RULE_TEXT)
-    );
-}
-
-/// A rule as long as a pattern can be is stored whole.
-///
-/// The row bound cut it at 512 bytes, so two patterns that share a first half were one row
-/// that names neither of them. Found by review.
-#[test]
-fn a_rule_the_length_of_a_pattern_is_not_cut() {
-    let dir = tempfile::tempdir().unwrap();
-    let telemetry = opened(dir.path(), Retention::default());
-    let pattern = format!("^{}$", "a".repeat(MAX_RULE_TEXT - 2));
-
-    telemetry.log.record(t::row(QueryFacts {
-        block_rule: Some(pattern.clone()),
-        ..row(1_000, "192.0.2.10", "ads.example.com")
-    }));
-    let reader = telemetry.store.reader().unwrap();
-    wait_for_rows(&reader, 1);
-
-    let answered = reader.between(0, 2_000, None, 10).unwrap();
-    assert_eq!(answered.rows[0].block_rule.as_deref(), Some(&*pattern));
-}
-
-/// A name as long as its presentation form goes is stored whole.
-///
-/// The row bound cut a name at 512 characters, and a name of escaped bytes is about two
-/// thousand. So the column named half a name, and a cut inside `\255` named a different one.
-/// The alias chain column made that worse: a chain too long for its own bound is left out,
-/// and the row's fallback is this column. Found by review.
-#[test]
-fn a_name_the_length_of_its_escaped_form_is_not_cut() {
-    let dir = tempfile::tempdir().unwrap();
-    let telemetry = opened(dir.path(), Retention::default());
-    // The longest name there is, in its longest form. A name is 255 wire bytes, and four
-    // labels of 63, 63, 63 and 61 bytes spend all of them with their length bytes and the
-    // root. Each of those 250 bytes writes as four characters, and the dots and the trailing
-    // dot add four more, which is 1004.
-    //
-    // The first version built 999 characters and left the trailing dot off, so a bound
-    // reduced to 1000 passed it while cutting a real name inside an escape. Found by review.
-    let labels = [63, 63, 63, 61].map(|bytes| "\\000".repeat(bytes));
-    let escaped = format!("{}.", labels.join("."));
-    assert_eq!(escaped.len(), 1004, "the longest a name reaches");
-    assert!(
-        escaped.len() > MAX_ROW_TEXT,
-        "past the bound of a short column"
-    );
-    assert!(
-        escaped.len() <= MAX_NAME_TEXT,
-        "the name bound holds the longest name whole"
-    );
-
-    telemetry.log.record(t::row(QueryFacts {
-        block_name: Some(escaped.clone()),
-        ..row(1_000, "192.0.2.10", &escaped)
-    }));
-    let reader = telemetry.store.reader().unwrap();
-    wait_for_rows(&reader, 1);
-
-    let answered = reader.between(0, 2_000, None, 10).unwrap();
-    assert_eq!(answered.rows[0].name.as_deref(), Some(&*escaped));
-    assert_eq!(answered.rows[0].block_name.as_deref(), Some(&*escaped));
 }
 
 /// A policy other than the default is written and read back as what it was.
@@ -950,100 +805,6 @@ fn a_database_from_before_the_block_origin_column_upgrades() {
 
 // A new value of `Source` stops the match in `named` from building, and that match stands
 // beside `Source::ALL` so the list gains the value too.
-const fn named(source: Source) -> bool {
-    match source {
-        Source::Cache
-        | Source::Stale
-        | Source::Synthesized
-        | Source::Forwarded
-        | Source::Recursed
-        | Source::Local
-        | Source::Blocked => true,
-    }
-}
-
-/// Every `Source` value reads back from its label, `synthesized` among them.
-#[test]
-fn every_source_reads_back_from_its_label() {
-    assert_eq!(Source::Synthesized.label(), "synthesized");
-    for source in Source::ALL {
-        assert!(named(source));
-        assert_eq!(Source::from_label(source.label()), Some(source));
-    }
-    assert_eq!(Source::from_label(""), None);
-}
-
-/// `manual/server/query-log.md` names every source a row can hold, so a new one cannot go unnamed.
-#[test]
-fn the_manual_names_every_source() {
-    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("the workspace root is two directories up")
-        .join("manual/server/query-log.md");
-    let text = std::fs::read_to_string(&page).expect("the manual page is there");
-    for source in Source::ALL {
-        let word = format!("`{}`", source.label());
-        assert!(text.contains(&word), "the manual does not name {word}");
-    }
-}
-
-/// Every `BlockOrigin` value reads back as itself, and a word this build does not know is
-/// refused rather than read as an unblocked query.
-#[test]
-fn a_block_origin_reads_back_as_itself() {
-    // The words themselves, and not only the round trip. Two labels swapped in both
-    // directions still round trip, and an operator reads this column as text.
-    assert_eq!(BlockOrigin::Source.label(), "source");
-    assert_eq!(BlockOrigin::Baseline.label(), "baseline");
-    assert_eq!(BlockOrigin::Group.label(), "group");
-    assert_eq!(BlockOrigin::Regex.label(), "regex");
-    assert_eq!(BlockOrigin::Canary.label(), "canary");
-    assert_eq!(BlockOrigin::PrivateRelay.label(), "private-relay");
-    for origin in [
-        BlockOrigin::Source,
-        BlockOrigin::Baseline,
-        BlockOrigin::Group,
-        BlockOrigin::Regex,
-        BlockOrigin::Canary,
-        BlockOrigin::PrivateRelay,
-    ] {
-        assert_eq!(BlockOrigin::from_label(origin.label()), Some(origin));
-    }
-    assert_eq!(
-        BlockOrigin::from_label("cname"),
-        None,
-        "a later feature's word"
-    );
-    assert_eq!(BlockOrigin::from_label(""), None);
-
-    let dir = tempfile::tempdir().unwrap();
-    let telemetry = opened(dir.path(), Retention::default());
-    telemetry.log.record(t::row(QueryFacts {
-        block_origin: Some(BlockOrigin::Group),
-        block_rule: Some(String::from("*.ads.example.com")),
-        client_name: Some(t::client("kids-tablet")),
-        ..row(1_000, "192.0.2.10", "ads.example.com")
-    }));
-    let reader = telemetry.store.reader().unwrap();
-    wait_for_rows(&reader, 1);
-    let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
-    assert_eq!(rows[0].block_origin, Some(BlockOrigin::Group));
-    assert_eq!(rows[0].client_name.as_deref(), Some("kids-tablet"));
-
-    // A client filter is a second SELECT with its own column list, so it is read as well.
-    // Two text columns at the end of that list, each holding a different word, is what a
-    // swapped index shows up in. Found by review.
-    let filtered = reader
-        .between(0, 2_000, Some("192.0.2.10".parse().unwrap()), 10)
-        .unwrap()
-        .rows;
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].block_origin, Some(BlockOrigin::Group));
-    assert_eq!(filtered[0].client_name.as_deref(), Some("kids-tablet"));
-    assert_eq!(filtered[0].block_rule.as_deref(), Some("*.ads.example.com"));
-}
-
 /// A word a newer build wrote is refused rather than read as a query nobody blocked.
 ///
 /// The same rule `policy` follows. A row that drops the word says an unblocked query, which
@@ -1420,47 +1181,6 @@ fn a_batch_that_fails_at_the_stop_counts_as_write_failed() {
     );
 }
 
-/// The names follow the rule `pipeline::telemetry` sets, which this crate
-/// cannot depend on and must not contradict.
-#[test]
-fn every_metric_name_follows_the_convention() {
-    for name in [
-        telemetry::ROWS,
-        telemetry::DROPPED,
-        telemetry::BYTES,
-        telemetry::SEGMENTS,
-        telemetry::FRAMES,
-        telemetry::SYNC_SECONDS,
-        telemetry::WAL_BYTES,
-        telemetry::SCRUB_PENDING,
-        telemetry::SCRUBS,
-    ] {
-        assert!(name.starts_with("dns_"), "{name} lacks the prefix");
-        assert!(
-            name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
-            "{name} is not lowercase with underscores"
-        );
-    }
-    assert!(telemetry::ROWS.ends_with("_total"), "a counter says so");
-    assert!(telemetry::DROPPED.ends_with("_total"), "a counter says so");
-    assert!(!telemetry::BYTES.ends_with("_total"), "a gauge does not");
-    assert!(!telemetry::SEGMENTS.ends_with("_total"), "a gauge does not");
-    assert!(telemetry::FRAMES.ends_with("_total"), "a counter says so");
-    assert!(
-        telemetry::SYNC_SECONDS.ends_with("_seconds"),
-        "a histogram of time says its unit"
-    );
-    assert!(
-        !telemetry::WAL_BYTES.ends_with("_total"),
-        "a gauge does not"
-    );
-    assert!(
-        !telemetry::SCRUB_PENDING.ends_with("_total"),
-        "a gauge does not"
-    );
-    assert!(telemetry::SCRUBS.ends_with("_total"), "a counter says so");
-}
-
 /// Two rows written in one millisecond come back in a fixed order, so a caller
 /// paging through a range sees each of them once.
 #[test]
@@ -1723,59 +1443,6 @@ fn a_row_on_the_queue_is_redacted_too() {
         1
     );
     assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
-}
-
-/// The switches give back each of the four values of `Privacy` that they were set to, from
-/// one read, and say that a generation spoke. Breaks: swap the two bits in `set`, and the two
-/// values with one switch on fail.
-#[test]
-fn the_switches_give_back_the_privacy_they_were_set_to() {
-    let switches = Switches::default();
-    assert!(!switches.known(), "the switches start closed");
-    for (store_names, store_clients) in [(true, true), (true, false), (false, true), (false, false)]
-    {
-        let privacy = Privacy {
-            store_names,
-            store_clients,
-        };
-        switches.set(privacy);
-        assert_eq!(switches.reading(), privacy);
-        assert!(switches.known());
-    }
-}
-
-/// A column label this build does not know is refused rather than guessed at.
-#[test]
-fn a_column_this_build_does_not_know_is_refused() {
-    assert_eq!(Column::from_label("name"), Some(Column::Name));
-    assert_eq!(Column::from_label("client"), Some(Column::Client));
-    assert_eq!(Column::from_label("qtype"), None);
-    assert_eq!(Column::from_label(""), None);
-}
-
-/// Every `PolicyState` value reads back as itself.
-///
-/// A value added without its label writes a row this build cannot read afterwards, and the
-/// row becomes `unreadable` rather than a policy nobody recognizes. The match below fails to
-/// build when somebody adds a variant, so `PolicyState::ALL` and both matches gain it.
-#[test]
-fn every_policy_survives_its_label() {
-    for policy in PolicyState::ALL {
-        // A new value stops this match from building, so `PolicyState::ALL` gains it too.
-        match policy {
-            PolicyState::Applied
-            | PolicyState::Bypassed
-            | PolicyState::Disabled
-            | PolicyState::GroupOff => {}
-        }
-        assert_eq!(
-            PolicyState::from_label(policy.label()),
-            Some(policy),
-            "{} did not read back",
-            policy.label()
-        );
-    }
-    assert_eq!(PolicyState::from_label("group off"), None);
 }
 
 /// A row written after a setting is turned off carries nothing, even when the
@@ -2229,41 +1896,6 @@ fn the_path_follows_the_switch_that_the_name_follows() {
     let rows = stored(&telemetry);
     assert_eq!(rows.len(), 1, "the row stays, and only the path goes");
     assert_eq!(rows[0].path, None);
-}
-
-/// A path past [`MAX_PATH_TEXT`] is left out whole, and not cut into JSON that does not parse.
-/// A path at the bound is kept as it is. The writer of the path keeps under the bound, so this
-/// is the net under a bug. Breaks: `cut` the path, and the long one is stored at the bound.
-/// Compare with `>=`, and the path at the bound is lost.
-#[test]
-fn a_path_past_the_bound_is_left_out_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let telemetry = opened(dir.path(), Retention::default());
-    // JSON of exactly `length` bytes, which parses whole and not once cut.
-    let path = |length: usize| {
-        let frame = r#"{"steps":[],"left_out":0,"pad":""}"#.len();
-        format!(
-            r#"{{"steps":[],"left_out":0,"pad":"{}"}}"#,
-            "a".repeat(length - frame)
-        )
-    };
-    assert_eq!(path(MAX_PATH_TEXT).len(), MAX_PATH_TEXT);
-    telemetry.log.record(t::row(QueryFacts {
-        path: Some(path(MAX_PATH_TEXT)),
-        ..t::facts(1000, 1, 0, Source::Recursed)
-    }));
-    telemetry.log.record(t::row(QueryFacts {
-        path: Some(path(MAX_PATH_TEXT + 1)),
-        ..t::facts(2000, 1, 0, Source::Recursed)
-    }));
-    let reader = telemetry.store.reader().unwrap();
-    wait_for_rows(&reader, 2);
-
-    let rows = reader.between(0, 3_000, None, 10).unwrap().rows;
-    assert_eq!(rows.len(), 2, "both rows are written");
-    assert_eq!(rows[0].at, 2000);
-    assert_eq!(rows[0].path, None, "a path past the bound was kept");
-    assert_eq!(rows[1].path.as_deref(), Some(path(MAX_PATH_TEXT).as_str()));
 }
 
 /// The redaction is written down: when, which column, how many rows, and who

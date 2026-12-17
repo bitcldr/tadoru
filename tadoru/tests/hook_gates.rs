@@ -46,6 +46,14 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
          path of production calls",
     ),
     (
+        "crates/query-log/src/flow/running.rs",
+        "any(test, feature = \"test-support\")",
+        2,
+        "`Running::page_of_tests` and `Running::hourly_of_tests`, the typed reads of a page and of \
+         the hours with which `testing` reads the rows and the counts of a test. Each is a function \
+         of its own beside the read of the route, and no path of production calls either",
+    ),
+    (
         "crates/query-log/src/lib.rs",
         "any(test, feature = \"test-support\")",
         2,

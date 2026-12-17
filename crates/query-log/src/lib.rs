@@ -94,6 +94,10 @@ pub mod frame;
 pub(crate) mod frame;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
+#[cfg(test)]
+mod handle_tests;
+#[cfg(test)]
+mod labels_tests;
 mod row;
 #[cfg(test)]
 mod row_tests;

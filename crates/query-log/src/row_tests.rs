@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use dns_proto::Rcode;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
-use tadoru_core::{Transport, UnixMillis};
+use tadoru_core::{ClientName, Transport, UnixMillis};
 
 use crate::gate::{Gate, Point};
 use crate::testing as t;
@@ -64,6 +64,7 @@ use crate::{
     BlockOrigin, Kind, PolicyState, Privacy, QueryFacts, QueryRow, Retention, Source, Telemetry,
     TelemetryStore,
 };
+use crate::{MAX_CHAIN_TEXT, MAX_NAME_TEXT, MAX_PATH_TEXT, MAX_ROW_TEXT, MAX_RULE_TEXT};
 
 const NAMES_OFF: Privacy = Privacy {
     store_names: false,
@@ -783,4 +784,186 @@ fn the_fold_is_lower_of_sqlite() {
         crate::row::fold(&mut folded);
         assert_eq!(folded, expected, "{text:?}");
     }
+}
+
+/// A forwarded row of `client` asking for `name`, for the tests of the cuts of the texts.
+fn cut_row(at: i64, client: &str, name: &str) -> QueryFacts<'static> {
+    QueryFacts {
+        client: Some(client.parse().unwrap()),
+        name: Some(t::name(name)),
+        answers: 1,
+        elapsed: Duration::from_micros(1234),
+        ..t::facts(at, 1, 0, Source::Forwarded)
+    }
+}
+
+/// Every string a caller hands over is cut to the bound before it joins the queue, and a
+/// typed fact is bounded by its type: the longest name, a client or group name of its most
+/// octets, an upstream and a state word are stored whole.
+///
+/// The bound is what makes a full queue bound memory, so a column added without a
+/// `cut` is a column a caller can fill the queue with. `client_name` was that column
+/// for one revision of this file. Found by review. The path is left out whole past its
+/// bound, because a cut would leave JSON that does not parse. Break: drop a `cut` from
+/// `QueryRow::new`, and its column comes back whole.
+#[test]
+fn a_caller_cannot_queue_a_string_past_the_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    // Past the wider of the two bounds, so one string tests every column of text.
+    let huge = "a".repeat(MAX_CHAIN_TEXT * 2);
+    let most = "a".repeat(ClientName::MAX);
+
+    running.log.record(t::row(QueryFacts {
+        client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
+        name: Some(t::longest_name(0)),
+        client_name: Some(t::client(&most)),
+        client_group: Some(t::group(&most)),
+        upstream: Some(t::upstream(&format!("{}.example:853", "h".repeat(63)))),
+        dnssec: Some(t::dnssec("indeterminate")),
+        block_group: Some(t::group(&most)),
+        block_list: Some(huge.clone()),
+        block_rule: Some(huge.clone()),
+        block_name: Some(huge.clone()),
+        chain: Some(huge.clone()),
+        // Past the bound of the path, which is left out whole rather than cut.
+        path: Some("a".repeat(MAX_PATH_TEXT + 1)),
+        ..t::facts(1_000, 1, 0, Source::Forwarded)
+    }));
+    let rows = t::rows_on_disk(dir.path(), running, Privacy::STORE_ALL, 1);
+    assert_eq!(rows.len(), 1);
+    let stored = &rows[0];
+    for (column, held, whole) in [
+        ("name", stored.name.as_deref(), 1004),
+        (
+            "client_name",
+            stored.client_name.as_deref(),
+            ClientName::MAX,
+        ),
+        (
+            "client_group",
+            stored.client_group.as_deref(),
+            ClientName::MAX,
+        ),
+        ("upstream", stored.upstream.as_deref(), 63 + 12),
+        ("dnssec", stored.dnssec.as_deref(), "indeterminate".len()),
+        (
+            "block_group",
+            stored.block_group.as_deref(),
+            ClientName::MAX,
+        ),
+    ] {
+        assert_eq!(
+            held.map(str::len),
+            Some(whole),
+            "{column} was not stored whole"
+        );
+    }
+    assert_eq!(
+        stored.block_list.as_deref().map(str::len),
+        Some(MAX_ROW_TEXT),
+        "block_list was not cut to the bound"
+    );
+    assert_eq!(
+        stored.block_name.as_deref().map(str::len),
+        Some(MAX_NAME_TEXT),
+        "block_name was not cut to the name bound"
+    );
+    assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
+    assert_eq!(stored.path, None, "a path past its bound was queued");
+    // The rule holds a pattern, which is longer than a name.
+    assert_eq!(
+        stored.block_rule.as_deref().map(str::len),
+        Some(MAX_RULE_TEXT)
+    );
+}
+
+/// A rule as long as a pattern can be is stored whole.
+///
+/// The row bound cut it at 512 bytes, so two patterns that share a first half were one row
+/// that names neither of them. Found by review.
+#[test]
+fn a_rule_the_length_of_a_pattern_is_not_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    let pattern = format!("^{}$", "a".repeat(MAX_RULE_TEXT - 2));
+
+    running.log.record(t::row(QueryFacts {
+        block_rule: Some(pattern.clone()),
+        ..cut_row(1_000, "192.0.2.10", "ads.example.com")
+    }));
+    let rows = t::rows_on_disk(dir.path(), running, Privacy::STORE_ALL, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].block_rule.as_deref(), Some(&*pattern));
+}
+
+/// A name as long as its presentation form goes is stored whole.
+///
+/// The row bound cut a name at 512 characters, and a name of escaped bytes is about two
+/// thousand. So the column named half a name, and a cut inside `\255` named a different one.
+/// The alias chain column made that worse: a chain too long for its own bound is left out,
+/// and the row's fallback is this column. Found by review.
+#[test]
+fn a_name_the_length_of_its_escaped_form_is_not_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    // The longest name there is, in its longest form. A name is 255 wire bytes, and four
+    // labels of 63, 63, 63 and 61 bytes spend all of them with their length bytes and the
+    // root. Each of those 250 bytes writes as four characters, and the dots and the trailing
+    // dot add four more, which is 1004.
+    //
+    // The first version built 999 characters and left the trailing dot off, so a bound
+    // reduced to 1000 passed it while cutting a real name inside an escape. Found by review.
+    let labels = [63, 63, 63, 61].map(|bytes| "\\000".repeat(bytes));
+    let escaped = format!("{}.", labels.join("."));
+    assert_eq!(escaped.len(), 1004, "the longest a name reaches");
+    assert!(
+        escaped.len() > MAX_ROW_TEXT,
+        "past the bound of a short column"
+    );
+    assert!(
+        escaped.len() <= MAX_NAME_TEXT,
+        "the name bound holds the longest name whole"
+    );
+
+    running.log.record(t::row(QueryFacts {
+        block_name: Some(escaped.clone()),
+        ..cut_row(1_000, "192.0.2.10", &escaped)
+    }));
+    let rows = t::rows_on_disk(dir.path(), running, Privacy::STORE_ALL, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name.as_deref(), Some(&*escaped));
+    assert_eq!(rows[0].block_name.as_deref(), Some(&*escaped));
+}
+
+/// A path past [`MAX_PATH_TEXT`] is left out whole, and not cut into JSON that does not parse.
+/// A path at the bound is kept as it is. The writer of the path keeps under the bound, so this
+/// is the net under a bug. Breaks: `cut` the path, and the long one is stored at the bound.
+/// Compare with `>=`, and the path at the bound is lost.
+#[test]
+fn a_path_past_the_bound_is_left_out_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    // JSON of exactly `length` bytes, which parses whole and not once cut.
+    let path = |length: usize| {
+        let frame = r#"{"steps":[],"left_out":0,"pad":""}"#.len();
+        format!(
+            r#"{{"steps":[],"left_out":0,"pad":"{}"}}"#,
+            "a".repeat(length - frame)
+        )
+    };
+    assert_eq!(path(MAX_PATH_TEXT).len(), MAX_PATH_TEXT);
+    running.log.record(t::row(QueryFacts {
+        path: Some(path(MAX_PATH_TEXT)),
+        ..t::facts(1000, 1, 0, Source::Recursed)
+    }));
+    running.log.record(t::row(QueryFacts {
+        path: Some(path(MAX_PATH_TEXT + 1)),
+        ..t::facts(2000, 1, 0, Source::Recursed)
+    }));
+    let rows = t::rows_on_disk(dir.path(), running, Privacy::STORE_ALL, 2);
+    assert_eq!(rows.len(), 2, "both rows are written");
+    assert_eq!(rows[0].at, 2000);
+    assert_eq!(rows[0].path, None, "a path past the bound was kept");
+    assert_eq!(rows[1].path.as_deref(), Some(path(MAX_PATH_TEXT).as_str()));
 }

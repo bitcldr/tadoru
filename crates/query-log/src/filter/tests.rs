@@ -1,55 +1,49 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use dns_proto::Name;
-use rusqlite::{Connection, OpenFlags};
 
 use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 use crate::QueryFacts;
 use crate::testing as t;
-use crate::writer::write_batch;
-use crate::{
-    Cursor, Kind, Live, PolicyState, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
-};
+use crate::{Cursor, Kind, PolicyState, QueryRow, Source};
 
-/// A query log that holds `rows`, written as the writer thread writes them, with ids from 1.
-fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
+/// A log of segments that holds `rows`, as the query path records them, once its reads see them
+/// all. The rows of each test have times that rise with their order, so the rank of the time of
+/// a row is its number from 1, as the ids of the old store were.
+fn written(rows: &[QueryRow]) -> (tempfile::TempDir, crate::Running, Vec<i64>) {
     let dir = tempfile::tempdir().unwrap();
-    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    let path = telemetry.store.path().unwrap().to_path_buf();
-    drop(telemetry);
-    let privacy = Switches::default();
-    privacy.set(crate::Privacy::STORE_ALL);
-    write_batch(
-        &Connection::open(&path).unwrap(),
-        rows,
-        &privacy,
-        &Live::default(),
-    )
-    .unwrap();
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    (
-        dir,
-        Reader {
-            connection: connection.into(),
-            privacy: std::sync::Arc::default(),
-            live: std::sync::Arc::default(),
-        },
-    )
+    let running = t::store_on_disk(dir.path(), crate::Privacy::STORE_ALL);
+    for row in rows {
+        running.log.record(row.clone());
+    }
+    let mut times: Vec<i64> = t::rows(&running.store, rows.len())
+        .iter()
+        .map(|row| row.at)
+        .collect();
+    times.sort_unstable();
+    assert_eq!(
+        times.len(),
+        rows.len(),
+        "the log holds the rows and no other"
+    );
+    (dir, running, times)
 }
 
-/// The ids that `filter` matches, the same along the older walk and the newer one.
-fn matched(reader: &Reader, filter: &Filter) -> Vec<i64> {
-    let read = |cursor| {
-        let page = reader
-            .filtered(i64::MIN, i64::MAX, filter, cursor, 100)
-            .unwrap();
-        let mut ids: Vec<i64> = page.rows.iter().map(|logged| logged.id).collect();
-        ids.sort_unstable();
-        ids
-    };
-    let older = read(Cursor::Newest);
-    assert_eq!(older, read(Cursor::After(0)), "{filter:?}");
-    older
+/// The numbers of the rows that `filter` matches, by the rank of their time.
+fn matched(log: &(tempfile::TempDir, crate::Running, Vec<i64>), filter: &Filter) -> Vec<i64> {
+    let (_, running, times) = log;
+    let mut ids: Vec<i64> = t::rows_where(&running.store, filter, 0)
+        .iter()
+        .map(|row| number(times, row.at))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The number from 1 of the row of time `at` among `times`.
+fn number(times: &[i64], at: i64) -> i64 {
+    let index = times.binary_search(&at).expect("a row of the log");
+    i64::try_from(index).unwrap() + 1
 }
 
 /// A filter of `Filter::default()` with `set` applied.
@@ -72,7 +66,7 @@ fn row(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryFacts<'static> {
 /// privacy switch, matches no filter on it. Break: drop any one fragment, and its line fails.
 #[test]
 fn each_filter_matches_what_it_names_and_nothing_else() {
-    let (_dir, reader) = written(&[
+    let log = written(&[
         t::row(QueryFacts {
             name: Some(t::name("www.example.com.")),
             client: Some("192.0.2.1".parse().unwrap()),
@@ -138,7 +132,7 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
             vec![1],
         ),
     ] {
-        assert_eq!(matched(&reader, &filter), ids, "{filter:?}");
+        assert_eq!(matched(&log, &filter), ids, "{filter:?}");
     }
 }
 
@@ -147,7 +141,7 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
 /// row. Break: leave `kind` or `source` out of the fragment, and rows 4 or 5 match.
 #[test]
 fn failure_is_the_failed_of_the_console() {
-    let (_dir, reader) = written(&[
+    let log = written(&[
         t::row(row(1, 1, 2, Source::Forwarded)),
         t::row(row(2, 1, 5, Source::Recursed)),
         t::row(row(3, 1, 23, Source::Forwarded)),
@@ -159,12 +153,9 @@ fn failure_is_the_failed_of_the_console() {
         t::row(row(6, 1, 0, Source::Cache)),
         t::row(row(7, 1, 3, Source::Forwarded)),
     ]);
+    assert_eq!(matched(&log, &with(|f| f.failure = Some(true))), [1, 2, 3]);
     assert_eq!(
-        matched(&reader, &with(|f| f.failure = Some(true))),
-        [1, 2, 3]
-    );
-    assert_eq!(
-        matched(&reader, &with(|f| f.failure = Some(false))),
+        matched(&log, &with(|f| f.failure = Some(false))),
         [4, 5, 6, 7]
     );
 }
@@ -197,19 +188,10 @@ fn subtree_keeps_to_labels() {
             })
         })
         .collect();
-    let (dir, reader) = written(&rows);
-    // Not a name: a backslash and one digit. It reads as no name, so it is under no zone. No row
-    // that the query path records holds one, so it is written by SQL, as an older tool could.
-    Connection::open(dir.path().join(crate::FILE))
-        .unwrap()
-        .execute(
-            "INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us, source,
-                 kind, policy)
-             VALUES (7, x'c0000201', '\\9.example.com.', 1, 0, 0, 0, 'forwarded', 'query',
-                 'applied')",
-            [],
-        )
-        .unwrap();
+    // The store of before held a row of no name (`\9.example.com.`) that SQL wrote, as an older
+    // tool could. The log of segments takes rows from the query path alone, which holds no such
+    // name, so that row is gone from the test.
+    let log = written(&rows);
     let subtree = |zone, client: bool| Filter {
         name: NameFilter::subtree(&name(zone)),
         client: client.then(|| "192.0.2.1".parse().unwrap()),
@@ -217,11 +199,11 @@ fn subtree_keeps_to_labels() {
     };
     for client in [false, true] {
         assert_eq!(
-            matched(&reader, &subtree("EXAMPLE.com.", client)),
+            matched(&log, &subtree("EXAMPLE.com.", client)),
             [1, 2, 5, 6, 7]
         );
         assert_eq!(
-            matched(&reader, &subtree("_x.example.com.", client)),
+            matched(&log, &subtree("_x.example.com.", client)),
             Vec::<i64>::new()
         );
     }
@@ -229,24 +211,32 @@ fn subtree_keeps_to_labels() {
         name: Some(NameFilter::exact(&name(text))),
         ..Filter::default()
     };
-    assert_eq!(matched(&reader, &exact("example.com.")), [2]);
-    assert_eq!(
-        matched(&reader, &exact("_x.example.com.")),
-        Vec::<i64>::new()
-    );
+    assert_eq!(matched(&log, &exact("example.com.")), [2]);
+    assert_eq!(matched(&log, &exact("_x.example.com.")), Vec::<i64>::new());
 
-    // Newest first: `\9.`, which the check drops, then `a\\.`, `ax.` and `_dmarc.`, then `a\.` and
-    // `xexample.`, which the check drops too.
+    // Newest first, a page of one row at a time: `a\\.`, `ax.` and `_dmarc.`, then `Example.` and
+    // `www.`, and no page holds `a\.` or `xexample.`.
     let filter = subtree("example.com.", false);
+    let flow = log.1.store.flow().unwrap();
     let mut cursor = Cursor::Newest;
     let mut walked = Vec::new();
     loop {
-        let page = reader
-            .filtered(i64::MIN, i64::MAX, &filter, cursor, 1)
+        let page = flow
+            .page_of_tests(
+                &crate::Ask {
+                    from: i64::MIN,
+                    to: i64::MAX,
+                    order: crate::Order::NEWEST_FIRST,
+                    cursor,
+                    limit: 1,
+                    filter: &filter,
+                },
+                std::time::Duration::from_secs(30),
+            )
             .unwrap();
-        walked.extend(page.rows.iter().map(|logged| logged.id));
+        walked.extend(page.rows.iter().map(|logged| number(&log.2, logged.row.at)));
         let Some(before) = page.before else { break };
-        assert_eq!(page.rows.len(), 1);
+        assert!(page.rows.len() <= 1);
         cursor = Cursor::Before(before);
     }
     assert_eq!(walked, [7, 6, 5, 2, 1]);
@@ -305,7 +295,7 @@ fn name_contains_matches_the_text_of_the_name() {
             })
         })
         .collect();
-    let (_dir, reader) = written(&rows);
+    let log = written(&rows);
     let part = |text: &str| with(|f| f.name_contains = NamePart::new(text));
     for (text, ids) in [
         ("example", vec![1, 2, 3, 4, 5, 6, 9]),
@@ -324,7 +314,7 @@ fn name_contains_matches_the_text_of_the_name() {
         (".", vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
         ("nothing-here", vec![]),
     ] {
-        assert_eq!(matched(&reader, &part(text)), ids, "{text}");
+        assert_eq!(matched(&log, &part(text)), ids, "{text}");
     }
 }
 
@@ -350,7 +340,7 @@ fn name_contains_combines_with_the_other_filters() {
         })
     })
     .collect();
-    let (_dir, reader) = written(&rows);
+    let log = written(&rows);
     let ads = || NamePart::new("ads");
     for (filter, ids) in [
         (with(|f| f.name_contains = ads()), vec![1, 3, 4]),
@@ -390,13 +380,13 @@ fn name_contains_combines_with_the_other_filters() {
             vec![4],
         ),
     ] {
-        assert_eq!(matched(&reader, &filter), ids, "{filter:?}");
+        assert_eq!(matched(&log, &filter), ids, "{filter:?}");
     }
 }
 
-/// A sort by duration reads a small range whole with the part in its SQL, so each page is full
-/// until the last, and the rows come slowest first. Break: check the part in `keeps` alone, after
-/// the SQL, and a page holds the rows of other names that it then drops.
+/// A sort by duration with a part of a name gives full pages until the last, and the rows come
+/// slowest first, which is not the order of their times. Breaks: check the part after the page
+/// took its rows, and a page holds fewer. Sort by time, and the pages differ.
 #[test]
 fn a_duration_window_with_name_contains_gives_full_pages() {
     let rows: Vec<QueryRow> = (0..30)
@@ -407,12 +397,16 @@ fn a_duration_window_with_name_contains_gives_full_pages() {
                 } else {
                     "www.example."
                 })),
-                elapsed: std::time::Duration::from_micros(u64::try_from(at * 10).unwrap()),
+                // A duration in another order than the time: 7 is prime to 30, so each row
+                // gets its own duration, and a sort by time gives other pages.
+                elapsed: std::time::Duration::from_micros(
+                    u64::try_from(((at * 7) % 30 + 1) * 10).unwrap(),
+                ),
                 ..row(at, 1, 0, Source::Forwarded)
             })
         })
         .collect();
-    let (_dir, reader) = written(&rows);
+    let log = written(&rows);
     let filter = with(|f| f.name_contains = NamePart::new("ads"));
     let order = crate::Order {
         sort: crate::Sort::Duration,
@@ -422,8 +416,22 @@ fn a_duration_window_with_name_contains_gives_full_pages() {
     let mut pages = Vec::new();
     // Five reads at most: the four pages, and one more that a walk which does not end takes.
     for _ in 0..5 {
-        let page = reader
-            .sorted(i64::MIN, i64::MAX, &filter, order, cursor, 3)
+        let page = log
+            .1
+            .store
+            .flow()
+            .unwrap()
+            .page_of_tests(
+                &crate::Ask {
+                    from: i64::MIN,
+                    to: i64::MAX,
+                    order,
+                    cursor,
+                    limit: 3,
+                    filter: &filter,
+                },
+                std::time::Duration::from_secs(30),
+            )
             .unwrap();
         pages.push(
             page.rows
@@ -437,6 +445,6 @@ fn a_duration_window_with_name_contains_gives_full_pages() {
     }
     assert_eq!(
         pages,
-        [vec![27, 24, 21], vec![18, 15, 12], vec![9, 6, 3], vec![0]]
+        [vec![21, 12, 3], vec![24, 15, 6], vec![27, 18, 9], vec![0]]
     );
 }

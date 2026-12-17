@@ -212,41 +212,6 @@ fn one_in_one_keeps_every_row_and_writes_nothing_else() {
     }
 }
 
-/// `keeps` over a fixed sequence of ten at one in 3 keeps the 1st, 4th, 7th and 10th, by hand
-/// count, and two clones of one handle together keep exactly one in 3. At one in 1 it keeps every
-/// one. Break: keep the question after each one in N, and the first is not kept.
-#[test]
-fn one_question_in_n_is_kept() {
-    let (sender, _waiting) = std::sync::mpsc::sync_channel(1);
-    let log = QueryLog {
-        rows: sender,
-        dropped: Arc::default(),
-        stage: Arc::new(Stage::new(Lifecycle::Ready)),
-        live: Arc::default(),
-        seen: Arc::default(),
-        feed: None,
-    };
-    let three = OneIn::of(3);
-    let kept: Vec<bool> = (0..10).map(|_| log.keeps(three)).collect();
-    assert_eq!(
-        kept,
-        [
-            true, false, false, true, false, false, true, false, false, true
-        ]
-    );
-    let other = log.clone();
-    let together: Vec<bool> = (0..6)
-        .map(|at| match at % 2 {
-            0 => log.keeps(three),
-            _ => other.keeps(three),
-        })
-        .collect();
-    // The shared count is at 10, so the 12th and the 15th questions are kept.
-    assert_eq!(together, [false, false, true, false, false, true]);
-    assert!((0..5).all(|_| log.keeps(OneIn::EVERY)));
-    assert_eq!(OneIn::of(0), OneIn::EVERY);
-}
-
 /// A client sends 10 questions at one in 10: the first is answered and kept, weighing 10, and the
 /// other 9 are blocked and counted. Its list holds 10 questions and 9 blocked: both sums are
 /// exact, and no row holds more blocked than questions, `other` too. Break: take `other` blocked
@@ -562,41 +527,6 @@ fn the_live_read_sees_counts_flushed_after_the_fold() {
         log.live.counts() > counted,
         "a count of other watermarks answered"
     );
-}
-
-/// A count made while `store_clients` is off holds no transport, and neither does one counted by a
-/// writer whose switch went off after it was made, nor one counted while the switch was on and
-/// flushed after it went off. Breaks: keep the transport of the count in `Counts::add` whatever
-/// the switch says, and the second road holds one; write the transports at the flush whatever the
-/// switch says, and the third does.
-#[test]
-fn a_count_with_clients_off_holds_no_transport() {
-    let off = Privacy {
-        store_names: true,
-        store_clients: false,
-    };
-    let facts = question(HOUR, Source::Forwarded, 0, 1, Transport::Https, 10);
-    let all = Privacy::STORE_ALL;
-    for (made, counted, flushed) in [(off, all, all), (all, off, all), (all, all, off)] {
-        let log = log();
-        let mut map = Counts::default();
-        map.add(&QueryCount::new(&facts, made), counted);
-        flush(&log.writer, &map.take(), flushed).unwrap();
-        let transports: i64 = log
-            .writer
-            .query_row(
-                "SELECT COUNT(*) FROM queries_counted WHERE facet = 3",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(transports, 0);
-        assert_eq!(
-            count_rows(&log, "queries_counted"),
-            4,
-            "how, code, type, band"
-        );
-    }
 }
 
 /// The percentiles of a sampled hour place the counts of each band at their mean time among the

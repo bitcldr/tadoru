@@ -14,7 +14,7 @@ use tadoru_core::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{Privacy, QueryFacts, QueryRow, Retention, Source, StoredRow, TelemetryStore};
+use crate::{Privacy, QueryFacts, QueryRow, Retention, Source, StoredRow};
 
 /// The row of `facts`, with both privacy settings on.
 pub fn row(facts: QueryFacts<'_>) -> QueryRow {
@@ -137,9 +137,11 @@ pub fn codes(codes: Vec<u16>) -> Vec<InfoCode> {
     codes.into_iter().map(InfoCode::new).collect()
 }
 
-/// What a read gives back of `row` once the writer wrote it, with both switches on: through a
-/// store of its own, so the columns are the ones the writer writes. For a test of a caller that
-/// makes rows and does not keep a store.
+/// What a read gives back of `row` from a frame on the disk, with both switches on: through a
+/// store of the log of segments of its own, which writes the row into a frame as it stops, and a
+/// new store on the same state root, which reads it back ([`rows_on_disk`]). So the fields are the
+/// ones that a page reads of a synced frame. For a test of a caller that makes rows and does not
+/// keep a store.
 pub fn stored(row: QueryRow) -> StoredRow {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -148,25 +150,211 @@ pub fn stored(row: QueryRow) -> StoredRow {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("a directory for the store");
-    let telemetry = TelemetryStore::open(&dir, Retention::default()).expect("a store");
-    telemetry
-        .store
-        .reload(Retention::default(), Privacy::STORE_ALL);
-    telemetry.log.record(row);
-    let reader = telemetry.store.reader().expect("a reader");
-    let stop = Instant::now() + Duration::from_secs(30);
-    while reader.count().unwrap_or(0) < 1 {
-        assert!(Instant::now() < stop, "the row was not written in 30 s");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut rows = reader
-        .between(i64::MIN, i64::MAX, None, 1)
-        .expect("a read")
-        .rows;
-    drop(reader);
-    drop(telemetry);
+    let running = store_on_disk(&dir, Privacy::STORE_ALL);
+    running.log.record(row);
+    let mut rows = rows_on_disk(&dir, running, Privacy::STORE_ALL, 1);
+    assert_eq!(
+        rows.len(),
+        1,
+        "the store holds the one row that it was given"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     rows.pop().expect("the row")
+}
+
+/// Every row that the reads of `store` see, newest first, as the pages of `GET /api/queries` give
+/// them: the rows that wait in the snapshot of the flow and those of its synced frames, each with
+/// every field that the privacy of the read lets it hold. It waits up to 30 seconds until one walk
+/// of the pages sees `want` rows or more, then gives the rows of that walk. A row that the writer
+/// takes later is not among them.
+///
+/// # Panics
+///
+/// Where the reads do not see `want` rows within 30 seconds, where a walk of the pages makes no
+/// progress or passes the 30 seconds, or where a read fails.
+pub fn rows(store: &crate::LogStore, want: usize) -> Vec<StoredRow> {
+    rows_where(store, &crate::Filter::default(), want)
+}
+
+/// [`rows`] of the store of `running` under `state_root`, read back from the disk. Once the reads
+/// see `want` rows, the store stops, which writes each row that waits into a frame. A new store on
+/// the same state root, with `privacy`, then reads them, so its rows come from the synced frames
+/// alone. Both reads must give the same rows: a field that a frame loses or swaps shows here.
+///
+/// # Panics
+///
+/// As [`rows`], and where the rows of the frames differ from the rows that the flow showed.
+pub fn rows_on_disk(
+    state_root: &std::path::Path,
+    running: crate::Running,
+    privacy: Privacy,
+    want: usize,
+) -> Vec<StoredRow> {
+    let shown = rows(&running.store, want);
+    drop(running);
+    let again = store_on_disk(state_root, privacy);
+    let read = rows(&again.store, want);
+    assert_eq!(
+        read, shown,
+        "the rows of the frames on the disk are the rows that the flow showed"
+    );
+    read
+}
+
+/// [`rows`] of the rows that `filter` matches, as a page of `GET /api/queries` with that filter
+/// reads them.
+///
+/// # Panics
+///
+/// As [`rows`].
+pub fn rows_where(store: &crate::LogStore, filter: &crate::Filter, want: usize) -> Vec<StoredRow> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(flow) = store.flow()
+            && let Some(rows) = all_rows(&flow, filter, deadline)
+            && rows.len() >= want
+        {
+            return rows;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the reads of the store did not see {want} rows in 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The questions that the hours from `from` to `to` count, as `GET /api/stats/hourly` reads
+/// them: from the month files and the view of the open hour that the writer published last.
+///
+/// # Panics
+///
+/// Where the run of `store` has no ids, or the read fails.
+pub fn questions(store: &crate::LogStore, from: i64, to: i64) -> u64 {
+    let flow = store.flow().expect("a run with its ids");
+    flow.hourly_of_tests(from, to)
+        .expect("a read of the hours")
+        .iter()
+        .map(|hour| hour.hourly.queries)
+        .sum()
+}
+
+/// The rows of each synced frame of rows of `store`, in the order of the log. The writer starts a
+/// new frame where the `OneIn` of a row differs from that of the rows of the frame, so the count
+/// of the frames tells where the sample of the rows changed.
+///
+/// # Panics
+///
+/// Where the run of `store` has no ids.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn frames_of_rows(store: &crate::LogStore) -> Vec<u32> {
+    let flow = store.flow().expect("a run with its ids");
+    flow.published_snapshot()
+        .frames()
+        .filter(|entry| entry.kind == crate::frame::Kind::Rows)
+        .map(|entry| entry.rows)
+        .collect()
+}
+
+/// What the synced frames of `store` say of its sampling, in the order of the log: for each frame
+/// of the kind `Run`, `Some` of its `OneIn` and the first id from which it holds, and for each
+/// frame of rows, `None` and the id of its first row. Read from the bodies of the frames in the
+/// files under `log/` of the directory where the store runs, so a run that the writer did not
+/// write, or wrote with another `OneIn`, shows.
+///
+/// # Panics
+///
+/// Where the store has no effective place, or a file of its log does not read.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn sampling_on_disk(store: &crate::LogStore) -> Vec<(Option<crate::OneIn>, u64)> {
+    let effective = store.reports().0.effective.expect("a store that runs");
+    let mut files = Vec::new();
+    let mut folders = vec![effective.directory().join("log")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("the folder of the log") {
+            let path = entry.expect("an entry of the log").path();
+            match path.is_dir() {
+                true => folders.push(path),
+                false => files.push(path),
+            }
+        }
+    }
+    files.sort();
+    let mut sampling = Vec::new();
+    for path in files {
+        let bytes = std::fs::read(&path).expect("a file of the log");
+        let mut at = 0;
+        let mut unpacked = Vec::new();
+        while let Ok(crate::frame::Read::Valid { header, body }) =
+            crate::frame::read(&bytes, at, crate::frame::Before::default(), &mut unpacked)
+        {
+            match body {
+                crate::frame::Body::Run(run) => sampling.push((Some(run.one_in), run.first_id)),
+                crate::frame::Body::Rows(rows) => {
+                    if let Some(first) = rows.first() {
+                        sampling.push((None, first.id));
+                    }
+                }
+                _ => {}
+            }
+            at += header.frame_len();
+        }
+    }
+    sampling
+}
+
+/// Every row that one walk of the pages of `flow` reads, or `None` where a page is busy or the
+/// log clears, so the caller reads again.
+///
+/// # Panics
+///
+/// Where the walk passes `deadline` before a page, or a page comes after it, or where a page gives
+/// back the cursor that it was asked for, so the walk would read the same page forever. Each page
+/// waits at most for the budget that is left before `deadline`.
+fn all_rows(
+    flow: &crate::flow::Flow,
+    filter: &crate::Filter,
+    deadline: Instant,
+) -> Option<Vec<StoredRow>> {
+    let mut rows = Vec::new();
+    let mut cursor = crate::Cursor::Newest;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "a walk of the pages of the store passed its 30 s"
+        );
+        let ask = crate::Ask {
+            from: i64::MIN,
+            to: i64::MAX,
+            order: crate::Order::NEWEST_FIRST,
+            cursor,
+            limit: crate::MAX_PAGE,
+            filter,
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let page = match flow.page_of_tests(&ask, left) {
+            Ok(page) => page,
+            Err(crate::ReadError::Busy(_) | crate::ReadError::Clearing) => return None,
+            Err(error) => panic!("a read of the rows failed: {error:?}"),
+        };
+        // A page that came after the deadline is not taken, also the last one.
+        assert!(
+            Instant::now() < deadline,
+            "a page of the store came after the 30 s"
+        );
+        rows.extend(page.rows.into_iter().map(|logged| logged.row));
+        match page.before {
+            Some(before) => {
+                let next = crate::Cursor::Before(before);
+                assert_ne!(
+                    next, cursor,
+                    "a page gave back the cursor that it was asked for"
+                );
+                cursor = next;
+            }
+            None => return Some(rows),
+        }
+    }
 }
 
 /// How [`damaged_at_nineteen`] damages the table `queries`.
@@ -831,3 +1019,7 @@ pub const fn ticket(job: u64, request: u32) -> crate::flow::Ticket {
 pub fn most_chunks_at_once() -> usize {
     crate::reads::body::MOST_LIVE.with(|most| most.replace(0))
 }
+
+#[cfg(test)]
+#[path = "testing_tests.rs"]
+mod tests;
