@@ -11,26 +11,37 @@ The other pages hold the details. This page names each part once and links to th
 Tadoru is one program, `tadoru`. It runs the server, and it is also the command line. A build with the feature
 `console` also carries the web console inside the binary.
 
-```text
-  DNS clients              Browser               Script                tadoru <command>
-  UDP, TCP, DoT,           (web console)         (API token)           (the same binary)
-  DoH, DoQ                       |                    |                        |
-      |                   console_listen         api_listen             RUNTIME/api.sock
-      |                       (TLS)                (TLS)                  (Unix socket)
-      v                          \                    |                       /
-+--------------+                  +----------- management API ---------------+
-|  transports  |                                (crates/api)
-+--------------+                       reads |                  | changes
-      |                                      v                  v
-      v                            +-----------------+   +-----------------+   +-----------+
-+--------------+     reads         |    snapshot     |<--|  one write path |<--|  watcher  |
-|   pipeline   |------------------>| (the revision   |   | (crates/config) |   | of config |
-+--------------+                   |  that runs)     |   +-----------------+   |   root    |
-   |      |                        +-----------------+            |            +-----------+
-   |      +--> answer to the client                               v
-   |                                                    config root, state root
-   v
-query log: queue -> intake -> writer -> telemetry/
+```mermaid
+flowchart TB
+    dns["DNS clients<br/>UDP, TCP, DoT, DoH, DoQ"]
+    browser["Browser<br/>web console"]
+    script["Script<br/>API token"]
+    cli["tadoru &lt;command&gt;<br/>the same binary"]
+
+    subgraph server["tadoru server"]
+        transports["Transports<br/>crates/server"]
+        pipeline["Pipeline<br/>crates/pipeline"]
+        api["Management API<br/>crates/api"]
+        snapshot[("Snapshot<br/>the revision that runs")]
+        write["One write path<br/>crates/config"]
+        watcher["Watcher of the config root"]
+        qlog["Query log<br/>queue, intake, writer"]
+    end
+
+    roots[("Config root<br/>state root")]
+
+    dns --> transports --> pipeline
+    pipeline -- reads --> snapshot
+    pipeline -- row --> qlog
+    browser -- "console_listen, TLS" --> api
+    script -- "api_listen, TLS" --> api
+    cli -- "RUNTIME/api.sock" --> api
+    api -- reads --> snapshot
+    api -- changes --> write
+    watcher --> write
+    write -- publishes --> snapshot
+    write --> roots
+    qlog -- "telemetry/" --> roots
 ```
 
 The server has four layers:
@@ -46,24 +57,25 @@ change through the one write path. [The crates](crates.md) says which crate hold
 
 ## A query, from the socket to the answer
 
-```text
- socket
-   |
-   v
- transport -------- UDP, TCP, DoT, DoH, DoQ (crates/server), HTTP/3 (crates/http3-quic)
-   |  bytes
-   v
- +------------------------------ pipeline (crates/pipeline) ------------------------------+
- |                                                                                         |
- |  decode --> policy --> route --> answer -------------------------------> finalize       |
- |               |          |         |                                       |          |
- |          blocklists      |       cache --miss--> forwarder or walk         |          |
- |          of the group    |                       from the root, DNSSEC     |          |
- |                          +--> local zone                                   |          |
- +----------------------------------------------------------------------------|----------+
-   |  bytes of the answer                                                      |  row
-   v                                                                           v
- transport --> client                                          queue of the query log
+```mermaid
+flowchart TB
+    socket(["Socket"]) --> transport["Transport<br/>UDP, TCP, DoT, DoH, DoQ, HTTP/3"]
+    transport -- bytes --> decode
+
+    subgraph pipeline["Pipeline, crates/pipeline"]
+        decode["Decode"] --> policy["Policy<br/>blocklists of the group"]
+        policy --> route["Route"]
+        route -- "local zone" --> finalize
+        route --> answer["Answer"]
+        answer -- hit --> cache[("Cache")]
+        answer -- miss --> upstream["Forwarder, or walk<br/>from the root, DNSSEC"]
+        cache --> finalize["Finalize"]
+        upstream --> finalize
+        policy -- blocked --> finalize
+    end
+
+    finalize -- "bytes of the answer" --> back["Transport"] --> client(["Client"])
+    finalize -- row --> queue[["Queue of the query log"]]
 ```
 
 A query takes this path:
@@ -94,19 +106,22 @@ You change the configuration in three ways. You edit a file in the [config root]
 the API, or you run a `tadoru config` command. All three go through the same write path in `crates/config`. Only that
 write path writes the config root.
 
-```text
- hand edit in the config root ---> watcher --+
-                                              |
- API call that changes something ------------+--> one write path, under one lock
-                                              |      1. validate the whole new configuration
- tadoru config apply / edit / rollback -------+      2. save it as revision N in generations/N
-                                                     3. record the command in the ledger
-                                                     4. publish the new snapshot
-                                                            |
-                         +----------------------------------+------------------+
-                         v                                  v                  v
-                     pipeline                         listeners             tasks
-               (the next query reads it)       (bind or close addresses)  (zones, cache)
+```mermaid
+flowchart LR
+    edit["Hand edit in<br/>the config root"] --> watcher["Watcher"] --> path
+    api["API call that<br/>changes something"] --> path
+    cli["tadoru config apply,<br/>edit, rollback"] --> path
+
+    subgraph path["One write path, under one lock"]
+        direction TB
+        v["1. Validate the whole<br/>new configuration"] --> s["2. Save it as revision N<br/>in generations/N"]
+        s --> l["3. Record the command<br/>in the ledger"]
+        l --> p["4. Publish the<br/>new snapshot"]
+    end
+
+    p --> pipeline["Pipeline<br/>the next query reads it"]
+    p --> listeners["Listeners<br/>bind or close addresses"]
+    p --> tasks["Tasks<br/>zones, cache"]
 ```
 
 The write path does these steps for each change:
@@ -138,20 +153,39 @@ The server writes to three directories:
 | The [state root](glossary.md#state-root)     | What the server manages: the revisions, `state.sqlite`, the journals of the zones, the query log, the secrets and the log files |
 | The [runtime root](glossary.md#runtime-root) | The sockets, such as `api.sock`, and the query log in memory                                  |
 
-```text
- config root/                         state root/                              runtime root/
- |-- node.toml                        |-- owner.lock      (lock of one owner)    |-- api.sock
- |-- server.toml                      |-- state.sqlite    (one SQLite file)      |-- telemetry-<id>/
- |-- blocking.toml                    |     parts: auth, control (ledger),      (query log in memory,
- |-- clients.toml                     |            record_times, serials,         telemetry_storage
- `-- zones and lists                  |            query_log                      = "memory")
-                                      |-- generations/N/  (each revision)
-                                      |-- telemetry/      (query log on disk)
-                                      |     |-- log/      segments of rows
-                                      |     `-- rollups/  month files of hourly counts
-                                      |-- zone files      (journals, learned stubs, zone clock)
-                                      |-- secrets         (keys, passwords, setup token)
-                                      `-- logs/           (log files, with log_file_days above 0)
+```mermaid
+flowchart TB
+    subgraph config["Config root"]
+        direction LR
+        c1["node.toml"]
+        c2["server.toml"]
+        c3["blocking.toml"]
+        c4["clients.toml"]
+        c5["zones and lists"]
+    end
+
+    subgraph state["State root"]
+        lock["owner.lock<br/>lock of one owner"]
+        sqlite[("state.sqlite<br/>auth, control, record_times,<br/>serials, query_log")]
+        gens["generations/N/<br/>each revision"]
+        subgraph telemetry["telemetry/, the query log on disk"]
+            seg["log/<br/>segments of rows"]
+            roll["rollups/<br/>month files of hourly counts"]
+        end
+        zones["Zone files<br/>journals, learned stubs, zone clock"]
+        secrets["Secrets<br/>keys, passwords, setup token"]
+        logs["logs/<br/>with log_file_days above 0"]
+        lock ~~~ sqlite ~~~ gens
+        zones ~~~ secrets ~~~ logs
+    end
+
+    subgraph runtime["Runtime root"]
+        direction LR
+        sock["api.sock"]
+        mem["telemetry-&lt;id&gt;/<br/>the query log in memory"]
+    end
+
+    config ~~~ state ~~~ runtime
 ```
 
 [Install and run](install.md) says where each directory is on each platform. The state root holds these stores:
@@ -187,15 +221,14 @@ The management API is HTTP, served by `crates/api` with axum and hyper. It has t
 | `api_listen`     | A network address, TLS | A script on another host                     | An API token                                              |
 | `console_listen` | A network address, TLS | The web console in a browser, and a script   | A session cookie with its forgery token, or an API token  |
 
-```text
- caller --> door --> who is it? --> role allows it? --> handler
-                     (uid, token,    (viewer, operator,     |
-                      or session)     admin)                 +-- a read:   answers from the published snapshot
-                                                             |
-                                                             +-- a change: becomes a command
-                                                                           --> the one write path
-                                                                           --> the answer, or a problem
-                                                                               document
+```mermaid
+flowchart TB
+    caller(["Caller"]) --> door["Door<br/>socket, api_listen, console_listen"]
+    door --> who{"Who is it?<br/>uid, token or session"}
+    who --> role{"Does the role allow it?<br/>viewer, operator, admin"}
+    role -- "a read" --> snap[("Published snapshot")]
+    role -- "a change" --> cmd["A command"] --> path["One write path"]
+    path --> result["The answer, or a<br/>problem document"]
 ```
 
 The socket is the default. It is a file at mode 0660, so only the user and the group of the server reach it, and no
@@ -221,21 +254,22 @@ in `console/` of the repository. It uses React, TanStack Router and TanStack Que
 The console has no server process and no database of its own. The server owns every rule, every write and every store.
 The console only calls the management API.
 
-```text
- build time                                         run time
-
- console/ (React, Vite)                             browser
-     |  pnpm build                                     |  1. GET https://host:5343/
-     v                                                 v
- console/out/  --- cargo xtask build-all --->  tadoru binary, feature console
-                   (embeds the files)               |  serves the pages on console_listen
-                                                    |
- server  --- /api/openapi.json --->  pnpm api:types |  2. POST /api/session   
-                                     (the types of  |     <-- session cookie + forgery token
-                                      the console)  |  3. GET /api/...     (cookie)
-                                                    |  4. PUT /api/...     (cookie + x-csrf-token)
-                                                    v
-                                              the same routes as every door
+```mermaid
+sequenceDiagram
+    participant Src as console/ (React, Vite)
+    participant Bin as tadoru binary
+    participant Br as Browser
+    Note over Src,Bin: Build time
+    Src->>Src: pnpm build into console/out/
+    Src->>Bin: cargo xtask build-all embeds console/out/
+    Bin-->>Src: /api/openapi.json, read by pnpm api:types
+    Note over Bin,Br: Run time, on console_listen over TLS
+    Br->>Bin: GET https://host:5343/
+    Bin-->>Br: the pages of the console
+    Br->>Bin: POST /api/session
+    Bin-->>Br: session cookie and forgery token
+    Br->>Bin: GET /api/... with the cookie
+    Br->>Bin: PUT /api/... with the cookie and x-csrf-token
 ```
 
 These steps connect the two:
@@ -261,22 +295,14 @@ then runs no script that the console did not ship.
 `tadoru` with no command runs the server. `tadoru <command>` does one job and exits. A command reaches the state in one
 of three ways:
 
-```text
-                      tadoru <command>
-                             |
-          +------------------+---------------------+
-          |                  |                     |
-   a server runs        no server runs       reads alone, or
-          |                  |               writes the database
-          v                  v                     |
-   RUNTIME/api.sock     take owner.lock            v
-   (uid from the        of the state root    config show, regex-test,
-    kernel, no token)        |               zone tlsa, dig, accounts
-          |                  v
-          v             the command does
-   the server does      the work itself
-   the work through     (restore and rewrite
-   its write path        always need this way)
+```mermaid
+flowchart TB
+    cmd["tadoru &lt;command&gt;"] --> q{"How does it<br/>reach the state?"}
+    q -- "a server runs" --> sock["RUNTIME/api.sock<br/>uid from the kernel, no token"]
+    sock --> server["The server does the work<br/>through its write path"]
+    q -- "no server runs" --> lock["Take owner.lock<br/>of the state root"]
+    lock --> self["The command does the work itself<br/>restore and rewrite always take this way"]
+    q -- "reads alone, or<br/>writes the database" --> alone["config show, regex-test,<br/>zone tlsa, dig, accounts"]
 ```
 
 1. Through the socket. Where a server runs, most commands that change something send the change to the server over
@@ -299,21 +325,21 @@ The server runs most of its work as async tasks on one tokio runtime with many t
 sync to the disk or a read of a large file, runs on threads of its own. A slow disk then holds only that thread, and
 the runtime keeps answering DNS.
 
-```text
- tokio runtime (many threads)                     threads of their own
- +------------------------------------+
- | transports, pipeline, API,         |   row     +------------------+  chunks  +--------------------+
- | outbound requests,                 |---------->| query-log-intake |--------->| query-log-read-0..3|
- | tasks of crates/tasks              |  queue    +------------------+          | (one read each)    |
- +------------------------------------+  4,096         |                        +--------------------+
-        |                                items,        | frames
-        | log lines                      16 MiB        v
-        v                                       +------------------+   sync every 60 s,
- +-------------+    +---------+                 | query-log-writer |-> or at 4,096 rows
- |     log     |--->| log-out |--> stdout       +------------------+   or 4 MiB --> telemetry/
- +-------------+    +---------+
-        |
-        +--> log-file --> STATE/logs/          config-watcher, signals, errors, log-zone, copy-start
+```mermaid
+flowchart LR
+    subgraph rt["tokio runtime, many threads"]
+        work["Transports, pipeline, API,<br/>outbound requests,<br/>tasks of crates/tasks"]
+    end
+
+    work -- row --> queue[["Queue<br/>4,096 items, 16 MiB"]]
+    queue --> intake["query-log-intake"]
+    intake -- chunks --> reads["query-log-read-0 to -3<br/>one read each"]
+    intake -- frames --> writer["query-log-writer"]
+    writer -- "sync every 60 s, or at<br/>4,096 rows or 4 MiB" --> disk[("telemetry/")]
+
+    work -- "log lines" --> log["log"] --> out["log-out"] --> stdout(["standard output"])
+
+    other["log-file, config-watcher, signals,<br/>errors, log-zone, copy-start"]
 ```
 
 | Thread or task             | What it does                                                                                 | Why it is separate                                                    |
