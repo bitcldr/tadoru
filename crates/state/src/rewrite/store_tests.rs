@@ -561,13 +561,13 @@ fn each_store_names_its_newest_version_and_its_tables() {
     }
 }
 
-/// The sweep of a start deletes the copy of each store and its side files, and nothing else.
-/// Break: a store left out of the sweep.
+/// The sweep of a start deletes the copy of each store that it sweeps and its side files, and
+/// nothing else. Break: a store left out of the sweep.
 #[test]
 fn the_sweep_of_a_start_deletes_every_copy() {
     let dir = tempfile::tempdir().unwrap();
     let mut expected = Vec::new();
-    for store in Store::ALL {
+    for store in Store::SWEPT {
         for side in ["", "-journal"] {
             let name = format!("{}{COPY_SUFFIX}{side}", store.file());
             std::fs::write(dir.path().join(&name), b"a copy").unwrap();
@@ -643,26 +643,65 @@ fn the_sweep_of_a_start_waits_for_an_account_command() {
     assert!(swept.contains(&Swept::Kept(stranger)), "{swept:?}");
 }
 
-/// The sweep of a rewrite takes the leftover of the query log only at the place of the store. Where
-/// `telemetry.place` names the runtime root, the copy of a rewrite in the state root belongs to the
-/// old copy of the store, and it stays byte for byte. Where the file names the state root, or is
-/// missing, the sweep deletes the copy. Break: sweep the query log whatever the place, and the first
-/// case fails.
+/// The names of the old query log that a rewrite or a start could leave in the state root: the
+/// store, its side files, the copy of a rewrite with its side files, and a file that a publication
+/// held aside.
+fn old_log_names() -> Vec<String> {
+    let file = Store::Telemetry.file();
+    let mut names = Vec::new();
+    for base in [file.to_owned(), format!("{file}{COPY_SUFFIX}")] {
+        for side in ["", "-wal", "-shm", "-journal"] {
+            names.push(format!("{base}{side}"));
+        }
+    }
+    names.push(aside_name(file, (1, 2), (1, 3), &"0".repeat(64)));
+    names
+}
+
+/// Plant each of [`old_log_names`] in `dir`, each with bytes and a mode of its own.
+fn plant_old_log(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (at, name) in old_log_names().iter().enumerate() {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("{name}, of the old query log")).unwrap();
+        let mode = [0o600, 0o640, 0o400][at % 3];
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+/// The bytes and the mode of a file.
+type Found = (Vec<u8>, u32);
+
+/// The name, the bytes and the mode of each of [`old_log_names`] in `dir`, `None` for a name that
+/// is not there.
+fn old_log_in(dir: &Path) -> Vec<(String, Option<Found>)> {
+    use std::os::unix::fs::MetadataExt as _;
+    old_log_names()
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(&name);
+            let found = std::fs::symlink_metadata(&path)
+                .ok()
+                .map(|metadata| (std::fs::read(&path).unwrap(), metadata.mode()));
+            (name, found)
+        })
+        .collect()
+}
+
+/// The sweep of a start leaves every name of the old query log byte for byte, with its mode,
+/// wherever `telemetry.place` puts the log: the query log is a log of segments, and no start opens
+/// the old store. Break: `Store::ALL` in the sweep, which deletes the copy of a rewrite and its side
+/// files where the file names the state root or is missing.
 #[test]
-fn the_sweep_takes_the_leftover_of_the_query_log_only_at_its_place() {
+fn the_sweep_of_a_start_leaves_the_old_query_log() {
     use std::os::unix::fs::MetadataExt as _;
 
     use query_log::place_file::{self, Recorded};
     use query_log::{Place, Root as Placed, StoreId};
 
-    for (place, kept) in [
-        (Some(Placed::Runtime), true),
-        (Some(Placed::State), false),
-        (None, false),
-    ] {
+    for place in [Some(Placed::Runtime), Some(Placed::State), None] {
         let dir = tempfile::tempdir().unwrap();
-        let copy = dir.path().join("telemetry.sqlite.rewrite");
-        std::fs::write(&copy, b"a copy of a rewrite").unwrap();
+        plant_old_log(dir.path());
         if let Some(root) = place {
             let metadata = std::fs::metadata(dir.path()).unwrap();
             let identity = (metadata.dev(), metadata.ino());
@@ -676,10 +715,13 @@ fn the_sweep_takes_the_leftover_of_the_query_log_only_at_its_place() {
             };
             place_file::write(dir.path(), &recorded).unwrap();
         }
-        sweep_all(dir.path()).unwrap();
-        assert_eq!(copy.exists(), kept, "{place:?}");
-        if kept {
-            assert_eq!(std::fs::read(&copy).unwrap(), b"a copy of a rewrite");
-        }
+        let before = old_log_in(dir.path());
+        assert!(before.iter().all(|(_, found)| found.is_some()));
+        assert_eq!(
+            sweep_all(dir.path()).unwrap(),
+            Vec::<Swept>::new(),
+            "{place:?}"
+        );
+        assert_eq!(old_log_in(dir.path()), before, "{place:?}");
     }
 }

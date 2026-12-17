@@ -4042,7 +4042,7 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `is a link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes no link. Use one that it wrote |
 | `is a hard link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes plain files alone. Use one that it wrote |
 | `is in the archive and not in its manifest, which no backup writes` | The archive holds a file or a directory that its manifest does not list. A backup lists every file it writes, so somebody added it. Use another archive |
-| `the restore cannot delete ...-journal, because it is no file` | A directory, or another entry that is no file, stands at the name of a side file of a database that the restore puts in place, such as `telemetry.sqlite-journal`. Remove it by hand, and run the same archive again |
+| `the restore cannot delete ...-journal, because it is no file` | A directory, or another entry that is no file, stands at the name of a side file of a database that the restore puts in place, such as the `-journal` of a database under `secrets/`. Remove it by hand, and run the same archive again |
 | `names `.` or an empty part in its path`                        | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
 | `spells a name that a backup writes in another case`            | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A volume that ignores case, as on macOS, would take the name as the file of the backup |
 | `holds a first part outside ASCII`                              | The archive is not one that `tadoru backup` wrote: every name that a backup writes at the root of the state root is ASCII, and a volume such as APFS reads some other names as those names. Use an archive that `tadoru backup` wrote |
@@ -4982,31 +4982,23 @@ systemd unit, add the directory to `ReadWritePaths` too.
 check` is a warning. The copy runs. Where the disk fills during it, the copy is undone, and the
 error of the log says `database or disk is full`.
 
-A restore of an archive from an older build upgrades its query log too. It does so on a copy in a
-staging directory, a folder of the state root that the restore removes when it ends. The copy, the rewrite of the names and the index of the sort
-need room there. The
-restore tells these cases apart:
-
-| The restore says                                                                  | What it means and what to do |
-| --------------------------------------------------------------------------------- | ---------------------------- |
-| `... its upgrade writes much of it ... The upgrade needs N bytes free and had M in the staging directory D` | The staging directory had too little room, so the upgrade did not run. The restored server upgrades the log at its start, and needs that room free on the state root then. To upgrade it during the restore, free space on the disk of the state root, about twice the size of the log |
-| `the upgrade of this archive's query log did not finish in the staging directory D ...` | The upgrade stopped, for a cause such as a full disk or an error of the step. The file is whole at the last step that committed, which the note names. The restored server tries the upgrade again at its start. Read the error: if it names the disk, free space on the disk of the state root. If it fails again, the server log has the line `the query log could not be opened, so nothing is recorded`, and the table above applies |
-| `the upgrade of this archive's query log to version N found a schema that is not the one its version names ...` | Somebody changed the file by hand. A new try fails the same way. Move `telemetry.sqlite` out of the state root after the restore, and the server starts an empty log |
-| `the open of this archive's query log failed in the staging directory D ...`      | The open failed for a cause that is not the file, such as a full disk. The restored server tries again at its start. Free space on the disk of the state root |
-| `this archive's query log failed the check before its upgrade copies it: ...` | The query log of the archive is damaged, as [A damaged query log was moved aside](#a-damaged-query-log-was-moved-aside) says. The restore goes on. The restored server moves the file aside at its start and records into a new log. The kept file keeps the rows of the archive |
-| `... is not one this build can read`                                              | The file is a newer version, damaged, or not a database. The restored server records no queries until you replace the file |
-
-Where the upgrade leaves part of its work in the log of the staging directory and the restore
-cannot fold it into the file, the restore stops with `could not be written whole in the staging
-directory`, replaces nothing, and says to free space on the disk of the state root and run it again.
+A restore of an archive of an older build that holds `telemetry.sqlite` says `this archive holds
+telemetry.sqlite, the query log of an older build, which this server no longer reads`. The restore
+leaves the file in the archive and goes on. The file at that name in the state root stays as it is.
+Nothing to do.
 
 ## A damaged query log was moved aside
 
-The server log has the warning `the query log was damaged, so it was moved aside and a new, empty
-log starts`. Before an upgrade copied the log, a check of the file found damage, as
+This section is for a file that an older build set aside. An older build kept the query log in
+`telemetry.sqlite`, checked that file before an upgrade, and moved it aside where it was damaged.
+This build keeps the query log in the tree `telemetry/` and never opens `telemetry.sqlite`, so it
+moves no file aside. A file that an older build kept stays until you delete it.
+
+The server log of the older build had the warning `the query log was damaged, so it was moved aside
+and a new, empty log starts`. Before an upgrade copied the log, a check of the file found damage, as
 [A damaged log before the upgrade](query-log.md#a-damaged-log-before-the-upgrade) says. `damage`
 says what the check found, `kept` names the kept file, and `recover` is the command that copies its
-rows into a new file. The new log takes the rows of each new query. DNS was never affected.
+rows into a new file. DNS was never affected.
 
 To get the old rows back:
 
@@ -5018,16 +5010,17 @@ To get the old rows back:
    sudo -u tadoru sh -c 'umask 077; sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z .recover | sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z.recovered'
    ```
 
-3. To use the recovered rows in place of the new log, stop the server. Move `telemetry.sqlite` out of
-   the state root, with `telemetry.sqlite-wal` and `telemetry.sqlite-shm` beside it where they are
-   there. Rename the recovered file to `telemetry.sqlite`, and start the server. The start upgrades
-   it, and the rows of the new log are gone.
+3. Read the recovered rows with `sqlite3`, such as
+   `sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z.recovered 'SELECT count(*) FROM queries'`.
+   This build keeps the query log in the tree `telemetry/`, and never reads a file named
+   `telemetry.sqlite`, so a rename of the recovered file to that name brings no row back. Only an older
+   build, which kept the log in that file, takes it under that name.
 4. When you are done, delete the kept file. It takes its full size on the disk until then.
 
 The kept file can also hold rows that you do not need. Then delete it, with the server running or
 not.
 
-These refusals keep the file where it is, and the log is off for this start:
+On an older build, these refusals kept the file where it was, and the log was off for that start:
 
 | The error says | What it means and what to do |
 | --- | --- |
@@ -5038,16 +5031,12 @@ These refusals keep the file where it is, and the log is off for this start:
 | `... its write-ahead log did not fold in: ...` | The server could not fold the `-wal` into the file before the move, for the error that it names, such as a full disk. Fix that, and restart the server |
 | `... the move aside failed: ...` | The rename failed, for the error that it names. Stop the server, and move `telemetry.sqlite` out of the state root by hand, with its `-wal` and its `-shm`. Run no program on those files while the server runs. The next start makes a new log |
 
-A query log in memory is not checked. A file whose first page or schema is damaged does not open at
-all, and the line `the query log could not be opened, so nothing is recorded` says `file is not a
-database` or `database disk image is malformed`. In both cases, stop the server, move the file out
-by hand as in step 3, and start the server: it makes a new log. You can still run `.recover` on the
-file that you moved.
-
-The server also moves aside a `-wal`, a `-shm` or a `-journal` of the query log that stands with no
-`telemetry.sqlite` beside it, under a name of its own, and warns `side files of the query log stood
-with no store beside them`. A crash, or a hand move of the main file alone, leaves them. A new log
-never opens beside them. Delete them once you do not need them.
+On an older build, a file whose first page or schema was damaged did not open at all, and the line
+`the query log could not be opened, so nothing is recorded` said `file is not a database` or
+`database disk image is malformed`. The older build also moved aside a `-wal`, a `-shm` or a
+`-journal` of the query log that stood with no `telemetry.sqlite` beside it, and warned `side files
+of the query log stood with no store beside them`. This build leaves each of those files as it is.
+You can still run `.recover` on such a file, and delete it once you do not need it.
 
 ## The place file of the query log
 
@@ -5070,16 +5059,13 @@ server answers DNS with each of them but the last, which stops the start.
 | `the old place of the query log is, holds or sits inside the state root or the directory of the store that runs, so the server reports nothing there, and the record of an old copy ends` | The runtime root and the state root lead to one directory, or one is inside the other, so the old place of a change takes in the store that runs or the state root | Nothing: the server keeps the store that runs and ends the record. Give the state root and the runtime root two directories of their own, neither inside the other |
 | `telemetry.place could not record where the query log runs (...), so the log is off at this start. The next start tries again` | The start changes the place of the query log, or its directory after a reboot, and the write or the sync of `telemetry.place` failed, or the sync of the state root after its read failed. The log takes no row at this start, so the file always names the place of the rows that the backup, the restore and the rewrite read | Free space on the disk of the state root, or fix its owner, and start the server again |
 | `the query log is in memory, and a backup carries only a query log in the state root. The archive carries no query log` | `tadoru backup --include-telemetry` found that `telemetry.place` names the runtime root. The files of the query log in the state root are an old copy, which no archive carries | Nothing. Where you need the log in an archive, keep it on the disk |
-| `the query log is in memory, and tadoru rewrite takes only a query log in the state root` | `tadoru rewrite` chose the query log, and `telemetry.place` names the runtime root. Nothing was rewritten | Run it with `--only` for the other stores |
-| `telemetry.place is damaged: ..., so where the query log is cannot be known` | `tadoru backup` or `tadoru restore` left the query log out, or `tadoru rewrite` refused it, because the file does not read. On the disk the log still runs in the state root | Stop the server, delete `telemetry.place`, and start the server once, as the first row says |
-| `the state root ... holds telemetry.sqlite.rewrite-aside-..., which a rewrite of the query log left while the store ran there, and this start takes that store again` | The start takes the query log in the state root again, where `telemetry.place` names the runtime root or does not read, and a rewrite that stopped left a file aside there that no sweep sorted out. The server does not start | Keep the file with the rows that you need under the name `telemetry.sqlite`, delete the other, and start the server again |
+| `telemetry.place is damaged: ..., so where the query log is cannot be known` | `tadoru backup` or `tadoru restore` left the query log out, because the file does not read. On the disk the log still runs in the state root | Stop the server, delete `telemetry.place`, and start the server once, as the first row says |
 | `the restored configuration keeps the query log in memory, so the restore leaves the query log here as it is, and the query log of the archive is left out` | `tadoru restore` found a `node.toml` in the archive that keeps the query log in memory. A restore puts a query log only in the state root | Nothing. The query log here keeps its rows |
 | `the query log in memory, telemetry-<id>, can stay as an old copy at its old path, which the server reports and never deletes, but the server cannot read it: ...` | `tadoru restore` puts the query log of the archive in the state root, and the store in memory that ran here stays as an old copy. Its runtime root is missing, or is another mount or another directory than the one that held the store, in this boot, so the copy can still be at its old path, or went with that root. Or the system refused a read before the server could tell that the directory at its name is the store. The reason is the one that the next start gives with `the old place of the query log does not read` | Fix what the reason names, or do as for that line. The restore goes on |
 | `the query log in memory at ... can stay as an old copy, which the server reports and never deletes, but its place does not read: ...` | As the line above, where the server read the directory of the store, by its device and inode, apart from the store that runs and from the state root, and a read in it then failed. The reason names the refusal | Fix what the reason names. The restore goes on |
 | `the record of the query log keeps one old copy only, so this restore ends the record of telemetry-<id>, an older copy of the query log, which can still be at its old place, such as an old runtime root, and the server no longer reports it. Check for that directory by hand` | `telemetry.place` held an older copy in memory beside the store that ran here, after a runtime root that a new one replaced in this boot. The restore records the store that ran as the old copy, and the record of the older one ends. The preview says it too | Look for that directory under the old runtime root, check that no process holds its files, and delete it by hand. The restore goes on |
-| `planning the query log of the restore: the state root ... holds an old copy of the query log: ...` | The query log runs in memory here, the archive keeps it on the disk, and the state root holds files of the query log from an earlier change. The restore changed nothing | Check the files that it names, delete them by hand, and run the restore again |
+| `planning the query log of the restore: the state root ... holds an old copy of the query log: ...` | The query log runs in memory here, the archive keeps it on the disk, and the state root holds files of the tree of the query log, `telemetry/`, from an earlier change. The restore changed nothing | Check the files that it names, delete them by hand, and run the restore again |
 | `planning the query log of the restore: the query log in memory at ... is, holds or sits inside the state root` | The runtime root is inside the state root, so the store in memory would become an old copy that the server cannot report. The restore changed nothing | Move the runtime root out of the state root, or delete that store by hand, and run the restore again |
-| `planning the query log of the restore: the state root holds telemetry.sqlite.rewrite-aside-...` | A rewrite of the query log stopped and left a file aside in the state root. The restore changed nothing | Start the server once, which sorts it out or names the file to keep, or run `tadoru rewrite --only telemetry`, then run the restore again. Where the query log runs in memory, those files belong to an old copy: remove them by hand, and run the restore again |
 | `planning the query log of the restore: .../telemetry.place.new is no file` | Something that is no file, such as a directory, stands at the name of the new copy of `telemetry.place`, so the restore could not write the place of the query log after its mark. The restore changed nothing | Remove it by hand, and run the restore again |
 | `the files are not restored yet, and writing telemetry.place for the restored query log: ... Run the same archive again` | The restore wrote its mark, and the write of `telemetry.place` for the state root failed, before any file was put in place. The server does not start under the mark | Free space on the disk of the state root, or fix its owner, and run the same archive again |
 
@@ -5178,13 +5164,14 @@ names the file, says why, and ends with one of these:
 | `The rename ran, and its name could not be read after it` | The copy was renamed over the file, and the read of the name after it failed, so the rewrite does not know which file the name points at. Run the rewrite again: it reads the file again, and a store that it rewrote is rewritten once more |
 | `Its name now points at a file that this rewrite did not check` | Something renamed a file into the state root between the check of the copy and its rename. Only the user of the server, or root, can do that. Stop, find what wrote the state root, and restore the store from an archive |
 
-After the refusal, three lines list the stores that it rewrote, the one that refused, and the
-stores that it did not reach. Run it again once the cause is gone. A second run rewrites every
-store again, which costs only time.
+After the refusal, two lines say what it rewrote, none, and the store that refused, `state.sqlite`.
+Run it again once the cause is gone. A second run rewrites the state file again, which costs only
+time.
 
 | The refusal says                                             | What to do |
 | ------------------------------------------------------------ | ---------- |
 | `a restore of this state root started and did not finish`    | Finish the restore first, as [A restore that did not finish](#a-restore-that-did-not-finish) says |
+| `the query log is a log of segments, which needs no rewrite, so tadoru rewrite no longer takes telemetry` | `--only telemetry` named the query log. The command read nothing, and nothing was rewritten. A `telemetry.sqlite` of an older build stays as it is. Run it with `--only state`, or with no `--only` |
 | `an account command is using ... The rewrite waits for it to finish` | Not a refusal. The rewrite of `state.sqlite` waits for a `tadoru accounts` command that runs, then goes on |
 | `something else has it open, such as the sqlite3 shell or another program` | A program that is not the server holds the file, such as a `sqlite3` shell. Close it, and run the rewrite again |
 | `it would not leave write-ahead logging`                     | The same: something else holds the file. Close it |
@@ -5193,10 +5180,8 @@ store again, which costs only time.
 | `a start of the server did not finish with it, and left state.sqlite.new` (or `state.sqlite.restore`, `state.sqlite.aside` or `state.sqlite.aside.new`) | Start the server once, so it finishes, stop it, and run the rewrite again. For `state.sqlite.restore`, run the same restore again first |
 | `its part record_times is at schema version N, and this build writes M`, or `it holds no part record_times` | Start the server once, so it brings the state file up, stop it, and run the rewrite again |
 | `it holds the part NAME, which this build does not know, so a later build wrote it` | A later build wrote the state file. Run the rewrite of that build |
-| `it is at schema version N, and this build writes M`         | Start the server once, so it brings the store up, stop it, and run the rewrite again. The start serves, so the query log can take new rows meanwhile |
-| `it is at schema version N, which a later build wrote`       | A later build wrote the file. Run the rewrite of that build, or restore an archive of this one |
 | `it is not a database of this server`                        | The file under the name of the store is another database, or one that a prerelease build wrote. Move it away; the server makes the store again where it can |
-| `needs about N free in ... to be rewritten, and M is free. Nothing was rewritten`, or `the rewrite needs about N free in ...` | The figures are estimates. Free space on the file system of the state root, or leave that store out with `--only` and rewrite the others |
+| `needs about N free in ... to be rewritten, and M is free. Nothing was rewritten`, or `the rewrite needs about N free in ...` | The figures are estimates. Free space on the file system of the state root, and run the rewrite again |
 | `the copy did not pass its check (...), so it is deleted`    | The copy differs from the store, or does not read whole. The store is the old one, with every row. Run the rewrite again. If it refuses again, run `sqlite3 FILE "PRAGMA integrity_check"` on the store, and keep the output for a report |
 | `... was replaced while the rewrite ran`, `... came while the rewrite ran`, `is no longer the directory that the rewrite opened` | Something wrote the state root while the rewrite ran. Find what it was, stop it, and run the rewrite again |
 | `flushing the copy`, `renaming the copy`, `copying it`, with an error of the system | The disk refused a write. The store is the old one. Fix the disk or its room, and run the rewrite again |

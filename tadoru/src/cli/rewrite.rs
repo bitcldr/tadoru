@@ -1,5 +1,7 @@
-//! `tadoru rewrite`: each state store rewritten with the server stopped, so the stale copies of
-//! deleted and cleared values that the pages still in use keep go with the old file.
+//! `tadoru rewrite`: the state file rewritten with the server stopped, so the stale copies of
+//! deleted and cleared values that the pages still in use keep go with the old file. The query log
+//! is a log of segments, which needs no rewrite: the command never touches a file of the old query
+//! log, `telemetry.sqlite`.
 //!
 //! The locks come in the order of a restore: the claim of the state root, the mark of a
 //! restore, then the gate and the lock of the accounts where `state.sqlite` is chosen. The state
@@ -18,18 +20,27 @@ pub enum RewriteStore {
     /// `state.sqlite`: the state file, which holds the accounts, the ledger, the serial witness and
     /// the time each record last changed.
     State,
-    /// `telemetry.sqlite`: the query log and the statistics.
+    /// Refused: the query log is a log of segments, which needs no rewrite. Hidden from the list
+    /// of the stores, and parsed only so that the refusal says why.
+    #[value(hide = true)]
     Telemetry,
 }
 
 impl RewriteStore {
-    const fn store(self) -> Store {
+    /// The store of the word, or `None` for the query log, which the command refuses.
+    const fn store(self) -> Option<Store> {
         match self {
-            Self::State => Store::State,
-            Self::Telemetry => Store::Telemetry,
+            Self::State => Some(Store::State),
+            Self::Telemetry => None,
         }
     }
 }
+
+/// What the command says to `--only telemetry`, before it opens anything.
+const NO_LOG_REWRITE: &str = "the query log is a log of segments, which needs no rewrite, so \
+                              tadoru rewrite no longer takes telemetry. A telemetry.sqlite of an \
+                              older build stays as it is. Nothing was rewritten. Run it with \
+                              --only state, or with no --only";
 
 /// What a rewrite says where the state root is held. There is no route for it, so the only way in
 /// is a stopped server.
@@ -52,8 +63,16 @@ const PROGRESS_FROM: u64 = 64 * 1024 * 1024;
 /// How often the line of progress comes.
 const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
-/// Rewrite the stores of `only`, or every store where it is empty, in the order of
-/// [`Store::ALL`]. Exit 0 where each was rewritten or had no file, 1 otherwise.
+/// Why the command refuses the stores of `only` before it reads anything, the bootstrap file
+/// included: `--only telemetry` names the query log, which needs no rewrite.
+pub fn selection_refusal(only: &[RewriteStore]) -> Option<&'static str> {
+    only.iter()
+        .any(|one| one.store().is_none())
+        .then_some(NO_LOG_REWRITE)
+}
+
+/// Rewrite the stores of `only`, or every store of [`Store::SWEPT`] where it is empty. Exit 0
+/// where each was rewritten or had no file, 1 otherwise, and 1 for `--only telemetry`.
 pub fn rewrite(roots: &Roots, only: &[RewriteStore]) -> std::process::ExitCode {
     match rewrite_reporting(roots, only) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -75,9 +94,13 @@ fn claimed_root(root: &Root) -> Result<state::Owner, state::StoreError> {
 }
 
 pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String> {
-    let chosen: Vec<Store> = Store::ALL
+    // The query log first, before the root is opened: a run that names it does nothing.
+    if let Some(refused) = selection_refusal(only) {
+        return Err(String::from(refused));
+    }
+    let chosen: Vec<Store> = Store::SWEPT
         .into_iter()
-        .filter(|store| only.is_empty() || only.iter().any(|one| one.store() == *store))
+        .filter(|store| only.is_empty() || only.iter().any(|one| one.store() == Some(*store)))
         .collect();
     // The root first, with no link followed, and never made: a rewrite of nothing is done.
     let Some(root) = Root::open(&roots.state.path).map_err(|error| error.to_string())? else {
@@ -113,8 +136,7 @@ pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<
         ));
     }
     // An account command writes the state file beside a running server with no claim of the root,
-    // so the claim alone does not keep it out. Only where the state file is chosen, so a rewrite
-    // of the query log alone does not wait for one.
+    // so the claim alone does not keep it out. The state file is the one store that a run takes.
     let _accounts = match chosen.iter().any(|store| store.holds_accounts()) {
         true => Some(accounts_lock(roots, "rewrite", |waiting| {
             root.take_accounts_waiting(waiting)
@@ -128,30 +150,6 @@ pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<
         }
     });
     root.still_here().map_err(|error| error.to_string())?;
-
-    // The query log only in the state root. In memory mode the files of the
-    // query log in the state root are the old copy of a change, which no sweep, look or rewrite
-    // touches, so the run refuses before any of them.
-    if chosen.contains(&Store::Telemetry) {
-        match query_log::place_file::query_log_root(&roots.state.path) {
-            query_log::place_file::QueryLogRoot::State => {}
-            query_log::place_file::QueryLogRoot::Runtime => {
-                return Err(String::from(
-                    "the query log is in memory, and tadoru rewrite takes only a query log in the \
-                     state root. The files of the query log in the state root are the old copy of \
-                     a change, and stay as they are. Nothing was rewritten. Run it with --only for \
-                     the other stores",
-                ));
-            }
-            query_log::place_file::QueryLogRoot::Unknown(unread) => {
-                return Err(format!(
-                    "{unread}, so where the query log is cannot be known, and nothing was \
-                     rewritten. Stop the server, delete telemetry.place, and start the server \
-                     once, or run this with --only for the other stores"
-                ));
-            }
-        }
-    }
 
     // The copies that an earlier rewrite left, a copy of the state file with its verifiers among
     // them, go first, whether their store is there or not.
@@ -210,7 +208,7 @@ pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<
         if look.needed_bytes > free {
             return Err(format!(
                 "{} needs about {} free in {} to be rewritten, and {} is free. Nothing was \
-                 rewritten. Free some space, or leave it out with --only for the other stores",
+                 rewritten. Free some space, and run it again",
                 largest.file(),
                 size_in_words(look.needed_bytes),
                 roots.state.path.display(),
@@ -586,5 +584,103 @@ mod tests {
             "state.sqlite was rewritten"
         );
         assert_eq!(names(&other.join("state")), before);
+    }
+
+    /// The names of the old query log that a run of an older build could leave in the state root:
+    /// the store, its side files, the copy of a rewrite with its side files, and a file that a
+    /// publication held aside.
+    fn old_log_names() -> Vec<String> {
+        let file = query_log::FILE;
+        let copy = format!("{file}{}", state::rewrite::COPY_SUFFIX);
+        let mut names = Vec::new();
+        for base in [file, copy.as_str()] {
+            for side in ["", "-wal", "-shm", "-journal"] {
+                names.push(format!("{base}{side}"));
+            }
+        }
+        names.push(format!("{copy}-aside-1-2-3-{}", "0".repeat(64)));
+        names
+    }
+
+    /// Plant each of [`old_log_names`] in `state`, each with bytes and a mode of its own.
+    fn plant_old_log(state: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (at, name) in old_log_names().iter().enumerate() {
+            let path = state.join(name);
+            std::fs::write(&path, format!("{name}, of the old query log")).unwrap();
+            let mode = [0o600, 0o640, 0o400][at % 3];
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    /// The name, the bytes, the mode and the inode of each of [`old_log_names`] in `state`.
+    fn old_log_in(state: &Path) -> Vec<(String, Vec<u8>, u32, u64)> {
+        old_log_names()
+            .into_iter()
+            .map(|name| {
+                let path = state.join(&name);
+                let metadata = std::fs::symlink_metadata(&path).unwrap();
+                (
+                    name,
+                    std::fs::read(&path).unwrap(),
+                    metadata.mode(),
+                    metadata.ino(),
+                )
+            })
+            .collect()
+    }
+
+    /// A state root with a state file and every name of the old query log.
+    fn a_root_with_the_old_log(dir: &Path) -> std::path::PathBuf {
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        state::testing::state_file(&state).unwrap();
+        // The lock file of a start.
+        drop(state::Owner::take(&state).unwrap());
+        plant_old_log(&state);
+        state
+    }
+
+    /// A bare rewrite rewrites the state file and leaves each name of the old query log byte for
+    /// byte, with its mode and its inode: the query log is a log of segments, which needs no
+    /// rewrite. Break: `Store::ALL` in place of `Store::SWEPT`, which sweeps the copy of a rewrite
+    /// and its side files, and then refuses the planted `telemetry.sqlite`.
+    #[test]
+    fn a_bare_rewrite_leaves_the_old_query_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = a_root_with_the_old_log(dir.path());
+        let file = state.join(state::STATE_FILE);
+        let inode = std::fs::metadata(&file).unwrap().ino();
+        let before = old_log_in(&state);
+        rewrite_reporting(&roots_at(&state, dir.path()), &[]).unwrap();
+        assert_ne!(
+            std::fs::metadata(&file).unwrap().ino(),
+            inode,
+            "state.sqlite was rewritten"
+        );
+        assert_eq!(old_log_in(&state), before);
+    }
+
+    /// `--only telemetry`, alone or beside `--only state`, refuses with its line before it opens the
+    /// root, and every file stays: the state file by its inode, and each name of the old query log
+    /// byte for byte. Break: map `telemetry` to `Store::Telemetry`, and the run takes the old file.
+    #[test]
+    fn only_telemetry_refuses_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = a_root_with_the_old_log(dir.path());
+        let file = state.join(state::STATE_FILE);
+        let inode = std::fs::metadata(&file).unwrap().ino();
+        let before = old_log_in(&state);
+        let listing = names(&state);
+        for only in [
+            &[RewriteStore::Telemetry][..],
+            &[RewriteStore::State, RewriteStore::Telemetry][..],
+        ] {
+            let words = rewrite_reporting(&roots_at(&state, dir.path()), only).unwrap_err();
+            assert_eq!(words, NO_LOG_REWRITE, "{only:?}");
+            assert_eq!(std::fs::metadata(&file).unwrap().ino(), inode, "{only:?}");
+            assert_eq!(old_log_in(&state), before, "{only:?}");
+            assert_eq!(names(&state), listing, "{only:?}");
+        }
     }
 }

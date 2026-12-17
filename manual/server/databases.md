@@ -28,7 +28,7 @@ of `state.sqlite` that the server can make again, `record_times` or `query_log`,
 | File                  | What it is for                                              | `tadoru backup`                 | `tadoru restore`                     | Secret | Journal and sync | Delete zeroes                  |
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
 | `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `control`: the history of changes and the audit of the serial witness. Its part `record_times`: when each record of a zone last changed on this node. Its part `serials`: the serial witness of the zones of this node. Its part `query_log`: the id of the store of the query log, the end of its reserved ids, and the records of its redactions | The parts `auth`, `control` and `serials`, as `parts/auth.sqlite`, `parts/control.sqlite` and `parts/serials.sqlite`, and the part `query_log` as `parts/query_log.sqlite` where the archive carries the tree of the query log and the part reads | Puts the parts `auth` and `control` of the copy in place, merges the copy of the part `serials` into the part of the node, and empties the part `record_times`. The part `query_log` comes from the side of the tree of the query log: from the archive where the restore places the tree of the archive, empty where that archive carries no part, and the part of the node where the restore keeps the tree of the node | Yes | WAL, `FULL` for `auth`, `FULL` for `control`, `FULL` for `serials`, `FULL` for `query_log`, `NORMAL` for `record_times` | Cells and the pages it frees   |
-| `telemetry.sqlite`    | The query log and the hourly statistics                     | Only with `--include-telemetry` | Replaces it where the archive has it | No     | WAL, `NORMAL`    | Cells in pages still in use    |
+| `telemetry.sqlite`    | The query log and the hourly statistics of an older build   | Never. With `--include-telemetry` the archive carries the tree of the query log, `telemetry/`, and says that it leaves this file out | Never. It holds back the file of an archive of an older build, and the file here stays | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 
 A secret file holds what proves a person. The part `auth` of `state.sqlite` keeps a verifier for each password: an
 argon2id hash with its own salt. It keeps a SHA-256 hash of each token and of each session cookie. The forgery token of a
@@ -42,9 +42,10 @@ retries at its start and every minute. `telemetry.sqlite` zeroes only the cells 
 page, an overflow page and an old frame of the `-wal` keep their bytes until the space is reused. A redaction of the query
 log scrubs its free pages and cuts its `-wal` ([The query log](query-log.md) says how). In every file, the unused space
 inside a page that stays in use can keep a copy of old bytes until the file is rewritten.
-`tadoru rewrite`, with the server stopped, writes each of the files with data again, with
-every row and none of those copies ([The command line](cli.md#tadoru-rewrite) says how). The file
-then has a new inode, and its next open puts it back in WAL mode.
+`tadoru rewrite`, with the server stopped, writes `state.sqlite` again, with every row and none of
+those copies ([The command line](cli.md#tadoru-rewrite) says how). The file then has a new inode,
+and its next open puts it back in WAL mode. No command rewrites `telemetry.sqlite` of an older
+build: its old bytes stay until you delete the file.
 
 ### Side files
 
@@ -215,13 +216,10 @@ restores none of it.
 
 ## `telemetry.sqlite`
 
-This file holds the query log and the hourly counts made from it. It is for reading what the server answered, and
-nothing else depends on it. The settings `retention_days`, `retention_mib` and `stats_retention_days` set how long its
-rows stay ([Configuration](configuration.md)).
-
-A backup carries it only with `--include-telemetry`, and a restore replaces it only where the archive holds it. If you
-delete it, the log and the statistics go and nothing else. The server makes a new file at the next start. A query log
-that does not open leaves DNS running and records nothing.
+This file held the query log and the hourly counts of an older build. This build keeps the query log in the tree
+`telemetry/`, and no command reads, writes, copies or deletes `telemetry.sqlite`, its side files or the copies that a
+rewrite of it left: no start, no backup, no restore and no rewrite. The file stays until you delete it, and nothing
+depends on it. The tables below are those of the older build, for a read with `sqlite3`.
 
 | Table              | What one row stores                                                                                         | Why it exists                                                                            | How long a row stays                                                                                           |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |

@@ -1,62 +1,24 @@
-//! The query log in an archive only from the state root, and the names of the query log that no
-//! archive holds.
+//! The query log in an archive only from the state root, the file of the query log of an older
+//! build that no archive carries, and the names of the query log that no archive holds.
 
 use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
 use super::*;
 use ::query_log::place_file::{self, Recorded};
 use ::query_log::{Place, Root, StoreId};
 
-/// A state root of [`a_server`] with a query log of one row of the name `name`, and the archive
-/// asks for it.
-fn with_a_query_log(name: &str) -> (tempfile::TempDir, What) {
+/// A state root of [`a_server`] beside `telemetry.sqlite` of an older build, with its `-wal`,
+/// and the archive asks for the query log.
+fn with_an_old_log() -> (tempfile::TempDir, What) {
     let (dir, mut what) = a_server();
-    let telemetry =
-        ::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
-    telemetry
-        .store
-        .reload(Default::default(), ::query_log::Privacy::STORE_ALL);
-    telemetry
-        .log
-        .record(::query_log::testing::row(::query_log::QueryFacts {
-            name: (Some(name.to_string()))
-                .as_deref()
-                .map(::query_log::testing::name),
-            ..::query_log::testing::facts(1, 1, 0, ::query_log::Source::Forwarded)
-        }));
-    let reader = telemetry.store.reader().unwrap();
-    let began = std::time::Instant::now();
-    while reader.count().unwrap() < 1 && began.elapsed() < std::time::Duration::from_secs(60) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    for side in ["", "-wal"] {
+        std::fs::write(
+            what.state_root.join(format!("{}{side}", ::query_log::FILE)),
+            b"rows of an older build",
+        )
+        .unwrap();
     }
-    assert_eq!(reader.count().unwrap(), 1);
-    drop(reader);
-    drop(telemetry);
     what.telemetry = true;
     (dir, what)
-}
-
-/// The names of the rows of the query log that `archive` carries, read from its staged copy, or
-/// `None` where it carries no query log.
-fn archived_names(archive: &Path, what: &What) -> Option<Vec<String>> {
-    let staged = stage(archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-    let file = staged
-        .directory
-        .path()
-        .join("state")
-        .join(::query_log::FILE);
-    if !file.exists() {
-        return None;
-    }
-    let connection = rusqlite::Connection::open(&file).unwrap();
-    let mut statement = connection
-        .prepare("SELECT name FROM queries ORDER BY name")
-        .unwrap();
-    let names = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    Some(names)
 }
 
 /// `telemetry.place` in `state_root`, naming the root `root`.
@@ -77,47 +39,52 @@ fn place_naming(state_root: &Path, root: Root) {
     .unwrap();
 }
 
-fn carries_the_log(backed: &Backed) -> bool {
+/// Whether the archive of `backed` holds a file of the old query log, at its name or at a name of
+/// one of its side files.
+fn carries_the_old_log(backed: &Backed) -> bool {
     backed
         .manifest
         .entries
         .iter()
-        .any(|entry| entry.path == Path::new(::query_log::FILE))
+        .any(|entry| entry.path.to_string_lossy().starts_with(::query_log::FILE))
 }
 
-/// A backup that asks for the query log carries it where `telemetry.place` names the state root or
-/// is missing, and leaves it out with why where the file names the runtime root, whose files in
-/// the state root are then an old copy, or does not read. Break: copy the state root's file
-/// whatever the place, as before, and the old copy goes into the archive.
+/// A backup that asks for the query log never carries `telemetry.sqlite` of an older build, and
+/// says so wherever `telemetry.place` puts the log. It carries the tree where the file names the
+/// state root or is missing, and leaves the log out with why where it names the runtime root or
+/// does not read. A backup that does not ask for the log says nothing of the old file. Break: keep
+/// the copy of `telemetry.sqlite` among the databases, and the archive carries it.
 #[test]
-fn a_backup_carries_the_query_log_only_from_the_state_root() {
-    let (dir, what) = with_a_query_log("zqcarriedvx.example.");
+fn a_backup_leaves_out_the_old_query_log_and_says_so() {
+    let (dir, what) = with_an_old_log();
     let archive = dir.path().join("backup.tar.gz");
-    let carried = Some(vec![String::from("zqcarriedvx.example.")]);
+    let old = what.state_root.join(::query_log::FILE);
 
-    let backed = write(&what, &archive).unwrap();
-    assert!(carries_the_log(&backed));
-    assert_eq!(backed.telemetry_left_out, None);
-    assert_eq!(archived_names(&archive, &what), carried);
+    for place in [None, Some(Root::State)] {
+        if let Some(root) = place {
+            place_naming(&what.state_root, root);
+        }
+        let backed = write(&what, &archive).unwrap();
+        assert!(!carries_the_old_log(&backed), "{place:?}");
+        assert_eq!(backed.old_log_left_out.as_ref(), Some(&old), "{place:?}");
+        assert_eq!(backed.telemetry_left_out, None, "{place:?}");
+        assert!(backed.tree.is_some(), "{place:?}");
+    }
 
-    place_naming(&what.state_root, Root::State);
-    let backed = write(&what, &archive).unwrap();
-    assert!(carries_the_log(&backed));
-    assert_eq!(archived_names(&archive, &what), carried);
-
-    // In memory mode the store of the state root, with its own row, is an old copy.
+    // In memory mode the log stays out with why, and the old file stays out all the same.
     place_naming(&what.state_root, Root::Runtime);
     let backed = write(&what, &archive).unwrap();
-    assert!(!carries_the_log(&backed));
-    assert_eq!(archived_names(&archive, &what), None);
+    assert!(!carries_the_old_log(&backed));
+    assert_eq!(backed.old_log_left_out.as_ref(), Some(&old));
     assert_eq!(
         backed.telemetry_left_out.as_deref(),
         Some("the query log is in memory, and a backup carries only a query log in the state root")
     );
+    assert!(backed.tree.is_none());
 
     std::fs::write(what.state_root.join(place_file::PLACE_FILE), b"damaged\n").unwrap();
     let backed = write(&what, &archive).unwrap();
-    assert!(!carries_the_log(&backed));
+    assert!(!carries_the_old_log(&backed));
     assert!(
         backed
             .telemetry_left_out
@@ -130,15 +97,23 @@ fn a_backup_carries_the_query_log_only_from_the_state_root() {
     // A backup that does not ask for the log says nothing of it.
     let mut quiet = what.clone();
     quiet.telemetry = false;
-    assert_eq!(write(&quiet, &archive).unwrap().telemetry_left_out, None);
+    let backed = write(&quiet, &archive).unwrap();
+    assert_eq!(backed.telemetry_left_out, None);
+    assert_eq!(backed.old_log_left_out, None);
+    assert!(!carries_the_old_log(&backed));
+
+    // With no old file, no word of it.
+    std::fs::remove_file(&old).unwrap();
+    place_naming(&what.state_root, Root::State);
+    let backed = write(&what, &archive).unwrap();
+    assert_eq!(backed.old_log_left_out, None);
 }
 
 /// A record of a store in memory that is not bound to this state root: one written for another
 /// state root, as in a copy (version 3), and one of version 2 or 1 that holds no state root, with
-/// a runtime root and with none. A backup still
-/// reads the query log as in memory, leaves it out with why, and every file of the query log and
-/// `telemetry.place` stay byte for byte. Break: read a record that is
-/// not bound as the state root, and the old copy goes into the archive.
+/// a runtime root and with none. A backup still reads the query log as in memory, leaves it out
+/// with why, and every file of the query log and `telemetry.place` stay byte for byte. Break: read
+/// a record that is not bound as the state root, and the backup carries the tree.
 #[test]
 fn a_backup_leaves_out_the_query_log_under_a_record_in_memory_that_is_not_bound() {
     for (state_root, runtime_root, version) in [
@@ -146,7 +121,7 @@ fn a_backup_leaves_out_the_query_log_under_a_record_in_memory_that_is_not_bound(
         (None, Some((1, 3)), 2),
         (None, None, 1),
     ] {
-        let (dir, what) = with_a_query_log("zqnotboundvx.example.");
+        let (dir, what) = with_an_old_log();
         let archive = dir.path().join("backup.tar.gz");
         let record = Recorded {
             place: Place::new(Root::Runtime, StoreId::from_bytes([0x42; 16])),
@@ -178,8 +153,8 @@ fn a_backup_leaves_out_the_query_log_under_a_record_in_memory_that_is_not_bound(
         };
         let before = files(&what.state_root);
         let backed = write(&what, &archive).unwrap();
-        assert!(!carries_the_log(&backed), "{state_root:?}");
-        assert_eq!(archived_names(&archive, &what), None, "{state_root:?}");
+        assert!(!carries_the_old_log(&backed), "{state_root:?}");
+        assert!(backed.tree.is_none(), "{state_root:?}");
         assert_eq!(
             backed.telemetry_left_out.as_deref(),
             Some(
@@ -189,6 +164,160 @@ fn a_backup_leaves_out_the_query_log_under_a_record_in_memory_that_is_not_bound(
         );
         assert_eq!(files(&what.state_root), before, "{state_root:?}");
     }
+}
+
+/// An archive of an older build whose manifest lists `telemetry.sqlite` stages, and the stage holds
+/// the file back from the start: no listing names it as replaced, and a restore leaves the file of
+/// the node at that name byte for byte. With no tree beside it, the plan finds no query log to
+/// carry. Break: no hold of the old file at the stage, and the restore writes it over the one here.
+#[test]
+fn a_restore_holds_back_the_old_query_log_of_an_archive() {
+    let (dir, what) = a_server();
+    let archive = dir.path().join("backup.tar.gz");
+    write(&what, &archive).unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    with_listed(
+        &archive,
+        &crafted,
+        ::query_log::FILE,
+        b"rows of the archive",
+    );
+    let node = what.state_root.join(::query_log::FILE);
+    std::fs::write(&node, b"rows of this node").unwrap();
+
+    let mut staged = stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
+    assert!(staged.holds_old_log());
+    assert!(!staged.holds_back_query_log());
+    assert!(!would_replace(&staged, &what.state_root).contains(&node));
+    let runtime = dir.path().join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    assert_eq!(
+        plan_query_log(
+            &mut staged,
+            &PinnedRoot::open(&what.state_root).unwrap(),
+            &runtime,
+            ::query_log::Storage::Disk,
+        )
+        .unwrap(),
+        QueryLogPlan::NotCarried
+    );
+    placed(&staged, &what.state_root).unwrap();
+    assert_eq!(std::fs::read(&node).unwrap(), b"rows of this node");
+
+    // With no file of the node, none is made.
+    std::fs::remove_file(&node).unwrap();
+    let staged = stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
+    placed(&staged, &what.state_root).unwrap();
+    assert!(!node.exists());
+
+    // An archive as this build writes it holds none.
+    let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    assert!(!staged.holds_old_log());
+}
+
+/// An archive that names a file of the old query log other than `telemetry.sqlite`, the copy of a
+/// rewrite, a file aside of one or a damaged log set aside, in its manifest or among the entries
+/// that it unpacks, in any case, is refused at the stage, and the file of the node at that name
+/// keeps its bytes, its mode and its inode. Break: drop the names of the old query log from the
+/// reserved names, and the archive stages, so a restore puts the file of the archive in place.
+#[test]
+fn an_archive_that_names_another_file_of_the_old_query_log_is_refused() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let (dir, what) = a_server();
+    let archive = dir.path().join("backup.tar.gz");
+    write(&what, &archive).unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    let found = |path: &Path| {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        (
+            std::fs::read(path).unwrap(),
+            metadata.mode(),
+            metadata.ino(),
+        )
+    };
+    for name in [
+        "telemetry.sqlite.rewrite",
+        "telemetry.sqlite.rewrite-aside-1-2-3-0000",
+        "telemetry.sqlite.damaged-20261124T101530Z",
+        "Telemetry.Sqlite.Rewrite",
+    ] {
+        let node = what.state_root.join(name.to_ascii_lowercase());
+        std::fs::write(&node, b"rows of this node").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let before = found(&node);
+
+        with_listed(&archive, &crafted, name, b"rows of the archive");
+        let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
+        assert!(
+            error.to_string().contains(OLD_LOG_REFUSAL),
+            "{name}: {error}"
+        );
+
+        with_unlisted(&archive, &crafted, |writing: &mut tar::Builder<Vec<u8>>| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o600);
+            header.set_cksum();
+            writing
+                .append_data(&mut header, format!("state/{name}"), &b"x"[..])
+                .unwrap();
+        });
+        let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
+        assert!(
+            error.to_string().contains(OLD_LOG_REFUSAL),
+            "{name}, unlisted: {error}"
+        );
+        assert_eq!(found(&node), before, "{name}");
+    }
+}
+
+/// Nothing below the name `telemetry.sqlite` stages, in any case: a path that the manifest lists
+/// below it is refused by its own path, and an entry that `tar` unpacks below it is refused at the
+/// name, which is then no regular file. The file of the node at that name keeps its bytes. Breaks:
+/// drop the look below the name in the check of the manifest, and the refusal names the name alone;
+/// drop the look at the kind of the unpacked entry, and the refusal is that of an unlisted entry.
+#[test]
+fn nothing_below_the_name_of_the_old_query_log_stages() {
+    let (dir, what) = a_server();
+    let archive = dir.path().join("backup.tar.gz");
+    write(&what, &archive).unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    let node = what.state_root.join(::query_log::FILE);
+    std::fs::write(&node, b"rows of this node").unwrap();
+    for name in [
+        "telemetry.sqlite/x",
+        "Telemetry.sqlite/x",
+        "TELEMETRY.SQLITE/y/z",
+    ] {
+        with_listed(&archive, &crafted, name, b"rows of the archive");
+        let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{name} {OLD_LOG_REFUSAL}")),
+            "{name}: {error}"
+        );
+    }
+    for top in ["telemetry.sqlite", "Telemetry.sqlite"] {
+        with_unlisted(&archive, &crafted, |writing: &mut tar::Builder<Vec<u8>>| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o600);
+            header.set_cksum();
+            writing
+                .append_data(&mut header, format!("state/{top}/x"), &b"x"[..])
+                .unwrap();
+        });
+        let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(top);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{top} {OLD_LOG_REFUSAL}")),
+            "{top}, unlisted: {error}"
+        );
+    }
+    assert_eq!(std::fs::read(&node).unwrap(), b"rows of this node");
 }
 
 /// An archive that names the place of the query log, its `.new`, a file of `logs/`, the marker of

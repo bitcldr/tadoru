@@ -38,34 +38,43 @@ fn place_naming(roots: &Roots, root: query_log::Root) {
     .unwrap();
 }
 
-/// An archive of `roots` with its query log.
+/// An archive of `roots` with its query log, its tree. The tree here goes once the archive holds
+/// it, so a move of the place finds no old copy.
 fn archive_with_a_query_log(dir: &Path, roots: &Roots) -> PathBuf {
-    drop(
-        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-            .unwrap(),
-    );
+    super::restore_tree::a_tree(roots);
     let archive = dir.join("backup.tar.gz");
     backup(roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    std::fs::remove_dir_all(roots.state.path.join(query_log::backup::TREE)).unwrap();
     archive
 }
 
-/// The query log runs in memory here, and the state root holds a file of it, an old copy: the
-/// restore refuses before its mark, names the file, and leaves `telemetry.place` and the old copy
-/// byte for byte. Once the old copy is removed, the same restore goes on, and
-/// `telemetry.place` names the state root with the store in memory as its pending record. Break:
-/// drop the look of the old copy, and the restore writes over it.
+/// The segment of the tree of [`archive_with_a_query_log`], by its path from the state root.
+const SEGMENT: &str = "telemetry/log/2026/12/11/001.seg";
+
+/// A file of an old copy of the tree, by its path from the state root.
+const OLD_SEGMENT: &str = "telemetry/log/2026/12/10/001.seg";
+
+/// The query log runs in memory here, and the state root holds a file of its tree, an old copy:
+/// the restore refuses before its mark, names the file, and leaves `telemetry.place` and the old
+/// copy byte for byte. Once the old copy is removed, the same restore goes on, puts the tree in
+/// place, and `telemetry.place` names the state root with the store in memory as its pending
+/// record. Break: drop the look of the old copy, and the restore writes over it.
 #[test]
 fn a_restore_over_an_old_copy_in_the_state_root_refuses() {
     let (dir, roots) = adopted();
     let archive = archive_with_a_query_log(dir.path(), &roots);
     place_naming(&roots, query_log::Root::Runtime);
     let place = std::fs::read(roots.state.path.join("telemetry.place")).unwrap();
-    let old = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
+    let old_copy = roots.state.path.join(OLD_SEGMENT);
+    std::fs::create_dir_all(old_copy.parent().unwrap()).unwrap();
+    std::fs::write(&old_copy, b"old rows").unwrap();
     let mut report = Vec::new();
     let refused = restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
         .expect_err("an old copy in the state root");
     assert!(
-        refused.contains("holds an old copy of the query log: telemetry.sqlite ("),
+        refused.contains(&format!(
+            "holds an old copy of the query log: {OLD_SEGMENT} ("
+        )),
         "{refused}"
     );
     assert!(!state::backup::unfinished(&roots.state.path));
@@ -73,14 +82,9 @@ fn a_restore_over_an_old_copy_in_the_state_root_refuses() {
         std::fs::read(roots.state.path.join("telemetry.place")).unwrap(),
         place
     );
-    assert_eq!(
-        std::fs::read(roots.state.path.join(query_log::FILE)).unwrap(),
-        old
-    );
+    assert_eq!(std::fs::read(&old_copy).unwrap(), b"old rows");
 
-    for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(roots.state.path.join(format!("{}{side}", query_log::FILE)));
-    }
+    std::fs::remove_dir_all(roots.state.path.join(query_log::backup::TREE)).unwrap();
     let mut report = Vec::new();
     restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report).unwrap();
     let said = String::from_utf8(report).unwrap();
@@ -98,7 +102,7 @@ fn a_restore_over_an_old_copy_in_the_state_root_refuses() {
         recorded.cleanup.map(|cleanup| cleanup.place.root()),
         Some(query_log::Root::Runtime)
     );
-    assert!(roots.state.path.join(query_log::FILE).exists());
+    assert!(roots.state.path.join(SEGMENT).exists());
 }
 
 /// A `telemetry.place` that does not read: the restore leaves the query log of the archive out,
@@ -139,7 +143,6 @@ fn a_directory_at_the_new_place_file_refuses_the_restore_before_its_mark() {
     let _ = std::fs::remove_file(roots.state.path.join("telemetry.place"));
     let obstruction = roots.state.path.join("telemetry.place.new");
     std::fs::create_dir(&obstruction).unwrap();
-    let log = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
     let mut report = Vec::new();
     let refused = restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
         .expect_err("a directory at telemetry.place.new");
@@ -149,10 +152,7 @@ fn a_directory_at_the_new_place_file_refuses_the_restore_before_its_mark() {
     );
     assert!(!state::backup::unfinished(&roots.state.path));
     assert!(!roots.state.path.join("telemetry.place").exists());
-    assert_eq!(
-        std::fs::read(roots.state.path.join(query_log::FILE)).unwrap(),
-        log
-    );
+    assert!(!roots.state.path.join(SEGMENT).exists());
 
     std::fs::remove_dir(&obstruction).unwrap();
     let mut report = Vec::new();
@@ -182,9 +182,6 @@ fn a_restore_after_a_swapped_runtime_root_says_what_the_start_reports() {
     };
     let (dir, roots) = adopted();
     let archive = archive_with_a_query_log(dir.path(), &roots);
-    for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(roots.state.path.join(format!("{}{side}", query_log::FILE)));
-    }
     // Two runtime roots of before, each with a store in memory, renamed aside.
     let store = |root: &str, id: query_log::StoreId| {
         let root = dir.path().join(root);

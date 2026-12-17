@@ -379,6 +379,14 @@ pub(super) fn backup_reporting(
              redactions"
         ))?;
     }
+    // The file of the query log of an older build stays out.
+    if let Some(path) = &backed.old_log_left_out {
+        say(format!(
+            "the archive carries no copy of {}, the query log of an older build, which this \
+             server no longer reads. It stays in the state root as it is",
+            path.display()
+        ))?;
+    }
     // The query log only in the state root.
     if let Some(why) = &backed.telemetry_left_out {
         say(format!("{why}. The archive carries no query log"))?;

@@ -2,7 +2,8 @@
 //! entries that `tar` unpacks, and the unpacked entries meet the reserved names of a node too.
 
 use super::tests::{
-    a_server, a_server_with_telemetry, placed, rewrite_with, with_listed, with_unlisted,
+    a_server, a_server_with_a_database, keys_in, placed, planted_at_the_put, rewrite_with,
+    with_listed, with_unlisted,
 };
 use super::*;
 
@@ -260,27 +261,26 @@ fn an_unpacked_reserved_name_is_refused() {
 }
 
 /// A rollback journal of the database that was here goes with the restore, as its log and its
-/// shared memory do, and the restored store opens. Break: remove `-journal` from the side files that
-/// `put_file` removes, and the journal stays.
+/// shared memory do, and the restored store opens. The journal comes after the sweep, right before
+/// the put of the database, so the put alone meets it. Break: remove `-journal` from the side files
+/// that `put_file` removes, and the journal stays.
 #[test]
 fn a_restored_database_leaves_no_old_rollback_journal() {
-    let (dir, what) = a_server_with_telemetry();
+    let (dir, what, database) = a_server_with_a_database();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
-    let journal = what
-        .state_root
-        .join(format!("{}-journal", ::query_log::FILE));
-    std::fs::write(&journal, "old pages").unwrap();
+    let journal = database.with_file_name("keys.sqlite-journal");
+    let at = journal.clone();
+    let _hooked = planted_at_the_put(&what.state_root, move |_| {
+        std::fs::write(&at, "old pages").unwrap();
+    });
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     placed(&staged, &what.state_root).unwrap();
     assert!(
         std::fs::symlink_metadata(&journal)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     );
-    drop(
-        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
-            .unwrap(),
-    );
+    assert_eq!(keys_in(&database), 1);
 }
 
 /// The archive `from` again at `to`: each entry for which `keep` holds, then what `extra` appends.
@@ -500,11 +500,12 @@ fn a_file_of_the_config_root_under_such_a_name_comes_back_whole() {
 }
 
 /// A directory at the name of a side file of a database that the restore puts in place is a
-/// blocker before the mark, and the error of the put names the side file, not the database.
-/// Break: show the path of the database in the error.
+/// blocker before the mark, by its own path. One that comes after the sweep of `secrets/`, right
+/// before the put, stops the put, and the error names the side file, not the database. Break: show
+/// the path of the database in the error.
 #[test]
 fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
-    let (dir, what) = a_server_with_telemetry();
+    let (dir, what, database) = a_server_with_a_database();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
@@ -513,14 +514,16 @@ fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
         database_side_blockers(&staged, &pinned).unwrap(),
         Vec::<PathBuf>::new()
     );
-    let journal = what
-        .state_root
-        .join(format!("{}-journal", ::query_log::FILE));
+    let journal = database.with_file_name("keys.sqlite-journal");
     std::fs::create_dir(&journal).unwrap();
     assert_eq!(
         database_side_blockers(&staged, &pinned).unwrap(),
         vec![journal.clone()]
     );
+    let at = journal.clone();
+    let _hooked = planted_at_the_put(&what.state_root, move |_| {
+        let _ = std::fs::create_dir(&at);
+    });
     let error = put_in_place(&staged, &pinned).expect_err("a directory at the journal");
     assert!(
         refusal(&error).contains(&journal.display().to_string()),

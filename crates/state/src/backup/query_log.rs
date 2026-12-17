@@ -42,21 +42,21 @@ pub enum QueryLogPlan {
 /// state root of `root`, before the mark, and a refusal of the whole restore where the state root
 /// is not one to take the log, each with a way out. It reads, and writes nothing in the state root.
 /// Where the plan leaves the log of the archive out, it holds it back in `staged`, so no step of the
-/// restore reads, probes or puts it in place.
+/// restore reads, probes or puts it in place. `telemetry.sqlite`, the query log of an older build,
+/// is no part of the plan: the stage holds it back ([`Staged::holds_old_log`]), and the files of the
+/// old store here, `telemetry.sqlite` with its copies and its side files, stay as they are.
 ///
-/// 1. No log in the archive: [`QueryLogPlan::NotCarried`].
+/// 1. No tree in the archive: [`QueryLogPlan::NotCarried`].
 /// 2. A configuration that keeps the log in memory: left out, and the log here stays as it is.
 /// 3. A `telemetry.place` that does not read: left out, and the file is not written over.
-/// 4. A file that a rewrite of the query log held aside in the state root: refused, since the
-///    restored file would stand beside a publication that no sweep can prove.
-/// 5. A move from memory to the state root, where `telemetry.place` names the runtime root: the
-///    state root must hold no file of the query log, which would be an old copy.
+/// 4. A move from memory to the state root, where `telemetry.place` names the runtime root: the
+///    state root must hold no file of the tree, which would be an old copy.
 ///    And the store in memory must not be, hold or sit inside the state root, by the identities of
 ///    the directories on both canonical paths, since its old copy could then never be reported.
 ///    A record of the runtime root that is not
 ///    bound to this state root keeps the first refusal, and then takes a new id with no pending
 ///    record and no old copy, since that store is of another state root.
-/// 6. Where the run writes `telemetry.place`, a `telemetry.place.new` that is no file would stop
+/// 5. Where the run writes `telemetry.place`, a `telemetry.place.new` that is no file would stop
 ///    that write after the mark at each run, so it refuses now.
 ///
 /// The old copy and the older copy that the record cannot keep come from the look of the start, on
@@ -80,11 +80,12 @@ fn plan_for(
     runtime_root: &Path,
     storage: Storage,
 ) -> Result<QueryLogPlan, StoreError> {
-    // The old file of the log, or any entry of its tree.
-    let carried = staged.manifest.entries.iter().any(|entry| {
-        (entry.path == Path::new(::query_log::FILE) || entry.path.starts_with(TREE))
-            && !staged.sealed.contains(&entry.path)
-    });
+    // Any entry of the tree. The file of the old log is held back on its own.
+    let carried = staged
+        .manifest
+        .entries
+        .iter()
+        .any(|entry| entry.path.starts_with(TREE) && !staged.sealed.contains(&entry.path));
     if !carried {
         return Ok(QueryLogPlan::NotCarried);
     }
@@ -105,26 +106,6 @@ fn plan_for(
             )));
         }
     };
-    let in_memory = found.filter(|found| found.place.root() == Root::Runtime);
-    let asides = crate::rewrite::asides(state_root, crate::rewrite::Store::Telemetry)?;
-    if !asides.is_empty() {
-        let way_out = match in_memory {
-            // The query log runs in memory, so no start sweeps the state root and no rewrite takes
-            // it: these files belong to the old copy there.
-            Some(_) => {
-                "They belong to an old copy of the query log, since it runs in memory. \
-                        Remove them by hand, and run the restore again"
-            }
-            None => {
-                "Start the server once, which sorts them out or names the file to keep, or \
-                     run tadoru rewrite --only telemetry, then run the restore again"
-            }
-        };
-        return Err(refused(format!(
-            "the state root holds {}, which a rewrite of the query log left. {way_out}",
-            asides.join(", ")
-        )));
-    }
     let identity = identity_of(state_root)?;
     let boot = boot_at(state_root);
     let anew = || QueryLogPlan::StateRoot {
@@ -147,8 +128,7 @@ fn plan_for(
             unkept: None,
         },
         Some(found) => {
-            let mut old = old_copy_files(state_root)?;
-            old.extend(old_tree_files(state_root)?);
+            let old = old_tree_files(state_root)?;
             if !old.is_empty() {
                 let total: u64 = old.iter().map(|(_, octets)| octets).sum();
                 let files: Vec<String> = old
@@ -290,6 +270,51 @@ pub fn write_query_log_place(plan: &QueryLogPlan, root: &PinnedRoot) -> Result<(
     Ok(())
 }
 
+/// Why `path` of an archive is refused where it lies below `telemetry.sqlite`, in any case: an
+/// archive of an older build holds that name as one file, and a path below it would make the
+/// restore put a directory at the name of the file of the node.
+pub(super) fn below_old_log(path: &Path) -> Option<&'static str> {
+    let mut parts = path.components();
+    let first = parts
+        .next()?
+        .as_os_str()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    (first == ::query_log::FILE && parts.next().is_some()).then_some(super::OLD_LOG_REFUSAL)
+}
+
+/// Why an entry that `tar` unpacked at the top of the state root, `name` of the kind `kind`, is
+/// refused where it has the name `telemetry.sqlite`, in any case, and is no regular file.
+pub(super) fn old_log_kind(name: &str, kind: rustix::fs::FileType) -> Option<&'static str> {
+    (name.eq_ignore_ascii_case(::query_log::FILE) && kind != rustix::fs::FileType::RegularFile)
+        .then_some(super::OLD_LOG_REFUSAL)
+}
+
+/// The entry `telemetry.sqlite` of `manifest`, the query log of an older build, where it holds one:
+/// the stage holds it back from the start, so no put in place writes it.
+pub(super) fn old_log_held(manifest: &super::Manifest) -> Vec<PathBuf> {
+    manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.path == Path::new(::query_log::FILE))
+        .map(|entry| entry.path.clone())
+        .collect()
+}
+
+/// The path of `telemetry.sqlite`, the query log of an older build, where `what` asks for the
+/// query log and the file stands in the state root, with a warning: the archive never carries it.
+pub(super) fn old_log_left_out(what: &super::What) -> Option<PathBuf> {
+    let old_log = what.state_root.join(::query_log::FILE);
+    (what.telemetry && std::fs::symlink_metadata(&old_log).is_ok()).then(|| {
+        tracing::warn!(
+            path = %old_log.display(),
+            "the archive carries no copy of the query log of an older build, which no store of \
+             this build reads"
+        );
+        old_log
+    })
+}
+
 fn refused(problem: String) -> StoreError {
     StoreError::failed("planning the query log of the restore", &Message(problem))
 }
@@ -302,30 +327,6 @@ fn identity_of(directory: &Path) -> Result<(u64, u64), StoreError> {
     std::fs::metadata(directory)
         .map(|metadata| (metadata.dev(), metadata.ino()))
         .map_err(|error| StoreError::unopenable(directory, &error))
-}
-
-/// The names of the query log in the state root, with no link followed, and the octets of each that
-/// stands: the store, its side files, and the copy of a rewrite with its side files. Anything that
-/// stands at one of those names counts, a link, a directory or a side file with no main file among
-/// them.
-fn old_copy_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
-    let rewrite = format!("{}{}", ::query_log::FILE, crate::rewrite::COPY_SUFFIX);
-    let mut names = Vec::new();
-    for base in [::query_log::FILE, rewrite.as_str()] {
-        names.push(base.to_string());
-        for side in super::SIDE_FILES {
-            names.push(format!("{base}{side}"));
-        }
-    }
-    let mut found = Vec::new();
-    for name in names {
-        match std::fs::symlink_metadata(state_root.join(&name)) {
-            Ok(metadata) => found.push((name, metadata.len())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(StoreError::unopenable(&state_root.join(&name), &error)),
-        }
-    }
-    Ok(found)
 }
 
 /// The files of the tree in the state root, `telemetry/`, by a walk with no link followed, and the

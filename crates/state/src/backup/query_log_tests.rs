@@ -3,7 +3,8 @@
 
 use std::os::unix::fs::MetadataExt as _;
 
-use super::tests::{a_server, placed};
+use super::tests::{a_server, a_server_with_telemetry, placed};
+use super::tree_tests::{COPIED, a_tree};
 use super::*;
 use ::query_log::place_file::{self, Cleanup, Recorded};
 use ::query_log::{OldCopy, Place, Root, Storage, StoreId};
@@ -15,18 +16,15 @@ fn identity(path: &Path) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-/// A state root of [`a_server`] with a query log, an archive that carries it, the staged archive,
-/// and a runtime root beside the state root.
+/// A state root of [`a_server_with_telemetry`] with a tree of the query log, an archive that
+/// carries it, the staged archive, and a runtime root beside the state root.
 fn an_archive_with_a_query_log() -> (tempfile::TempDir, What, Staged, PathBuf) {
-    let (dir, mut what) = a_server();
-    drop(::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap());
-    what.telemetry = true;
+    let (dir, what) = a_server_with_telemetry();
+    a_tree(&what.state_root);
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
-    // The query log of the archive is in it, so the one here can go.
-    for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(what.state_root.join(format!("{}{side}", ::query_log::FILE)));
-    }
+    // The tree of the archive is in it, so the one here can go.
+    std::fs::remove_dir_all(what.state_root.join(::query_log::backup::TREE)).unwrap();
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     let runtime = dir.path().join("run");
     std::fs::create_dir(&runtime).unwrap();
@@ -156,47 +154,71 @@ fn the_plan_leaves_the_log_out_for_memory_and_for_a_damaged_file() {
     );
 }
 
-/// A move to the state root refuses where the state root holds any file of the query log, a link
-/// and a side file with no main file among them, and names each with its octets, before the mark;
-/// once they are gone the plan goes on. Break: look at
-/// `telemetry.sqlite` alone, and a side file with no main file passes.
+/// A move to the state root refuses where the state root holds a file of the tree, a link among
+/// them, and names each with its octets, before the mark. The files of the old store, the main file,
+/// its side files and the copy of a rewrite, refuse nothing: no store of this build reads them, and
+/// the restore never writes them. Once the tree is gone the plan goes on, and a restore leaves each
+/// file of the old store byte for byte. Break: count the files of the old store as an old copy, and
+/// the plan refuses over `telemetry.sqlite`.
 #[test]
-fn a_move_over_an_old_copy_in_the_state_root_refuses() {
+fn a_move_over_an_old_copy_of_the_tree_refuses_and_not_over_the_old_store() {
     let (dir, what, mut staged, runtime) = an_archive_with_a_query_log();
     let root = &what.state_root;
     in_memory(root, &runtime);
-    for name in [
+    let old_store = [
         "telemetry.sqlite",
         "telemetry.sqlite-wal",
         "telemetry.sqlite-journal",
         "telemetry.sqlite.rewrite",
         "telemetry.sqlite.rewrite-shm",
-    ] {
-        std::fs::write(root.join(name), b"old rows").unwrap();
-        let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err(name);
-        assert!(
-            error.to_string().contains(&format!(
-                "holds an old copy of the query log: {name} (8 octets), 8 octets in all"
-            )),
-            "{name}: {error}"
-        );
-        std::fs::remove_file(root.join(name)).unwrap();
+    ];
+    for name in old_store {
+        std::fs::write(root.join(name), name.as_bytes()).unwrap();
     }
     std::os::unix::fs::symlink(
         dir.path().join("elsewhere"),
         root.join("telemetry.sqlite-shm"),
     )
     .unwrap();
-    let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err("a link");
+    let tree = root.join(::query_log::backup::TREE);
+    std::fs::create_dir_all(tree.join("log/2026/12/10")).unwrap();
+    std::fs::write(tree.join("log/2026/12/10/001.seg"), b"old rows").unwrap();
+    let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err("a segment");
     assert!(
-        error.to_string().contains("telemetry.sqlite-shm"),
+        error.to_string().contains(
+            "holds an old copy of the query log: telemetry/log/2026/12/10/001.seg (8 octets), 8 \
+             octets in all"
+        ),
         "{error}"
     );
-    std::fs::remove_file(root.join("telemetry.sqlite-shm")).unwrap();
-    assert!(matches!(
-        plan(&mut staged, root, &runtime, Storage::Disk).unwrap(),
-        QueryLogPlan::StateRoot { place: Some(_), .. }
-    ));
+    std::fs::remove_dir_all(&tree).unwrap();
+    std::fs::create_dir(&tree).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), tree.join("link")).unwrap();
+    let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err("a link");
+    assert!(error.to_string().contains("telemetry/link"), "{error}");
+    std::fs::remove_dir_all(&tree).unwrap();
+
+    let planned = plan(&mut staged, root, &runtime, Storage::Disk).unwrap();
+    assert!(
+        matches!(planned, QueryLogPlan::StateRoot { place: Some(_), .. }),
+        "{planned:?}"
+    );
+    write_query_log_place(&planned, &PinnedRoot::open(root).unwrap()).unwrap();
+    placed(&staged, root).unwrap();
+    for name in old_store {
+        assert_eq!(
+            std::fs::read(root.join(name)).unwrap(),
+            name.as_bytes(),
+            "{name}"
+        );
+    }
+    assert!(
+        std::fs::symlink_metadata(root.join("telemetry.sqlite-shm"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(root.join(COPIED[1])).unwrap(), b"file 1");
 }
 
 /// A store in memory that sits inside the state root, `STATE_ROOT/run/telemetry-<id>`, refuses the
@@ -225,76 +247,59 @@ fn a_store_in_memory_inside_the_state_root_refuses_the_move() {
     ));
 }
 
-/// A file that a rewrite of the query log held aside in the state root refuses the restore, with
-/// `telemetry.place` naming the state root and naming the runtime root. A copy
-/// with no aside does not refuse. Break: drop the look for the asides.
+/// A file that a rewrite of the old store held aside in the state root refuses nothing, with
+/// `telemetry.place` naming the state root and naming the runtime root: it belongs to the old store,
+/// which no store of this build reads, and a restore leaves it byte for byte. Break: keep the look
+/// for the asides, and both plans refuse.
 #[test]
-fn an_aside_of_a_rewrite_in_the_state_root_refuses_the_restore() {
-    let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
-    let root = &what.state_root;
-    let aside = root.join("telemetry.sqlite.rewrite-aside-1-2-3-0000");
-    std::fs::write(&aside, b"aside").unwrap();
-    place_file::write(
-        root,
-        &Recorded {
-            place: Place::new(Root::State, ID),
-            identity: identity(root),
-            boot: None,
-            runtime_root: None,
-            state_root: None,
-            cleanup: None,
-        },
-    )
-    .unwrap();
-    for case in ["the state root", "the runtime root"] {
-        let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err(case);
-        assert!(
-            error.to_string().contains(
-                "telemetry.sqlite.rewrite-aside-1-2-3-0000, which a rewrite of the query log left"
-            ),
-            "{case}: {error}"
-        );
-        in_memory(root, &runtime);
-    }
-    std::fs::remove_file(&aside).unwrap();
-    place_file::write(
-        root,
-        &Recorded {
-            place: Place::new(Root::State, ID),
-            identity: identity(root),
-            boot: None,
-            runtime_root: None,
-            state_root: None,
-            cleanup: None,
-        },
-    )
-    .unwrap();
-    std::fs::write(root.join("telemetry.sqlite.rewrite"), b"a copy").unwrap();
-    assert_eq!(
-        plan(&mut staged, root, &runtime, Storage::Disk).unwrap(),
-        QueryLogPlan::StateRoot {
-            place: None,
-            old_copy: None,
-            unkept: None,
+fn an_aside_of_a_rewrite_of_the_old_store_refuses_nothing() {
+    for runtime_place in [false, true] {
+        let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
+        let root = &what.state_root;
+        let aside = root.join("telemetry.sqlite.rewrite-aside-1-2-3-0000");
+        std::fs::write(&aside, b"aside").unwrap();
+        match runtime_place {
+            true => drop(in_memory(root, &runtime)),
+            false => place_file::write(
+                root,
+                &Recorded {
+                    place: Place::new(Root::State, ID),
+                    identity: identity(root),
+                    boot: None,
+                    runtime_root: None,
+                    state_root: None,
+                    cleanup: None,
+                },
+            )
+            .unwrap(),
         }
-    );
+        let planned = plan(&mut staged, root, &runtime, Storage::Disk).unwrap();
+        assert!(
+            matches!(planned, QueryLogPlan::StateRoot { .. }),
+            "{runtime_place}: {planned:?}"
+        );
+        write_query_log_place(&planned, &PinnedRoot::open(root).unwrap()).unwrap();
+        placed(&staged, root).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), b"aside", "{runtime_place}");
+    }
 }
 
 /// A query log held back stays in the archive: no put in place writes it and no listing names it,
-/// and the query log here is left byte for byte. The write of the place writes the plan's record,
-/// and nothing for a plan that leaves the log out. Break: put the held-back entry in place.
+/// and the tree here is left byte for byte. The write of the place writes the plan's record, and
+/// nothing for a plan that leaves the log out. Break: put the held-back entry in place.
 #[test]
 fn a_held_back_query_log_stays_in_the_archive() {
     let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
     let root = &what.state_root;
-    std::fs::write(root.join(::query_log::FILE), b"the log here").unwrap();
+    let here = root.join(COPIED[1]);
+    std::fs::create_dir_all(here.parent().unwrap()).unwrap();
+    std::fs::write(&here, b"the log here").unwrap();
     staged.hold_back_query_log();
-    assert!(!would_replace(&staged, root).contains(&root.join(::query_log::FILE)));
+    assert!(staged.holds_back_query_log());
+    assert!(!would_replace(&staged, root).contains(&here));
     placed(&staged, root).unwrap();
-    assert_eq!(
-        std::fs::read(root.join(::query_log::FILE)).unwrap(),
-        b"the log here"
-    );
+    assert_eq!(std::fs::read(&here).unwrap(), b"the log here");
+    std::fs::remove_dir_all(root.join(::query_log::backup::TREE)).unwrap();
 
     let pinned = PinnedRoot::open(root).unwrap();
     write_query_log_place(&QueryLogPlan::LeftOut(String::from("why")), &pinned).unwrap();
@@ -605,40 +610,50 @@ fn a_restore_under_a_record_of_another_state_root_names_no_old_copy() {
     }
 }
 
-/// A restore under a record of another state root keeps its refusal where the state root holds
-/// files of the query log, so it never writes over rows on the disk: the main
-/// file, a side file alone, the copy of a rewrite with its side file, and an aside of a rewrite.
-/// Each file stays. Break: drop a record that is not bound before the refusals, and the plan goes
-/// on.
+/// A restore under a record of another state root keeps its refusal where the state root holds a
+/// file of the tree, so it never writes over rows on the disk: a segment, and a file of
+/// `set-aside/`. Each file stays. The files of the old store, the main file, a side file alone, the
+/// copy of a rewrite with its side file and an aside of a rewrite, refuse nothing and stay too.
+/// Break: drop a record that is not bound before the refusals, and the plan goes on over the tree.
 #[test]
-fn a_restore_under_a_record_of_another_state_root_refuses_over_files_of_the_query_log() {
-    let cases: [(&[&str], &str); 4] = [
-        (&["telemetry.sqlite"], "holds an old copy of the query log"),
-        (
-            &["telemetry.sqlite-wal"],
-            "holds an old copy of the query log",
-        ),
-        (
-            &["telemetry.sqlite.rewrite", "telemetry.sqlite.rewrite-wal"],
-            "holds an old copy of the query log",
-        ),
-        (
-            &["telemetry.sqlite.rewrite-aside-1-2-3-0000"],
-            "which a rewrite of the query log left",
-        ),
-    ];
-    for (names, words) in cases {
+fn a_restore_under_a_record_of_another_state_root_refuses_over_files_of_the_tree() {
+    for name in ["telemetry/log/2026/12/10/001.seg", "telemetry/set-aside/x"] {
         let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
         let root = &what.state_root;
         foreign(root, &runtime, Some((1, 1)));
-        for name in names {
-            std::fs::write(root.join(name), name.as_bytes()).unwrap();
-        }
-        let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err(names[0]);
-        assert!(error.to_string().contains(words), "{names:?}: {error}");
-        for name in names {
-            assert_eq!(std::fs::read(root.join(name)).unwrap(), name.as_bytes());
-        }
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.join(name), name.as_bytes()).unwrap();
+        let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err(name);
+        assert!(
+            error
+                .to_string()
+                .contains("holds an old copy of the query log"),
+            "{name}: {error}"
+        );
+        assert_eq!(std::fs::read(root.join(name)).unwrap(), name.as_bytes());
+    }
+    let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
+    let root = &what.state_root;
+    foreign(root, &runtime, Some((1, 1)));
+    let old_store = [
+        "telemetry.sqlite",
+        "telemetry.sqlite-wal",
+        "telemetry.sqlite.rewrite",
+        "telemetry.sqlite.rewrite-wal",
+        "telemetry.sqlite.rewrite-aside-1-2-3-0000",
+    ];
+    for name in old_store {
+        std::fs::write(root.join(name), name.as_bytes()).unwrap();
+    }
+    let planned = plan(&mut staged, root, &runtime, Storage::Disk).unwrap();
+    write_query_log_place(&planned, &PinnedRoot::open(root).unwrap()).unwrap();
+    placed(&staged, root).unwrap();
+    for name in old_store {
+        assert_eq!(
+            std::fs::read(root.join(name)).unwrap(),
+            name.as_bytes(),
+            "{name}"
+        );
     }
 }
 

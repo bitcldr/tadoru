@@ -416,21 +416,26 @@ fn tmpdir_on_the_file_system_of_the_archive_needs_the_staging_and_the_archive_to
 }
 
 /// The room counts each file that the backup stages: the state file, whose size bounds each copy of
-/// a part, and the query log `telemetry.sqlite` with their `-wal` files, the generations, the
-/// secrets and the tree. Beside the archive the place holds the staged copies
-/// and the archive, so it needs them twice, and the files here are large enough that a count
-/// which drops any of them falls below that.
+/// a part, with its `-wal`, the generations, the secrets and the tree. Beside the archive the place
+/// holds the staged copies and the archive, so it needs them twice, and the files here are large
+/// enough that a count which drops any of them falls below that. `telemetry.sqlite`, the query log
+/// of an older build, is never copied, so the room is the same with it large or gone. Break: count
+/// the old file with its `-wal`, and the room grows with it.
 #[test]
-fn the_room_counts_the_query_log_the_generations_the_secrets_and_the_tree() {
+fn the_room_counts_the_generations_the_secrets_and_the_tree_and_not_the_old_log() {
     let (dir, what) = a_server_with_telemetry();
     let tree = super::tree_tests::a_tree(&what.state_root);
     let mib = 1024 * 1024;
     // Sparse, so the sizes are large and the disk holds little.
     let grow = |path: &Path, bytes: u64| {
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .unwrap();
         file.set_len(bytes).unwrap();
     };
-    grow(&what.state_root.join(::query_log::FILE), 64 * mib);
     grow(&tree.join("rollups/2026-12.rollup"), 32 * mib);
     grow(&what.state_root.join("generations/1/server.toml"), 16 * mib);
     grow(&what.state_root.join("secrets/dnssec/key"), 8 * mib);
@@ -441,27 +446,35 @@ fn the_room_counts_the_query_log_the_generations_the_secrets_and_the_tree() {
         size(&path) + size(Path::new(&wal))
     };
     let state_file = with_wal(what.state_root.join(&state_file_names()[0]));
-    let log = with_wal(what.state_root.join(::query_log::FILE));
     let months = ::query_log::backup::tree_bytes(&what.state_root).unwrap();
     assert!(months >= 32 * mib, "the tree counts {months} bytes");
     let files = 16 * mib + 8 * mib + months;
 
     let place = dir.path().canonicalize().unwrap();
-    hooks::FREE.with(|free| *free.borrow_mut() = vec![(place, 0)]);
-    let error = write_with(
-        &what,
-        &dir.path().join("backup.tar.gz"),
-        &mut Heard::default(),
-    )
-    .unwrap_err()
-    .to_string();
-    let need = needed(&error);
-    let staged = state_file + log + files;
+    let need = || {
+        hooks::FREE.with(|free| *free.borrow_mut() = vec![(place.clone(), 0)]);
+        let error = write_with(
+            &what,
+            &dir.path().join("backup.tar.gz"),
+            &mut Heard::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        needed(&error)
+    };
+    let old = what.state_root.join(::query_log::FILE);
+    let old_wal = what.state_root.join(format!("{}-wal", ::query_log::FILE));
+    grow(&old, 64 * mib);
+    grow(&old_wal, 64 * mib);
+    let beside = need();
+    let staged = state_file + files;
     assert!(
-        need >= 2 * staged + staging::SLACK,
-        "the room drops a file: {need} for {staged} staged bytes, the query log {log}, the \
-         tree {months}"
+        beside >= 2 * staged + staging::SLACK,
+        "the room drops a file: {beside} for {staged} staged bytes, the tree {months}"
     );
+    std::fs::remove_file(&old).unwrap();
+    std::fs::remove_file(&old_wal).unwrap();
+    assert_eq!(need(), beside, "the old query log takes no room");
 }
 
 /// A failure at the publication of the archive removes the partial archive and the staging folder,

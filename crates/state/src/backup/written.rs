@@ -55,27 +55,18 @@ pub fn write_with(
     };
     let telemetry = what.telemetry && telemetry_left_out.is_none();
 
-    // The room, before any lock and any copy: the state file and the databases of the query log by
-    // their sizes with their `-wal`.
+    // The room, before any lock and any copy: the state file by its size with its `-wal`. The file
+    // of the old query log is never copied, so it takes no room.
     let [state_file, wal, ..] = state_file_names();
     let with_wal = |folder: &Path| {
         let size = |name: &str| std::fs::metadata(folder.join(name)).map_or(0, |found| found.len());
         size(&state_file).saturating_add(size(&wal))
     };
     // The part of the query log is a snapshot of the state file, inside the bound of its size.
-    let log = match telemetry {
-        true => [::query_log::FILE, &format!("{}-wal", ::query_log::FILE)]
-            .iter()
-            .map(|name| {
-                std::fs::metadata(what.state_root.join(name)).map_or(0, |found| found.len())
-            })
-            .sum(),
-        false => 0,
-    };
     let sealed = what.passphrase.is_some();
     tree::sizes(
         &what.state_root,
-        (with_wal(&what.state_root), log),
+        with_wal(&what.state_root),
         sealed,
         telemetry,
     )?

@@ -31,6 +31,11 @@ impl Store {
     /// build: a rewrite never opens them.
     pub const ALL: [Self; 2] = [Self::State, Self::Telemetry];
 
+    /// The stores that the start sweeps and that a bare `tadoru rewrite` takes: the state file
+    /// alone. The query log is a log of segments, which needs no rewrite, so the files of the old
+    /// store, `telemetry.sqlite` with its copies and its side files, stay as they are.
+    pub const SWEPT: [Self; 1] = [Self::State];
+
     /// The name of its file under the state root.
     pub const fn file(self) -> &'static str {
         match self {
@@ -146,13 +151,9 @@ pub fn sweep(root: &Root, store: Store) -> Result<Vec<Swept>, StoreError> {
     sweep_copies(root, store.file())
 }
 
-/// [`sweep`] for every store, for the start of the server under its claim of the root: a copy of
-/// the state file that a rewrite left holds verifiers. What it did with each file.
-///
-/// The query log is swept only where `telemetry.place` names the state root, or is missing. Where
-/// it names the runtime root, the files of the query log in the state root are an old copy, which
-/// the server never deletes or changes. Where it does not read, the
-/// place is not known, and nothing of the query log is touched.
+/// [`sweep`] for each store of [`Store::SWEPT`], for the start of the server under its claim of
+/// the root: a copy of the state file that a rewrite left holds verifiers. What it did with each
+/// file. No name of the old query log is touched.
 ///
 /// The sweep of the state file runs under the gate and the lock of the accounts, exclusive, where
 /// its publication left a file aside, as the command takes them: an account command can be writing
@@ -162,12 +163,7 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
         return Ok(Vec::new());
     };
     let mut deleted = Vec::new();
-    let telemetry_here = query_log::place_file::query_log_root(state_root)
-        == query_log::place_file::QueryLogRoot::State;
-    for store in Store::ALL {
-        if store == Store::Telemetry && !telemetry_here {
-            continue;
-        }
+    for store in Store::SWEPT {
         let _accounts = match store.holds_accounts() && root.holds_aside(store.file())? {
             true => Some(root.take_accounts_waiting(|| {})?),
             false => None,
@@ -178,10 +174,7 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
 }
 
 /// The names of the files that a publication of a rewrite of `store` held aside in `state_root`,
-/// sorted, with no write and no lock. Empty where the state root is not there. The start asks it
-/// where it takes the state root as the place of the query log while `telemetry.place` names the
-/// runtime root or does not read, the case that [`sweep_all`] leaves alone: an aside there was
-/// never sorted out, and a store with an unresolved publication stays closed.
+/// sorted, with no write and no lock. Empty where the state root is not there.
 pub fn asides(state_root: &Path, store: Store) -> Result<Vec<String>, StoreError> {
     let Some(root) = Root::open(state_root)? else {
         return Ok(Vec::new());

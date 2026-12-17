@@ -1,7 +1,8 @@
 //! `tadoru rewrite`, the built binary: a stopped root is
 //! rewritten and the server starts on it, a running server keeps it out, the mark of a restore and
-//! a start that did not finish refuse it, `--only` names its stores, and an account command holds
-//! the rewrite of the state file.
+//! a start that did not finish refuse it, `--only` names its store and refuses the query log, which
+//! needs no rewrite, and an account command holds the rewrite of the state file. No run and no
+//! start touches a file of the old query log, `telemetry.sqlite`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -90,8 +91,9 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A state root under `dir` with the state file and `telemetry.sqlite`, made by their own opens,
-/// and the files of the accounts and of the ledger of an older build, which no rewrite touches.
+/// A state root under `dir` with the state file and `telemetry.sqlite`, the query log of an older
+/// build, made by their own opens, and the files of the accounts and of the ledger of an older
+/// build. No rewrite touches a file of an older build.
 fn stores(dir: &Path) -> std::path::PathBuf {
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -114,7 +116,8 @@ fn older_files(state: &Path) -> Vec<(&'static str, Option<Vec<u8>>)> {
         .collect()
 }
 
-/// The inode of each store under `state` that is there, by its name.
+/// The inode of the state file and of `telemetry.sqlite` of an older build under `state`, where
+/// each is there, by its name: the rewrite replaces the first and never the second.
 fn inodes(state: &Path) -> Vec<(String, Option<u64>)> {
     state::rewrite::Store::ALL
         .iter()
@@ -258,11 +261,13 @@ fn held_at(gate: &Path, server: &mut Server) {
 
 /// A root that a start made: a rewrite beside the running server is refused and changes no store;
 /// once it is stopped, the rewrite rewrites the state file, and the next start deletes the copies
-/// that a rewrite left and serves. The query log starts on its own thread, and the start of the
+/// of the state file that a rewrite left, leaves the copy of the old query log, and serves. The
+/// query log starts on its own thread, and the start of the
 /// server does not wait for it, so a gate holds it before its flow runs until the refused rewrite
 /// is done, and the server is stopped only once the query log said it is ready. The log of
 /// segments makes no `telemetry.sqlite`, so the rewrite has none to rewrite. Breaks: no claim (the
-/// rewrite runs beside the server); no sweep at the start (the copies stay).
+/// rewrite runs beside the server); no sweep at the start (the copy of the state file stays);
+/// `Store::ALL` in the sweep (the copy of the old query log goes).
 #[cfg(debug_assertions)]
 #[test]
 fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
@@ -321,9 +326,12 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
     let seen = steps_until(&steps, "timer");
     drop(second);
     assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
-    for name in ["state.sqlite.rewrite", "telemetry.sqlite.rewrite-journal"] {
-        assert!(!state.join(name).exists(), "{name}");
-    }
+    // The start sweeps the copy of the state file, and leaves the copy of the old query log.
+    assert!(!state.join("state.sqlite.rewrite").exists());
+    assert_eq!(
+        std::fs::read(state.join("telemetry.sqlite.rewrite-journal")).unwrap(),
+        b"a copy that a rewrite left"
+    );
 }
 
 /// The mark of a restore that did not finish refuses the rewrite, and no store changes. Break: no
@@ -344,10 +352,11 @@ fn the_mark_of_a_restore_refuses_the_rewrite() {
     assert_eq!(inodes(&state), before);
 }
 
-/// `--only` rewrites the stores it names and leaves the others, and it repeats. With none, the
-/// state file and the query log are rewritten. The files of an older build stand beside them and
-/// keep their bytes. Breaks: every store rewritten whatever `--only` says; the default without the
-/// query log; a rewrite that reads or replaces a file of an older build.
+/// `--only state` rewrites the state file, and a bare run does too. `--only telemetry`, alone or
+/// beside `--only state`, refuses with its line before it opens anything, and changes nothing. No
+/// run touches `telemetry.sqlite` of an older build, and the files of an older build keep their
+/// bytes. Breaks: `--only telemetry` taken as a store; the bare run with the old query log; a
+/// rewrite that reads or replaces a file of an older build.
 #[test]
 fn only_names_its_stores() {
     let dir = tempfile::tempdir().unwrap();
@@ -362,6 +371,7 @@ fn only_names_its_stores() {
             .collect::<Vec<_>>(),
         ["state.sqlite", "telemetry.sqlite"]
     );
+    let log = std::fs::read(state.join(query_log::FILE)).unwrap();
 
     let done = rewrite(dir.path(), &["--only", "state"]);
     assert!(done.status.success(), "{}", text(&done.stderr));
@@ -372,30 +382,39 @@ fn only_names_its_stores() {
     assert!(out.contains("rewrote state.sqlite: "), "{out}");
     assert!(!out.contains("telemetry.sqlite"), "{out}");
 
-    let before = after;
-    let done = rewrite(dir.path(), &["--only", "telemetry", "--only", "state"]);
-    assert!(done.status.success(), "{}", text(&done.stderr));
-    let after = inodes(&state);
-    assert_ne!(after[0], before[0]);
-    assert_ne!(after[1], before[1]);
+    for only in [
+        &["--only", "telemetry"][..],
+        &["--only", "telemetry", "--only", "state"][..],
+    ] {
+        let before = inodes(&state);
+        let refused = rewrite(dir.path(), only);
+        assert!(!refused.status.success(), "{only:?}");
+        let said = text(&refused.stderr);
+        assert!(said.contains("the query log is a log of segments, which needs no rewrite, so tadoru rewrite no longer takes telemetry"), "{only:?}: {said}");
+        assert!(said.contains("Nothing was rewritten"), "{only:?}: {said}");
+        assert_eq!(inodes(&state), before, "{only:?}");
+    }
 
-    // With no `--only`, the same two.
-    let before = after;
+    // With no `--only`, the state file alone.
+    let before = inodes(&state);
     let done = rewrite(dir.path(), &[]);
     assert!(done.status.success(), "{}", text(&done.stderr));
     let after = inodes(&state);
     assert_ne!(after[0], before[0]);
-    assert_ne!(after[1], before[1]);
+    assert_eq!(after[1], before[1]);
     let out = text(&done.stdout);
+    assert!(!out.contains("telemetry.sqlite"), "{out}");
     for older in state::older_build::FILES {
         assert!(!out.contains(older), "{older}: {out}");
     }
     assert_eq!(older_files(&state), older);
+    assert_eq!(std::fs::read(state.join(query_log::FILE)).unwrap(), log);
 }
 
 /// The words of the stores that an older build kept in files of their own are no word of `--only`:
-/// the command refuses each at its parse, names the two that stand, and changes nothing. Break:
-/// a word kept as an alias of `state`.
+/// the command refuses each at its parse, names the one store that it takes, and changes nothing.
+/// `telemetry` is no store of the list, and its own refusal says why. Breaks: a word kept as an
+/// alias of `state`; `telemetry` listed as a store.
 #[test]
 fn the_words_of_the_older_stores_are_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -406,22 +425,25 @@ fn the_words_of_the_older_stores_are_refused() {
         assert!(!refused.status.success(), "{word}");
         let said = text(&refused.stderr);
         assert!(said.contains("invalid value"), "{word}: {said}");
-        assert!(
-            said.contains("[possible values: state, telemetry]"),
-            "{word}: {said}"
-        );
+        assert!(said.contains("[possible values: state]"), "{word}: {said}");
         assert_eq!((inodes(&state), older_files(&state)), before, "{word}");
     }
 }
 
-/// The first store that refuses stops the run, and the lists say what it rewrote and what it did
-/// not reach. A start that did not finish a publication of `state.sqlite` refuses at the look, before
-/// any write, and the query log, which is there, is listed as not reached; a store of a later build
-/// refuses at its rewrite, after the stores before it. Breaks: the run goes on after a refusal.
+/// A refusal of the state file stops the run and says what it rewrote: a start that did not finish a
+/// publication of `state.sqlite` refuses at the look, before any write. The run takes one store, so
+/// it lists none as not reached, also beside `telemetry.sqlite` of an older build, which it never
+/// looks at, at any schema. Breaks: the run goes on after a refusal; the old query log chosen.
 #[test]
 fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
+    // The old query log at a schema of a later build, which a rewrite of it would refuse.
+    rusqlite::Connection::open(state.join(query_log::FILE))
+        .unwrap()
+        .execute_batch("INSERT INTO schema_version (version) VALUES (999)")
+        .unwrap();
+    let log = std::fs::read(state.join(query_log::FILE)).unwrap();
     std::fs::write(state.join(state::publish::NEW_FILE), b"").unwrap();
     let before = inodes(&state);
     let refused = rewrite(dir.path(), &[]);
@@ -432,53 +454,25 @@ fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
         "{said}"
     );
     assert!(
-        said.contains("rewrote: none\nrefused: state.sqlite\n"),
+        said.contains("rewrote: none\nrefused: state.sqlite"),
         "{said}"
     );
-    assert!(said.contains("not reached: telemetry.sqlite."), "{said}");
+    assert!(!said.contains("not reached"), "{said}");
+    assert!(!said.contains("telemetry.sqlite"), "{said}");
     assert_eq!(inodes(&state), before);
 
-    // A query log that is not there is no store that was not reached: the run refuses at the state file, and lists none.
-    let log = std::fs::read(state.join(query_log::FILE)).unwrap();
-    std::fs::remove_file(state.join(query_log::FILE)).unwrap();
-    let refused = rewrite(dir.path(), &[]);
-    assert!(!refused.status.success());
-    let said = text(&refused.stderr);
-    assert!(!said.contains("not reached"), "{said}");
-    assert!(
-        said.contains("rewrote: none\nrefused: state.sqlite\n"),
-        "{said}"
-    );
-    std::fs::write(state.join(query_log::FILE), log).unwrap();
-    let before = inodes(&state);
     std::fs::remove_file(state.join(state::publish::NEW_FILE)).unwrap();
-
-    // A query log of a later build refuses at its rewrite, after the state file is rewritten.
-    rusqlite::Connection::open(state.join(query_log::FILE))
-        .unwrap()
-        .execute_batch("INSERT INTO schema_version (version) VALUES (999)")
-        .unwrap();
-    let refused = rewrite(dir.path(), &[]);
-    assert!(!refused.status.success());
-    let said = text(&refused.stderr);
-    assert!(said.contains("which a later build wrote"), "{said}");
-    assert!(
-        said.contains("It is not replaced, and it holds the same rows"),
-        "{said}"
-    );
-    assert!(
-        said.contains("rewrote: state.sqlite\nrefused: telemetry.sqlite"),
-        "{said}"
-    );
-    assert!(!said.contains("not reached"), "{said}");
+    let done = rewrite(dir.path(), &[]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
     let after = inodes(&state);
     assert_ne!(after[0], before[0], "state.sqlite was rewritten");
     assert_eq!(after[1], before[1], "telemetry.sqlite stays");
+    assert_eq!(std::fs::read(state.join(query_log::FILE)).unwrap(), log);
 }
 
 /// An account command that holds the lock of the accounts holds the rewrite of the state file,
-/// which says so and goes on once the command ends. A rewrite of the query log alone does not wait.
-/// Breaks: no lock of the accounts; the lock taken for every `--only`.
+/// which says so and goes on once the command ends. `--only telemetry` refuses at once, with no
+/// wait for the lock. Breaks: no lock of the accounts; the lock taken before the refusal.
 #[test]
 fn an_account_command_holds_the_rewrite_of_the_state_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -488,8 +482,9 @@ fn an_account_command_holds_the_rewrite_of_the_state_file() {
         state::auth_lock::Shared::Busy => panic!("the lock is free"),
     };
 
-    let alone = rewrite(dir.path(), &["--only", "telemetry"]);
-    assert!(alone.status.success(), "{}", text(&alone.stderr));
+    let alone = rewrite_within(dir.path(), &["--only", "telemetry"]);
+    assert!(!alone.status.success());
+    assert!(text(&alone.stderr).contains("the query log is a log of segments, which needs no rewrite, so tadoru rewrite no longer takes telemetry"), "{}", text(&alone.stderr));
 
     let mut waiting = Command::new(BINARY)
         .arg("--data-dir")
@@ -543,36 +538,60 @@ fn a_root_that_is_not_there_is_left_unmade() {
     assert!(!dir.path().join("state").exists());
 }
 
-/// The copies that a rewrite left go before the look, whether their store is there or not: the run
-/// says so for each, the store with a copy is rewritten, and the store with none is said to be
-/// absent. Break: the sweep after the look, or only for a store that is there.
+/// The copy of the state file that a rewrite left goes before the look: the run says so, and the
+/// state file is rewritten. The copy of a rewrite of the old query log stays byte for byte, with
+/// no line of it. Breaks: the sweep after the look; `Store::ALL` in the sweep of the rewrite.
 #[test]
 fn the_copies_go_before_the_look() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
-    for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(state.join(format!("{}{side}", query_log::FILE)));
-    }
     std::fs::write(state.join("state.sqlite.rewrite"), b"a copy").unwrap();
     std::fs::write(state.join("telemetry.sqlite.rewrite"), b"a copy").unwrap();
     let done = rewrite(dir.path(), &[]);
     let out = text(&done.stdout);
     assert!(done.status.success(), "{out}{}", text(&done.stderr));
-    for name in ["state.sqlite.rewrite", "telemetry.sqlite.rewrite"] {
-        let line = format!("deleted a copy that an earlier rewrite left, {name}");
-        assert!(out.contains(&line), "{out}");
-        assert!(!state.join(name).exists(), "{name}");
-    }
+    assert!(
+        out.contains("deleted a copy that an earlier rewrite left, state.sqlite.rewrite"),
+        "{out}"
+    );
+    assert!(!state.join("state.sqlite.rewrite").exists());
     let deleted = out.find("deleted a copy").unwrap();
     assert!(
         deleted < out.find("state.sqlite: main file").unwrap(),
         "{out}"
     );
-    assert!(
-        out.contains("no telemetry.sqlite, nothing to rewrite"),
-        "{out}"
+    assert!(!out.contains("telemetry.sqlite"), "{out}");
+    assert_eq!(
+        std::fs::read(state.join("telemetry.sqlite.rewrite")).unwrap(),
+        b"a copy"
     );
     assert!(out.contains("rewrote state.sqlite: "), "{out}");
+}
+
+/// `--only telemetry` refuses before the command reads its bootstrap file: beside a
+/// `bootstrap.toml` that does not parse, it gives its own line, and the bootstrap error alone comes
+/// for `--only state`. Break: the refusal after the read of the bootstrap file.
+#[test]
+fn only_telemetry_refuses_before_the_bootstrap_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    std::fs::create_dir_all(dir.path().join("config")).unwrap();
+    std::fs::write(
+        dir.path().join("config").join(config::Bootstrap::FILE),
+        b"this is = not [toml\n",
+    )
+    .unwrap();
+    let before = inodes(&state);
+    let refused = rewrite_within(dir.path(), &["--only", "telemetry"]);
+    assert!(!refused.status.success());
+    let said = text(&refused.stderr);
+    assert!(said.contains("the query log is a log of segments, which needs no rewrite, so tadoru rewrite no longer takes telemetry"), "{said}");
+    let other = rewrite_within(dir.path(), &["--only", "state"]);
+    assert!(!other.status.success());
+    let words = text(&other.stderr);
+    assert!(!words.contains("needs no rewrite"), "{words}");
+    assert!(words.contains(config::Bootstrap::FILE), "{words}");
+    assert_eq!(inodes(&state), before);
 }
 
 /// Run as root over a state root of the user of the server, the rewrite refuses before any lock or
@@ -819,10 +838,10 @@ fn query_log_files(state: &Path) -> Vec<(String, Vec<u8>)> {
 
 /// A record of a store in memory that is not bound to this state root, one written for another
 /// state root, as in a copy (version 3), and one of version 2 or 1 that holds no state root, with a
-/// runtime root and with none: `tadoru rewrite` still reads the query log as in memory and refuses,
-/// and every file of the query log and `telemetry.place` stay byte for byte. The command runs
-/// within [`LIMIT`], and is killed and reaped past it. Break: read a record that is not bound as
-/// the state root, and the old copy is rewritten.
+/// runtime root and with none: `--only telemetry` refuses with its own line whatever the record
+/// says, and every file of the query log and `telemetry.place` stay byte for byte. The command
+/// runs within [`LIMIT`], and is killed and reaped past it. Break: take the old file where the
+/// record is not bound.
 #[test]
 fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
     for (state_root, runtime_root, version) in [
@@ -853,13 +872,7 @@ fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
         let refused = rewrite_within(dir.path(), &["--only", "telemetry"]);
         assert!(!refused.status.success(), "{state_root:?}");
         let said = text(&refused.stderr);
-        assert!(
-            said.contains(
-                "the query log is in memory, and tadoru rewrite takes only a query log in the \
-                 state root"
-            ),
-            "{state_root:?}: {said}"
-        );
+        assert!(said.contains("the query log is a log of segments, which needs no rewrite, so tadoru rewrite no longer takes telemetry"), "{state_root:?}: {said}");
         assert_eq!(query_log_files(&state), before, "{state_root:?}");
         assert_eq!(
             std::fs::read(state.join(query_log::place_file::PLACE_FILE)).unwrap(),
@@ -869,55 +882,39 @@ fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
     }
 }
 
-/// Where `telemetry.place` names the runtime root, the query log is in memory: a rewrite that
-/// chooses it refuses before any sweep or write, and the old copy in the state root, with a copy of
-/// a rewrite beside it, stays byte for byte. `--only state` beside it rewrites `state.sqlite` (the
-/// control). Where the file does not read, the same refusal with its reason. Where it names the
-/// state root, the query log is rewritten as before. Break: drop the refusal, and the old copy is
-/// swept and rewritten.
+/// Wherever `telemetry.place` puts the query log, in memory, in the state root, or nowhere that
+/// reads, `--only telemetry` refuses with its own line before any sweep or write, and the bare run
+/// rewrites `state.sqlite` alone: every file of the old query log in the state root, with a copy of
+/// a rewrite beside it, stays byte for byte. Breaks: `--only telemetry` taken where the file names
+/// the state root; the old query log in the bare run.
 #[test]
 fn a_query_log_in_memory_is_not_rewritten() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
     std::fs::write(state.join("telemetry.sqlite.rewrite"), b"a copy").unwrap();
-    place_naming(&state, query_log::Root::Runtime);
     let before = query_log_files(&state);
-    for args in [&[][..], &["--only", "telemetry"][..]] {
-        let refused = rewrite(dir.path(), args);
-        assert!(!refused.status.success(), "{args:?}");
+    for place in ["runtime", "damaged", "state"] {
+        match place {
+            "runtime" => place_naming(&state, query_log::Root::Runtime),
+            "damaged" => {
+                std::fs::write(state.join(query_log::place_file::PLACE_FILE), b"damaged\n").unwrap()
+            }
+            _ => place_naming(&state, query_log::Root::State),
+        }
+        let refused = rewrite(dir.path(), &["--only", "telemetry"]);
+        assert!(!refused.status.success(), "{place}");
         let said = text(&refused.stderr);
-        assert!(
-            said.contains(
-                "the query log is in memory, and tadoru rewrite takes only a query log in the \
-                 state root"
-            ),
-            "{said}"
-        );
-        assert_eq!(query_log_files(&state), before, "{args:?}");
+        assert!(said.contains("the query log is a log of segments, which needs no rewrite, so tadoru rewrite no longer takes telemetry"), "{place}: {said}");
+        assert_eq!(query_log_files(&state), before, "{place}");
+
+        let telemetry = inodes(&state)[1].1;
+        let auth = inodes(&state)[0].1;
+        let done = rewrite(dir.path(), &[]);
+        assert!(done.status.success(), "{place}: {}", text(&done.stderr));
+        assert_ne!(inodes(&state)[0].1, auth, "{place}");
+        assert_eq!(inodes(&state)[1].1, telemetry, "{place}");
+        assert_eq!(query_log_files(&state), before, "{place}");
     }
-    let telemetry = inodes(&state)[1].1;
-    let auth = inodes(&state)[0].1;
-    let done = rewrite(dir.path(), &["--only", "state"]);
-    assert!(done.status.success(), "{}", text(&done.stderr));
-    assert_ne!(inodes(&state)[0].1, auth);
-    assert_eq!(inodes(&state)[1].1, telemetry);
-    assert_eq!(query_log_files(&state), before);
-
-    std::fs::write(state.join(query_log::place_file::PLACE_FILE), b"damaged\n").unwrap();
-    let refused = rewrite(dir.path(), &["--only", "telemetry"]);
-    assert!(!refused.status.success());
-    assert!(
-        text(&refused.stderr).contains("so where the query log is cannot be known"),
-        "{}",
-        text(&refused.stderr)
-    );
-    assert_eq!(query_log_files(&state), before);
-
-    place_naming(&state, query_log::Root::State);
-    let telemetry = inodes(&state)[1].1;
-    let done = rewrite(dir.path(), &["--only", "telemetry"]);
-    assert!(done.status.success(), "{}", text(&done.stderr));
-    assert_ne!(inodes(&state)[1].1, telemetry);
 }
 
 /// Each `--only <word>` that a page of the manual writes is a store that the command takes. Break:

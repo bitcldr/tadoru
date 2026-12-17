@@ -98,6 +98,9 @@ pub struct Backed {
     /// stands: the file is no witness that a restore can read, such as a database with no witness
     /// schema. A restore refuses a copy that it cannot read, so none goes in.
     pub witness_left_out: Option<String>,
+    /// The path of `telemetry.sqlite`, the query log of an older build, where [`What::telemetry`]
+    /// asked for the query log and that file stands in the state root. The archive never carries it.
+    pub old_log_left_out: Option<PathBuf>,
     /// Why the archive carries no query log where [`What::telemetry`] asked for it:
     /// `telemetry.place` names the runtime root, or does not read. A backup takes the query log only
     /// in the state root, and in memory mode the file there is an old copy.
@@ -263,27 +266,28 @@ pub const UNFINISHED: &str = "restore-unfinished";
 /// here because it is not in the archive at all.
 const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 
-/// The databases worth keeping, and whether one is optional.
-///
-/// The cache snapshot, the compiled blocklists, the signed zone output and the
-/// secondary zone data are all left out, because the server rebuilds them.
-/// `state.sqlite` is never carried whole: its parts `auth` and `control` go in as databases of
-/// their own, `parts/auth.sqlite` and `parts/control.sqlite`, from one read of the file. Its part
-/// of the times of records is left out: the
-/// times are this node's, and a restore empties them, so every time after it is unknown rather
-/// than a time of another installation.
-/// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
-/// itself, and a copy from before a revocation trusts the revoked key again.
-///
-/// A file that no code writes is not here: it cannot be backed up wrongly, and a row here for one
-/// is a promise this code cannot keep.
-const DATABASES: &[(&str, bool)] = &[(::query_log::FILE, false)];
+// What the archive leaves out of the state root.
+//
+// The cache snapshot, the compiled blocklists, the signed zone output and the
+// secondary zone data are all left out, because the server rebuilds them.
+// `telemetry.sqlite`, the query log of an older build, is left out: the query log is its tree,
+// and no store of this build reads that file.
+// `state.sqlite` is never carried whole: its parts `auth` and `control` go in as databases of
+// their own, `parts/auth.sqlite` and `parts/control.sqlite`, from one read of the file. Its part
+// of the times of records is left out: the
+// times are this node's, and a restore empties them, so every time after it is unknown rather
+// than a time of another installation.
+// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
+// itself, and a copy from before a revocation trusts the revoked key again.
+//
+// A file that no code writes is not carried: it cannot be backed up wrongly, and a copy of one
+// is a promise this code cannot keep.
 
 #[cfg(test)]
 thread_local! {
     /// How many files this thread read for their checksum, for the tests that count the reads.
     static CHECKSUM_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// What a test runs in `write` after the copy of the databases, on its own thread.
+    /// What a test runs in `write` after the first snapshot of the state file, on its own thread.
     static AFTER_DATABASES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -346,16 +350,6 @@ fn packed(
     // The revisions this archive holds, which is not always the ones the caller named.
     let mut carried: Vec<Revision> = Vec::new();
 
-    // The databases first, each through SQLite rather than through a file copy.
-    for (name, always) in DATABASES {
-        let source = what.state_root.join(name);
-        if !source.exists() || (!*always && !telemetry) {
-            continue;
-        }
-        let copy = staging.path().join(name);
-        online_backup(&source, &copy)?;
-        files.push((PathBuf::from(name), copy));
-    }
     // The first snapshot of the state file, before the generations: the ledger and the accounts,
     // copied from one read of the file into a database of each part alone, so the two are of one
     // point. No state file, as on a state root that no start took, no copy.
@@ -698,6 +692,7 @@ fn packed(
             Carry::Everything => None,
         },
         witness_left_out,
+        old_log_left_out: query_log::old_log_left_out(what),
         telemetry_left_out,
         query_log_left_out,
         self_signed_left_out,
@@ -835,29 +830,38 @@ pub struct Staged {
     pub sealed: Vec<PathBuf>,
     /// What the restore checked of the archive: its MAC, or nothing, and why.
     pub checked: Checked,
-    /// The entries that the restore leaves in the archive by its own choice: the query log, where
-    /// [`plan_query_log`] leaves it out.
+    /// The entries that the restore leaves in the archive by its own choice: the file of the old
+    /// query log, always, and the tree of the query log where [`plan_query_log`] leaves it out.
     held_back: Vec<PathBuf>,
+    /// Whether [`plan_query_log`] left the query log of the archive out.
+    log_held_back: bool,
 }
 
 impl Staged {
     /// Leave the query log of the archive in it, the old file and each entry of the tree: no put
     /// in place writes them, and no listing names them as replaced.
     pub fn hold_back_query_log(&mut self) {
-        for path in
-            std::iter::once(PathBuf::from(::query_log::FILE)).chain(tree::entries(&self.manifest))
-        {
+        for path in tree::entries(&self.manifest) {
             if !self.held_back.contains(&path) {
                 self.held_back.push(path);
             }
         }
+        self.log_held_back = true;
     }
 
     /// Whether the restore leaves the query log of the archive in it, by the choice of its plan.
     pub fn holds_back_query_log(&self) -> bool {
-        self.held_back
+        self.log_held_back
+    }
+
+    /// Whether the archive holds `telemetry.sqlite`, the query log of an older build. Each stage
+    /// holds it back from the start: no store of this build reads it, so no put in place writes it,
+    /// and no listing names it as replaced. The file of the node at that name stays as it is.
+    pub fn holds_old_log(&self) -> bool {
+        self.manifest
+            .entries
             .iter()
-            .any(|held| held == Path::new(::query_log::FILE))
+            .any(|entry| entry.path == Path::new(::query_log::FILE))
     }
 
     /// Whether the restore puts an entry of the tree of the query log, `telemetry/`, in place, in
@@ -1217,12 +1221,14 @@ fn staged_at(
         }
     }
 
+    let held_back = query_log::old_log_held(&manifest);
     Ok(Staged {
         directory,
         manifest,
         sealed,
         checked,
-        held_back: Vec::new(),
+        held_back,
+        log_held_back: false,
     })
 }
 
@@ -2385,8 +2391,9 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     let first = folded(path);
     let first = first.split('/').next().unwrap_or_default();
 
-    // A first part that only a node writes, which no archive holds ([`reserved`]).
-    if let Some(why) = reserved(first) {
+    // A first part that only a node writes, which no archive holds ([`reserved`]), and any path
+    // below the name of the old query log, which an archive holds as one file at most.
+    if let Some(why) = reserved(first).or(query_log::below_old_log(path)) {
         return Err(refused(why));
     }
 
@@ -2434,6 +2441,10 @@ pub const ZONE_CLOCK_FILE: &str = "aging.clock";
 /// Why an archive that holds a name of the state file is refused, after the name.
 const STATE_FILE_REFUSAL: &str = "is a name of the state file of a node, which no archive holds \
      and a restore never replaces from an archive";
+
+/// Why an archive that holds a name of the old query log but its file is refused, after the name.
+const OLD_LOG_REFUSAL: &str = "is a name of the query log of an older build, which no \
+     archive holds and a restore leaves as it is";
 
 /// Why an archive that holds a side file of a database is refused, after the name.
 const SIDE_FILE_REFUSAL: &str = "is a side file of a database, which no backup writes";
@@ -2513,6 +2524,13 @@ fn reserved(first: &str) -> Option<&'static str> {
             "is the record of the lists that a pass of the watcher of the node owes, which no \
              archive holds and a restore deletes",
         );
+    }
+    // Each name of the query log of an older build but its file and its side files, which the
+    // check of the side files refuses: the copies of a rewrite and the damaged logs set aside. No
+    // backup writes one, and a restore leaves the files of the node as they are. The file itself,
+    // which an archive of an older build holds, stays held.
+    if first.starts_with(::query_log::FILE) && first != ::query_log::FILE && !side_file(first) {
+        return Some(OLD_LOG_REFUSAL);
     }
     // The place of the query log and its `.new`: an archive must not plant where the store of this
     // node is.
@@ -2653,7 +2671,8 @@ fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<()
             let inside = relative.join(&text);
             let kind = kind_of(&directory, entry.file_name(), &inside)?;
             if relative.as_os_str().is_empty()
-                && let Some(why) = reserved(&text.to_ascii_lowercase())
+                && let Some(why) =
+                    reserved(&text.to_ascii_lowercase()).or(query_log::old_log_kind(&text, kind))
             {
                 return Err(refused(&inside, why));
             }

@@ -57,10 +57,7 @@ fn archived_with(stub: bool) -> (tempfile::TempDir, Roots, PathBuf) {
     import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
     applied(&roots, "enabled = false\n");
     super::witness_commands::a_start(&roots);
-    drop(
-        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-            .unwrap(),
-    );
+    super::restore_tree::a_tree(&roots);
     if stub {
         let made = config::Payload::CreateFile {
             path: PathBuf::from("zones/corp/zone.toml"),
@@ -288,14 +285,16 @@ const OBSTACLES: [Obstacle; 5] = [
     Obstacle::Pending,
 ];
 
-/// The obstacles, in the order in which a restore with `--yes` refuses them. The check of the names
-/// of the state file here, which holds the ledger, holds each of its side files, so the run refuses
-/// the link at `state.sqlite` first and then the directory at `state.sqlite-journal`.
+/// The obstacles, in the order in which a restore with `--yes` refuses them. The archive carries
+/// the tree of the query log, so once the place of the log plans, the list of the redactions that
+/// the tree brings back reads the state file here, before the other checks. That read holds the
+/// file and each of its side files, so it refuses the link at `state.sqlite` first and then the
+/// directory at `state.sqlite-journal`, both before the sweep.
 const REFUSED: [Obstacle; 5] = [
     Obstacle::QueryLogPlace,
-    Obstacle::Sweep,
     Obstacle::LedgerLink,
     Obstacle::Times,
+    Obstacle::Sweep,
     Obstacle::Pending,
 ];
 
@@ -365,10 +364,7 @@ impl Obstacle {
 fn a_restore_names_its_refusals_in_their_order() {
     let (dir, roots) = adopted();
     drop(state::AuthStore::open(&roots.state.path).unwrap());
-    drop(
-        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-            .unwrap(),
-    );
+    super::restore_tree::a_tree(&roots);
     let archive = dir.path().join("node.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
     let _ = std::fs::remove_file(roots.state.path.join("telemetry.place"));

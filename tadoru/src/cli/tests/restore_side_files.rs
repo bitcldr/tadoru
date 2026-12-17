@@ -111,11 +111,26 @@ fn unpacked(archive: &Path, into: &Path) -> state::backup::Manifest {
 
 /// `archive` again at `crafted`, with an entry at `name` that its manifest lists: the octets, the
 /// size and the checksum of its first entry, so the checksum of the entry holds.
-fn with_a_listed(archive: &Path, crafted: &Path, name: &str) {
+pub(super) fn with_a_listed(archive: &Path, crafted: &Path, name: &str) {
+    with_a_listed_copy(archive, crafted, name, |_| true);
+}
+
+/// [`with_a_listed`], with the octets of the first entry for which `copied` holds.
+pub(super) fn with_a_listed_copy(
+    archive: &Path,
+    crafted: &Path,
+    name: &str,
+    copied: impl Fn(&Path) -> bool,
+) {
     let work = tempfile::tempdir().unwrap();
     let tree = work.path().join("tree");
     let mut manifest = unpacked(archive, &tree);
-    let mut planted = manifest.entries[0].clone();
+    let mut planted = manifest
+        .entries
+        .iter()
+        .find(|entry| copied(&entry.path))
+        .expect("an entry to copy")
+        .clone();
     std::fs::copy(
         tree.join("state").join(&planted.path),
         tree.join("state").join(name),

@@ -140,6 +140,12 @@ fn rest_of_run(
     let finished_first = match publication(claimed, &restored, yes, report)? {
         Publication::Reported => return Ok(()),
         Publication::Published => {
+            // The run that left the marker was past its mark, and this one says the line of the
+            // old query log here, since it takes no mark of its own.
+            if let Some(line) = super::restore_query_log::old_log_line(staged) {
+                writeln!(report, "{line}")
+                    .map_err(|error| format!("the report failed: {error}"))?;
+            }
             let holds = matches!(
                 state::SerialWitness::look(&roots.state.path),
                 Ok(state::WitnessLook::Store { .. } | state::WitnessLook::Older { .. })
@@ -513,7 +519,8 @@ fn query_log_planned(
     };
     // What the plan says, which a dry run prints now, and a run with --yes after its mark, so no
     // line says that a restore goes on that a later check refuses.
-    let query_log_lines = query_log_lines(query_log.as_ref());
+    let mut query_log_lines = query_log_lines(query_log.as_ref());
+    query_log_lines.extend(super::restore_query_log::old_log_line(staged));
     if !yes {
         for line in &query_log_lines {
             writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;

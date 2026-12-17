@@ -2,7 +2,7 @@
 //! files, read before a restore replaces anything.
 
 use super::restore::carries_ledger;
-use super::{Path, PathBuf, restore_query_log};
+use super::{Path, PathBuf};
 
 /// Check that a staged restore is one this server can run on.
 ///
@@ -235,17 +235,6 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
         })?;
     }
 
-    // The query log is in an archive only because the operator asked for it, and a
-    // database this build cannot read does not stop a start: the server answers and
-    // records nothing. So this says so and carries on, rather
-    // than refusing a restore over a file the server itself tolerates. Said now,
-    // because afterwards the only sign is one line in the server's log.
-    // A query log that the plan leaves out is neither probed nor named.
-    if !staged.holds_back_query_log()
-        && let Some(note) = restore_query_log::query_log_warning(&state_root)?
-    {
-        println!("{note}");
-    }
     Ok(kept)
 }
 

@@ -2154,27 +2154,31 @@ exist creates it.
 ## `tadoru rewrite`
 
 ```bash
-# Rewrite the state file and the query log, with the server stopped.
+# Rewrite the state file, with the server stopped.
 tadoru rewrite --data-dir ./data
 
-# Rewrite the state file alone.
+# The same, with the store named.
 tadoru rewrite --data-dir ./data --only state
 ```
 
 | Option         | What it does                                                                     |
 | -------------- | -------------------------------------------------------------------------------- |
-| `--only STORE` | Rewrite this store alone. It repeats. Without it, both stores                    |
+| `--only STORE` | Rewrite this store alone. It repeats. Without it, the state file                 |
 
-A store is one of these, and the rewrite takes them in this order:
+A store is one of these:
 
 | `STORE`        | File                  |
 | -------------- | --------------------- |
 | `state`        | `state.sqlite`        |
-| `telemetry`    | `telemetry.sqlite`    |
+
+The query log is a log of segments, which needs no rewrite. `--only telemetry` refuses before the
+command opens anything, and nothing is rewritten. A `telemetry.sqlite` of an older build, its side
+files, the copies that a rewrite of it left and a file that such a rewrite held aside stay as they
+are: neither the rewrite nor the start of the server reads, deletes or changes them.
 
 `state` is the whole state file: the accounts, the ledger, the serial witness and the times of
 records, which are its parts. No other word is taken, and the command refuses the words `auth`,
-`control` and `serials` of an older build with the list of the two that it takes. The command
+`control` and `serials` of an older build, and names `state`, the one store that it takes. The command
 never reads or changes a file of an older build that stands in the state root. An operator who
 must rewrite such a file runs the older build, which still has those words.
 
@@ -2207,10 +2211,8 @@ While a large store is copied, standard error says how far the copy is every 5 s
 
 ```
 state.sqlite: main file 212.0 KiB, free pages 96.0 KiB; about 116.0 KiB after the rewrite
-telemetry.sqlite: main file 1.9 GiB, write-ahead log 4.1 MiB, free pages 0.7 GiB; about 1.2 GiB after the rewrite. It has no incremental auto-vacuum, and it gets it
-the rewrite needs about 1.3 GiB free at most in /var/lib/tadoru/state, and 41.2 GiB is free
+the rewrite needs about 116.0 KiB free at most in /var/lib/tadoru/state, and 41.2 GiB is free
 rewrote state.sqlite: 212.0 KiB to 116.0 KiB, in 0.1 s
-rewrote telemetry.sqlite: 1.9 GiB to 1.2 GiB, in 41.0 s, and it has auto-vacuum now
 ```
 
 A store whose file is not there is skipped. A copy that an earlier rewrite left, such as
@@ -2218,21 +2220,14 @@ A store whose file is not there is skipped. A copy that an earlier rewrite left,
 stopped while it put its copy in place can leave a file under a name such as
 `state.sqlite.rewrite-aside-...`. The next rewrite and the next start sort it out where they can
 prove which file holds the rows. Where they cannot, both files stay, the rewrite refuses that store,
-and the server does not start until you keep one of them. The first store that refuses stops the
-run. The refusal says whether that store is unchanged or holds the same rows. The run lists the
-stores that it rewrote and the stores that it did not reach. A second run is safe, and rewrites
-every store again. [`tadoru rewrite` refuses](troubleshooting.md#tadoru-rewrite-refuses) has each
+and the server does not start until you keep one of them. The refusal says whether the state file
+is unchanged or holds the same rows, and two lines say what the run rewrote and which store
+refused. A second run is safe, and rewrites the state file again. [`tadoru rewrite` refuses](troubleshooting.md#tadoru-rewrite-refuses) has each
 refusal.
 
-The query log is rewritten only in the state root. Where `telemetry.place` names the [runtime
-root](glossary.md#runtime-root), the query log is in memory. A rewrite that chooses it refuses
-before it writes anything. The files of the query log in the state root are then the old copy of a
-change, and stay as they are. Where `telemetry.place` does not read, the rewrite refuses the query
-log too. Run it with `--only` for the other stores.
-
 A store at an older schema is refused until a start of the server has brought it up. Stop the server
-again, and run the rewrite. That start serves, so the query log can take new rows meanwhile, and the
-rewrite keeps them as rows.
+again, and run the rewrite. That start serves, so the state file can change meanwhile, and the
+rewrite keeps each row.
 
 What stays out of reach:
 

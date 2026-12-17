@@ -1,369 +1,179 @@
-//! What a restore says of the query log of an archive from an older build, at versions 9 to 15.
-//! From version 20 the upgrade copies the log, so an archive of any older version asks for room.
-//! The check runs on the staged copy, as the restore runs it.
+//! What a restore does with `telemetry.sqlite`, the query log of an older build, in an archive: it
+//! holds it back, never opens it as a database, and says so in one line of its report, in the
+//! preview and in the run, whatever its plan of the tree. The file of the node at that name stays.
 
-use query_log::gate::{self, Reported, Room};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
+use super::restore_side_files::{with_a_listed, with_a_listed_copy};
 use super::*;
 use crate::cli::archive::backup;
-use crate::cli::restore::{STAGED_HOOK, restore};
-use crate::cli::restore_query_log::{query_log_note, query_log_warning};
-use crate::cli::restore_usable::usable_staged;
+use crate::cli::restore::{restore, restore_reporting};
 
-/// A staged state root holding a query log at `version` with some rows.
-fn staged_at(version: usize) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    query_log::write_old_log(dir.path(), version, 50);
-    dir
+/// The line of the report on the old file.
+const OLD_LOG_LINE: &str = "this archive holds telemetry.sqlite, the query log of an older build, \
+                            which this server no longer reads. The restore leaves it in the \
+                            archive, and the file of this node at that name stays as it is";
+
+/// The bytes, the mode and the inode of the file at `path`.
+fn found(path: &Path) -> (Vec<u8>, u32, u64) {
+    let metadata = std::fs::symlink_metadata(path).unwrap();
+    (
+        std::fs::read(path).unwrap(),
+        metadata.mode(),
+        metadata.ino(),
+    )
 }
 
-/// An archive at 9, 10 or 11 with no room in the staging folder is not called unreadable: the note
-/// names the staging folder and the room, the file stays at its version, and the same files with
-/// room upgrade and give no note. At 11 the room is the room of the index of the sort. Break: send `NoRoom` to the arm of a file this build cannot read,
-/// and the note says the file is not one this build can read.
+/// `telemetry.sqlite` of an older build in the state root of `roots`, with a mode of its own.
+fn an_old_log_here(roots: &Roots) -> PathBuf {
+    let node = roots.state.path.join(query_log::FILE);
+    std::fs::write(&node, b"the query log of an older build of this node").unwrap();
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o640)).unwrap();
+    node
+}
+
+/// A restore of an archive whose manifest lists `telemetry.sqlite` goes on, holds the file back,
+/// and leaves the file of the node at that name with its bytes, its mode and its inode. The stage
+/// says that it holds one, and the preview does not name it as replaced. Break: no hold of the old
+/// file at the stage, and the restore writes the file of the archive over the one of the node.
 #[test]
-fn an_archive_at_9_10_or_11_with_no_room_says_what_the_upgrade_needs() {
-    for version in [9, 10, 11] {
-        let dir = staged_at(version);
-        {
-            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
-            let note = query_log_warning(dir.path()).unwrap().expect("a note");
-            assert!(
-                note.contains("its upgrade writes much of it"),
-                "{version}: {note}"
-            );
-            assert!(
-                note.contains("and had 0 in the staging directory"),
-                "{version}: {note}"
-            );
-            assert!(
-                note.contains(&dir.path().canonicalize().unwrap().display().to_string())
-                    || note.contains(&dir.path().display().to_string()),
-                "{version}: {note}"
-            );
-            assert!(!note.contains("copies it once"), "{note}");
-            assert!(!note.contains("not one this build can read"), "{note}");
+fn a_restore_holds_back_the_old_log_of_an_archive() {
+    let (dir, roots) = adopted();
+    let archive = dir.path().join("backup.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    with_a_listed(&archive, &crafted, query_log::FILE);
+    let node = an_old_log_here(&roots);
+    let before = found(&node);
+
+    let staged = state::backup::stage(&crafted, "0.1.0", None).unwrap();
+    assert!(staged.holds_old_log());
+    assert!(!state::backup::would_replace(&staged, &roots.state.path).contains(&node));
+    drop(staged);
+
+    restore(&roots, &crafted, None, true, "0.1.0").unwrap();
+    assert_eq!(found(&node), before);
+    assert!(!state::backup::unfinished(&roots.state.path));
+}
+
+/// An archive with the tree and `telemetry.sqlite`, restored where `telemetry.place` does not
+/// read, so the plan leaves the tree out: the preview and the run each say the line of the old
+/// file in their report, beside the line of the plan, and the file of the node keeps its bytes,
+/// its mode and its inode. An archive that holds no old file gives no such line. Break: say the
+/// line only where the plan keeps the tree, and neither report holds it.
+#[test]
+fn a_restore_names_the_old_log_whatever_its_plan_of_the_tree() {
+    let (dir, roots) = adopted();
+    super::restore_tree::a_tree(&roots);
+    let archive = dir.path().join("backup.tar.gz");
+    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    std::fs::remove_dir_all(roots.state.path.join(query_log::backup::TREE)).unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    with_a_listed(&archive, &crafted, query_log::FILE);
+    std::fs::write(roots.state.path.join("telemetry.place"), b"damaged\n").unwrap();
+    let node = an_old_log_here(&roots);
+    let before = found(&node);
+    for yes in [false, true] {
+        let mut report = Vec::new();
+        restore_reporting(&roots, &crafted, None, yes, "0.1.0", &mut report).unwrap();
+        let said = String::from_utf8(report).unwrap();
+        assert!(
+            said.contains("the query log of the archive is left out"),
+            "{yes}: {said}"
+        );
+        assert!(said.contains(OLD_LOG_LINE), "{yes}: {said}");
+        assert_eq!(found(&node), before, "{yes}");
+    }
+
+    let mut report = Vec::new();
+    restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
+    let said = String::from_utf8(report).unwrap();
+    assert!(!said.contains("query log of an older build"), "{said}");
+}
+
+/// A stop at each act of the publication of the state file, then the same archive with `--yes`
+/// again, where the archive holds `telemetry.sqlite`: each run again says the line of the old file
+/// once, also the run that finds the marker of the publication, finishes it, and takes no mark of
+/// its own. The file of the node at that name keeps its bytes, its mode and its inode. Break: say
+/// the line only after the mark, and the run that finishes a publication says none.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_after_a_stop_in_the_publication_names_the_old_log_once() {
+    let mut finished = 0;
+    for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let crafted = dir.path().join("crafted.tar.gz");
+        with_a_listed(&archive, &crafted, query_log::FILE);
+        let node = an_old_log_here(&roots);
+        let before = found(&node);
+        state::publish::stop_after_act(act);
+        let _ = restore(&roots, &crafted, None, true, "0.1.0");
+        if roots.state.path.join(state::publish::MARKER).exists() {
+            finished += 1;
         }
-        assert_eq!(gate::version(dir.path()).unwrap(), version as u32);
-
-        let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
-        assert_eq!(query_log_warning(dir.path()).unwrap(), None, "{version}");
-        assert!(gate::version(dir.path()).unwrap() > version as u32);
+        let mut report = Vec::new();
+        restore_reporting(&roots, &crafted, None, true, "0.1.0", &mut report)
+            .unwrap_or_else(|error| panic!("{act}: {error}"));
+        let said = String::from_utf8(report).unwrap();
+        assert_eq!(said.matches(OLD_LOG_LINE).count(), 1, "{act}: {said}");
+        assert_eq!(found(&node), before, "{act}");
     }
+    assert!(finished > 0, "a stop left a marker of the publication");
 }
 
-/// An archive at `version`, 12 to 14, with no room in the staging folder at all: the steps up to
-/// 19 run, since they write no row, and the copy of version 20 asks for its room. So the note
-/// names the room, and the file is at 19. With room, the same files upgrade to the newest version
-/// and give no note, and the rows are there after it.
-fn no_room_stops_at_the_copy_of_20(version: usize) {
-    let dir = staged_at(version);
-    {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
-        let note = query_log_warning(dir.path()).unwrap().expect("a note");
-        assert!(
-            note.contains("its upgrade writes much of it"),
-            "{version}: {note}"
-        );
-        assert!(
-            note.contains("and had 0 in the staging directory"),
-            "{version}: {note}"
-        );
-    }
-    assert_eq!(gate::version(dir.path()).unwrap(), 19, "{version}");
-    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
-    assert_eq!(query_log_warning(dir.path()).unwrap(), None, "{version}");
-    assert!(gate::version(dir.path()).unwrap() > 19);
-    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
-}
-
-/// An archive at 12 with no room in the staging folder at all reaches 19: the column of the path
-/// that migration 13 adds writes no row. Only the copy of version 20 asks for room. Break: check the
-/// room of the index for version 13 too, and the file stays at 12.
+/// A restore of an archive whose `telemetry.sqlite` is a real SQLite database never opens the
+/// staged copy as a database: at the last step of the run, before the staging goes, the staged file
+/// has the bytes of the archive, and no side file stands beside it. Break: open the staged copy with
+/// the store of before, which writes the file.
 #[test]
-fn an_archive_at_12_upgrades_with_no_room() {
-    no_room_stops_at_the_copy_of_20(12);
-}
+fn a_restore_never_opens_the_staged_old_log() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-/// An archive at 13 with no room in the staging folder at all reaches 19: the columns of the
-/// transport and of the AA bit that migration 14 adds write no row. Only the copy of version 20 asks
-/// for room. Break: check the room of the index for version 14 too, and the file stays at 13.
-#[test]
-fn an_archive_at_13_upgrades_with_no_room() {
-    no_room_stops_at_the_copy_of_20(13);
-}
-
-/// An archive at 14 with no room in the staging folder at all reaches 19: migration 15 adds the
-/// counts of an hour and an empty table, and rewrites no row. Only the copy of version 20 asks for
-/// room. Break: check the room of the index for version 15 too, and the file stays at 14.
-#[test]
-fn an_archive_at_14_upgrades_with_no_room() {
-    no_room_stops_at_the_copy_of_20(14);
-}
-
-/// An archive with no query log gives no note, and the check makes no file. Break: drop the test
-/// for the file, and the open makes an empty log in the staged root.
-#[test]
-fn an_archive_with_no_query_log_gives_no_note() {
-    let dir = tempfile::tempdir().unwrap();
-    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
-    assert!(!dir.path().join(query_log::FILE).exists());
-}
-
-/// An upgrade that fails on a real fixture says so and names the version it stopped at. A trigger
-/// on `queries` at version 9 stops migration 10 and leaves 9; a `client_group` added by hand at
-/// version 10 finds a schema that is not its own at migration 11. Break: say "version N" without
-/// the step before it, or send `schema: true` to the plain arm.
-#[test]
-fn an_upgrade_that_fails_says_where_the_file_stands() {
-    let dir = staged_at(9);
-    query_log::alter_log(
-        dir.path(),
-        "CREATE TRIGGER t_count AFTER INSERT ON queries BEGIN DELETE FROM drops WHERE 0; END",
-    );
-    let note = query_log_warning(dir.path()).unwrap().expect("a note");
-    assert!(note.contains("did not finish"), "{note}");
-    assert!(
-        note.contains("last step that committed, version 9"),
-        "{note}"
-    );
-    assert_eq!(gate::version(dir.path()).unwrap(), 9);
-
-    let dir = staged_at(10);
-    query_log::alter_log(
-        dir.path(),
-        "ALTER TABLE queries ADD COLUMN client_group TEXT",
-    );
-    let note = query_log_warning(dir.path()).unwrap().expect("a note");
-    assert!(note.contains("not the one its version names"), "{note}");
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
-}
-
-/// An archive with a version 9 log, taken by the backup and staged by the restore, goes through
-/// `usable` and installs a log that opens at the latest version with its rows. The control of the test below.
-#[test]
-fn a_restore_of_an_archive_at_version_9_installs_an_upgraded_log() {
     let (dir, roots) = adopted();
-    query_log::write_old_log(&roots.state.path, 9, 50);
     let archive = dir.path().join("backup.tar.gz");
-    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
-    std::fs::remove_file(roots.state.path.join(query_log::FILE)).unwrap();
-
-    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    usable_staged(&staged).unwrap();
-    drop(staged);
-    restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert!(gate::version(&roots.state.path).unwrap() > 9);
-    let log = query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-        .unwrap();
-    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
-}
-
-/// The size of the write-ahead log beside the query log under `root`.
-fn wal_of(root: &Path) -> u64 {
-    std::fs::metadata(root.join("telemetry.sqlite-wal")).map_or(0, |found| found.len())
-}
-
-/// Frames left in the staged write-ahead log would be lost at the install, which copies the main
-/// file alone. A read held on the staged log keeps the checkpoint from cutting the frames that the
-/// probe writes (they cannot exist before the probe, which is what writes them), and the checks
-/// refuse, with frames left in the log, and say how to go on. The control has no reader and
-/// passes. Break: drop the `settle` call, and the checks accept a file that mixes versions.
-#[test]
-fn frames_left_in_the_staged_log_stop_the_checks() {
-    let (dir, roots) = adopted();
-    query_log::write_old_log(&roots.state.path, 9, 50);
-    let archive = dir.path().join("backup.tar.gz");
-    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
-
-    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let root = staged.directory.path().join("state");
-    let held = query_log::hold_read(&root);
-    let refused = usable_staged(&staged).expect_err("frames are left");
-    assert!(
-        refused.contains("Free space on the disk of the state root"),
-        "{refused}"
-    );
-    assert!(refused.contains("Nothing was replaced"), "{refused}");
-    assert!(
-        wal_of(&root) > 0,
-        "the refusal is for frames that are there"
-    );
-    drop(held);
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    let database = |path: &Path| path.extension().is_some_and(|end| end == "sqlite");
+    with_a_listed_copy(&archive, &crafted, query_log::FILE, database);
+    let staged = state::backup::stage(&crafted, "0.1.0", None).unwrap();
+    let archived =
+        std::fs::read(staged.directory.path().join("state").join(query_log::FILE)).unwrap();
+    assert_eq!(&archived[..16], b"SQLite format 3\0", "a real database");
     drop(staged);
 
-    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    usable_staged(&staged).unwrap();
-}
-
-/// The same refusal through the restore: it replaces nothing, and the state root is as it was.
-/// Break: drop the `settle` call, and the restore installs the log.
-#[test]
-fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
-    let (dir, roots) = adopted();
-    query_log::write_old_log(&roots.state.path, 9, 50);
-    let archive = dir.path().join("backup.tar.gz");
-    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
-    let log = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
-    let ledger = std::fs::read(roots.state.path.join(state::STATE_FILE)).unwrap();
-
-    let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Box<dyn std::any::Any>>::new()));
-    let keep = std::rc::Rc::clone(&held);
-    STAGED_HOOK.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |root: &Path| {
-            keep.borrow_mut().push(Box::new(query_log::hold_read(root)));
+    let root: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+    // The bytes of the staged copy, and the names of its side files that stand.
+    type Seen = Option<(Vec<u8>, Vec<String>)>;
+    let seen: Rc<RefCell<Seen>> = Rc::default();
+    let at = Rc::clone(&root);
+    crate::cli::restore::STAGED_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |state: &Path| {
+            *at.borrow_mut() = Some(state.to_path_buf());
         }));
     });
-    let refused = restore(&roots, &archive, None, true, "0.1.0").expect_err("frames are left");
-    assert!(refused.contains("could not be written whole"), "{refused}");
-    held.borrow_mut().clear();
-
-    assert!(!state::backup::unfinished(&roots.state.path));
-    let after = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
-    assert_eq!(after, log);
-    let after = std::fs::read(roots.state.path.join(state::STATE_FILE)).unwrap();
-    assert_eq!(after, ledger);
-}
-
-/// A staged log that cannot be opened has no write-ahead log to fold, so the check does not open
-/// it again: the note of the probe stands and the restore goes on. A garbage file is
-/// `SQLITE_NOTADB`, which the note calls a file this build cannot read. Break: open the file in
-/// `settle` before the size of the log, and the check refuses.
-#[test]
-fn a_staged_log_that_is_not_a_database_gets_its_note_and_the_restore_goes_on() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join(query_log::FILE),
-        b"this is not a database, and it is longer than a header of one",
-    )
-    .unwrap();
-    let note = query_log_warning(dir.path()).unwrap().expect("a note");
-    assert!(note.contains("not one this build can read"), "{note}");
-}
-
-/// Versions are contiguous, so a step that fails leaves the file at the step before it: a
-/// migration to version N that fails leaves N-1. The file at 10 with a `client_group` of its own
-/// fails migration 11 and stays at 10, which the note of `an_upgrade_that_fails_says_where_the_file_stands`
-/// names. Here the migrations are read from a file that went through all of them.
-#[test]
-fn the_migrations_are_contiguous() {
-    let dir = staged_at(9);
-    assert_eq!(gate::version(dir.path()).unwrap(), 9);
-    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
-    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
-    let latest = gate::version(dir.path()).unwrap();
-    for version in 9..latest {
-        let dir = staged_at(version as usize);
-        assert_eq!(gate::version(dir.path()).unwrap(), version);
-    }
-}
-
-/// The note tells three cases apart, and each names what is true. A log with no room for its
-/// upgrade gives the room and the staging folder, and no "copies it once". A migration that
-/// failed names the staging folder and the error, and says the restored server tries again.
-/// A file this build cannot read keeps its note. Break: send `MigrationFailed` to the arm of
-/// an unreadable file, and its note says the file is not one this build can read.
-#[test]
-fn the_note_of_a_query_log_tells_the_three_failures_apart() {
-    let path = || std::path::PathBuf::from("/state/telemetry.sqlite");
-    let short = query_log_note(&state::StoreError::NoRoom {
-        path: path(),
-        needed: 2_000,
-        free: 1_000,
+    let (at, into) = (Rc::clone(&root), Rc::clone(&seen));
+    crate::cli::restore::RESTORE_RUNS_AT.with(|runs| {
+        *runs.borrow_mut() = Some((
+            "after the reconcile",
+            Box::new(move || {
+                let state = at.borrow().clone().expect("the stage");
+                let file = std::fs::read(state.join(query_log::FILE)).unwrap();
+                let sides = ["-wal", "-shm", "-journal"]
+                    .iter()
+                    .map(|side| format!("{}{side}", query_log::FILE))
+                    .filter(|name| state.join(name).exists())
+                    .collect();
+                *into.borrow_mut() = Some((file, sides));
+            }),
+        ));
     });
-    assert!(
-        short.contains("needs 2000 bytes free and had 1000 in the staging directory /state,"),
-        "{short}"
-    );
-    assert!(short.contains("upgrades it at its start"), "{short}");
-    assert!(!short.contains("copies it once"), "{short}");
-    assert!(!short.contains("not one this build can read"), "{short}");
-
-    let failed = query_log_note(&state::StoreError::MigrationFailed {
-        path: path(),
-        version: 11,
-        problem: String::from("database or disk is full"),
-        schema: false,
-    });
-    assert!(
-        failed.contains("did not finish in the staging directory /state,"),
-        "{failed}"
-    );
-    assert!(
-        failed.contains("migration to version 11 failed"),
-        "{failed}"
-    );
-    assert!(failed.contains("database or disk is full"), "{failed}");
-    assert!(
-        failed.contains("tries the upgrade again at its start"),
-        "{failed}"
-    );
-    assert!(!failed.contains("not one this build can read"), "{failed}");
-
-    let schema = query_log_note(&state::StoreError::MigrationFailed {
-        path: path(),
-        version: 11,
-        problem: String::from("duplicate column name: client_group"),
-        schema: true,
-    });
-    assert!(schema.contains("not the one its version names"), "{schema}");
-    assert!(schema.contains("until you replace that file"), "{schema}");
-    assert!(!schema.contains("tries the upgrade again"), "{schema}");
-
-    let full = query_log_note(&state::StoreError::Unopenable {
-        path: path(),
-        problem: String::from("database or disk is full"),
-    });
-    assert!(
-        full.contains("the open of this archive's query log failed"),
-        "{full}"
-    );
-    assert!(!full.contains("not one this build can read"), "{full}");
-    let damaged = query_log_note(&state::StoreError::NotADatabase {
-        path: path(),
-        problem: String::from("file is not a database"),
-    });
-    assert!(damaged.contains("not one this build can read"), "{damaged}");
-
-    let other = query_log_note(&state::StoreError::SchemaFromTheFuture {
-        path: path(),
-        found: 12,
-        known: 11,
-    });
-    assert!(other.contains("not one this build can read"), "{other}");
-    assert!(!other.contains("staging directory"), "{other}");
-}
-
-/// A staged query log that the check before its upgrade finds damaged gives the note that the
-/// restored server sets it aside, and the probe of the restore moves nothing in the staging
-/// directory. The note names the damage once, and no path of the staging directory. Break: drop
-/// the arm, and the note says that the file is not one this build can read.
-#[test]
-fn a_damaged_archive_says_that_the_restored_server_sets_it_aside() {
-    let dir = tempfile::tempdir().unwrap();
-    query_log::testing::damaged_at_nineteen(dir.path(), query_log::testing::Damage::LeafTwice);
-    let note = query_log_warning(dir.path()).unwrap().expect("a note");
-    assert!(
-        note.starts_with(
-            "this archive's query log failed the check before its upgrade copies it: "
-        ),
-        "{note}"
-    );
-    assert_eq!(note.matches("failed the check").count(), 1, "{note}");
-    assert!(
-        !note.contains(&dir.path().display().to_string()),
-        "no staging path: {note}"
-    );
-    assert!(
-        note.contains("sets this file aside at its start and records into a new log"),
-        "{note}"
-    );
-    assert!(!note.contains("not one this build can read"), "{note}");
-    assert!(dir.path().join(query_log::FILE).exists());
-    let aside = std::fs::read_dir(dir.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|entry| entry.file_name().to_string_lossy().contains(".damaged-"));
-    assert!(!aside, "the probe of the restore moved nothing");
+    let ran = restore(&roots, &crafted, None, true, "0.1.0");
+    crate::cli::restore::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
+    ran.unwrap();
+    let (file, sides) = seen.borrow_mut().take().expect("the last step ran");
+    assert!(file == archived, "the staged copy changed");
+    assert!(sides.is_empty(), "{sides:?}");
 }

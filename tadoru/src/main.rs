@@ -365,10 +365,10 @@ enum Command {
         #[arg(long)]
         without_mac: bool,
     },
-    /// Rewrite each state store whole, with the server stopped, so the old copies of deleted and
+    /// Rewrite the state file whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
     Rewrite {
-        /// Rewrite this store alone. It repeats. Without it, every store.
+        /// Rewrite this store alone. It repeats. Without it, the state file.
         #[arg(long, value_name = "STORE")]
         only: Vec<cli::RewriteStore>,
     },
@@ -657,6 +657,11 @@ fn main() -> std::process::ExitCode {
 
     // The rewrite of the state stores, with the server stopped.
     if let Some(Command::Rewrite { only }) = args.command.clone() {
+        // A store that the command refuses, before the bootstrap file, which it does not need.
+        if let Some(refused) = cli::selection_refusal(&only) {
+            eprintln!("tadoru rewrite: {refused}");
+            return std::process::ExitCode::FAILURE;
+        }
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
@@ -1557,7 +1562,7 @@ fn read_running(
     // listeners bound and answering, so a query can come first: its row waits in the queue. This
     // comes before the load of the blocklists and the replay and the publish of the running
     // revision below.
-    let asked = telemetry_place::asked(roots, &held.node, &held.server)?;
+    let asked = telemetry_place::asked(roots, &held.node, &held.server);
     reloading
         .reload
         .serve_telemetry(telemetry_place::served(&asked));

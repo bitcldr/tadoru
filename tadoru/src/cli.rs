@@ -23,7 +23,7 @@ pub use config_command::{ConfigCommand, run};
 pub use dig::{DigArgs, dig};
 pub use health::health;
 pub use regex_test::{regex_pattern, regex_running};
-pub use rewrite::{RewriteStore, rewrite};
+pub use rewrite::{RewriteStore, rewrite, selection_refusal};
 pub use secret::{SecretCommand, secret};
 pub use tsig::{TsigCommand, tsig};
 pub use zone_command::{ZoneCommand, zone};

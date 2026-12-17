@@ -50,8 +50,7 @@ The backup needs free space while it runs:
 - Where it stages:
   - For each database that it copies: the size of its file and of its `-wal` file together. Pages
     that are only in the `-wal` file go into the copy too. The databases are the parts `auth`,
-    `control`, `serials` and `query_log` of `state.sqlite`, each copied into a file of its own,
-    and the query log `telemetry.sqlite` where the archive carries it.
+    `control`, `serials` and `query_log` of `state.sqlite`, each copied into a file of its own.
   - The size of each [revision](glossary.md#revision) of the configuration that it carries, at most
     the `generations` directory of the state root.
   - Where the archive carries the query log: the size of its tree, `telemetry/`.
@@ -260,6 +259,9 @@ build that wrote it, or make a new backup.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs. A backup carries the query log only from the state root.
+The archive never carries `telemetry.sqlite`, the query log of an older build, which this server no
+longer reads. Where that file stands in the state root and the backup asks for the query log, the
+backup says so on a line of its own, and the file stays as it is. It takes no room in the staging.
 With the query log, the archive also carries its tree, `telemetry/`: the segments, the month files
 and the job of a redaction that waits. The backup says how many files of the tree it carries, and
 each name of the tree that it leaves out with the reason, such as a file in its write, `set-aside/`
@@ -309,7 +311,7 @@ list. Where you know that the list is lost, write an empty file at that path. Th
 values of unknown redactions can come back, and goes on. The server never writes an empty list.
 
 Where the restored configuration keeps the query log in memory, or `telemetry.place` does not read,
-the restore leaves the whole tree in the archive with the old file, and the tree here stays.
+the restore leaves the whole tree in the archive, and the tree here stays.
 
 - Where `telemetry.place` names the [runtime root](glossary.md#runtime-root), the query log is in
   memory. The archive carries none, and the backup says so. The files of the query log in the state
@@ -351,26 +353,24 @@ keeps one old copy only.
 
 That restore refuses before it changes anything in these cases:
 
-- The state root holds a file of the query log already, an old copy of an earlier change. Remove
-  those files by hand, and run it again. Under `telemetry/` this is any file but `rollups.lock`, and
-  the file `state.sqlite` of an earlier build with its side files and its `state.sqlite.make`, which
-  hold no row of the log.
+- The state root holds a file of the tree of the query log already, an old copy of an earlier
+  change. Remove those files by hand, and run it again. Under `telemetry/` this is any file but
+  `rollups.lock`, and the file `state.sqlite` of an earlier build with its side files and its
+  `state.sqlite.make`, which hold no row of the log.
 - The store in memory is, holds or sits inside the state root, since the server could not report it
   as an old copy then.
-- A rewrite of the query log left a file aside in the state root. This holds for a restore that puts
-  the log of the archive there.
 - `telemetry.place.new` stands as no file. This holds for a restore that writes `telemetry.place`.
 
 Where `telemetry.place` does not read, the log of the archive stays in the archive, and the restore
 says so and goes on.
 
-A query log from an older build is upgraded on the copy in the staging directory, a folder of the
-state root that the restore removes. Where that fails, the restore goes on and prints
-a note. The first two notes name the staging directory: it had too little room, or the upgrade did
-not finish with an error. The others say that the open failed, or that this build cannot read the
-file. In the first cases the file is whole at the last step that committed. The restored server
-tries the upgrade again at its start. Where the restore cannot fold the staged log into one file, it
-stops and replaces nothing. [Troubleshooting](troubleshooting.md) lists the notes.
+A restore never puts `telemetry.sqlite`, the query log of an older build, in place, and never opens
+it. Where an archive of an older build holds it, the restore leaves it in the archive, and says so
+on a line of its own. The file at that name here, its side files, the copies that a rewrite of it
+left and a file that such a rewrite held aside stay as they are, and refuse nothing. The restore still
+checks the bytes of `telemetry.sqlite` against the archive, as it checks each entry, so the staging needs
+room for it. An archive that names another file of the old query log, such as `telemetry.sqlite.rewrite`
+or `telemetry.sqlite.damaged-<time>`, is refused before the restore changes anything.
 
 An archive holds the part `auth` as the backup's copy of it ended, and that copy comes before the
 archive is written. The archive keeps what a later change removed: a removed account, an old

@@ -35,8 +35,6 @@ pub(super) struct Sizes {
     /// Whether a passphrase seals the accounts: their sealed copy stands beside the clear snapshot
     /// until the clear one goes.
     pub(super) sealed: bool,
-    /// The databases of the query log, each with its `-wal`, where the archive carries the log.
-    pub(super) log: u64,
     /// The generations, the secrets and the tree, with the seal of each secret.
     pub(super) files: u64,
     /// How many files the archive can hold.
@@ -52,7 +50,6 @@ impl Sizes {
         };
         self.state_file
             .saturating_add(accounts)
-            .saturating_add(self.log)
             .saturating_add(self.files)
     }
 
@@ -91,18 +88,17 @@ impl Sizes {
 }
 
 /// The sizes of a backup of `state_root`, with `state_file` the bytes of the state file and its
-/// `-wal` and `log` those of the databases of the query log that it carries, `sealed` where a
-/// passphrase seals the accounts, and `telemetry` where it carries the tree.
+/// `-wal`, `sealed` where a passphrase seals the accounts, and `telemetry` where it carries the
+/// tree.
 pub(super) fn sizes(
     state_root: &Path,
-    (state_file, log): (u64, u64),
+    state_file: u64,
     sealed: bool,
     telemetry: bool,
 ) -> Result<Sizes, StoreError> {
     let mut sizes = Sizes {
         state_file,
         sealed,
-        log,
         files: 0,
         count: 8,
     };

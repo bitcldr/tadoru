@@ -57,6 +57,53 @@ pub(super) fn a_server_with_telemetry() -> (tempfile::TempDir, What) {
     (dir, what)
 }
 
+/// [`a_server`] with a database that a restore puts in place, the file and its side files, and its
+/// path: `secrets/dnssec/keys.sqlite`, sealed in the archive, with one row. The file of the old query
+/// log is no longer one: no archive carries it.
+pub(super) fn a_server_with_a_database() -> (tempfile::TempDir, What, PathBuf) {
+    let (dir, what) = a_server();
+    let database = what.state_root.join("secrets/dnssec/keys.sqlite");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute_batch("CREATE TABLE keys (name TEXT); INSERT INTO keys VALUES ('a key');")
+        .unwrap();
+    drop(connection);
+    (dir, what, database)
+}
+
+/// Run `plant` with the path of the database of [`a_server_with_a_database`] in the state root
+/// `state_root` right before the restore puts that database in place, after the sweep of
+/// `secrets/`, so what it plants beside the database meets the put alone. The hook goes with the
+/// guard.
+pub(super) fn planted_at_the_put(
+    state_root: &Path,
+    mut plant: impl FnMut(&Path) + 'static,
+) -> impl Drop {
+    struct Unhooked;
+    impl Drop for Unhooked {
+        fn drop(&mut self) {
+            hooks::WRITING.with(|hook| *hook.borrow_mut() = None);
+        }
+    }
+    let database = state_root.join("secrets/dnssec/keys.sqlite");
+    hooks::WRITING.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |relative: &Path| {
+            if relative == Path::new("secrets/dnssec/keys.sqlite") {
+                plant(&database);
+            }
+        }));
+    });
+    Unhooked
+}
+
+/// The rows of the table `keys` of the database at `path`.
+pub(super) fn keys_in(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM keys", [], |row| row.get(0))
+        .unwrap()
+}
+
 /// A generation on disk that is not what was recorded is left out of the archive.
 ///
 /// The record says what whole means. Pruning deletes a directory file by file, so a
@@ -368,126 +415,32 @@ fn secrets_without_a_passphrase_are_refused() {
     assert!(error.to_string().contains("passphrase"), "{error}");
 }
 
-/// The query log is included when it is asked for.
+/// The query log is included when it is asked for: the tree, and never `telemetry.sqlite` of an
+/// older build beside it.
 #[test]
 fn the_query_log_is_included_on_request() {
-    let (dir, mut what) = a_server();
-    let telemetry =
-        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
-            .unwrap();
-    drop(telemetry.writer);
-    what.telemetry = true;
+    let (dir, what) = a_server_with_telemetry();
+    super::tree_tests::a_tree(&what.state_root);
+    assert!(what.state_root.join(::query_log::FILE).exists());
 
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
+    let paths: Vec<String> = backed
+        .manifest
+        .entries
+        .iter()
+        .map(|entry| entry.path.display().to_string())
+        .collect();
     assert!(
-        backed.manifest.entries.iter().any(|entry| entry
-            .path
-            .display()
-            .to_string()
-            .contains("telemetry")),
-        "the query log was left out when it was asked for"
+        paths
+            .iter()
+            .any(|path| path.starts_with(::query_log::backup::TREE)),
+        "the query log was left out when it was asked for: {paths:?}"
     );
-}
-
-/// The query log in `archive`, as bytes.
-#[cfg(debug_assertions)]
-fn query_log_in(archive: &Path) -> Vec<u8> {
-    let staged = tempfile::tempdir().unwrap();
-    tar::Archive::new(flate2::read::GzDecoder::new(
-        std::fs::File::open(archive).unwrap(),
-    ))
-    .unpack(staged.path())
-    .unwrap();
-    std::fs::read(staged.path().join("state").join(::query_log::FILE)).unwrap()
-}
-
-/// An archive holds the query log as the backup's copy of it ended, before the archive is
-/// written: a redaction that commits after that copy and before the archive ends is not in it.
-/// A backup taken once the scrub after the redaction ended has no row that keeps a cleared
-/// value and no free page that holds one. A copy in the unused space of a page in use is
-/// allowed. Breaks: no chunk in the scrub, and the scrub that the second archive waits for
-/// never ends; a scrub that ends before its chunk, with a redaction at `FAST`, and a free page
-/// keeps the path.
-#[cfg(debug_assertions)]
-#[test]
-fn an_archive_holds_the_query_log_as_the_backup_copied_it() {
-    use ::query_log::gate::{Gate, Point};
-    use ::query_log::{Column, Source};
-
-    let outer = std::time::Duration::from_secs(60);
-    let (dir, mut what) = a_server();
-    what.telemetry = true;
-    let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
-    let telemetry =
-        ::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
-    telemetry
-        .store
-        .reload(Default::default(), ::query_log::Privacy::STORE_ALL);
-    assert!(scrubbed.reached(outer), "the start's scrub never ended");
-    drop(scrubbed);
-    let marker = "zqarchivedpathvx";
-    for _ in 0..10 {
-        telemetry
-            .log
-            .record(::query_log::testing::row(::query_log::QueryFacts {
-                name: Some(::query_log::testing::name("zqarchivednamevx.example.")),
-                path: Some(format!("[{{\"zone\":\"{}{marker}\"}}]", "s".repeat(6000))),
-                ..::query_log::testing::facts(1, 1, 0, Source::Forwarded)
-            }));
-    }
-    let reader = telemetry.store.reader().unwrap();
-    while reader.count().unwrap() < 10 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    drop(reader);
-
-    let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
-    let (log, at) = (telemetry.log.clone(), tadoru_core::UnixMillis::new(2));
-    AFTER_DATABASES.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || {
-            assert_eq!(log.redact(Column::Name, true, "alice", at).unwrap(), 10);
-        }));
-    });
-    let first = dir.path().join("first.tar.gz");
-    write(&what, &first).unwrap();
     assert!(
-        in_bytes(&query_log_in(&first), marker.as_bytes()),
-        "the archive lost a value that its copy held before the redaction"
+        !paths.iter().any(|path| path.starts_with(::query_log::FILE)),
+        "{paths:?}"
     );
-
-    assert!(scrubbed.reached(outer), "the scrub never ended");
-    drop(scrubbed);
-    let second = dir.path().join("second.tar.gz");
-    write(&what, &second).unwrap();
-    let copied = query_log_in(&second);
-    let place = tempfile::tempdir().unwrap();
-    let file = place.path().join(::query_log::FILE);
-    std::fs::write(&file, &copied).unwrap();
-    let connection = rusqlite::Connection::open(&file).unwrap();
-    let kept: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM queries WHERE name IS NOT NULL OR instr(path, ?1) > 0",
-            [marker],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(kept, 0, "a row of the second archive keeps a cleared value");
-    let in_use = ::query_log::test_pages::pages_in_use(&connection);
-    let page_size: u64 = connection
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .unwrap();
-    for cleared in [marker, "zqarchivednamevx"] {
-        let free: Vec<u64> = ::query_log::test_pages::pages_holding(&copied, cleared, page_size)
-            .into_iter()
-            .filter(|page| !in_use.contains(page))
-            .collect();
-        assert!(
-            free.is_empty(),
-            "free pages {free:?} of the second archive hold {cleared}"
-        );
-    }
-    drop(telemetry);
 }
 
 fn in_bytes(bytes: &[u8], marker: &[u8]) -> bool {
@@ -1982,30 +1935,39 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
 }
 
 /// A database's write-ahead log goes with the database it belonged to. Left
-/// beside a restored file, the next open can replay pages from another database.
+/// beside a restored file, the next open can replay pages from another database. The log and the
+/// shared memory come after the sweep, right before the put of the database, so the put alone
+/// meets them. Break: drop the removal of the side files in `put_file`, and both stay.
 #[test]
 fn a_restored_database_leaves_no_old_write_ahead_log() {
-    let (dir, what) = a_server_with_telemetry();
+    let (dir, what, database) = a_server_with_a_database();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
 
     // What a live database leaves beside itself.
     let side = |suffix: &str| {
-        what.state_root
-            .join(format!("{}{suffix}", ::query_log::FILE))
+        let mut path = database.clone().into_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
     };
-    std::fs::write(side("-wal"), "old pages").unwrap();
-    std::fs::write(side("-shm"), "old shared").unwrap();
+    let planted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = std::rc::Rc::clone(&planted);
+    let _hooked = planted_at_the_put(&what.state_root, move |database: &Path| {
+        for (suffix, bytes) in [("-wal", "old pages"), ("-shm", "old shared")] {
+            let mut path = database.to_path_buf().into_os_string();
+            path.push(suffix);
+            std::fs::write(PathBuf::from(path), bytes).unwrap();
+        }
+        seen.set(true);
+    });
 
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     placed(&staged, &what.state_root).unwrap();
+    assert!(planted.get(), "the put of the database came");
 
     assert!(!side("-wal").exists());
     assert!(!side("-shm").exists());
-    drop(
-        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
-            .unwrap(),
-    );
+    assert_eq!(keys_in(&database), 1);
 }
 
 /// A restored secret is readable by its owner and by nobody else, whatever the

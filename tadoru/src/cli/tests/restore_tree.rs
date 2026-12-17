@@ -34,7 +34,7 @@ fn folder(path: &Path, mode: u32) -> PathBuf {
 
 /// The query log of `roots` with a tree of a month file and a segment, and its `rollups.lock`,
 /// which the answer names.
-fn a_tree(roots: &Roots) -> PathBuf {
+pub(super) fn a_tree(roots: &Roots) -> PathBuf {
     drop(
         query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
             .unwrap(),
@@ -883,8 +883,9 @@ fn a_restore_that_leaves_the_query_log_keeps_the_part_of_the_node() {
     assert_eq!(part_here(&roots), of_the_node());
 }
 
-/// 22b: an archive with the store of the query log of today and no tree places no tree, so the
-/// restore keeps the part of the node. Break: key the source on the plan of the place of the log.
+/// 22b: a backup beside the store of the query log of before and no tree carries neither, and
+/// places no tree, so the restore keeps the part of the node. Break: key the source on the plan of
+/// the place of the log.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_the_store_of_today_alone_keeps_the_part_of_the_node() {
@@ -898,7 +899,7 @@ fn an_archive_with_the_store_of_today_alone_keeps_the_part_of_the_node() {
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
     assert!(
-        staged
+        !staged
             .manifest
             .entries
             .iter()
