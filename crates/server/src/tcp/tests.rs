@@ -1844,21 +1844,9 @@ mod behind_a_load_balancer {
         query
     }
 
-    /// The rows the query log holds once `want` arrived.
-    fn rows(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::StoredRow> {
-        for _ in 0..40 {
-            let rows = store
-                .reader()
-                .unwrap()
-                .between(0, i64::MAX, None, 100)
-                .unwrap()
-                .rows;
-            if rows.len() >= want {
-                return rows;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the query log never held {want} rows");
+    /// The rows that the reads of the log see once they see `want` of them, newest first.
+    fn rows(store: &query_log::LogStore, want: usize) -> Vec<query_log::StoredRow> {
+        query_log::testing::rows(store, want)
     }
 
     /// A listed source with a valid header gets its answer, and the query log names the client
@@ -1869,11 +1857,7 @@ mod behind_a_load_balancer {
     async fn a_header_names_the_client_of_each_query() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry =
-            query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-        telemetry.store.reload(
-            query_log::Retention::default(),
-            query_log::Privacy::STORE_ALL,
-        );
+            query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
         let mut clients = tadoru_core::Clients::default();
         let laptop = clients
             .add(

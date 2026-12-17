@@ -324,17 +324,6 @@ mod tests {
         );
     }
 
-    /// The rows of the query log, once the writer took them.
-    fn rows(store: &query_log::TelemetryStore) -> usize {
-        store
-            .reader()
-            .unwrap()
-            .between(0, i64::MAX, None, 100)
-            .unwrap()
-            .rows
-            .len()
-    }
-
     /// Each way that the name servers of a zone are not known gives its own variant, with its
     /// words: a name server in the zone with no address, and a name server outside the zone while
     /// the server has no place for background work. A zone with no NS set at its apex does not
@@ -398,15 +387,34 @@ mod tests {
 
     /// The name servers of a zone come from its NS set, with the addresses that the server finds
     /// for itself, less those of `acme_dns01_skip`. Those lookups leave no row in the query log,
-    /// where a client's query leaves one.
+    /// where a client's query leaves one: the rows are those of the two client queries that come
+    /// after the lookups, and no other. Break: record a row for a lookup of the NS set.
     #[tokio::test]
     async fn the_name_servers_come_from_the_ns_set_and_leave_no_row() {
         let dir = tempfile::tempdir().unwrap();
-        let retention = query_log::Retention::default();
-        let telemetry = query_log::TelemetryStore::open(dir.path(), retention).unwrap();
-        telemetry
-            .store
-            .reload(retention, query_log::Privacy::STORE_ALL);
+        // A debug build runs the store on a manual clock, and each read waits for a publication
+        // that the test makes, so no read waits for the tick of the intake. A release build has no
+        // manual clock: its reads wait for the tick, within the 30 seconds of `testing::rows`.
+        #[cfg(debug_assertions)]
+        let clock = query_log::flow::Manual::at(
+            i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap(),
+        );
+        #[cfg(debug_assertions)]
+        let telemetry =
+            query_log::testing::store_on_disk_at(dir.path(), query_log::Privacy::STORE_ALL, &clock);
+        #[cfg(not(debug_assertions))]
+        let telemetry =
+            query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
+        let published = || {
+            #[cfg(debug_assertions)]
+            query_log::testing::until_published(&telemetry.store, &clock);
+        };
         let zones = zones();
         let service = DnsService::new()
             .with_zones(Arc::clone(&zones))
@@ -435,20 +443,26 @@ mod tests {
                 zone: String::from("other-zone")
             })
         );
+        // Two client queries after the lookups, the controls. The intake takes the items of the
+        // feed in their order, and each publish holds every row taken before it, so a row of a
+        // lookup would show beside the first control, and one that came late beside the second.
         ask(&service, "ns.example.test").await;
-        let mut seen = 0;
-        for _ in 0..40 {
-            seen = rows(&telemetry.store);
-            if seen > 0 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        published();
+        let first = query_log::testing::rows(&telemetry.store, 1);
+        ask(&service, "ns2.example.test").await;
+        published();
+        let names: Vec<Option<String>> = query_log::testing::rows(&telemetry.store, 2)
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(first.len(), 1, "the client's row alone");
         assert_eq!(
-            (seen, rows(&telemetry.store)),
-            (1, 1),
-            "the client's row alone"
+            names,
+            [
+                Some(String::from("ns2.example.test.")),
+                Some(String::from("ns.example.test."))
+            ],
+            "the rows of the two clients alone"
         );
     }
 

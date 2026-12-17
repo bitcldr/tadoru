@@ -67,7 +67,7 @@ fn zones() -> Arc<zone::Zones> {
 
 /// A query log in a directory of its own, kept open while the test runs.
 struct Logged {
-    telemetry: query_log::Telemetry,
+    telemetry: query_log::Running,
     _dir: tempfile::TempDir,
 }
 
@@ -75,35 +75,16 @@ impl Logged {
     fn open() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let telemetry =
-            query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-        telemetry.store.reload(
-            query_log::Retention::default(),
-            query_log::Privacy::STORE_ALL,
-        );
+            query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
         Self {
             telemetry,
             _dir: dir,
         }
     }
 
-    /// The rows, once `want` arrived. The writer runs on its own thread, so the test waits on
-    /// the count, up to four seconds.
+    /// The rows, once the reads of the log see `want` of them, newest first.
     async fn rows(&self, want: usize) -> Vec<query_log::StoredRow> {
-        for _ in 0..80 {
-            let rows = self
-                .telemetry
-                .store
-                .reader()
-                .unwrap()
-                .between(0, i64::MAX, None, 100)
-                .unwrap()
-                .rows;
-            if rows.len() >= want {
-                return rows;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("the query log never held {want} rows");
+        query_log::testing::rows(&self.telemetry.store, want)
     }
 }
 

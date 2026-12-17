@@ -1311,12 +1311,7 @@ fn forwarded(client: Option<&str>) -> Request<Empty<Bytes>> {
 #[tokio::test]
 async fn a_plain_listener_serves_a_trusted_proxy_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let telemetry =
-        query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-    telemetry.store.reload(
-        query_log::Retention::default(),
-        query_log::Privacy::STORE_ALL,
-    );
+    let telemetry = query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
     let logged = service().with_query_log(telemetry.log.clone());
     let trusted = plain_listening(logged, &["127.0.0.1"]);
 
@@ -1327,23 +1322,7 @@ async fn a_plain_listener_serves_a_trusted_proxy_alone() {
         .unwrap();
     assert_eq!(answered.status(), StatusCode::OK);
     answered.into_body().collect().await.unwrap();
-    let rows = (0..40)
-        .find_map(|_| {
-            let rows = telemetry
-                .store
-                .reader()
-                .unwrap()
-                .between(0, i64::MAX, None, 10)
-                .unwrap()
-                .rows;
-            if rows.is_empty() {
-                std::thread::sleep(Duration::from_millis(50));
-                None
-            } else {
-                Some(rows)
-            }
-        })
-        .expect("the query log never held the row");
+    let rows = query_log::testing::rows(&telemetry.store, 1);
     assert_eq!(
         rows[0].client,
         Some("198.51.100.7".parse().unwrap()),
@@ -1991,21 +1970,12 @@ mod behind_a_load_balancer {
         Some((status, sender))
     }
 
-    /// The clients of the rows the query log holds once `want` arrived.
-    fn clients(store: &query_log::TelemetryStore, want: usize) -> Vec<Option<std::net::IpAddr>> {
-        for _ in 0..40 {
-            let rows = store
-                .reader()
-                .unwrap()
-                .between(0, i64::MAX, None, 100)
-                .unwrap()
-                .rows;
-            if rows.len() >= want {
-                return rows.into_iter().map(|row| row.client).collect();
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the query log never held {want} rows");
+    /// The clients of the rows that the reads of the log see once they see `want` of them.
+    fn clients(store: &query_log::LogStore, want: usize) -> Vec<Option<std::net::IpAddr>> {
+        query_log::testing::rows(store, want)
+            .into_iter()
+            .map(|row| row.client)
+            .collect()
     }
 
     /// A load balancer in both `proxy_protocol_from` and `http_trust` relays a client that
@@ -2017,11 +1987,7 @@ mod behind_a_load_balancer {
     async fn the_http_sender_is_the_source_the_header_named() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry =
-            query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-        telemetry.store.reload(
-            query_log::Retention::default(),
-            query_log::Privacy::STORE_ALL,
-        );
+            query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
         let service = listed(service().with_query_log(telemetry.log.clone()));
         let address = listening_trusting(service, &["127.0.0.1", "198.51.100.50"]);
         let mapped = proxy_v1(Header::Proxied {

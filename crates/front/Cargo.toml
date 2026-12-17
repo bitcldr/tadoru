@@ -108,8 +108,8 @@ tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util
 rcgen.workspace = true
 # The state roots of the tests.
 tempfile.workspace = true
-# The rows of the query log that the tests of the DNS-01 wait read.
-query-log.workspace = true
+# The rows of the query log that the tests of the DNS-01 wait read (`query_log::testing`).
+query-log = { workspace = true, features = ["test-support"] }
 # The header of a proxy with a user, in the tests of the update check.
 base64.workspace = true
 # The small budget of the QUIC listeners, for the test of one budget across revisions, as the
