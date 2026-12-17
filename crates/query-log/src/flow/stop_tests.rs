@@ -480,6 +480,12 @@ fn a_frame_of_rows_that_waits_for_room_at_a_stop_goes_at_once() {
     until("the failed write", || {
         run.recorder.lines(mark).contains(&failed)
     });
+    // The step passed a tick of the intake. That tick comes first, so it cannot publish a part of
+    // the rows below and leave the rest open, with no later tick to show them.
+    let stepped = run.clock.mono();
+    until("the tick of the intake", || {
+        run.clock.intake_published() >= stepped
+    });
     // 4,096 rows of 1,024 bytes each in a frame: one frame of 4 MiB, which finds no room beside
     // the frame that no sync covers. The 16 chunks of 256 rows show with no step of the clock.
     let base = Held::of(&wide(0, 0), Privacy::STORE_ALL).encoded_bytes();
