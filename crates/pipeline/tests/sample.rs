@@ -1,6 +1,11 @@
 //! A query log that keeps one question in N as a row: the rows that the pipeline writes, and the
 //! questions that the statistics still count.
+//!
+//! Only in a build with debug assertions: the counts reach the hours only after a flush of the log
+//! and a build of the view, which the manual clock of the tests steps, and a release build has no
+//! manual clock. A wait on the wall clock would take a minute for each test.
 
+#![cfg(debug_assertions)]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -10,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use cache::{Cache, StaleLimits, TtlLimits};
 use dns_proto::{Class, Name, RData, Record, Ttl};
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Transport};
-use query_log::{OneIn, Privacy, Retention, Telemetry, TelemetryStore};
+use query_log::{OneIn, Privacy, Running};
 use tadoru_core::{Kept, RecordSet, Revision};
 
 /// A question for `host.example.test.` of type `qtype`, class IN, with the RD bit and no EDNS.
@@ -36,13 +41,19 @@ fn context() -> QueryContext {
     )
 }
 
-/// A service whose cache answers `host.example.test.` type A, with a log at `dir` that keeps one
-/// question in `n`.
-fn service(dir: &std::path::Path, n: u32) -> (DnsService, Telemetry) {
-    let telemetry = TelemetryStore::open(dir, Retention::default()).unwrap();
-    telemetry
-        .store
-        .reload(Retention::default(), Privacy::STORE_ALL);
+/// A service whose cache answers `host.example.test.` type A, with a log of segments at `dir`
+/// that keeps one question in `n`, on the manual clock of the test: the writer flushes and builds
+/// the view of the hours only at a step of the test.
+fn service(dir: &std::path::Path, n: u32) -> (DnsService, Running, Arc<query_log::flow::Manual>) {
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let clock = query_log::flow::Manual::at(now);
+    let telemetry = query_log::testing::store_on_disk_at(dir, Privacy::STORE_ALL, &clock);
     let cache = Arc::new(Cache::new(
         TtlLimits::default(),
         StaleLimits::OFF,
@@ -65,7 +76,7 @@ fn service(dir: &std::path::Path, n: u32) -> (DnsService, Telemetry) {
         Kept::UNCHECKED,
         Instant::now()
     ));
-    (service, telemetry)
+    (service, telemetry, clock)
 }
 
 /// Reload `service` to keep one question in `n`, as revision `revision`.
@@ -88,11 +99,18 @@ fn ask(service: &DnsService, qtype: u16, times: usize) {
     }
 }
 
-/// The rows of the log, and the questions that the hours of today count, after a fold that
-/// flushes the counts first.
-fn rows_and_questions(telemetry: &Telemetry) -> (u64, u64) {
-    telemetry.store.fold_now(&telemetry.log).unwrap();
-    let reader = telemetry.store.reader().unwrap();
+/// Take every item of the feed, flush the frames and the counts, and build the view of the hours,
+/// each by a step of the manual clock.
+fn settled(telemetry: &Running, clock: &query_log::flow::Manual) {
+    query_log::testing::until_published(&telemetry.store, clock);
+    query_log::testing::step_store(clock, query_log::flow::FLUSH_EVERY);
+    query_log::testing::step_store(clock, query_log::VIEW_EVERY);
+}
+
+/// The rows of the log, and the questions that the hours of today count, once every item is
+/// flushed and the view is built.
+fn rows_and_questions(telemetry: &Running, clock: &query_log::flow::Manual) -> (u64, u64) {
+    settled(telemetry, clock);
     let now = i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -100,9 +118,10 @@ fn rows_and_questions(telemetry: &Telemetry) -> (u64, u64) {
             .as_millis(),
     )
     .unwrap();
-    let hours = reader.hourly(now - 2 * 3_600_000, now + 3_600_000).unwrap();
-    let questions = hours.iter().map(|hour| hour.queries).sum();
-    (reader.count().unwrap(), questions)
+    let questions =
+        query_log::testing::questions(&telemetry.store, now - 2 * 3_600_000, now + 3_600_000);
+    let rows = query_log::testing::rows(&telemetry.store, 0).len();
+    (u64::try_from(rows).unwrap(), questions)
 }
 
 /// Ten answered questions at one in 3 leave 4 rows, the 1st, 4th, 7th and 10th, and the hours count
@@ -112,9 +131,13 @@ fn rows_and_questions(telemetry: &Telemetry) -> (u64, u64) {
 fn one_question_in_n_is_a_row_and_every_one_is_counted() {
     for (n, rows) in [(3, 4), (1, 10)] {
         let dir = tempfile::tempdir().unwrap();
-        let (service, telemetry) = service(dir.path(), n);
+        let (service, telemetry, clock) = service(dir.path(), n);
         ask(&service, 1, 10);
-        assert_eq!(rows_and_questions(&telemetry), (rows, 10), "one in {n}");
+        assert_eq!(
+            rows_and_questions(&telemetry, &clock),
+            (rows, 10),
+            "one in {n}"
+        );
     }
 }
 
@@ -126,32 +149,42 @@ fn one_question_in_n_is_a_row_and_every_one_is_counted() {
 #[test]
 fn a_transfer_is_always_a_row() {
     let dir = tempfile::tempdir().unwrap();
-    let (service, telemetry) = service(dir.path(), 10);
+    let (service, telemetry, clock) = service(dir.path(), 10);
     ask(&service, 252, 3);
     ask(&service, 251, 2);
     ask(&service, 1, 1);
-    assert_eq!(rows_and_questions(&telemetry), (6, 6));
+    assert_eq!(rows_and_questions(&telemetry, &clock), (6, 6));
 }
 
 /// A transfer between kept questions starts no run of N: at one in 10, ten A questions and an AXFR
-/// in turn, three times, leave one run in the file. Break: give a transfer a row of one in 1, and
-/// each transfer and the row after it start a run. Only in a debug build, which has the held read
-/// of the log.
-#[cfg(debug_assertions)]
+/// in turn, three times, keep six rows, and the writer puts all six in one frame. The log on the
+/// disk holds one run, of one in 10 from the id of the first row, and then the frame of the six
+/// rows: the transfers start no other run. A frame holds rows of one N, and a transfer holds none,
+/// so a transfer that held one in 1 would start a frame of its own, and the A row after it another.
+/// Breaks: give a transfer `OneIn::EVERY`, and the six rows are six frames under six runs; write no
+/// run, and the log holds the rows alone.
 #[test]
 fn a_transfer_starts_no_run() {
     let dir = tempfile::tempdir().unwrap();
-    let (service, telemetry) = service(dir.path(), 10);
+    let (service, telemetry, clock) = service(dir.path(), 10);
     for _ in 0..3 {
         ask(&service, 1, 10);
         ask(&service, 252, 1);
     }
-    telemetry.store.fold_now(&telemetry.log).unwrap();
-    let read = query_log::hold_read(dir.path());
-    let runs: i64 = read
-        .query_row("SELECT COUNT(*) FROM sample_runs", (), |row| row.get(0))
-        .unwrap();
-    assert_eq!(runs, 1);
+    settled(&telemetry, &clock);
+    assert_eq!(query_log::testing::frames_of_rows(&telemetry.store), [6]);
+    let sampling = query_log::testing::sampling_on_disk(&telemetry.store);
+    let ten = OneIn::of(10);
+    match sampling.as_slice() {
+        [(Some(one_in), first_id), (None, first_row)] => {
+            assert_eq!(*one_in, ten, "{sampling:?}");
+            assert_eq!(
+                first_id, first_row,
+                "the run starts at the first row: {sampling:?}"
+            );
+        }
+        _ => panic!("not one run and then the frame of the rows: {sampling:?}"),
+    }
 }
 
 /// A reload changes N for the next question: at one in 3 the 1st of 3 is kept, then at one in 1
@@ -160,9 +193,9 @@ fn a_transfer_starts_no_run() {
 #[test]
 fn a_reload_changes_n_for_the_next_question() {
     let dir = tempfile::tempdir().unwrap();
-    let (service, telemetry) = service(dir.path(), 3);
+    let (service, telemetry, clock) = service(dir.path(), 3);
     ask(&service, 1, 3);
     sample(&service, 1, 2);
     ask(&service, 1, 3);
-    assert_eq!(rows_and_questions(&telemetry), (4, 6));
+    assert_eq!(rows_and_questions(&telemetry, &clock), (4, 6));
 }

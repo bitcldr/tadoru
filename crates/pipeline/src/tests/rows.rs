@@ -34,7 +34,7 @@ async fn an_answered_query_becomes_a_row() {
 }
 
 /// A packet this server will not answer produces no row. There is no client
-/// waiting to account for.
+/// waiting to account for. A control query after it is the one row that the reads see.
 #[tokio::test]
 async fn a_query_that_is_dropped_becomes_no_row() {
     let dir = tempfile::tempdir().unwrap();
@@ -47,8 +47,16 @@ async fn a_query_that_is_dropped_becomes_no_row() {
         .await;
     assert_eq!(response, Response::Drop);
 
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    assert!(read_rows(&telemetry.store).is_empty());
+    // A control after it: one answered query, whose row the reads see. The intake takes the items
+    // of the feed in their order, so a row of the dropped packet would show with the control.
+    let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+    let response = service
+        .handle(&query, context(Transport::Udp), &mut out)
+        .await;
+    assert_eq!(response, Response::Answered);
+    let rows = wait_for_rows(&telemetry.store, 1);
+    assert_eq!(rows.len(), 1, "the dropped packet made a row");
+    assert_eq!(rows[0].name.as_deref(), Some("example.test."));
 }
 
 /// With names off, the name is nowhere in the row, and the row is still there
@@ -542,13 +550,10 @@ async fn a_blocked_query_becomes_a_row_naming_the_rule() {
     assert_eq!(refused.block_rule, None);
 
     // With names off, the rule goes and the list and the group stay: neither is a name.
-    telemetry.store.reload(
-        query_log::Retention::default(),
-        query_log::Privacy {
-            store_names: false,
-            store_clients: true,
-        },
-    );
+    telemetry.store.set_privacy(query_log::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     service.reload(
         Revision::new(2),
         Settings {
@@ -659,13 +664,10 @@ async fn the_origin_survives_both_privacy_switches() {
     let running = settings_of(&service);
 
     // The writer checks the switches as well as the pipeline, so both have to be told.
-    telemetry.store.reload(
-        query_log::Retention::default(),
-        query_log::Privacy {
-            store_names: false,
-            store_clients: false,
-        },
-    );
+    telemetry.store.set_privacy(query_log::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     service.reload(
         Revision::new(2),
         Settings {

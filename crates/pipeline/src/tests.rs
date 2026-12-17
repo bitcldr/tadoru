@@ -2510,17 +2510,10 @@ async fn counting_router(address: [u8; 4]) -> (std::net::SocketAddr, Arc<AtomicU
     (local, asked)
 }
 
-/// A query log that may write everything, the way a running server's first
-/// commit leaves it. The store opens knowing nothing about the privacy switches,
-/// so a test that does not say what it allows records rows with the sensitive
-/// columns empty.
-pub(crate) fn query_log(state_root: &std::path::Path) -> query_log::Telemetry {
-    let retention = query_log::Retention::default();
-    let telemetry = query_log::TelemetryStore::open(state_root, retention).expect("a query log");
-    telemetry
-        .store
-        .reload(retention, query_log::Privacy::STORE_ALL);
-    telemetry
+/// A query log of segments on the disk of `state_root` that may write everything, the way a
+/// running server's first commit leaves it, once its run has its ids.
+pub(crate) fn query_log(state_root: &std::path::Path) -> query_log::Running {
+    query_log::testing::store_on_disk(state_root, query_log::Privacy::STORE_ALL)
 }
 
 /// A server that resolves for the house and nobody else, holding the test zone.
@@ -2687,29 +2680,10 @@ async fn failing_upstream(
     (Upstream::udp([local]), asked)
 }
 
-/// The rows the log holds, read the way the API reads them.
-fn read_rows(store: &query_log::TelemetryStore) -> Vec<query_log::StoredRow> {
-    store
-        .reader()
-        .expect("a reader")
-        .between(0, i64::MAX, None, 100)
-        .expect("a range")
-        .rows
-}
-
-/// Wait for the writer's batch, which is 500 milliseconds at the outside.
-pub(crate) fn wait_for_rows(
-    store: &query_log::TelemetryStore,
-    want: usize,
-) -> Vec<query_log::StoredRow> {
-    for _ in 0..40 {
-        let rows = read_rows(store);
-        if rows.len() >= want {
-            return rows;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    panic!("the query log never held {want} rows");
+/// The rows that the reads of the log see once they see `want` of them, newest first, read the
+/// way a page of the API reads them, with every field of each row.
+pub(crate) fn wait_for_rows(store: &query_log::LogStore, want: usize) -> Vec<query_log::StoredRow> {
+    query_log::testing::rows(store, want)
 }
 
 /// The inbound direction of EDNS Client Subnet.

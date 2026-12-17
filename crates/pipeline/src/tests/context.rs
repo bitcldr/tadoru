@@ -56,7 +56,7 @@ fn each_form_of_a_claim_reaches_every_getter_clean() {
 /// A service whose zone answers `192.0.2.1` alone, which logs to `telemetry`. The client table
 /// names `192.0.2.1` `laptop` and `203.0.113.0/24` `branch`, and a client subnet option from
 /// `192.0.2.1` is trusted.
-fn answering_one(telemetry: &query_log::Telemetry) -> DnsService {
+fn answering_one(telemetry: &query_log::Running) -> DnsService {
     let mut clients = named("laptop", "192.0.2.1");
     let branch = clients
         .add(

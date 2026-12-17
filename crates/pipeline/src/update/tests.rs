@@ -1579,20 +1579,8 @@ fn an_update_over_either_version_of_doh_is_prohibited() {
 }
 
 /// The rows of the query log that `service` wrote, newest first, once there are `want`.
-fn rows_of(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::StoredRow> {
-    for _ in 0..40 {
-        let rows = store
-            .reader()
-            .unwrap()
-            .between(0, i64::MAX, None, 100)
-            .unwrap()
-            .rows;
-        if rows.len() >= want {
-            return rows;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    panic!("the query log never held {want} rows");
+fn rows_of(store: &query_log::LogStore, want: usize) -> Vec<query_log::StoredRow> {
+    query_log::testing::rows(store, want)
 }
 
 /// Each update is a row of the query log, of the kind `update`: the client, the zone, type
@@ -1601,13 +1589,10 @@ fn rows_of(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::Sto
 /// the transport it came over, and AA 0.
 #[tokio::test]
 async fn each_update_is_a_row_of_the_query_log() {
-    use query_log::{Kind, Retention, Source};
+    use query_log::{Kind, Source};
     for names in [true, false] {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = query_log::TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-        telemetry
-            .store
-            .reload(Retention::default(), query_log::Privacy::STORE_ALL);
+        let telemetry = crate::tests::query_log(dir.path());
         let service = DnsService::new()
             .built_with(crate::Settings {
                 zones: zones(),
@@ -1697,15 +1682,11 @@ fn logged(
     dir: &std::path::Path,
     settings: crate::Settings,
 ) -> (
-    query_log::Telemetry,
+    query_log::Running,
     DnsService,
     mpsc::UnboundedReceiver<UpdateRequest>,
 ) {
-    let telemetry = query_log::TelemetryStore::open(dir, query_log::Retention::default()).unwrap();
-    telemetry.store.reload(
-        query_log::Retention::default(),
-        query_log::Privacy::STORE_ALL,
-    );
+    let telemetry = crate::tests::query_log(dir);
     let (channel, requests) = mpsc::unbounded_channel();
     let service = DnsService::new()
         .built_with(settings)
@@ -1817,22 +1798,21 @@ const SENTINEL: Rcode = Rcode::NOTZONE;
 /// The rows of `store` once the row of the [`SENTINEL`] is there, and their codes in order.
 /// The writer keeps the order of the rows it is given, so every row given before that one is
 /// there too.
-fn rows_to_sentinel(store: &query_log::TelemetryStore) -> (Vec<query_log::StoredRow>, Vec<u16>) {
-    for _ in 0..40 {
-        let rows = store
-            .reader()
-            .unwrap()
-            .between(0, i64::MAX, None, 100)
-            .unwrap()
-            .rows;
+fn rows_to_sentinel(store: &query_log::LogStore) -> (Vec<query_log::StoredRow>, Vec<u16>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let rows = query_log::testing::rows(store, 0);
         if rows.iter().any(|row| row.rcode == SENTINEL.value()) {
             let mut codes: Vec<u16> = rows.iter().map(|row| row.rcode).collect();
             codes.sort_unstable();
             return (rows, codes);
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the query log never held the row of the sentinel"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    panic!("the query log never held the row of the sentinel");
 }
 
 /// An update that the applier answers with `rcode`, from start to end, for a row that comes

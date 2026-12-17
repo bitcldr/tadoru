@@ -4,10 +4,10 @@
 //! The cached answer of `tests/allocations.rs` with a log attached costs that count and one block,
 //! the wire bytes of the row's name, which the writer formats. The client name, the group and the
 //! word of the DNSSEC state cost nothing: the names share their text, and the state is a value. A
-//! gate holds the writer of the log before its open, so the writer thread does nothing while the
-//! count runs, and the row waits in the queue. A send to a bounded queue allocates nothing. After
-//! the count, the gate goes, and the test reads the row back, so the count is of a row that holds
-//! the client name, the group and the state.
+//! gate holds the start of the log before the checks of its place, so no thread of the log runs
+//! while the count runs, and the row waits in the queue of the flow. A send to a bounded queue
+//! allocates nothing. After the count, the gate goes, and the test reads the row back, so the
+//! count is of a row that holds the client name, the group and the state.
 //!
 //! The upstream of an answer is the destination of the step of its path that a server replied to,
 //! which the helper of the pipeline takes, through an entry point of `test-support`. Taking it and
@@ -34,7 +34,7 @@ use pipeline::{
     DnsService, Forwarding, PeerAddress, QueryContext, Relays, Response, Transport, Upstream,
 };
 use query_log::gate::{Gate, Point};
-use query_log::{Privacy, Retention, TelemetryStore};
+use query_log::{LogStore, Privacy};
 use resolver::UpstreamProtocol;
 use resolver::path::{Outcome, Purpose, Step};
 use tadoru_core::{Destination, Kept, PeerName, Prefetch, RecordSet};
@@ -90,14 +90,14 @@ fn the_row_of_a_cached_answer_costs_the_name_alone() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     metrics::set_global_recorder(recorder).expect("no recorder is installed yet");
     let dir = tempfile::tempdir().expect("a directory");
-    let gate = Gate::hold(dir.path(), Point::BeforeOpen).expect("a gate");
-    let telemetry = TelemetryStore::start(dir.path(), Retention::default());
-    telemetry
-        .store
-        .reload(Retention::default(), Privacy::STORE_ALL);
+    // The start waits before the checks of its place, so each item of the query path waits in the
+    // queue of the flow until the gate goes.
+    let gate = Gate::hold(dir.path(), Point::Settle).expect("a gate");
+    let mut telemetry = LogStore::start_unplaced();
+    query_log::testing::place_on_disk(&mut telemetry.placer, dir.path(), Privacy::STORE_ALL);
     assert!(
         gate.reached(Duration::from_secs(30)),
-        "the writer never reached the gate"
+        "the start never reached the gate"
     );
     let cache = Arc::new(Cache::new(
         TtlLimits::default(),
@@ -209,20 +209,7 @@ fn the_row_of_a_cached_answer_costs_the_name_alone() {
     // The row that the count made holds the client name, the group and the state.
     drop(_profiler);
     gate.release();
-    let stop = Instant::now() + Duration::from_secs(30);
-    let rows = loop {
-        let rows = telemetry
-            .store
-            .reader()
-            .and_then(|reader| reader.between(i64::MIN, i64::MAX, None, 10))
-            .map(|answered| answered.rows)
-            .unwrap_or_default();
-        if rows.len() >= 2 {
-            break rows;
-        }
-        assert!(Instant::now() < stop, "the rows were not written in 30 s");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let rows = query_log::testing::rows(&telemetry.store, 2);
     let row = &rows[0];
     assert_eq!(row.client_name.as_deref(), Some("default"));
     assert_eq!(row.client_group.as_deref(), Some("default"));

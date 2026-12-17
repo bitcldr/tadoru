@@ -53,8 +53,8 @@ zone = { workspace = true, features = ["test-support"] }
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
 resolver = { workspace = true, features = ["test-routes", "test-signing", "test-flight"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "test-util"] }
-# The rows that the tests make, read back as the writer writes them (`query_log::testing`), and the
-# gate that holds the writer of the query log in the count of `tests/allocations_logged.rs`.
+# The rows that the tests make, read back as a page reads them (`query_log::testing`), and the
+# gate that holds the start of the query log in the count of `tests/allocations_logged.rs`.
 query-log = { workspace = true, features = ["test-support"] }
 # The book of the TSIG step filled to its bound (`Replays::enter_for_tests`), in a build with debug
 # assertions.
