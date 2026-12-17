@@ -605,6 +605,7 @@ test("the help of each default of a secondary zone holds the facts of its row", 
 test("the help of the query log store and of the days of counts say how the two fit", () => {
   const node = (key: string) => String(english(`settingsFields.node.${key}.help`))
   const days = String(english("settingsFields.server.stats_retention_days.help"))
+  const room = String(english("settingsFields.server.retention_mib.help"))
   const label = (file: string, key: string) => `"${english(`settingsFields.${file}.${key}.label`)}"`
   for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
     assert.ok(node(key).includes("A change waits for a restart"), key)
@@ -618,28 +619,36 @@ test("the help of the query log store and of the days of counts say how the two 
   }
   assert.ok(node("telemetry_storage").includes("DNS still answers"))
   assert.ok(node("telemetry_storage").includes(label("node", "telemetry_memory_mib")))
-  for (const help of [node("telemetry_memory_mib"), days]) {
-    assert.ok(help.includes("64 MiB") && help.includes("204 days"), help)
-    assert.ok(help.includes("1826 days") && help.includes("571 MiB"), help)
+  // The counts take one half of the room in memory and the rows the other, or the room of the
+  // query log where that is smaller, so any days of counts go with any room.
+  assert.ok(node("telemetry_memory_mib").includes("The hourly counts take one half of it"))
+  assert.ok(node("telemetry_memory_mib").includes(label("server", "retention_mib")))
+  assert.ok(node("telemetry_memory_mib").includes("256 by default"))
+  assert.ok(days.includes("Any number of days goes with any") && days.includes(label("server", "retention_mib")))
+  assert.ok(room.includes("The hourly counts are apart from it"))
+  // In memory, the counts keep to their half of the memory, and the oldest months go when the days
+  // outgrow it.
+  const oldest = "the server deletes the counts of the oldest months"
+  assert.ok(days.includes(`In memory, the counts keep to half of ${label("node", "telemetry_memory_mib")}`))
+  assert.ok(days.includes(`When the days outgrow that half, ${oldest}.`))
+  assert.ok(node("telemetry_memory_mib").includes(`When the days of ${label("server", "stats_retention_days")}`))
+  assert.ok(node("telemetry_memory_mib").includes(`outgrow that half, ${oldest}.`))
+  for (const help of [node("telemetry_memory_mib"), days, room]) {
+    assert.ok(!help.includes("quarter") && !help.includes("204 days") && !help.includes("64 MiB"), help)
   }
-  // A change to memory, or of the room in memory, needs 128 MiB at least, so the
-  // default of 64 MiB is refused on such a change, and a smaller room that runs stays.
-  for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
-    assert.ok(node(key).includes("128 MiB at least"), key)
-  }
+  // A change to memory, or of the room, needs 128 MiB at least, and a smaller room that runs stays.
   assert.ok(node("telemetry_storage").includes("A change to memory needs"))
-  assert.ok(node("telemetry_storage").includes("refuses one with the 64 MiB by default"))
-  assert.ok(node("telemetry_memory_mib").includes("so the 64 MiB by default is too small"))
-  assert.ok(node("telemetry_memory_mib").includes("under 128 MiB or where the days do not fit"))
-  assert.ok(node("telemetry_memory_mib").includes('or "disk" in its place'))
+  assert.ok(node("telemetry_storage").includes("128 MiB at least"))
+  assert.ok(node("telemetry_memory_mib").includes("The server refuses a new room under 128 MiB"))
   for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
     assert.ok(node(key).includes("A smaller room that the node runs with already stays"), key)
   }
-  assert.ok(node("telemetry_memory_mib").includes(label("server", "stats_retention_days")))
   assert.ok(node("telemetry_memory_mib").includes(label("node", "telemetry_storage")))
-  assert.ok(days.includes(label("node", "telemetry_memory_mib")))
-  assert.ok(days.includes("refuses no change of the days for the memory of a node"))
-  assert.ok(days.includes("until a restart of the server with days that fit"))
+  // The retention waits for a restart, as the server says in waits_for_restart.
+  for (const key of ["retention_days", "retention_mib", "stats_retention_days"]) {
+    const help = String(english(`settingsFields.server.${key}.help`))
+    assert.ok(help.includes("A new value takes effect at the next start of the server"), key)
+  }
 })
 
 // With 2 or 3 parallel queries, the hedge of a walk that a client waits for

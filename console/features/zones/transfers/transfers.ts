@@ -336,6 +336,7 @@ export function transfersReview(
   const next: ReplicationRow = {
     transfer: allow === undefined ? read.transfer : allow === null ? null : { allow },
     notify: body.notify === undefined ? read.notify : body.notify,
+    notify_key: read.notify_key,
   }
   const changed = rows.filter((row) =>
     row === "transfer" ? allow !== undefined : row === "notify" && body.notify !== undefined,

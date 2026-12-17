@@ -222,13 +222,27 @@ export type Applied = {
      */
     still_stored?: Array<StillStored>;
     /**
-     * The settings of `node.toml` whose change waits for a restart, as they stand when the answer
-     * is made, in the order of its rules. Absent while none waits. Another change can land
+     * The settings whose change waits for a restart, as they stand when the answer is made: those
+     * of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and
+     * `stats_retention_days` where the value differs from the one that the start handed the query
+     * log, also where the log did not open. Absent while none waits. Another change can land
      * between this one and the answer, so the list is of the revision that runs then, and not of
      * this change alone.
      */
     waits_for_restart?: Array<string>;
 };
+
+/**
+ * Why a file stayed in place. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type AsideReason = 'full' | 'bytes' | 'names' | 'unfinished' | 'failed';
+
+/**
+ * What a start did with `set-aside/`. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type AsideRoomState = 'unlisted' | 'trimmed';
 
 /**
  * What the last pass over one blocklist source ended as.
@@ -887,15 +901,51 @@ export type CatalogEntry = {
 
 /**
  * The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
- * `members` for a catalog zone, or a string, the id of the catalog zone that lists a primary or
- * a secondary zone. The two have no tag, so a reader tells them by their type.
+ * `members` alone for a catalog zone, an object that holds `member_names` and `state` for a
+ * secondary catalog zone, or a string, the id of the catalog zone that lists a primary or a
+ * secondary zone. The three have no tag, so a reader tells them by their type and their keys:
+ * each object refuses the keys of the other.
  */
-export type CatalogField = CatalogRow | string;
+export type CatalogField = CatalogRow | ConsumerRow | string;
 
 /**
  * The dialect that a source reads the list as, the key `format` of a `[[source]]`.
  */
 export type CatalogFormat = 'auto' | 'abp';
+
+/**
+ * One secondary catalog zone of the health report: a state that asks for a look, with fixed
+ * words and its numbers. The words of the log and the names that the catalog lists stay in the
+ * read of the zone, which needs a credential.
+ */
+export type CatalogHealth = {
+    /**
+     * Where it is `paced` and the moment is known: when its bound of the day frees, in seconds
+     * since 1970.
+     */
+    frees_at?: number;
+    /**
+     * Where it is `held`: the counts of the plan that waits.
+     */
+    held?: HeldCounts;
+    /**
+     * `broken`, `held`, `paced`, `over-limit` or `failed`.
+     */
+    state: CatalogHealthState;
+    /**
+     * What the state means, in fixed words for each state.
+     */
+    words: string;
+    /**
+     * The id of the secondary catalog zone.
+     */
+    zone: string;
+};
+
+/**
+ * The state of a secondary catalog zone that the health report names.
+ */
+export type CatalogHealthState = 'broken' | 'held' | 'paced' | 'over-limit' | 'failed';
 
 /**
  * One member of a catalog zone of this server.
@@ -939,7 +989,16 @@ export type CatalogMemberRow = {
 };
 
 /**
- * The members of a catalog zone of this server, as its build lists them.
+ * The `409 catalog-moved` of a release: the problem, with the plan that waits now, which has
+ * another digest, or `null` where none waits.
+ */
+export type CatalogMoved = Problem & {
+    held: HeldRow | null;
+};
+
+/**
+ * The members of a catalog zone of this server, as its build lists them. The object holds
+ * `members` alone, so it never reads as the object of a secondary catalog zone.
  */
 export type CatalogRow = {
     /**
@@ -1102,8 +1161,10 @@ export type CheckedChange = {
      */
     unchanged: boolean;
     /**
-     * The settings of `node.toml` whose change would wait for a restart, against what the process
-     * serves now, in the order of its rules. Empty where none would.
+     * The settings whose change would wait for a restart, against what the process serves now:
+     * those of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and
+     * `stats_retention_days` where the value differs from the one that the start handed the query
+     * log, also where the log did not open. Empty where none would.
      */
     waits_for_restart: Array<string>;
 };
@@ -1481,6 +1542,107 @@ export type ClockHealth = {
 export type ClockHealthState = 'wrong' | 'unconfirmed' | 'synchronized' | 'assumed';
 
 /**
+ * One member that a secondary catalog zone made.
+ */
+export type ConsumerMemberRow = {
+    /**
+     * The groups of the member that name a profile of the catalog, its `member_groups`.
+     */
+    groups: Array<string>;
+    /**
+     * The label of the member in the catalog, its `member_label`.
+     */
+    label: string;
+    /**
+     * The catalog zone that the member moves to, where this catalog gives it a `coo`, and `null`
+     * elsewhere.
+     */
+    leaving_to: string | null;
+    /**
+     * The name of the member zone, with its final dot.
+     */
+    name: string;
+    /**
+     * The profile that the member takes its settings from, or `null`.
+     */
+    profile: string | null;
+    /**
+     * The id of the member zone.
+     */
+    zone: string;
+};
+
+/**
+ * The object `catalog` of a secondary catalog zone of this server: its scope, the settings that
+ * it gives its members in the shape that `PATCH /api/zones/{id}` takes, its members, and what
+ * the last plan of it found.
+ */
+export type ConsumerRow = {
+    /**
+     * Where the catalog is `paced`: when its bound of the day frees, in seconds since 1970.
+     * Absent in every other state, and where the moment is not known yet, as before the server
+     * trusts its clock.
+     */
+    frees_at?: number;
+    /**
+     * `[[group]]`: the profiles of the catalog in the order of the file, in the shape that
+     * `group` of `PATCH /api/zones/{id}` takes. A member takes the first profile that names one
+     * of its groups. Sent back unchanged, the list changes nothing.
+     */
+    group: Array<ProfileRow>;
+    held: HeldRow | null;
+    /**
+     * The last sync of the catalog. Absent before the first one.
+     */
+    last_sync?: LastSyncRow;
+    /**
+     * `max_members`: the most members that the catalog makes.
+     */
+    max_members: number;
+    /**
+     * `[member]`: the settings that each member takes where its own `zone.toml` and its profile
+     * write none, in the shape that `member` of `PATCH /api/zones/{id}` takes. An empty object
+     * where the catalog writes none. Sent back unchanged, it changes nothing.
+     */
+    member: MemberSettingsRow;
+    /**
+     * `member_names`: the names under which the catalog makes its members, each absolute.
+     */
+    member_names: Array<string>;
+    /**
+     * Each member that the catalog made, in the order of the labels: the zones whose
+     * `member_of` names it.
+     */
+    members: Array<ConsumerMemberRow>;
+    /**
+     * Why, in the words of the log, for every state but `valid`, `off` and `pending`.
+     */
+    reason?: string;
+    /**
+     * The first 100 members that the last plan refused, in its order.
+     */
+    refused: Array<RefusedRow>;
+    /**
+     * How many more members the last plan refused. Absent where it refused no more.
+     */
+    refused_more?: number;
+    /**
+     * The serial of the copy of the catalog that the last plan read. Absent where no copy read.
+     */
+    serial?: number;
+    /**
+     * Where the catalog stands: what its last plan found. `pending` where the refresh task has
+     * not planned it yet, as for a moment after a revision, or where no task reports.
+     */
+    state: ConsumerState;
+};
+
+/**
+ * Where a secondary catalog zone stands.
+ */
+export type ConsumerState = 'valid' | 'broken' | 'expired' | 'unloaded' | 'stopped' | 'off' | 'over-limit' | 'held' | 'paced' | 'failed' | 'pending';
+
+/**
  * What a check of a convert answers: what the convert of the same request would do.
  */
 export type ConvertChecked = {
@@ -1731,6 +1893,50 @@ export type CutTotals = {
      * The names of the cuts, each once, though several stores hold it.
      */
     cuts: number;
+};
+
+/**
+ * What was found damaged. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type DamageKind = 'frame' | 'bytes' | 'trailer' | 'footer' | 'month_frame';
+
+/**
+ * One piece of evidence of damage.
+ */
+export type DamagedHealth = {
+    kind: DamageKind;
+    /**
+     * The path of the file under `telemetry/`, for a person.
+     */
+    path: string;
+    /**
+     * The place of the damage in the file, in octets: of a frame or of a footer.
+     */
+    place?: number;
+    /**
+     * The range of the damage in the file, in octets: of damaged bytes or of a frame of a month
+     * file.
+     */
+    range?: OctetRange;
+    /**
+     * The rows that the damage lost, where an index names them.
+     */
+    rows?: number;
+};
+
+/**
+ * The evidence past the list.
+ */
+export type DamagedMore = {
+    /**
+     * The sightings of evidence that the list does not hold.
+     */
+    count: number;
+    /**
+     * Whether one piece of evidence can count more than once.
+     */
+    may_repeat: boolean;
 };
 
 /**
@@ -2216,8 +2422,8 @@ export type DnssecHealth = {
  */
 export type EffectivePlace = {
     /**
-     * The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a
-     * program to parse.
+     * The folder of the tree of the log: `telemetry` in the state root, or `telemetry-<id>` in
+     * the runtime root. A path of this server for a person to read, not for a program to parse.
      */
     directory: string;
     /**
@@ -2612,10 +2818,11 @@ export type Frozen = {
 };
 
 /**
- * Why a store in memory is full. The set is closed.
+ * Why the log lacks room. The set is closed. This build sets `log_room` alone: the other words
+ * are those of the store of an earlier build, in memory.
  * A client that meets a word that it does not know, from a later build, shows it as other.
  */
-export type FullReason = 'allowance' | 'mount' | 'sqlite' | 'checkpoint';
+export type FullReason = 'allowance' | 'mount' | 'sqlite' | 'checkpoint' | 'log_room';
 
 /**
  * The verdict of the clock gate.
@@ -2668,6 +2875,13 @@ export type GuessedAccount = {
 export type Health = {
     blocking?: BlockingHealth | null;
     blocking_disabled?: BlockingState | null;
+    /**
+     * Each secondary catalog zone whose last plan asks for a look: `broken`, `held`, `paced`,
+     * `over-limit` or `failed`, with fixed words for each state and the numbers of a plan that
+     * waits. The words of the reason and the names that a catalog lists are in
+     * `GET /api/zones/{id}`. Absent where no secondary catalog zone is in one of those states.
+     */
+    catalogs?: Array<CatalogHealth>;
     /**
      * Each certificate that the encrypted listeners serve, or wait for.
      * Absent where `node.toml` names no
@@ -2730,10 +2944,17 @@ export type Health = {
      */
     live: boolean;
     /**
-     * The state of the query log: `opening` while the database opens, `ready` once it is open,
+     * The local root, where the revision holds one that is on and not idle: `not_in_use` says why
+     * the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local
+     * root, and for one that is off or idle. A dashboard alerts on `not_in_use`.
+     */
+    local_root?: LocalRootHealth;
+    /**
+     * The state of the query log: `opening` while the log opens, `ready` once its flow runs,
      * and `off` when it did not open or this build has no query log.
-     * The server answers DNS in all three. A write that
-     * fails after `ready` shows as lost rows in the server log, not in this field.
+     * The server answers DNS in all three. A log that is `ready` can still drop questions or
+     * refuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and
+     * `redaction_stopped`.
      */
     query_log: QueryLogHealth;
     /**
@@ -2747,8 +2968,10 @@ export type Health = {
      */
     secrets?: Array<SecretHealth>;
     /**
-     * Where the query log is asked to run and where it runs, and why it is off, full,
-     * unmeasured, started empty or beside an old copy.
+     * Where the query log is asked to run and where it runs, why it is off, full or beside an
+     * old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how
+     * far its writes are behind, and each wait or stop of its writes, its counts and its
+     * redactions.
      * Absent on the answer that needs no credential, and where this build has no query log.
      */
     telemetry?: TelemetryHealth;
@@ -2779,6 +3002,67 @@ export type Health = {
 };
 
 /**
+ * The counts of a plan that waits, for the health report.
+ */
+export type HeldCounts = {
+    /**
+     * The members that the plan adds.
+     */
+    adds: number;
+    /**
+     * The members that it changes.
+     */
+    changes: number;
+    /**
+     * The members in force.
+     */
+    members: number;
+    /**
+     * `removals` or `changed-elsewhere`.
+     */
+    reason: string;
+    /**
+     * The members that it removes.
+     */
+    removes: number;
+};
+
+/**
+ * A plan of a secondary catalog zone that waits for the operator.
+ */
+export type HeldRow = {
+    /**
+     * The members that the plan adds.
+     */
+    adds: number;
+    /**
+     * The members that it changes.
+     */
+    changes: number;
+    /**
+     * The digest of the plan, 64 hex characters, which a release names.
+     */
+    digest: string;
+    /**
+     * The members in force.
+     */
+    members: number;
+    /**
+     * `removals`: it removes at least 3 members and more than half of them. `changed-elsewhere`:
+     * the members in force differ from those that the last sync wrote.
+     */
+    reason: string;
+    /**
+     * The members that it removes.
+     */
+    removes: number;
+    /**
+     * The serial of the copy that the plan read.
+     */
+    serial: number;
+};
+
+/**
  * How a hold of the zone clock ends.
  */
 export type HoldEndWord = 'quiet' | 'resume';
@@ -2795,13 +3079,8 @@ export type Hour = {
      */
     authoritative?: number | null;
     /**
-     * Whether the hour answers what was folded of it, though rows of it wait that the answer did
-     * not count: the hour holds more than 30 000 rows, or the read waited a second for another
-     * count. Such an hour can be minutes behind the query log, and `counting` is true too. It is
-     * `false` for an hour counted from the query log, which is 10 seconds behind it at most, and
-     * for every hour that the folding has reached. One exception: after a restart, until the
-     * first fold reaches the rows that the server wrote since, the read cannot tell which rows of
-     * an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded.
+     * Always `false`: each hour answers every question that the log counted. A client of an
+     * earlier build read `true` as an hour that answered only what was folded of it.
      */
     behind: boolean;
     /**
@@ -2813,12 +3092,14 @@ export type Hour = {
      */
     cached: number;
     /**
-     * Whether the hour is still being counted. It is `true` for the hour that holds now, and for
-     * the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
-     * up to 10 seconds behind it, or from what was folded of it where the hour holds more than
-     * 30 000 rows or the read waited a second for another count. `behind` tells the two apart.
-     * An hour that reads `false` can still change: a later fold, or a row written late into it,
-     * can move its counts.
+     * Whether the hour is still being counted: the hour of the clock, the open hour of the query
+     * log, or the hour after it. Its counts come from what the log counted so far, which a read
+     * sees about a minute after a question: the counts take a row once a flush of the log
+     * appends it, every 60 seconds or sooner on a busy server. A read then sees them once the
+     * view of the counts is built again: a build is due 5 seconds after the start of the last
+     * one, or 20 times the time of the last build after its start where that is longer, and the
+     * view shows its counts once that build ends. An hour that reads `false` can still change: a
+     * late question of it counts as a correction.
      */
     counting: boolean;
     /**
@@ -2829,6 +3110,12 @@ export type Hour = {
      * an older build counted.
      */
     devices?: number | null;
+    /**
+     * Whether `devices` or a percentile of the hour is an estimate, not an exact figure: past
+     * the bounds of its counts, over more than one part of the hour, or after a correction, a
+     * purge or a part that went. Absent where false.
+     */
+    estimated?: boolean;
     /**
      * How many were answered with SERVFAIL, such as after a timeout or where no upstream
      * answered. `failures` counts every code of a failure.
@@ -3020,7 +3307,9 @@ export type Info = {
     version: string;
     /**
      * The settings of the running revision whose change waits for a restart, in the order of the
-     * rules of `node.toml`. Absent while none waits.
+     * rules of `node.toml`, then of `server.toml`: `retention_days`, `retention_mib` and
+     * `stats_retention_days` where the value differs from the one that the start handed the query
+     * log, also where the log did not open. Absent while none waits.
      */
     waits_for_restart?: Array<string>;
 };
@@ -3103,6 +3392,37 @@ export type LastAttempt = {
 };
 
 /**
+ * The last sync of a secondary catalog zone.
+ */
+export type LastSyncRow = {
+    /**
+     * The members that it added.
+     */
+    added: number;
+    /**
+     * When it ended, in seconds since 1970.
+     */
+    at: number;
+    /**
+     * The members that it changed.
+     */
+    changed: number;
+    /**
+     * `applied`, `unchanged`, `held`, `paced`, `failed` or `unknown`. `unknown` is a sync whose
+     * outcome is not known: its revision can run or not.
+     */
+    outcome: string;
+    /**
+     * The members that it removed.
+     */
+    removed: number;
+    /**
+     * The revision that an applied sync made, and `null` for any other outcome.
+     */
+    revision: number | null;
+};
+
+/**
  * The last try of a learned stub that ended.
  */
 export type LastTryRow = {
@@ -3131,19 +3451,15 @@ export type Latency = {
      */
     answers: number;
     /**
-     * Whether an hour of the range answers what was folded of it, though rows of it wait that the
-     * figures do not count: the hour holds more than 30,000 rows, or another read counted it for
-     * longer than 1 second. The figures can then be minutes behind the query log, and they hold
-     * none of the questions of such an hour before its first fold. `counting` is true too.
+     * Always `false`: each hour of the range answers every question that the log counted. A
+     * client of an earlier build read `true` as figures that held only what was folded.
      */
     behind: boolean;
     /**
      * Whether an hour of the range is still being counted, as `counting` of
-     * `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding
-     * has not reached all of its rows. Such an hour is counted from the query log, up to 10
-     * seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for
-     * longer than 1 second, it answers what was folded of it, which can be minutes behind, and
-     * none of its questions before its first fold. It is true then too, and `behind` says so.
+     * `GET /api/stats/hourly`: the hour of the clock, the open hour of the query log, or the hour
+     * after it. Its figures come from what the log counted so far, which a read sees within a
+     * second of a question.
      */
     counting: boolean;
     p50?: LatencyBand | null;
@@ -3526,6 +3842,24 @@ export type ListenerDeviceStateHealth = {
 };
 
 /**
+ * The past UTC days whose daily lists are not written yet.
+ */
+export type ListsOwedHealth = {
+    /**
+     * How many days.
+     */
+    days: number;
+    /**
+     * The start of the first of them, in milliseconds since the Unix epoch.
+     */
+    first_day: number;
+    /**
+     * A purge of a redaction holds them back until its job ends.
+     */
+    held?: boolean;
+};
+
+/**
  * The open answer of `/api/health` on a TCP door, to a caller with no credential.
  */
 export type Liveness = {
@@ -3533,6 +3867,94 @@ export type Liveness = {
      * Always `true`: a server that cannot answer this does not answer at all.
      */
     live: boolean;
+};
+
+/**
+ * The local root in a row of `GET /api/zones`: whether the walk reads the copy, and why not.
+ */
+export type LocalRootBrief = {
+    /**
+     * Whether the walk answers from the copy now.
+     */
+    in_use: boolean;
+    /**
+     * Why not, where `in_use` is false.
+     */
+    reason?: LocalRootReason;
+};
+
+/**
+ * The key `local_root` of a zone row: `LocalRootBrief` in the list, and `LocalRootRow`, which holds `sources`, in the read of one zone
+ */
+export type LocalRootField = LocalRootBrief | LocalRootRow;
+
+/**
+ * The local root in the health report.
+ */
+export type LocalRootHealth = {
+    /**
+     * The warning of a copy that is out of use for more than 15 minutes for a fault. Absent
+     * while the walk reads the copy, and for a moment after a change.
+     */
+    not_in_use?: NotInUse;
+    /**
+     * The id of the zone.
+     */
+    zone: string;
+};
+
+/**
+ * Why the walk does not read the copy of the root now.
+ */
+export type LocalRootReason = 'off' | 'forwarding' | 'not-validating' | 'unloaded' | 'expired' | 'withdrawn' | 'no-anchor' | 'clock' | 'pending';
+
+/**
+ * The local root in `GET /api/zones/{id}`.
+ */
+export type LocalRootRow = {
+    /**
+     * Whether the walk answers from the copy now. While the refresh task does not follow this
+     * local root yet, it is what the slot of the walk says, and the copy of the revision before
+     * stays as it was.
+     */
+    in_use: boolean;
+    /**
+     * Why not, where `in_use` is false.
+     */
+    reason?: LocalRootReason;
+    /**
+     * The serial of the copy in force, of the copy that the walk withdrew, or of the copy that
+     * the server holds. Absent with no copy.
+     */
+    serial?: number;
+    /**
+     * Where the copy comes from.
+     */
+    sources: LocalRootSources;
+    /**
+     * When and why the walk withdrew the copy. Absent where it withdrew none, or where a copy
+     * loaded since.
+     */
+    withdrawn?: LocalRootWithdrawn;
+};
+
+/**
+ * Where a local root copies the root zone from.
+ */
+export type LocalRootSources = 'built-in' | 'listed';
+
+/**
+ * When and why the walk withdrew the copy of the root.
+ */
+export type LocalRootWithdrawn = {
+    /**
+     * When, in seconds since 1970.
+     */
+    at: number;
+    /**
+     * The set that failed and why, at most 512 bytes.
+     */
+    detail: string;
 };
 
 /**
@@ -3627,6 +4049,74 @@ export type Login = {
      * The name the account logs in with.
      */
     user: string;
+};
+
+/**
+ * The object `member` of a member of a secondary catalog zone: its keys in its catalog, its
+ * profile, and the member settings that its own `zone.toml` writes.
+ */
+export type MemberRow = {
+    /**
+     * `member_groups`: its groups that name a profile of its catalog.
+     */
+    groups: Array<string>;
+    /**
+     * `member_label`: the label of the member in its catalog.
+     */
+    label: string;
+    /**
+     * The profile of its catalog that it takes its settings from, or `null`.
+     */
+    profile: string | null;
+    /**
+     * The member settings that its own `zone.toml` writes, such as `query_from`. Each other one
+     * comes from its profile, then `[member]` of its catalog, then `[zones]`.
+     */
+    set_here: Array<string>;
+};
+
+/**
+ * The settings of `[member]` or of one `[[group]]` of a secondary catalog zone, each absent where
+ * the table writes none, in the shape that `PATCH /api/zones/{id}` takes.
+ */
+export type MemberSettingsRow = {
+    /**
+     * `max_refresh` of a member, in seconds.
+     */
+    max_refresh?: number;
+    /**
+     * `max_retry` of a member, in seconds.
+     */
+    max_retry?: number;
+    /**
+     * `min_refresh` of a member, in seconds.
+     */
+    min_refresh?: number;
+    /**
+     * `min_retry` of a member, in seconds.
+     */
+    min_retry?: number;
+    /**
+     * The secondaries that a member notifies, each an address with its port.
+     */
+    notify?: Array<string>;
+    /**
+     * Who, beside its primaries, can notify a member.
+     */
+    notify_from?: Array<string>;
+    /**
+     * The primaries of a member, each an address with its port.
+     */
+    primaries?: Array<string>;
+    /**
+     * The networks whose clients get answers from a member.
+     */
+    query_from?: Array<string>;
+    /**
+     * Who can transfer a member, as `replication.transfer` shows rules: each with its networks
+     * and the names of its keys.
+     */
+    transfer?: TransferRow;
 };
 
 /**
@@ -3818,10 +4308,24 @@ export type NewZone = {
      */
     id: string;
     /**
-     * `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and
-     * `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone.
+     * `primary`, the default, `stub`, `catalog`, `secondary`, `local_root` or
+     * `secondary_catalog`. A catalog zone takes `id` and `name` alone, a secondary zone `id`,
+     * `name`, `primaries` and `zonemd` alone, a local root `id`, the name `.` and `primaries`
+     * alone, and a secondary catalog zone those of a secondary with `member_names` and
+     * `max_members`.
      */
     kind?: NewZoneKind;
+    /**
+     * The most members that a secondary catalog zone makes, as `max_members` of its
+     * `zone.toml`: 1 to 200. Left out, 50. Refused on every other kind, and `null` on any kind.
+     */
+    max_members?: number | null;
+    /**
+     * The names under which a secondary catalog zone makes its members, as `member_names` of
+     * its `zone.toml`: 1 to 64 names, each once, and `"."` takes every name. Required on a
+     * secondary catalog zone, and refused on every other kind, `null` too.
+     */
+    member_names?: Array<string> | null;
     /**
      * The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its
      * A-label, which starts with `xn--`.
@@ -3852,7 +4356,7 @@ export type NewZone = {
 /**
  * What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.
  */
-export type NewZoneKind = 'primary' | 'stub' | 'catalog' | 'secondary';
+export type NewZoneKind = 'primary' | 'stub' | 'catalog' | 'secondary' | 'local_root' | 'secondary_catalog';
 
 /**
  * `node.toml`: what this machine does.
@@ -4223,10 +4727,11 @@ export type Node = {
      */
     tcp_write_timeout_seconds?: number | null;
     /**
-     * The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
-     * by default. A change to memory, or of the room in memory, needs 128 at least. Its data takes
-     * three quarters of it, and the hourly counts of `stats_retention_days` must fit a quarter of
-     * that. A change waits for a restart. With `telemetry_storage = "disk"` it does nothing.
+     * The room that a query log in memory may take on its tmpfs, in MiB, and 256 by default. The
+     * hourly counts take one half, and the rows the other half, or `retention_mib` where that is
+     * less. A change takes 128 to 4096. A file that holds 16 to 127 already still loads, with a
+     * warning, and a start in memory then turns the query log off while DNS answers. A change
+     * waits for a restart. With `telemetry_storage = "disk"` it does nothing.
      */
     telemetry_memory_mib?: number | null;
     /**
@@ -4691,10 +5196,11 @@ export type NodePatch = {
      */
     tcp_write_timeout_seconds?: number | null;
     /**
-     * The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
-     * by default. A change to memory, or of the room in memory, needs 128 at least. Its data takes
-     * three quarters of it, and the hourly counts of `stats_retention_days` must fit a quarter of
-     * that. A change waits for a restart. With `telemetry_storage = "disk"` it does nothing.
+     * The room that a query log in memory may take on its tmpfs, in MiB, and 256 by default. The
+     * hourly counts take one half, and the rows the other half, or `retention_mib` where that is
+     * less. A change takes 128 to 4096. A file that holds 16 to 127 already still loads, with a
+     * warning, and a start in memory then turns the query log off while DNS answers. A change
+     * waits for a restart. With `telemetry_storage = "disk"` it does nothing.
      */
     telemetry_memory_mib?: number | null;
     /**
@@ -4825,6 +5331,22 @@ export type NodeSecrets = {
 export type NotAddableReason = 'class' | 'soa' | 'signer-type' | 'opt' | 'not-data' | 'data';
 
 /**
+ * Why the walk has not read the copy of the root for more than 15 minutes.
+ */
+export type NotInUse = {
+    reason: LocalRootReason;
+    /**
+     * When the server first saw the copy out of use, in seconds since 1970, by the wall clock of
+     * that moment.
+     */
+    since: number;
+    /**
+     * What it means, in plain words.
+     */
+    words: string;
+};
+
+/**
  * The notes of one record: its comment and its expiry time.
  */
 export type NoteItem = {
@@ -4864,12 +5386,20 @@ export type NsTtlRow = {
 };
 
 /**
+ * A range of octets of a file, from its first to its end.
+ */
+export type OctetRange = {
+    from: number;
+    to: number;
+};
+
+/**
  * Why telemetry is off. The set is closed.
  * A client that meets a word that it does not know, from a later build, shows it as other.
  * `store_file` also names a store in memory whose writer could not put the guard of its
  * memory back after the measure of a redaction.
  */
-export type OffReason = 'not_linux' | 'no_store_id' | 'place_unread' | 'place_unwritten' | 'place_unrecorded' | 'unfit' | 'unreachable' | 'not_memory' | 'ramfs' | 'unbounded' | 'one_directory' | 'open_path' | 'directory' | 'store_file' | 'no_room' | 'moved' | 'unopenable' | 'unmeasured' | 'no_thread' | 'panicked';
+export type OffReason = 'not_linux' | 'no_store_id' | 'place_unread' | 'place_unwritten' | 'place_unrecorded' | 'unfit' | 'unreachable' | 'not_memory' | 'ramfs' | 'unbounded' | 'one_directory' | 'open_path' | 'directory' | 'store_file' | 'no_room' | 'moved' | 'unopenable' | 'unmeasured' | 'no_thread' | 'panicked' | 'below_least' | 'busy';
 
 /**
  * A copy of the store at another place.
@@ -4881,7 +5411,7 @@ export type OldCopyHealth = {
      */
     boot_unknown?: boolean;
     /**
-     * Where the state is `left`: the octets that its regular files take.
+     * Where the state is `left`: the octets that its regular files of this user take.
      */
     bytes?: number;
     /**
@@ -4890,7 +5420,8 @@ export type OldCopyHealth = {
      */
     directory?: string;
     /**
-     * Where the state is `left`: how many names are there. The log names each file.
+     * Where the state is `left`: how many names are there, each file of a tree of the log
+     * with its path. The warning of the log names the first 64 of them and counts the rest.
      */
     files?: number;
     /**
@@ -5004,6 +5535,20 @@ export type Problem = {
      * Present on `409 catalog-in-use` alone.
      */
     zones?: Array<string> | null;
+};
+
+/**
+ * One `[[group]]` profile of a secondary catalog zone.
+ */
+export type ProfileRow = MemberSettingsRow & {
+    /**
+     * The value of `group` that the profile is for.
+     */
+    name: string;
+    /**
+     * Whether a member of the group is made.
+     */
+    take: boolean;
 };
 
 /**
@@ -5703,6 +6248,12 @@ export type Redact = {
  */
 export type Redacted = {
     /**
+     * Where true, what is known is a lower bound: a file of the log was not counted in full, the
+     * count after the job did not read, or the record of the job in the query log could not be
+     * written, so no row of the log says that it ran. Absent where false.
+     */
+    at_least?: boolean;
+    /**
      * Which column was cleared: `name` or `client`.
      */
     column: QueryColumn;
@@ -5766,10 +6317,50 @@ export type RefreshAsked = {
  */
 export type RefreshBody = {
     /**
-     * For a secondary zone: ask for a whole transfer (AXFR), with no check of the serial first.
+     * For a secondary zone and the local root: ask for a whole transfer (AXFR), with no check of
+     * the serial first.
      * Absent or `false` asks as the timers do. A stub zone refuses `true`.
      */
     full?: boolean;
+};
+
+/**
+ * One member that the last plan of a secondary catalog zone refused.
+ */
+export type RefusedRow = {
+    /**
+     * Its label in the catalog.
+     */
+    label: string;
+    /**
+     * The name of the member, with its final dot.
+     */
+    name: string;
+    /**
+     * Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,
+     * `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`.
+     */
+    reason: string;
+};
+
+/**
+ * The body of a release: the digest of the plan that waits.
+ */
+export type ReleaseBody = {
+    /**
+     * The `digest` of `catalog.held` of `GET /api/zones/{id}`: 64 hex characters, in either case.
+     */
+    digest: string;
+};
+
+/**
+ * What a release did: the sync that applied the plan.
+ */
+export type Released = {
+    /**
+     * The sync of the plan that waited, as `catalog.last_sync` of the read gives it.
+     */
+    last_sync: LastSyncRow;
 };
 
 /**
@@ -5797,11 +6388,19 @@ export type ReplicationRow = {
      * The secondaries that the zone notifies when its serial changes: the `notify` list of
      * `zone.toml`, in the order of the file, each an address with its port, such as
      * `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the
-     * zone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so
+     * zone notifies the list of `[zones]`, or a member of a secondary catalog zone the list of its
+     * catalog first. An empty list where the file names `notify = []`, so
      * the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list
      * changes nothing.
      */
     notify: Array<string> | null;
+    /**
+     * The TSIG key that signs the NOTIFY of the zone: the `notify_key` of `zone.toml`, in lower
+     * case and without its last dot, such as `notify.example.com`. `null` where the file names
+     * none, so the zone takes `zones.notify_key` of `server.toml`, and its NOTIFY goes unsigned
+     * where that names none either. A zone whose key the server does not hold sends no NOTIFY.
+     */
+    notify_key: string | null;
     transfer: TransferRow | null;
 };
 
@@ -5817,6 +6416,28 @@ export type RequestedPlace = {
      * `telemetry_storage`.
      */
     storage: TelemetryStorage;
+};
+
+/**
+ * The bound of a delete of retention. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type RetentionBound = 'days' | 'size' | 'count';
+
+/**
+ * What retention bounds.
+ */
+export type RetentionHealth = {
+    /**
+     * The bound of the last delete: the days of `retention_days`, the size of `retention_mib`,
+     * or the most segment files of the log, 32,768.
+     */
+    bound: RetentionBound;
+    /**
+     * The time of the oldest row that the log holds, in milliseconds since the Unix epoch.
+     * Absent where it holds none.
+     */
+    oldest?: number;
 };
 
 /**
@@ -6024,7 +6645,8 @@ export type SecondaryRow = {
      * The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of
      * `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end
      * within 2 seconds, and where the server already reads as many files at once as it lets
-     * itself, so that the read does not start.
+     * itself, so that the read does not start. A member of a secondary catalog zone takes each
+     * bound that its own file leaves out from its profile or `[member]` first.
      */
     bounds?: CopyBoundsRow;
     /**
@@ -6052,14 +6674,16 @@ export type SecondaryRow = {
     /**
      * The `notify_from` of `zone.toml`: the networks that can notify the zone beside its
      * primaries. `null` where the file names none, so the zone takes `zones.notify_from` of
-     * `server.toml`. The primaries can always notify it.
+     * `server.toml`. The primaries can always notify it. A member of a secondary catalog zone
+     * shows the list in force: its own, else that of its profile or of `[member]`.
      */
     notify_from: Array<string> | null;
     /**
      * The primaries, in the order of `zone.toml`, each an address with its port, such as
      * `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not
      * read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4
-     * address.
+     * address. A member of a secondary catalog zone shows the primaries in force: its own, else
+     * those of its profile, of `[member]` or of its catalog.
      */
     primaries: Array<string>;
     /**
@@ -6069,7 +6693,8 @@ export type SecondaryRow = {
     /**
      * Where the copy stands, from the report of the refresh task. `pending` where the task does
      * not follow the zone yet, as for a moment after a revision, or where no task reports.
-     * Absent for a zone that `zone.toml` turns off: the task does not follow it.
+     * Absent for a zone that `zone.toml` turns off: the task does not follow it. `idle` for a
+     * local root while the resolver forwards or does not check its answers by DNSSEC.
      */
     state?: SecondaryState;
     /**
@@ -6088,7 +6713,7 @@ export type SecondaryRow = {
 /**
  * Where the copy of a secondary zone stands.
  */
-export type SecondaryState = 'unloaded' | 'fresh' | 'due' | 'retrying' | 'expired' | 'pending';
+export type SecondaryState = 'unloaded' | 'fresh' | 'due' | 'retrying' | 'expired' | 'pending' | 'idle';
 
 /**
  * What a change that is in place and durable answers.
@@ -6532,14 +7157,14 @@ export type Server = {
      */
     resolution_deadline_ms?: number | null;
     /**
-     * How long a query log row is kept, in days. 1 to 3650, and 30 by default.
+     * How long a query log row is kept, in days. 1 to 3650, and 30 by default. A change waits for
+     * a restart.
      */
     retention_days?: number | null;
     /**
-     * The most room that the query log and its statistics take, in MiB: the data and the
-     * write-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.
-     * The rows give way to it oldest first, after the lists of the hours are held to a quarter of
-     * it.
+     * The most room that the segments of the rows of the query log take on their disk, in MiB.
+     * 64 to 262144, and 1024 by default. Past it, the oldest whole segment goes. The hourly
+     * counts are apart from it: `stats_retention_days` keeps them. A change waits for a restart.
      */
     retention_mib?: number | null;
     /**
@@ -6571,7 +7196,8 @@ export type Server = {
     stale_ttl?: number | null;
     /**
      * How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
-     * At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
+     * Any days go with any `retention_mib`, because the counts are apart from the rows. A change
+     * waits for a restart.
      */
     stats_retention_days?: number | null;
     /**
@@ -6977,14 +7603,14 @@ export type ServerPatch = {
      */
     resolution_deadline_ms?: number | null;
     /**
-     * How long a query log row is kept, in days. 1 to 3650, and 30 by default.
+     * How long a query log row is kept, in days. 1 to 3650, and 30 by default. A change waits for
+     * a restart.
      */
     retention_days?: number | null;
     /**
-     * The most room that the query log and its statistics take, in MiB: the data and the
-     * write-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.
-     * The rows give way to it oldest first, after the lists of the hours are held to a quarter of
-     * it.
+     * The most room that the segments of the rows of the query log take on their disk, in MiB.
+     * 64 to 262144, and 1024 by default. Past it, the oldest whole segment goes. The hourly
+     * counts are apart from it: `stats_retention_days` keeps them. A change waits for a restart.
      */
     retention_mib?: number | null;
     /**
@@ -7016,7 +7642,8 @@ export type ServerPatch = {
     stale_ttl?: number | null;
     /**
      * How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
-     * At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
+     * Any days go with any `retention_mib`, because the counts are apart from the rows. A change
+     * waits for a restart.
      */
     stats_retention_days?: number | null;
     /**
@@ -7096,6 +7723,13 @@ export type ServerPatch = {
      * from inside one of them gets an answer, so keep the list to the hosts that notify.
      */
     'zones.notify_from'?: Array<string> | null;
+    /**
+     * The TSIG key that signs the NOTIFY of every zone whose `zone.toml` names no `notify_key`:
+     * the name of a key of the server, such as `notify.example.com`, which `GET /api/tsig-keys`
+     * lists. No key by default, so a NOTIFY goes unsigned. A zone whose key the server does not
+     * hold sends no NOTIFY, and the log warns at each revision.
+     */
+    'zones.notify_key'?: string | null;
     /**
      * The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set
      * that the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes
@@ -7186,6 +7820,68 @@ export type Serving = {
      * for an allow source.
      */
     rules: number;
+};
+
+/**
+ * A file of the log that a start set aside, or kept in place.
+ */
+export type SetAsideHealth = {
+    /**
+     * The name in `set-aside/` that it took, or that the move tried last.
+     */
+    new_name?: string;
+    /**
+     * The path of the file under `telemetry/`, for a person.
+     */
+    path: string;
+    /**
+     * Where the reason is `failed`: the error, for a person.
+     */
+    problem?: string;
+    /**
+     * Why it stayed in place. Absent where the move ended.
+     */
+    reason?: AsideReason;
+};
+
+/**
+ * What a start did with `set-aside/` past its bound.
+ */
+export type SetAsideRoomHealth = {
+    /**
+     * Where the state is `trimmed`: the bound of the folder, in octets.
+     */
+    bound?: number;
+    /**
+     * Where the state is `trimmed`: a backup held the folder, so nothing went yet.
+     */
+    busy?: boolean;
+    /**
+     * Where the state is `unlisted`: the octets that the account charges for the folder, the
+     * most that it may hold.
+     */
+    charged?: number;
+    /**
+     * Where the state is `trimmed`: the paths of the oldest files that the trim deleted.
+     */
+    deleted?: Array<string>;
+    /**
+     * Where the state is `trimmed`: the paths of the files whose delete failed.
+     */
+    failed?: Array<string>;
+    /**
+     * Where the state is `trimmed`: the octets that the folder held, past its bound.
+     */
+    held?: number;
+    /**
+     * Where the state is `trimmed`: the octets that stayed.
+     */
+    left?: number;
+    /**
+     * Where the state is `unlisted`: why the list failed, for a person.
+     */
+    problem?: string;
+    state: AsideRoomState;
 };
 
 /**
@@ -7468,6 +8164,11 @@ export type SpanTotals = {
  */
 export type StillStored = {
     /**
+     * Where true, `rows` is a lower bound: a file of the log was not counted in full. Absent
+     * where false.
+     */
+    at_least?: boolean;
+    /**
      * What to call to clear them. Keeping them is the default, and this is the
      * other choice.
      */
@@ -7644,11 +8345,13 @@ export type TelemetryEmptied = {
 };
 
 /**
- * Why a store in memory writes no row now.
+ * Why the log lacks room. With `log_room`, the reason of this build: questions drop and count
+ * while its input is refused or a seal of its counts waits, on the disk and in memory. Where only
+ * the daily lists found no room, the rows go on.
  */
 export type TelemetryFull = {
     /**
-     * What the store measured, for a person.
+     * What the log found, for a person.
      */
     problem: string;
     reason: FullReason;
@@ -7659,19 +8362,41 @@ export type TelemetryFull = {
  */
 export type TelemetryHealth = {
     /**
+     * Each piece of evidence of damage that the starts and the reads of the run found in a file
+     * of the log or of its counts, once each, in the order of its record: 64 at most.
+     */
+    damaged?: Array<DamagedHealth>;
+    /**
+     * The evidence past the list of `damaged`. Absent where the list holds every entry.
+     */
+    damaged_more?: DamagedMore;
+    /**
      * Where the store runs, once it was ready at this start. It stays after the store turns off
      * at a pass. Absent while it opens, and where it never got ready.
      */
     effective?: EffectivePlace;
     /**
-     * Why a store in memory started empty at this start.
+     * Why a store in memory started empty at this start. The log of this build never sets it: it
+     * stays for a client of an earlier build.
      */
     emptied?: TelemetryEmptied;
     /**
-     * Why a store in memory writes no row now, for want of room. It ends once a checkpoint
-     * gives the room back.
+     * Why the log lacks room (`log_room`): its input is refused for room, its start waits for
+     * room, or the last close of its counts found no room for a seal or for daily lists. The
+     * questions drop and count while the input is refused or a seal waits. Where only the daily
+     * lists found no room, the rows go on, and the lists wait in `lists_owed`. It ends once the
+     * room comes back.
      */
     full?: TelemetryFull;
+    /**
+     * The age in seconds of the oldest question that waits in the queue of the log, where it is
+     * past the bound of a lag. Absent where the queue keeps up.
+     */
+    lag?: number;
+    /**
+     * The past UTC days whose daily lists are not written yet. Absent where none is owed.
+     */
+    lists_owed?: ListsOwedHealth;
     /**
      * Why no query and no statistic is recorded. Absent while the store runs or opens.
      */
@@ -7682,14 +8407,74 @@ export type TelemetryHealth = {
      */
     old_copy?: OldCopyHealth;
     /**
+     * The starts of the server that went on with the job of a redaction from its first step,
+     * where they passed 3: the job restarts in a loop, and each start can cost a segment of the
+     * log. Absent where they did not pass 3.
+     */
+    redaction_restarts?: number;
+    /**
+     * Why the job of a redaction stopped or stalled in this run. The routes of the log and of
+     * the stats answer 503 `still-clearing` until a restart, which goes on with the job. Absent
+     * where no job stopped.
+     */
+    redaction_stopped?: TelemetryProblem;
+    /**
+     * Why the job of a redaction waits now, and goes on by itself. Absent where none waits.
+     */
+    redaction_waits?: TelemetryProblem;
+    /**
      * What `node.toml` of the running revision asks for. A change waits for a restart, so it can
      * differ from `effective`.
      */
     requested: RequestedPlace;
     /**
-     * Why a store in memory could not measure its room, and so writes no row now.
+     * The bound of the last delete of retention in this run, and the oldest row that the log
+     * still holds. Absent before the first delete of the run.
+     */
+    retention?: RetentionHealth;
+    /**
+     * In memory, the oldest month, `YYYY-MM` in UTC, that the counts still reach back to after
+     * a delete of month files for room in this run. Absent where no such delete ran.
+     */
+    rollups_from?: string;
+    /**
+     * Why the counts write nothing in this run, as for a month file of a later version. Absent
+     * while the counts run.
+     */
+    rollups_stopped?: TelemetryProblem;
+    /**
+     * Why a seal of the counts waits now. While it waits, every question drops and counts.
+     * Absent where no seal waits.
+     */
+    rollups_waits?: TelemetryProblem;
+    /**
+     * Each file of the log that a start of the run set aside in `set-aside/`, or kept in place
+     * with its reason: 32 at most.
+     */
+    set_aside?: Array<SetAsideHealth>;
+    /**
+     * What the start did with `set-aside/` past its bound. Absent where the start found it
+     * within its bound.
+     */
+    set_aside_room?: SetAsideRoomHealth;
+    /**
+     * The hours that the start of the run left without a count. Absent where it left none.
+     */
+    uncounted?: UncountedHealth;
+    /**
+     * Why a store in memory could not measure its room, and so writes no row now. The log of
+     * this build never sets it: it stays for a client of an earlier build.
      */
     unmeasured?: TelemetryUnmeasured;
+    /**
+     * The age in seconds of the oldest row that no sync covers yet, where it is more than twice
+     * the gap of a sync. Absent where the writes keep up.
+     */
+    writes_behind?: number;
+    /**
+     * Why the log writes nothing more until a restart. Absent while it writes.
+     */
+    writes_stopped?: TelemetryProblem;
 };
 
 /**
@@ -7706,6 +8491,13 @@ export type TelemetryOff = {
      * the room in MiB that the days need.
      */
     unfit?: UnfitHealth;
+};
+
+/**
+ * What went wrong or what waits, for a person.
+ */
+export type TelemetryProblem = {
+    problem: string;
 };
 
 /**
@@ -7788,12 +8580,15 @@ export type TopBlocked = {
      * Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a
      * name that was 1001st in each of many hours can have the most blocks in the range and still
      * be missing. It is `false` where any hour of the range holds a partial list or none: more
-     * than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
-     * with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
-     * too for a current hour that the answer took from what was folded of it while rows of it
-     * wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
-     * And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in`
-     * above 1): its list stands for questions that no row holds.
+     * than 1000 blocked names in an hour, an hour counted with `store_names` off, or an hour
+     * whose names a purge of `name` dropped. It is `false` too where an hour of the range has no
+     * known count or lost a part, or holds a correction of a late question, and where a day of
+     * the range is not exact by its month file of the counts. It is `false` where the merge of
+     * the lists reached its bound of memory, so later names went to `other`, and where the range
+     * holds hours after the last seal that the log cannot read yet. The hour that holds now
+     * answers from what the log counted so far, and is exact by the same rules. And it is
+     * `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its
+     * list stands for questions that no row holds.
      */
     exact: boolean;
     /**
@@ -7832,6 +8627,11 @@ export type TopBlocked = {
      * The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
      */
     one_in?: number;
+    /**
+     * Whether a day of the range took its daily lists, so the hours of that day outside the
+     * range count too. Absent where false.
+     */
+    rounded_to_days?: boolean;
 };
 
 /**
@@ -7885,6 +8685,11 @@ export type TopList = {
      * The busiest first, then one `other` row for what the answer left out.
      */
     ranks: Array<Rank>;
+    /**
+     * Whether a day of the range took its daily lists, so the hours of that day outside the
+     * range count too. Absent where false.
+     */
+    rounded_to_days?: boolean;
 };
 
 /**
@@ -8102,6 +8907,36 @@ export type TsigKeysHealth = {
  * `secrets/` or `secrets/tsig/` under the state root.
  */
 export type TsigKeysReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'too_large' | 'unread' | 'not_toml' | 'version' | 'bad_entry' | 'duplicate' | 'too_many' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled';
+
+/**
+ * Where the last hour with no count came from. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type UncountedBound = 'head' | 'clock' | 'clock_before' | 'deleted';
+
+/**
+ * The hours that a start left without a count: retention deleted frames that only a lost seal
+ * covered. They read as missing in the routes of the stats. Where `through` is before `from`,
+ * no hour is dark.
+ */
+export type UncountedHealth = {
+    /**
+     * Where `through` came from.
+     */
+    bound: UncountedBound;
+    /**
+     * The first hour with no count, in milliseconds since the Unix epoch.
+     */
+    from: number;
+    /**
+     * The questions of those hours that the run took.
+     */
+    questions: number;
+    /**
+     * The last hour with no count, in milliseconds since the Unix epoch.
+     */
+    through: number;
+};
 
 /**
  * The figures of counts that do not fit the room of a store in memory.
@@ -8352,6 +9187,13 @@ export type ZoneDefaults = {
      */
     notify_from?: Array<string> | null;
     /**
+     * The TSIG key that signs the NOTIFY of every zone whose `zone.toml` names no `notify_key`:
+     * the name of a key of the server, such as `notify.example.com`, which `GET /api/tsig-keys`
+     * lists. No key by default, so a NOTIFY goes unsigned. A zone whose key the server does not
+     * hold sends no NOTIFY, and the log warns at each revision.
+     */
+    notify_key?: string | null;
+    /**
      * The lifetime of the NS set of a primary or a stub that the API creates, and of an NS set
      * that the API adds without a lifetime, in seconds. 0 to 2147483647. Without it, an NS set takes
      * `default_ttl`, so the value of `default_ttl` is its default. A stub serves no lifetime of
@@ -8477,7 +9319,7 @@ export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'un
 /**
  * What kind of zone it is.
  */
-export type ZoneKind = 'primary' | 'stub' | 'catalog' | 'secondary';
+export type ZoneKind = 'primary' | 'stub' | 'catalog' | 'secondary' | 'local_root' | 'secondary_catalog';
 
 /**
  * One zone of an operator, as the server runs it.
@@ -8552,6 +9394,24 @@ export type ZoneRow = {
      * What kind of zone it is.
      */
     kind: ZoneKind;
+    /**
+     * For the local root: whether the walk reads its copy now, and why not. The list gives
+     * `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its
+     * serial, and the withdraw of the walk.
+     */
+    local_root?: LocalRootField;
+    /**
+     * The id of the secondary catalog zone of this server that made the zone, the `member_of` of
+     * its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names
+     * the catalog zone that lists the zone, a key apart: a member can be in both.
+     */
+    made_by?: string;
+    /**
+     * What a member of a secondary catalog zone is to its catalog: its label, its groups, its
+     * profile, and the member settings that its own `zone.toml` writes. Present on
+     * `GET /api/zones/{id}` of a member alone.
+     */
+    member?: MemberRow;
     /**
      * The id of the catalog zone of this server that lists the zone, the `catalog` of its
      * `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
@@ -10795,7 +11655,7 @@ export type ReadError = ReadErrors[keyof ReadErrors];
 
 export type ReadResponses = {
     /**
-     * What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
+     * What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings whose change waits for a restart: those of `node.toml`, then the three of the retention where the saved value differs from the one that the start handed the query log, also where the log did not open. It is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
      */
     200: Info;
 };
@@ -11488,9 +12348,13 @@ export type QueriesErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
+    /**
+     * The disk of the query log has no room for this read (`no-room`)
+     */
+    507: Problem;
 };
 
 export type QueriesError = QueriesErrors[keyof QueriesErrors];
@@ -11539,7 +12403,7 @@ export type RedactErrors = {
      */
     413: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The writer of the query log did not take the request within 20 seconds, as a backup holds the log (`busy`), with `Retry-After: 1`. Nothing was cleared. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -11547,11 +12411,11 @@ export type RedactErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
     /**
-     * Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures
+     * The query log has no room for the job of a redaction (`no-room`). Nothing was cleared
      */
     507: Problem;
 };
@@ -12346,7 +13210,7 @@ export type HourlyErrors = {
      */
     401: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12354,9 +13218,13 @@ export type HourlyErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
+    /**
+     * The disk of the query log has no room for this read (`no-room`)
+     */
+    507: Problem;
 };
 
 export type HourlyError = HourlyErrors[keyof HourlyErrors];
@@ -12398,7 +13266,7 @@ export type LatencyErrors = {
      */
     401: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12406,9 +13274,13 @@ export type LatencyErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
+    /**
+     * The disk of the query log has no room for this read (`no-room`)
+     */
+    507: Problem;
 };
 
 export type LatencyError = LatencyErrors[keyof LatencyErrors];
@@ -12459,7 +13331,7 @@ export type TopErrors = {
      */
     401: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12467,9 +13339,13 @@ export type TopErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
+    /**
+     * The disk of the query log has no room for this read (`no-room`)
+     */
+    507: Problem;
 };
 
 export type TopError = TopErrors[keyof TopErrors];
@@ -12515,7 +13391,7 @@ export type TopBlockedErrors = {
      */
     401: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12523,9 +13399,13 @@ export type TopBlockedErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
+    /**
+     * The disk of the query log has no room for this read (`no-room`)
+     */
+    507: Problem;
 };
 
 export type TopBlockedError = TopBlockedErrors[keyof TopBlockedErrors];
@@ -12978,7 +13858,7 @@ export type ListError = ListErrors[keyof ListErrors];
 
 export type ListResponses = {
     /**
-     * Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed
+     * Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed
      */
     200: Array<ZoneRow>;
 };
@@ -13027,7 +13907,7 @@ export type CreateErrors = {
      */
     408: Problem;
     /**
-     * A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -13039,7 +13919,7 @@ export type CreateErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address
+     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`
      */
     422: Problem;
     /**
@@ -13107,7 +13987,7 @@ export type DeleteErrors = {
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator and no stub zone with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id
      */
     404: Problem;
     /**
@@ -13115,7 +13995,7 @@ export type DeleteErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -13173,7 +14053,7 @@ export type OneErrors = {
      */
     401: Problem;
     /**
-     * The running revision holds no zone of an operator with this id
+     * The running revision holds no zone of an operator and no local root with this id
      */
     404: Problem;
     /**
@@ -13190,7 +14070,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then
      */
     200: ZoneRow;
 };
@@ -13199,7 +14079,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify`, `notify_key` and `transfer.allow`. `notify_key` names the TSIG key that signs the NOTIFY of the zone, and `null` takes it out, so the zone takes `zones.notify_key`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{"from": [...]}` or `{"key": [...]}`. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -13242,7 +14122,7 @@ export type PatchErrors = {
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator and no stub zone with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id
      */
     404: Problem;
     /**
@@ -13262,7 +14142,7 @@ export type PatchErrors = {
      */
     415: Problem;
     /**
-     * `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with
+     * `name` or `kind` (`zone-key`), or `member_of`, `member_label` or `member_groups`, which only the sync of a secondary catalog zone writes (`zone-key`, with the key in `setting`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with
      */
     422: Problem;
     /**
@@ -13289,6 +14169,85 @@ export type PatchResponses = {
 };
 
 export type PatchResponse = PatchResponses[keyof PatchResponses];
+
+export type ReleaseData = {
+    /**
+     * The digest of the plan that waits
+     */
+    body: ReleaseBody;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the secondary catalog zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/catalog/release';
+};
+
+export type ReleaseErrors = {
+    /**
+     * The id is not the id of a zone, or the body is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone with this id
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * A `CatalogMoved` for `catalog-moved`, and a `Problem` for every other `type`. The zone is no secondary catalog zone (`zone-kind`, with `setting` `kind`). No plan of the catalog waits (`catalog-not-held`). The plan that waits has another digest now (`catalog-moved`, with `setting` `digest` and `held`, the plan of now or `null`): read the zone, and release the new plan. A bound of the syncs of a day holds the catalog, or the server does not trust its clock yet (`catalog-paced`, with `Retry-After` where the moment is known). The refresh task does not follow the catalog zone yet, as for a moment after a revision (`zone-pending`): send it again
+     */
+    409: CatalogMoved | Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * A body without the JSON content type
+     */
+    415: Problem;
+    /**
+     * The body holds a key other than `digest`, or `digest` is not 64 hex characters (`unreadable-body`, with `setting` `digest`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReleaseError = ReleaseErrors[keyof ReleaseErrors];
+
+export type ReleaseResponses = {
+    /**
+     * The plan applied as a revision
+     */
+    200: Released;
+};
+
+export type ReleaseResponse = ReleaseResponses[keyof ReleaseResponses];
 
 export type CheckpointData = {
     body?: never;
@@ -13334,7 +14293,7 @@ export type CheckpointErrors = {
      */
     408: Problem;
     /**
-     * The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
      */
     409: Problem;
     /**
@@ -13578,7 +14537,7 @@ export type ExportErrors = {
      */
     404: Problem;
     /**
-     * `zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export
+     * `zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`)
      */
     409: Problem;
     /**
@@ -13646,7 +14605,7 @@ export type FreezeErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
      */
     409: Problem;
     /**
@@ -13745,7 +14704,7 @@ export type ImportErrors = {
      */
     408: Problem;
     /**
-     * With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -13823,7 +14782,7 @@ export type RecordsErrors = {
      */
     404: Problem;
     /**
-     * The page names a version that moved, so it cannot come from the same records as the page before
+     * The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA
      */
     409: Problem;
     /**
@@ -13895,7 +14854,7 @@ export type ChangeErrors = {
      */
     408: Problem;
     /**
-     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with the `rule` `kind`), which no key keeps
+     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps
      */
     409: RecordProblem;
     /**
@@ -13993,7 +14952,7 @@ export type MergeErrors = {
      */
     408: Problem;
     /**
-     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with the `rule` `kind`), which no key keeps
+     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps
      */
     409: RecordProblem;
     /**
@@ -14064,7 +15023,7 @@ export type RefreshErrors = {
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator and no stub zone with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id
      */
     404: Problem;
     /**
@@ -14072,7 +15031,7 @@ export type RefreshErrors = {
      */
     408: Problem;
     /**
-     * A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{"full": true}`, which only a secondary zone takes (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again
+     * A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{"full": true}`, which only a secondary zone and the local root take (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or a local root while the resolver forwards or does not check its answers by DNSSEC, so it takes no copy (`zone-idle`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again
      */
     409: Problem;
     /**
@@ -14155,7 +15114,7 @@ export type ThawErrors = {
      */
     408: Problem;
     /**
-     * The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
      */
     409: Problem;
     /**

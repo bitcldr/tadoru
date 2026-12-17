@@ -741,6 +741,8 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["overview.health.telemetry.off.no_thread", "The query log is off: its writer did not start"],
   ["overview.health.telemetry.off.panicked", "The query log is off: its writer stopped before the store opened"],
+  ["overview.health.telemetry.off.below_least", "The query log is off: its memory is under 128 MiB"],
+  ["overview.health.telemetry.off.busy", "The query log is off: an earlier start still holds its files"],
   ["overview.health.telemetry.off.other", "The query log is off, for the reason {{reason}}"],
   [
     "overview.health.telemetry.full.allowance",
@@ -752,11 +754,22 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["overview.health.telemetry.full.sqlite", "The query log in memory records nothing now: SQLite found its tmpfs full"],
   ["overview.health.telemetry.full.checkpoint", "The query log in memory records nothing now: a checkpoint failed"],
+  ["overview.health.telemetry.full.log_room", "The query log has no room now"],
   ["overview.health.telemetry.full.other", "The query log in memory records nothing now, for the reason {{reason}}"],
   [
     "overview.health.telemetry.unmeasured",
     "The query log in memory records nothing now: its room could not be measured",
   ],
+  ["overview.health.telemetry.writesStopped", "The query log records nothing until a restart of the server"],
+  ["overview.health.telemetry.damaged_one", "{{count, number}} file of the query log is damaged"],
+  ["overview.health.telemetry.damaged", "{{count, number}} files of the query log are damaged"],
+  ["overview.health.telemetry.countsWait", "The hourly counts wait for a write, so the query log drops each question"],
+  ["overview.health.telemetry.countsStopped", "The hourly counts take no new hour in this run of the server"],
+  ["overview.health.telemetry.countsFrom", "The hourly counts in memory start at {{month}}"],
+  ["overview.health.telemetry.clearWaits", "A clear in the query log waits"],
+  ["overview.health.telemetry.clearStopped", "A clear in the query log stopped until a restart of the server"],
+  ["overview.health.telemetry.clearRestarts_one", "A clear in the query log started again {{count, number}} time"],
+  ["overview.health.telemetry.clearRestarts", "A clear in the query log started again {{count, number}} times"],
   ["overview.health.telemetry.emptied.room", "The query log in memory started empty: its upgrade did not fit the room"],
   [
     "overview.health.telemetry.emptied.marker_unread",
@@ -822,6 +835,10 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "No query and no statistic is recorded, and DNS answers. The store of the query log did not open, or its writer stopped. The gray words above say why, such as a full disk or too little memory. Read the log of the server, fix the cause, then restart the server.",
   ],
   [
+    "overview.health.help.telemetry.off.least",
+    'No query and no statistic is recorded, and DNS answers. A query log in memory needs "Memory for the query log" of 128 MiB at least, and this node runs with less. Raise it to 128 MiB or more, or set "Where the query log lives" to "disk". Then restart the server.',
+  ],
+  [
     "overview.health.help.telemetry.off.other",
     "A newer server gives a reason that this console does not know. The gray words above and the log of the server say why.",
   ],
@@ -842,12 +859,52 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "A checkpoint, the step that folds the recent writes into the store, failed while a reader held the query log, so the recent writes keep their room. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once a checkpoint works. Where it stays, read the log of the server, or restart the server.",
   ],
   [
+    "overview.health.help.telemetry.full.log_room",
+    'The query log keeps to its room: "Room for the query log" on the disk. In memory, it keeps to half of "Memory for the query log", or to "Room for the query log" where that is smaller. At that room, the server deletes the oldest rows. Where no row can go yet, or the disk is full, the query log drops each new question and counts it. DNS answers. The gray words above say what waits. It records again by itself once there is room. Where it stays, free space on the disk of the query log, or give it more room, then restart the server. The troubleshooting page of the server manual says more under "The query log has no room".',
+  ],
+  [
     "overview.health.help.telemetry.full.other",
     "A newer server gives a reason that this console does not know. The gray words above say what the store measured.",
   ],
   [
     "overview.health.help.telemetry.unmeasured",
     "The server measures the free room of the tmpfs, the file system in memory at the runtime root, before it writes, and the call {{call}} failed. So the query log in memory drops each new row and counts it. DNS answers. The gray words above give the error. It records again by itself once a measure works. Where it stays, read the log of the server, or restart the server.",
+  ],
+  [
+    "overview.health.help.telemetry.writesStopped",
+    'A step of the query log failed, and a new try does not fix it. So the query log takes no new row until a restart, and counts each question that it drops. A clear in the query log clears nothing until then. DNS answers. The gray words above name the step and its error, such as a full or failing disk. Fix that, then restart the server. The troubleshooting page of the server manual says more under "The query log writes nothing more until a restart".',
+  ],
+  [
+    "overview.health.help.telemetry.damaged",
+    'A part of these files does not read. The query log page and the statistics pass over it, so its rows are missing. The rest of the query log goes on, and DNS answers. The gray words above name each file, in the directory telemetry of the query log. You do not have to do anything. A start of the server moves a file in which nothing reads to set-aside. The troubleshooting page of the server manual says more under "A file of the query log is damaged".',
+  ],
+  [
+    "overview.health.help.telemetry.damagedMore",
+    'A part of these files does not read. The query log page and the statistics pass over it, so its rows are missing. The rest of the query log goes on, and DNS answers. The gray words above name the files of the first 64 damaged parts, and the server found more. You do not have to do anything. A start of the server moves a file in which nothing reads to set-aside. The troubleshooting page of the server manual says more under "A file of the query log is damaged".',
+  ],
+  [
+    "overview.health.help.telemetry.countsWait",
+    'A write of the hourly counts failed, such as for want of room, and waits for a new try. Until it works, the query log drops each new question and counts it. DNS answers. The gray words above say why. Fix what they name, such as free space on the disk of the query log. The troubleshooting page of the server manual says more under "The query log has no room".',
+  ],
+  [
+    "overview.health.help.telemetry.countsStopped",
+    "The hourly counts take no new hour in this run of the server. For example, a file of the counts comes from a later version of the server, after a return to an older version. The query log still records each question, and a version that reads the file counts them at its next start. DNS answers. The gray words above say why. Run the version of the server that wrote the file. A clear in the query log also deletes such a file, and the counts start again.",
+  ],
+  [
+    "overview.health.help.telemetry.countsFrom",
+    'A query log in memory keeps its hourly counts in half of "Memory for the query log". A new count did not fit, so the server deleted the counts of the oldest months. The overview shows no count before {{month}}. DNS answers. Raise "Memory for the query log", or lower "Keep the hourly counts for", then restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.clearWaits",
+    'A clear in the query log, from "Clear names" or "Clear devices", waits, such as for room. It goes on by itself. Until it ends, the query log page and the statistics answer that the server still clears the rows. DNS answers. The gray words above say why it waits.',
+  ],
+  [
+    "overview.health.help.telemetry.clearStopped",
+    'A step of a clear in the query log failed again and again, so the clear stopped for this run of the server. Until a restart, the query log page and the statistics answer that the server still clears the rows. DNS answers. The gray words above name the step and its error. Fix that, such as the disk, then restart the server. The next start goes on with the clear. The troubleshooting page of the server manual says more under "A redaction does not end".',
+  ],
+  [
+    "overview.health.help.telemetry.clearRestarts",
+    'More than 3 starts of the server went on with a clear in the query log from its first step, so the clear does not end. Each start can cost a part of the query log. DNS answers. Read the log of the server for the step that fails, fix it, then restart the server. The troubleshooting page of the server manual says more under "A redaction does not end".',
   ],
   [
     "overview.health.help.telemetry.emptied.room",

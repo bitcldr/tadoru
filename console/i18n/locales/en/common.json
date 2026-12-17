@@ -246,8 +246,8 @@
     "restartRow": "Applies after a restart",
     "restartLine_one": "{{count, number}} setting applies only after a restart of the server.",
     "restartLine": "{{count, number}} settings apply only after a restart of the server.",
-    "waitsRestart_one": "{{count, number}} saved setting of This node waits for a restart of the server.",
-    "waitsRestart": "{{count, number}} saved settings of This node wait for a restart of the server.",
+    "waitsRestart_one": "{{count, number}} saved setting waits for a restart of the server.",
+    "waitsRestart": "{{count, number}} saved settings wait for a restart of the server.",
     "save": "Save changes",
     "saving": "Saving",
     "check": {
@@ -261,8 +261,8 @@
       "provisional": "This answer can change. The save first finishes an earlier change of the records of a zone.",
       "unsettled": "The server did not finish the check. You can still save the changes.",
       "stale": "Another change came first. A save reads it again and keeps your changes on top of it.",
-      "waits_one": "After this save, {{count, number}} setting of This node waits for a restart of the server.",
-      "waits": "After this save, {{count, number}} settings of This node wait for a restart of the server.",
+      "waits_one": "After this save, {{count, number}} setting waits for a restart of the server.",
+      "waits": "After this save, {{count, number}} settings wait for a restart of the server.",
       "named": "{{label}}: {{detail}}"
     },
     "savedAs": "Changes saved as revision {{revision}}",
@@ -878,17 +878,17 @@
       "retention_days": {
         "label": "Keep the query log for",
         "short": "How long the query log keeps each row.",
-        "help": "How long the query log keeps each row. After that, the server deletes the row. The hourly counts of the overview stay for \"Keep the hourly counts for\". A longer time takes more room on disk, up to \"Room for the query log\", and when that room is full, the oldest rows go first. For example, with 30, you can still see what a device asked for three weeks ago."
+        "help": "How long the query log keeps each row. After that, the server deletes the row. A new value takes effect at the next start of the server. The hourly counts of the overview stay for \"Keep the hourly counts for\". A longer time takes more room on disk, up to \"Room for the query log\", and when that room is full, the oldest rows go first. For example, with 30, you can still see what a device asked for three weeks ago."
       },
       "retention_mib": {
         "label": "Room for the query log",
-        "short": "The most room that the query log and its hourly counts take, in MiB.",
-        "help": "The most room that the query log and its hourly counts take, in MiB (1 MiB is 1,048,576 bytes). When the log is full, the oldest rows go first. A quarter of it holds the hourly counts, so with the 1826 days of counts by default it must be at least 428 MiB. If you make it smaller, the oldest rows go within a minute, and they do not come back."
+        "short": "The most room on disk that the rows of the query log take, in MiB.",
+        "help": "The most room on disk that the rows of the query log take, in MiB (1 MiB is 1,048,576 bytes). When the log is full, the oldest rows go first, a whole segment at a time. The hourly counts are apart from it. A new value takes effect at the next start of the server. If you make it smaller, the oldest rows past the new room go then, and they do not come back."
       },
       "stats_retention_days": {
         "label": "Keep the hourly counts for",
         "short": "How long the server keeps the counts of each hour, which the overview shows.",
-        "help": "How long the server keeps the counts of each hour, which the overview shows. They take about 60 KiB a day. They must fit a quarter of \"Room for the query log\", or the server refuses the change. A node that keeps its query log in memory, with \"memory\" in \"Where the query log lives\" on the This node page, has less room: there the counts must also fit in its \"Memory for the query log\", beside the rows of the query log. So 64 MiB of memory holds 204 days, and the 1826 days by default need 571 MiB. The server refuses no change of the days for the memory of a node. Where the days outgrow it, the query log and the statistics of that node turn off at their next write, until a restart of the server with days that fit, and its health says why. For example, before you raise the days, raise the memory of each node that keeps its query log in memory, and restart it."
+        "help": "How long the server keeps the counts of each hour, which the overview shows. Any number of days goes with any \"Room for the query log\", because the counts are apart from the rows. In memory, the counts keep to half of \"Memory for the query log\" on the This node page. When the days outgrow that half, the server deletes the counts of the oldest months. A new value takes effect at the next start of the server. For example, with 1826, the overview shows the counts of five years."
       },
       "keep_one_row_in": {
         "label": "Keep one query in",
@@ -1320,12 +1320,12 @@
       "telemetry_storage": {
         "label": "Where the query log lives",
         "short": "On the disk of the state root, or in memory that a reboot empties.",
-        "help": "Where the query log and the statistics live. With \"disk\", they are files in the state root, the directory where the server keeps its data. With \"memory\", they live on a tmpfs, a file system in memory, at the runtime root, such as /run/tadoru, and never in a file on a disk. A reboot empties them, and a stop and a start of the packaged service keep them. The kernel can still move their pages to a swap device. Memory works on Linux alone. It needs a tmpfs with a size at the runtime root, such as the shared /run of the machine, or a tmpfs of its own for room of its own. Its free room, with the store that it holds already, must hold \"Memory for the query log\". Where that is not so, DNS still answers, the query log and the statistics are off, and the health says why. Nothing goes to the disk in their place. A change to memory needs \"Memory for the query log\" of 128 MiB at least, so the server refuses one with the 64 MiB by default. A smaller room that the node runs with already stays. \"disk\" by default. A change waits for a restart of the server. After the change, the copy at the old place stays until you delete it, and the health reports it. A backup carries no query log in memory. For example, choose \"memory\" on a small computer whose SD card should not take a write for each query."
+        "help": "Where the query log and the statistics live. With \"disk\", they are files in the state root, the directory where the server keeps its data. With \"memory\", they live on a tmpfs, a file system in memory, at the runtime root, such as /run/tadoru, and never in a file on a disk. A reboot empties them, and a stop and a start of the packaged service keep them. The kernel can still move their pages to a swap device. Memory works on Linux alone. It needs a tmpfs with a size at the runtime root, such as the shared /run of the machine, or a tmpfs of its own for room of its own. Its free room, with the store that it holds already, must hold \"Memory for the query log\". Where that is not so, DNS still answers, the query log and the statistics are off, and the health says why. Nothing goes to the disk in their place. A change to memory needs \"Memory for the query log\" of 128 MiB at least. A smaller room that the node runs with already stays. \"disk\" by default. A change waits for a restart of the server. After the change, the copy at the old place stays until you delete it, and the health reports it. A backup carries no query log in memory. For example, choose \"memory\" on a small computer whose SD card should not take a write for each query."
       },
       "telemetry_memory_mib": {
         "label": "Memory for the query log",
         "short": "The room that the query log and the statistics can take in memory.",
-        "help": "The room that a query log in memory can take on its tmpfs, in MiB (1 MiB is 1,048,576 bytes): its file, its write-ahead log and its free pages. The rows and the counts take three quarters of it, or \"Room for the query log\" where that is smaller. The hourly counts of \"Keep the hourly counts for\" take a quarter of that, at about 60 KiB a day. So 64 MiB holds 204 days of counts, and the 1826 days by default need 571 MiB. In memory, the room must be 128 MiB at least, so the 64 MiB by default is too small. The server refuses a change to memory, or to another room in memory, under 128 MiB or where the days do not fit. Under 128 MiB, the refusal names the room to choose, or \"disk\" in its place. Where the days do not fit, it names the room that they need and the days that fit. Either room is 128 MiB at least. A smaller room that the node runs with already stays, and a change of another setting keeps it. The tmpfs needs this much free room, with the store that it holds already, and a few MiB more. With \"disk\" in \"Where the query log lives\", it does nothing. 64 by default. A change waits for a restart of the server."
+        "help": "The room that a query log in memory can take on its tmpfs, in MiB (1 MiB is 1,048,576 bytes). The hourly counts take one half of it. When the days of \"Keep the hourly counts for\" outgrow that half, the server deletes the counts of the oldest months. The rows take the other half, or \"Room for the query log\" where that is smaller. The server refuses a new room under 128 MiB, and a change to memory that keeps such a room. A smaller room that the node runs with already stays, and a change of another setting keeps it, but in memory its query log is off. The tmpfs needs this much free room, with the store that it holds already, and a few MiB more. With \"disk\" in \"Where the query log lives\", it does nothing. 256 by default. A change waits for a restart of the server."
       },
       "update_check": {
         "label": "Check for updates",
@@ -1752,6 +1752,8 @@
           "unmeasured": "The query log is off: the room for an upgrade of its store could not be measured",
           "no_thread": "The query log is off: its writer did not start",
           "panicked": "The query log is off: its writer stopped before the store opened",
+          "below_least": "The query log is off: its memory is under 128 MiB",
+          "busy": "The query log is off: an earlier start still holds its files",
           "other": "The query log is off, for the reason {{reason}}"
         },
         "full": {
@@ -1759,9 +1761,20 @@
           "mount": "The query log in memory records nothing now: its tmpfs has too little free room",
           "sqlite": "The query log in memory records nothing now: SQLite found its tmpfs full",
           "checkpoint": "The query log in memory records nothing now: a checkpoint failed",
+          "log_room": "The query log has no room now",
           "other": "The query log in memory records nothing now, for the reason {{reason}}"
         },
         "unmeasured": "The query log in memory records nothing now: its room could not be measured",
+        "writesStopped": "The query log records nothing until a restart of the server",
+        "damaged_one": "{{count, number}} file of the query log is damaged",
+        "damaged": "{{count, number}} files of the query log are damaged",
+        "countsWait": "The hourly counts wait for a write, so the query log drops each question",
+        "countsStopped": "The hourly counts take no new hour in this run of the server",
+        "countsFrom": "The hourly counts in memory start at {{month}}",
+        "clearWaits": "A clear in the query log waits",
+        "clearStopped": "A clear in the query log stopped until a restart of the server",
+        "clearRestarts_one": "A clear in the query log started again {{count, number}} time",
+        "clearRestarts": "A clear in the query log started again {{count, number}} times",
         "emptied": {
           "room": "The query log in memory started empty: its upgrade did not fit the room",
           "marker_unread": "The query log in memory started empty: a reset that a stop left does not read",
@@ -1846,6 +1859,7 @@
             "unfitDays": "No query and no statistic is recorded, and DNS answers. \"Keep the hourly counts for\" asks for {{days}} days of hourly counts, and the memory of the query log holds {{fit}}. Lower it to {{fit}} days, or raise \"Memory for the query log\" to {{mib}} MiB, then restart the server.",
             "place": "No query and no statistic is recorded, and DNS answers. The server records where the query log is in telemetry.place, a file in its state root, the directory where it keeps its data. The gray words above say what went wrong. The troubleshooting page of the server manual says what to do under \"The place file of the query log\".",
             "store": "No query and no statistic is recorded, and DNS answers. The store of the query log did not open, or its writer stopped. The gray words above say why, such as a full disk or too little memory. Read the log of the server, fix the cause, then restart the server.",
+            "least": "No query and no statistic is recorded, and DNS answers. A query log in memory needs \"Memory for the query log\" of 128 MiB at least, and this node runs with less. Raise it to 128 MiB or more, or set \"Where the query log lives\" to \"disk\". Then restart the server.",
             "other": "A newer server gives a reason that this console does not know. The gray words above and the log of the server say why."
           },
           "full": {
@@ -1853,9 +1867,19 @@
             "mount": "The tmpfs, the file system in memory at the runtime root, has less free room than the next write needs. Another program can fill the same tmpfs, such as the shared /run. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once there is room. Where it stays, give the tmpfs more room than \"Memory for the query log\", or lower \"Room for the query log\".",
             "sqlite": "SQLite, the database of the query log, found its tmpfs full. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once a checkpoint, the step that folds the recent writes into the store, gives the room back. Where it stays, give the tmpfs more room than \"Memory for the query log\", or lower \"Room for the query log\".",
             "checkpoint": "A checkpoint, the step that folds the recent writes into the store, failed while a reader held the query log, so the recent writes keep their room. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once a checkpoint works. Where it stays, read the log of the server, or restart the server.",
+            "log_room": "The query log keeps to its room: \"Room for the query log\" on the disk. In memory, it keeps to half of \"Memory for the query log\", or to \"Room for the query log\" where that is smaller. At that room, the server deletes the oldest rows. Where no row can go yet, or the disk is full, the query log drops each new question and counts it. DNS answers. The gray words above say what waits. It records again by itself once there is room. Where it stays, free space on the disk of the query log, or give it more room, then restart the server. The troubleshooting page of the server manual says more under \"The query log has no room\".",
             "other": "A newer server gives a reason that this console does not know. The gray words above say what the store measured."
           },
           "unmeasured": "The server measures the free room of the tmpfs, the file system in memory at the runtime root, before it writes, and the call {{call}} failed. So the query log in memory drops each new row and counts it. DNS answers. The gray words above give the error. It records again by itself once a measure works. Where it stays, read the log of the server, or restart the server.",
+          "writesStopped": "A step of the query log failed, and a new try does not fix it. So the query log takes no new row until a restart, and counts each question that it drops. A clear in the query log clears nothing until then. DNS answers. The gray words above name the step and its error, such as a full or failing disk. Fix that, then restart the server. The troubleshooting page of the server manual says more under \"The query log writes nothing more until a restart\".",
+          "damaged": "A part of these files does not read. The query log page and the statistics pass over it, so its rows are missing. The rest of the query log goes on, and DNS answers. The gray words above name each file, in the directory telemetry of the query log. You do not have to do anything. A start of the server moves a file in which nothing reads to set-aside. The troubleshooting page of the server manual says more under \"A file of the query log is damaged\".",
+          "damagedMore": "A part of these files does not read. The query log page and the statistics pass over it, so its rows are missing. The rest of the query log goes on, and DNS answers. The gray words above name the files of the first 64 damaged parts, and the server found more. You do not have to do anything. A start of the server moves a file in which nothing reads to set-aside. The troubleshooting page of the server manual says more under \"A file of the query log is damaged\".",
+          "countsWait": "A write of the hourly counts failed, such as for want of room, and waits for a new try. Until it works, the query log drops each new question and counts it. DNS answers. The gray words above say why. Fix what they name, such as free space on the disk of the query log. The troubleshooting page of the server manual says more under \"The query log has no room\".",
+          "countsStopped": "The hourly counts take no new hour in this run of the server. For example, a file of the counts comes from a later version of the server, after a return to an older version. The query log still records each question, and a version that reads the file counts them at its next start. DNS answers. The gray words above say why. Run the version of the server that wrote the file. A clear in the query log also deletes such a file, and the counts start again.",
+          "countsFrom": "A query log in memory keeps its hourly counts in half of \"Memory for the query log\". A new count did not fit, so the server deleted the counts of the oldest months. The overview shows no count before {{month}}. DNS answers. Raise \"Memory for the query log\", or lower \"Keep the hourly counts for\", then restart the server.",
+          "clearWaits": "A clear in the query log, from \"Clear names\" or \"Clear devices\", waits, such as for room. It goes on by itself. Until it ends, the query log page and the statistics answer that the server still clears the rows. DNS answers. The gray words above say why it waits.",
+          "clearStopped": "A step of a clear in the query log failed again and again, so the clear stopped for this run of the server. Until a restart, the query log page and the statistics answer that the server still clears the rows. DNS answers. The gray words above name the step and its error. Fix that, such as the disk, then restart the server. The next start goes on with the clear. The troubleshooting page of the server manual says more under \"A redaction does not end\".",
+          "clearRestarts": "More than 3 starts of the server went on with a clear in the query log from its first step, so the clear does not end. Each start can cost a part of the query log. DNS answers. Read the log of the server for the step that fails, fix it, then restart the server. The troubleshooting page of the server manual says more under \"A redaction does not end\".",
           "emptied": {
             "room": "The new version of the server upgrades the store of the query log, and the upgrade needed more room than \"Memory for the query log\" gives. So the rows and the statistics of before are gone, and new ones are recorded from now on. DNS answers. To keep the rows at the next upgrade, raise \"Memory for the query log\", or lower \"Keep the query log for\" or \"Room for the query log\", before you upgrade.",
             "marker_unread": "A stop came while a start emptied the store of the query log, and the mark that it left does not read. So this start finished the reset, and the rows and the statistics of before are gone. New ones are recorded from now on. You do not have to do anything.",

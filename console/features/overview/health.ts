@@ -118,8 +118,8 @@ type ListenerDevice = NonNullable<Health["listener_devices"]>[number]
 
 // The line of help of each reason why the query log is off, in the groups of what to change:
 // the system (memory needs Linux), the tmpfs of the runtime root, the directories, the room of
-// the hourly counts, the file telemetry.place, and the store or its writer. A reason of a newer
-// server gets `other`.
+// the hourly counts, the least memory of a query log in memory, the file telemetry.place, and the
+// store or its writer. A reason of a newer server gets `other`.
 const OFF_HELP = {
   not_linux: "linux",
   no_store_id: "place",
@@ -141,11 +141,13 @@ const OFF_HELP = {
   unmeasured: "store",
   no_thread: "store",
   panicked: "store",
+  below_least: "least",
+  busy: "store",
 } satisfies Record<NonNullable<Telemetry["off"]>["reason"], string>
 
 // The words of the server that the console knows for the other states of the query log. Each has
 // its own line and its own line of help. A word of a newer server gets `other`.
-const FULL_REASONS = new Set<string>(["allowance", "mount", "sqlite", "checkpoint"] satisfies NonNullable<
+const FULL_REASONS = new Set<string>(["allowance", "mount", "sqlite", "checkpoint", "log_room"] satisfies NonNullable<
   Telemetry["full"]
 >["reason"][])
 const EMPTIED_REASONS = new Set<string>(["room", "marker_unread"] satisfies NonNullable<
@@ -386,9 +388,10 @@ export function problemLink(problem: HealthProblem, role: Role | null): HealthPa
 // store" of This node, on the tab Disk and API.
 const TELEMETRY_LINK = { href: "/settings/node/", setting: "telemetry_storage" } as const
 
-// The problems of the query log: off, full, a room that could not be measured, a store in memory
-// that started empty, an old copy, and a place that waits for a restart. The server runs and DNS
-// answers in each, so each is degraded. The words of the server come as they are, in `detail`.
+// The problems of the query log: off, full, a room that could not be measured, the flow of the log,
+// a store in memory that started empty, an old copy, and a place that waits for a restart. The
+// server runs and DNS answers in each, so each is degraded. The words of the server come as they
+// are, in `detail`.
 function telemetryProblems(telemetry: Telemetry): HealthProblem[] {
   const problems: HealthProblem[] = []
   const { off, full, unmeasured, emptied, old_copy: oldCopy } = telemetry
@@ -412,7 +415,10 @@ function telemetryProblems(telemetry: Telemetry): HealthProblem[] {
       ...TELEMETRY_LINK,
     })
   }
-  if (full) problems.push(wordProblem("full", full.reason, FULL_REASONS, "reason", full.problem))
+  if (full) {
+    const problem = wordProblem("full", full.reason, FULL_REASONS, "reason", full.problem)
+    problems.push(full.reason === "log_room" ? { ...problem, ...roomLink(telemetry) } : problem)
+  }
   if (unmeasured) {
     problems.push({
       key: "overview.health.telemetry.unmeasured",
@@ -422,6 +428,7 @@ function telemetryProblems(telemetry: Telemetry): HealthProblem[] {
       ...TELEMETRY_LINK,
     })
   }
+  problems.push(...flowProblems(telemetry))
   if (emptied) problems.push(wordProblem("emptied", emptied.reason, EMPTIED_REASONS, "reason", emptied.problem))
   if (oldCopy) {
     // A copy that a change left gives its directory. A copy that cannot be known or read gives
@@ -432,6 +439,72 @@ function telemetryProblems(telemetry: Telemetry): HealthProblem[] {
   const place = placeProblem(telemetry)
   if (place) problems.push(place)
   return problems
+}
+
+// The setting that gives a log with no room more room: "Room for the query log" on the DNS page
+// for a log on the disk, and "Memory for the query log" on This node for a log in memory. The
+// place that runs comes first. Before it is ready, the place that node.toml asks for stands in.
+function roomLink({ requested, effective }: Telemetry): Pick<HealthProblem, "href" | "setting"> {
+  return (effective?.storage ?? requested.storage) === "memory"
+    ? { href: "/settings/node/", setting: "telemetry_memory_mib" }
+    : { href: "/settings/dns/", setting: "retention_mib" }
+}
+
+// A month of the hourly counts, as `YYYY-MM`. Another text, from a newer server, never reaches the
+// line.
+const MONTH = /^\d{4}-\d{2}$/
+
+// The problems of the flow of the log, in the order of the line of `tadoru health`: its writes
+// stopped, damage in its files, a write of the hourly counts that waits, counts that stopped,
+// counts in memory that lost their oldest months, and a clear that waits, stopped or starts again
+// and again. Each is degraded, as DNS answers. The words of the server come in `detail`. Only the
+// counts in memory link, to the room that gives them back. A restart or the disk fixes the others.
+// The lag of the queue and the writes that are behind are left out, as `tadoru health` leaves
+// them out. The lag comes and goes within seconds. Writes behind by more than two flushes are a
+// slow disk, and the server log warns of them. A failure that a new try does not fix shows as
+// writes_stopped or full.
+function flowProblems(telemetry: Telemetry): HealthProblem[] {
+  const problems: HealthProblem[] = []
+  const said = (key: string, problem: { problem: string } | undefined) => {
+    if (problem) problems.push(flowProblem(key, {}, problem.problem))
+  }
+  said("writesStopped", telemetry.writes_stopped)
+  const damaged = telemetry.damaged ?? []
+  // The server fills the list before it counts more, so a damage past the list comes with a list.
+  if (damaged.length > 0) {
+    const files = [...new Set(damaged.map((damage) => damage.path))]
+    problems.push({
+      ...flowProblem("damaged", { count: files.length }, files.join(", ")),
+      ...(telemetry.damaged_more ? { help: { key: "overview.health.help.telemetry.damagedMore", values: {} } } : {}),
+    })
+  }
+  said("countsWait", telemetry.rollups_waits)
+  said("countsStopped", telemetry.rollups_stopped)
+  const month = telemetry.rollups_from
+  if (month !== undefined && MONTH.test(month)) {
+    problems.push({
+      ...flowProblem("countsFrom", { month }),
+      href: "/settings/node/",
+      setting: "telemetry_memory_mib",
+    })
+  }
+  said("clearWaits", telemetry.redaction_waits)
+  said("clearStopped", telemetry.redaction_stopped)
+  if (telemetry.redaction_restarts !== undefined) {
+    problems.push(flowProblem("clearRestarts", { count: telemetry.redaction_restarts }))
+  }
+  return problems
+}
+
+// One problem of the flow: its line and its help have the same values.
+function flowProblem(part: string, values: Record<string, string | number>, detail?: string): HealthProblem {
+  return {
+    key: `overview.health.telemetry.${part}`,
+    level: "degraded",
+    values,
+    ...(detail ? { detail } : {}),
+    help: { key: `overview.health.help.telemetry.${part}`, values },
+  }
 }
 
 // A state of the query log with a word of the server: the key and the help name the word, and a

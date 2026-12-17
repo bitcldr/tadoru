@@ -366,8 +366,23 @@ test("restartLine and waitsForRestart take the list of an accepted check of node
   // An accepted check of node.toml with no setting that waits gives no line.
   const none: Check = { ...accepted, waits: [] }
   assert.equal(restartLine("node", none, changes), null)
-  // The DNS form keeps the marks of the schema for its rows.
-  assert.equal(waitsForRestart("server", accepted, change("max_retries", true)), true)
+})
+
+test("restartLine and waitsForRestart take the list of an accepted check of server.toml", () => {
+  const changes = [change("retention_days", true), change("max_retries")]
+  const accepted: Check = { kind: "accepted", provisional: false, already: null, waits: ["retention_days"] }
+  assert.deepEqual(restartLine("server", accepted, changes), { key: "settings.check.waits", values: { count: 1 } })
+  assert.equal(waitsForRestart("server", accepted, changes[0]!), true)
+  // A value set back to the one that the query log runs waits for nothing: the server gives an empty
+  // list, so neither the line nor the row says "Applies after a restart", whatever the schema marks.
+  const back: Check = { ...accepted, waits: [] }
+  assert.equal(restartLine("server", back, changes), null)
+  assert.equal(waitsForRestart("server", back, changes[0]!), false)
+  // With no answer yet, the marks of the schema give the line and the rows.
+  assert.deepEqual(restartLine("server", null, changes), { key: "settings.restartLine", values: { count: 1 } })
+  assert.equal(waitsForRestart("server", null, changes[0]!), true)
+  // The other files keep the marks of the schema.
+  assert.equal(waitsForRestart("blocking", back, change("max_retries", true)), true)
 })
 
 test("a 403 is refused with no field, as the save refuses it", () => {

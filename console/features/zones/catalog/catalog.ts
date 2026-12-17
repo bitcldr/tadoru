@@ -38,9 +38,11 @@ export type Read<T> = { data: T | undefined; error: Problem | null }
 
 // The members of a catalog zone, from its read. `catalog` holds the members
 // on a catalog zone, and the id of its catalog zone on a primary, so a zone
-// that is not a catalog zone, or no zone, has none.
+// that is not a catalog zone, or no zone, has none. The object of a secondary
+// catalog zone has a state, and its members are not members of this server.
 export function membersOf(zone: Pick<ZoneRow, "catalog"> | undefined): readonly CatalogMemberRow[] {
-  return typeof zone?.catalog === "object" ? zone.catalog.members : []
+  const catalog = zone?.catalog
+  return typeof catalog === "object" && !("state" in catalog) ? catalog.members : []
 }
 
 // The ids of the other catalog zones of the list, to read.

@@ -96,10 +96,19 @@ test("rulesOf marks x-restart, and keeps no list as a default", () => {
     assert.equal(NODE.get(key)?.restart, false, key)
   }
   assert.equal(NODE.get("allow_recursion")?.fallback, undefined)
+  // In server.toml, only the time and the room of the query log and of its hourly counts wait
+  // for a restart.
   assert.deepEqual(
-    [...SERVER].filter(([, rules]) => rules.restart),
-    [],
+    [...SERVER].filter(([, rules]) => rules.restart).map(([key]) => key),
+    ["retention_days", "retention_mib", "stats_retention_days"],
   )
+  assert.deepEqual(SERVER.get("retention_mib"), {
+    restart: true,
+    least: 64,
+    most: 262144,
+    fallback: 1024,
+    initial: 1024,
+  })
 })
 
 // The server marks both settings of the query log store for a restart.
@@ -115,10 +124,10 @@ test("from the fixture, the place and the room of the query log both have the re
   })
   assert.deepEqual(NODE.get("telemetry_memory_mib"), {
     restart: true,
-    least: 16,
+    least: 128,
     most: 4096,
-    fallback: 64,
-    initial: 64,
+    fallback: 256,
+    initial: 256,
   })
 })
 

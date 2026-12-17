@@ -241,6 +241,8 @@ const WAITING: Record<SettingsFile, Record<string, string>> = {
     rate_stranger_answers_per_minute: "a rate limit of a stranger, in DNS, waits for a later console task",
     rate_stranger_answers_per_second: "a rate limit of a stranger, in DNS, waits for a later console task",
     "zones.notify_from": "the senders of NOTIFY of a secondary zone, on the Zones tab, wait for a later console task",
+    "zones.notify_key":
+      "the TSIG key that signs the NOTIFY of every zone, on the Zones tab, waits for a later console task",
   },
   node: {
     recursion_private_on_global: "the switch beside allow_recursion, in This node, waits for a later console task",
@@ -835,13 +837,13 @@ test("the section store follows diskAndApi, with the place and the room of the q
     fields.map((field) => [field.key, field.section, field.kind, field.unit, field.restart, field.initial]),
     [
       ["telemetry_storage", "store", "choice", undefined, true, "disk"],
-      ["telemetry_memory_mib", "store", "whole", "MiB", true, 64],
+      ["telemetry_memory_mib", "store", "whole", "MiB", true, 256],
     ],
   )
   assert.deepEqual(fieldOf("telemetry_storage").choices, ["disk", "memory"])
   assert.deepEqual(limitsPhrase(fieldOf("telemetry_memory_mib")), [
-    { key: "settings.limits.rangeUnit", values: { least: 16, most: 4096, unit: "MiB" } },
-    { key: "settings.limits.fallback", values: { value: 64 } },
+    { key: "settings.limits.rangeUnit", values: { least: 128, most: 4096, unit: "MiB" } },
+    { key: "settings.limits.fallback", values: { value: 256 } },
   ])
 })
 

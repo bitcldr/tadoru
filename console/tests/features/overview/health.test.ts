@@ -740,6 +740,8 @@ const OFF_HELP: [OffReason, string][] = [
   ["unmeasured", "store"],
   ["no_thread", "store"],
   ["panicked", "store"],
+  ["below_least", "least"],
+  ["busy", "store"],
 ]
 
 function telemetryOf(part: Partial<Telemetry>): Health {
@@ -812,6 +814,44 @@ test("each reason of a full query log, and one that the console does not know, g
       reason,
     )
   }
+})
+
+// A log with no room links to the setting that gives it more room: "Room for the query log" on the
+// DNS page for a log on the disk, "Memory for the query log" on This node for a log in memory.
+test("a log on the disk with no room gives its line and help, and links to the room of the query log", () => {
+  const full = { reason: "log_room" as const, problem: "the query log has no room" }
+  assert.deepEqual(healthProblems(telemetryOf({ ...ON_DISK, full }), NOW, null), [
+    {
+      key: "overview.health.telemetry.full.log_room",
+      level: "degraded",
+      values: {},
+      detail: "the query log has no room",
+      help: { key: "overview.health.help.telemetry.full.log_room", values: {} },
+      href: "/settings/dns/",
+      setting: "retention_mib",
+    },
+  ])
+})
+
+test("a log in memory with no room links to the memory of the query log", () => {
+  const full = { reason: "log_room" as const, problem: "p" }
+  const memory = { storage: "memory" as const, memory_mib: 256, directory: "/run/tadoru/telemetry-1" }
+  const requested = { storage: "memory" as const, memory_mib: 256 }
+  const [problem] = healthProblems(telemetryOf({ requested, effective: memory, full }), NOW, null)
+  assert.equal(problem?.href, "/settings/node/")
+  assert.equal(problem?.setting, "telemetry_memory_mib")
+})
+
+test("the place that runs gives the link of a log with no room, and the place asked for stands in before it", () => {
+  const full = { reason: "log_room" as const, problem: "p" }
+  // node.toml asks for memory, and the log still runs on the disk until a restart.
+  const [running] = healthProblems(telemetryOf({ effective: ON_DISK.effective, full }), NOW, null)
+  assert.deepEqual([running?.href, running?.setting], ["/settings/dns/", "retention_mib"])
+  // Before the log is ready, no place runs, and the place that node.toml asks for gives the link.
+  const [asked] = healthProblems(telemetryOf({ full }), NOW, null)
+  assert.deepEqual([asked?.href, asked?.setting], ["/settings/node/", "telemetry_memory_mib"])
+  const [onDisk] = healthProblems(telemetryOf({ requested: ON_DISK.requested, full }), NOW, null)
+  assert.deepEqual([onDisk?.href, onDisk?.setting], ["/settings/dns/", "retention_mib"])
 })
 
 test("a room that could not be measured names the call, and its help takes the call", () => {
@@ -918,6 +958,126 @@ test("a place of node.toml that is not the place that runs waits for a restart",
       setting: "telemetry_memory_mib",
     },
   ])
+})
+
+// The flow of the log. Each wait or stop gives one degraded problem, with the words of the server
+// in `detail` and a line of help of its own, in the order of the line of `tadoru health`. A restart
+// or the disk fixes them, so they get no link.
+function flow(part: string, detail: string, values: Record<string, string | number> = {}): HealthProblem {
+  return {
+    key: `overview.health.telemetry.${part}`,
+    level: "degraded",
+    values,
+    detail,
+    help: { key: `overview.health.help.telemetry.${part}`, values },
+  }
+}
+
+test("each wait and stop of the flow of the log gives its line, its help and the words of the server", () => {
+  const health = telemetryOf({
+    ...ON_DISK,
+    redaction_stopped: { problem: "step 1 failed" },
+    redaction_waits: { problem: "no room" },
+    rollups_stopped: { problem: "a month file of a later version" },
+    rollups_waits: { problem: "the seal failed" },
+    writes_stopped: { problem: "a sync failed, and so did its repair" },
+  })
+  assert.deepEqual(healthProblems(health, NOW, null), [
+    flow("writesStopped", "a sync failed, and so did its repair"),
+    flow("countsWait", "the seal failed"),
+    flow("countsStopped", "a month file of a later version"),
+    flow("clearWaits", "no room"),
+    flow("clearStopped", "step 1 failed"),
+  ])
+})
+
+test("each part of the flow gives its own problem alone", () => {
+  const parts: [Partial<Telemetry>, string][] = [
+    [{ writes_stopped: { problem: "p" } }, "writesStopped"],
+    [{ rollups_waits: { problem: "p" } }, "countsWait"],
+    [{ rollups_stopped: { problem: "p" } }, "countsStopped"],
+    [{ redaction_waits: { problem: "p" } }, "clearWaits"],
+    [{ redaction_stopped: { problem: "p" } }, "clearStopped"],
+  ]
+  for (const [part, key] of parts) {
+    assert.deepEqual(healthProblems(telemetryOf({ ...ON_DISK, ...part }), NOW, null), [flow(key, "p")], key)
+  }
+})
+
+test("damage names each damaged file once, and counts the files", () => {
+  const damaged: NonNullable<Telemetry["damaged"]> = [
+    { kind: "frame", path: "log/2026-12-02-001.seg", place: 4096, rows: 12 },
+    { kind: "bytes", path: "log/2026-12-02-001.seg", range: { from: 8192, to: 8200 } },
+    { kind: "month_frame", path: "rollups/2026-11.month", range: { from: 0, to: 512 } },
+  ]
+  const [problem, ...rest] = healthProblems(telemetryOf({ ...ON_DISK, damaged }), NOW, null)
+  assert.deepEqual(rest, [])
+  assert.deepEqual(problem, flow("damaged", "log/2026-12-02-001.seg, rollups/2026-11.month", { count: 2 }))
+})
+
+test("damage past the list of the server gives the help that says so", () => {
+  const damaged: NonNullable<Telemetry["damaged"]> = [{ kind: "trailer", path: "log/2026-12-02-001.seg" }]
+  const [problem] = healthProblems(
+    telemetryOf({ ...ON_DISK, damaged, damaged_more: { count: 9, may_repeat: true } }),
+    NOW,
+    null,
+  )
+  assert.ok(problem)
+  assert.equal(problem.key, "overview.health.telemetry.damaged")
+  assert.deepEqual(problem.values, { count: 1 })
+  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.telemetry.damagedMore", values: {} })
+})
+
+test("an empty list of damage gives no problem", () => {
+  assert.deepEqual(healthProblems(telemetryOf({ ...ON_DISK, damaged: [] }), NOW, null), [])
+})
+
+test("counts in memory that lost their oldest months name the month and link to the memory of the log", () => {
+  const memory = { storage: "memory" as const, memory_mib: 64, directory: "/run/tadoru/telemetry-1" }
+  const [problem, ...rest] = healthProblems(telemetryOf({ effective: memory, rollups_from: "2026-09" }), NOW, null)
+  assert.deepEqual(rest, [])
+  assert.deepEqual(problem, {
+    key: "overview.health.telemetry.countsFrom",
+    level: "degraded",
+    values: { month: "2026-09" },
+    help: { key: "overview.health.help.telemetry.countsFrom", values: { month: "2026-09" } },
+    href: "/settings/node/",
+    setting: "telemetry_memory_mib",
+  })
+  // Another text, from a newer server, is not a month, and never reaches the line.
+  assert.deepEqual(healthProblems(telemetryOf({ effective: memory, rollups_from: "2026-W40" }), NOW, null), [])
+})
+
+test("a clear that starts again and again counts the starts", () => {
+  const [problem, ...rest] = healthProblems(telemetryOf({ ...ON_DISK, redaction_restarts: 5 }), NOW, null)
+  assert.deepEqual(rest, [])
+  assert.deepEqual(problem, {
+    key: "overview.health.telemetry.clearRestarts",
+    level: "degraded",
+    values: { count: 5 },
+    help: { key: "overview.health.help.telemetry.clearRestarts", values: { count: 5 } },
+  })
+})
+
+test("the lag of the queue and the writes that are behind give no problem", () => {
+  assert.deepEqual(healthProblems(telemetryOf({ ...ON_DISK, lag: 3, writes_behind: 4 }), NOW, null), [])
+})
+
+test("the problems of the flow come after full and before an old copy", () => {
+  const health = telemetryOf({
+    ...ON_DISK,
+    full: { reason: "log_room", problem: "the query log has no room" },
+    old_copy: { state: "left", directory: "/run/tadoru/telemetry-1" },
+    writes_stopped: { problem: "p" },
+  })
+  assert.deepEqual(
+    healthProblems(health, NOW, null).map((problem) => problem.key),
+    [
+      "overview.health.telemetry.full.log_room",
+      "overview.health.telemetry.writesStopped",
+      "overview.health.telemetry.oldCopy.left",
+    ],
+  )
 })
 
 test("a query log that runs where node.toml asks, or that has no place that runs yet, gives no problem", () => {

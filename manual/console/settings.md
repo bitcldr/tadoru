@@ -220,14 +220,16 @@ save, and the form shows its words as for any refused save.
 
 Some changes apply only after a restart of the server: a new count of UDP workers, a new address
 of the metrics, the stop of the metrics, a longer clock wait after a start, and a new device,
-another device or no device for an address that serves DNS. The row of such a setting says "Applies after a
-restart". A line above the list gives the count of these settings, such as "1 setting applies only
-after a restart of the server". On the This node page, the check then gives the list of the server:
-"After this save, 1 setting of This node waits for a restart of the server." The rows follow that
-list. The server saves the value at once. It uses the value only after
-the next restart. After the save, a message at the edge of the screen counts the saved settings
-that wait for a restart, such as "1 saved setting of This node waits for a restart of the
-server.". The overview says so too, until the server restarts.
+another device or no device for an address that serves DNS, and on the DNS page a new time or
+room of the query log. The row of such a setting says "Applies after a restart". A line above the
+list gives the count of these settings, such as "1 setting applies only after a restart of the
+server". On the This node page and the DNS page, the check then gives the list of the server:
+"After this save, 1 setting waits for a restart of the server." The rows follow that list, so a
+value set back to the one that runs waits for nothing. The server saves the value at once. It uses
+the value only after the next restart. After the save, a message at the edge of the screen counts
+the saved settings that wait for a restart, such as "1 saved setting waits for a restart of the
+server.". The overview says so too, until the server restarts, and links to the page of the first
+of them.
 
 The form saves only after a read of the file. Right after a save, it waits for its next read. If
 the server sent no revision with the last read, the form waits too. The review then says so. If the
@@ -850,7 +852,10 @@ The privacy settings are on the DNS page, because `server.toml` holds them. They
   segment at a time. The hourly counts are apart from it.
 - "Keep the hourly counts for": how long the server keeps the counts of each hour, which the
   overview shows. Any number of days goes with any room, because the counts are apart from the
-  rows.
+  rows. A node that keeps its query log in memory keeps its counts in half of "Memory for the query
+  log" ([The query log store](#the-query-log-store)). When the days outgrow that half, the server
+  deletes the counts of the oldest months. A new value of this setting, of "Keep the query log for"
+  or of "Room for the query log" takes effect at the next start of the server.
 - "Keep one query in": a whole number from 1 to 1000, and 1 by default. The query log keeps one query
   in this many as a row, and counts the others in the hourly counts only. 1 keeps every query
   as a row. A busy server with a larger number writes fewer rows, and the log keeps up with more
@@ -1167,7 +1172,9 @@ the query log and the statistics are off, and the health says why. Nothing goes 
 their place.
 
 The hourly counts take one half of the memory. The rows take the other half, or "Room for the
-query log" where that is smaller.
+query log" where that is smaller. When the days of "Keep the hourly counts for" outgrow that half,
+the server deletes the counts of the oldest months, and the overview says from which month it
+counts.
 
 The server refuses a new room under 128 MiB, with `disk` or with memory, and a move to memory
 that keeps such a room. The refusal names the setting that the change moved, and its words show

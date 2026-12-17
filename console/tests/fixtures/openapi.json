@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "4"
+    "version": "5"
   },
   "paths": {
     "/api/accounts": {
@@ -4576,7 +4576,7 @@
         "operationId": "read",
         "responses": {
           "200": {
-            "description": "What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970",
+            "description": "What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings whose change waits for a restart: those of `node.toml`, then the three of the retention where the saved value differs from the one that the start handed the query log, also where the log did not open. It is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970",
             "content": {
               "application/json": {
                 "schema": {
@@ -4586,7 +4586,7 @@
                   "failed_first": {
                     "summary": "A failure, with no good check yet",
                     "value": {
-                      "contract": "4",
+                      "contract": "5",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -4600,7 +4600,7 @@
                   "failed_newer": {
                     "summary": "A failure after a good check that found a newer release, which it keeps",
                     "value": {
-                      "contract": "4",
+                      "contract": "5",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -4619,7 +4619,7 @@
                   "failed_none": {
                     "summary": "A failure after a good check that found no release",
                     "value": {
-                      "contract": "4",
+                      "contract": "5",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -4636,7 +4636,7 @@
                     "summary": "The update check is off, so `update` is absent",
                     "value": {
                       "build": "c1847881",
-                      "contract": "4",
+                      "contract": "5",
                       "node": "dns1",
                       "started_at": 1789137416,
                       "uptime_seconds": 3600,
@@ -4647,7 +4647,7 @@
                   "ok_newer": {
                     "summary": "A good check that found a newer release",
                     "value": {
-                      "contract": "4",
+                      "contract": "5",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -4664,7 +4664,7 @@
                   "ok_none": {
                     "summary": "A good check that found no release",
                     "value": {
-                      "contract": "4",
+                      "contract": "5",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -4678,7 +4678,7 @@
                   "waiting": {
                     "summary": "The update check is on, and no check has ended yet",
                     "value": {
-                      "contract": "4",
+                      "contract": "5",
                       "started_at": 1789137416,
                       "update": {
                         "state": "waiting"
@@ -6187,7 +6187,17 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "The disk of the query log has no room for this read (`no-room`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6203,7 +6213,7 @@
       "post": {
         "tags": ["query log"],
         "summary": "Clear a column in the rows already written.",
-        "description": "Turning a privacy setting off stops new rows carrying a value.\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it measures what it can write, about the size of the rows of the log and of the index of\nthe column, and refuses with 507 `no-room` where the disk does not hold that: nothing is\ncleared, and the detail names both figures.\n\nA redaction of `client` keeps the counts of each hour first, by the privacy settings. Before\nthe query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.\nA running server reads them before it serves the API, so it does not send this answer: it is\na guard.\n\nRole: `operator` or `admin`.",
+        "description": "Turning a privacy setting off stops new rows carrying a value.\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it checks that the log has room for the job, and refuses with 507 `no-room` where it\nhas not: nothing is cleared.\n\nThe request, its job and its answer share one bound of 20 seconds. A job that does not end\nwithin it, or a request that the writer still writes into its job at the bound, answers 503\n`still-clearing` with the job in its detail: the outcome is not known, and a read of\n`/api/queries` says whether the column is clear. Where the record of the job in the query log\ncould not be written, the 200 says `at_least`, as no row of the log says that the job ran.\n\nA redaction of `client` keeps the counts of each hour first, by the privacy settings. Before\nthe query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.\nA running server reads them before it serves the API, so it does not send this answer: it is\na guard.\n\nRole: `operator` or `admin`.",
         "operationId": "redact",
         "parameters": [
           {
@@ -6297,7 +6307,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The writer of the query log did not take the request within 20 seconds, as a backup holds the log (`busy`), with `Retry-After: 1`. Nothing was cleared. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6317,7 +6327,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6327,7 +6337,7 @@
             }
           },
           "507": {
-            "description": "Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures",
+            "description": "The query log has no room for the job of a redaction (`no-room`). Nothing was cleared",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7977,7 +7987,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from. The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. One count of them answers every read of the statistics for\n10 seconds, so they can be that far behind the log. Such an hour that the read did not count\nanswers what was folded of it, and `behind` marks it. An older hour answers what was folded of\nit, or is absent, until the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
+        "description": "From the counts of the hours, which the query log keeps for `stats_retention_days` after the\nhour they count, so they outlive the rows. The hour of the clock, the open hour of the log and\nthe hour after it come from what the log counted so far, which a read sees about a minute\nafter a question, and `counting` marks them. `behind` is always `false`.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
         "operationId": "hourly",
         "parameters": [
           {
@@ -8082,7 +8092,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8102,7 +8112,17 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "The disk of the query log has no room for this read (`no-room`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8194,7 +8214,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8214,7 +8234,17 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "The disk of the query log has no room for this read (`no-room`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8230,7 +8260,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The busiest names or clients across a range.",
-        "description": "From the lists of the hours. The hour that holds now, and the hour before it in the minutes\nafter it ended, come from the query log where the lists do not hold all of it yet, up to 10\nseconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or\n`store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n`names_missing` says whether a later hour with questions names nothing.\n\nRole: any role.",
+        "description": "From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come\nfrom what the log counted so far, which a read sees about a minute after a question, as\n`counting` of `GET /api/stats/hourly` says. With\n`store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n`names_missing` says whether a later hour with questions names nothing.\n\nRole: any role.",
         "operationId": "top",
         "parameters": [
           {
@@ -8327,7 +8357,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8347,7 +8377,17 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "The disk of the query log has no room for this read (`no-room`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8449,7 +8489,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8469,7 +8509,17 @@
             }
           },
           "503": {
-            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "The disk of the query log has no room for this read (`no-room`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9314,7 +9364,7 @@
         "operationId": "list",
         "responses": {
           "200": {
-            "description": "Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed",
+            "description": "Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed",
             "content": {
               "application/json": {
                 "schema": {
@@ -9393,7 +9443,7 @@
       },
       "post": {
         "tags": ["zones"],
-        "summary": "Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the\ndefaults, with the SOA, the NS set of one name server and the addresses of that server where it\nis inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is\nthe step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`\nof those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers\nfrom them. A catalog zone gets its `zone.toml` alone, and the server builds its records from\nthe zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and\nits `zonemd` where the request names one, and holds no copy until the first transfer from them.",
+        "summary": "Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the\ndefaults, with the SOA, the NS set of one name server and the addresses of that server where it\nis inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is\nthe step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`\nof those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers\nfrom them. A catalog zone gets its `zone.toml` alone, and the server builds its records from\nthe zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and\nits `zonemd` where the request names one, and holds no copy until the first transfer from them.\nThe local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request\nnames them, and the walk reads its copy once a transfer of the root loads.\nA secondary catalog zone gets its `zone.toml` alone, with its primaries, its `member_names`, and\nits `max_members` and `zonemd` where the request names them. Its sync makes its members once its\nfirst copy loads.",
         "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
         "operationId": "create",
         "parameters": [
@@ -9499,7 +9549,7 @@
             }
           },
           "409": {
-            "description": "A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "description": "A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9529,7 +9579,7 @@
             }
           },
           "422": {
-            "description": "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address",
+            "description": "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9590,7 +9640,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
             "headers": {
               "cache-control": {
                 "schema": {
@@ -9660,7 +9710,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id",
+            "description": "The running revision holds no zone of an operator and no local root with this id",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9693,7 +9743,7 @@
       },
       "delete": {
         "tags": ["zones"],
-        "summary": "Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in\none revision. Its journal stays in the state root, as for a zone deleted by hand. A stub zone\nis deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The\n`stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.",
+        "summary": "Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in\none revision. Deleting the local root takes its copy out of the walk, and the refresh task\ndeletes the files of its copy. Its journal stays in the state root, as for a zone deleted by hand. A stub zone\nis deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The\n`stub.zone` of a learned stub goes as it goes when a stub leaves the configuration. A secondary\ncatalog zone goes with each member that it made, the zones whose `member_of` names it, in the\nsame revision. A member of one is not deleted here: the next sync of its catalog makes it again.",
         "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
         "operationId": "delete",
         "parameters": [
@@ -9780,7 +9830,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator and no stub zone with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9800,7 +9850,7 @@
             }
           },
           "409": {
-            "description": "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "description": "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9905,7 +9955,7 @@
           }
         ],
         "requestBody": {
-          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, `{\"key\": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify` and `transfer.allow`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing",
+          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, `{\"key\": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify`, `notify_key` and `transfer.allow`. `notify_key` names the TSIG key that signs the NOTIFY of the zone, and `null` takes it out, so the zone takes `zones.notify_key`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{\"from\": [...]}` or `{\"key\": [...]}`. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing",
           "content": {
             "application/json": {
               "schema": {
@@ -9965,7 +10015,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator and no stub zone with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10015,7 +10065,7 @@
             }
           },
           "422": {
-            "description": "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with",
+            "description": "`name` or `kind` (`zone-key`), or `member_of`, `member_label` or `member_groups`, which only the sync of a secondary catalog zone writes (`zone-key`, with the key in `setting`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10046,6 +10096,187 @@
           },
           "503": {
             "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/catalog/release": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Release the plan of a secondary catalog zone that waits for the operator, for the digest that\nthe read of the zone gives in `catalog.held.digest`, and answer what the sync did.",
+        "description": "The refresh task submits the sync at its next round, past the gap between two syncs and the\nwait after a sync that failed, because the operator asked. The bound of the syncs of a day still\nholds. A release passes the plan of that digest alone: where the copy of the catalog moved and\nthe plan changed, the release is refused, and the operator reads the new plan first. The report\nof the zone shows the outcome before the answer comes.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "release",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the secondary catalog zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The digest of the plan that waits",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseBody"
+              },
+              "example": {
+                "digest": "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The plan applied as a revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Released"
+                },
+                "example": {
+                  "last_sync": {
+                    "added": 0,
+                    "at": 1796032800,
+                    "changed": 1,
+                    "outcome": "applied",
+                    "removed": 12,
+                    "revision": 412
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, or the body is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone with this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A `CatalogMoved` for `catalog-moved`, and a `Problem` for every other `type`. The zone is no secondary catalog zone (`zone-kind`, with `setting` `kind`). No plan of the catalog waits (`catalog-not-held`). The plan that waits has another digest now (`catalog-moved`, with `setting` `digest` and `held`, the plan of now or `null`): read the zone, and release the new plan. A bound of the syncs of a day holds the catalog, or the server does not trust its clock yet (`catalog-paced`, with `Retry-After` where the moment is known). The refresh task does not follow the catalog zone yet, as for a moment after a revision (`zone-pending`): send it again",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CatalogMoved"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "A body without the JSON content type",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body holds a key other than `digest`, or `digest` is not 64 hex characters (`unreadable-body`, with `setting` `digest`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10161,7 +10392,7 @@
             }
           },
           "409": {
-            "description": "The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "description": "The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10693,7 +10924,7 @@
             }
           },
           "409": {
-            "description": "`zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export",
+            "description": "`zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10827,7 +11058,7 @@
             }
           },
           "409": {
-            "description": "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "description": "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11031,7 +11262,7 @@
             }
           },
           "409": {
-            "description": "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "description": "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11216,7 +11447,7 @@
             }
           },
           "409": {
-            "description": "The page names a version that moved, so it cannot come from the same records as the page before",
+            "description": "The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11401,7 +11632,7 @@
             }
           },
           "409": {
-            "description": "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with the `rule` `kind`), which no key keeps",
+            "description": "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11639,7 +11870,7 @@
             }
           },
           "409": {
-            "description": "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with the `rule` `kind`), which no key keeps",
+            "description": "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11724,8 +11955,8 @@
     "/api/zones/{id}/refresh": {
       "post": {
         "tags": ["zones"],
-        "summary": "Refresh a stub zone that learns its servers, or a secondary zone, now: ask its primaries the\nquestions of its timers before the timers say, at most once a minute.",
-        "description": "The minute counts from the start of the last try, whatever started it: the timers, a revision\nor an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a\nsecondary zone, `{\"full\": true}` asks for a whole transfer with no check of the serial first.\nThe answer says what the ask did. Read the zone again for the result.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "summary": "Refresh a stub zone that learns its servers, a secondary zone or the local root, now: ask its\nprimaries the questions of its timers before the timers say, at most once a minute.",
+        "description": "The minute counts from the start of the last try, whatever started it: the timers, a revision\nor an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a\nsecondary zone and the local root, `{\"full\": true}` asks for a whole transfer with no check of the serial first.\nThe answer says what the ask did. Read the zone again for the result.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
         "operationId": "refresh",
         "parameters": [
           {
@@ -11814,7 +12045,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator and no stub zone with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11834,7 +12065,7 @@
             }
           },
           "409": {
-            "description": "A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{\"full\": true}`, which only a secondary zone takes (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again",
+            "description": "A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{\"full\": true}`, which only a secondary zone and the local root take (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or a local root while the resolver forwards or does not check its answers by DNSSEC, so it takes no copy (`zone-idle`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12018,7 +12249,7 @@
             }
           },
           "409": {
-            "description": "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "description": "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12320,9 +12551,19 @@
             "items": {
               "type": "string"
             },
-            "description": "The settings of `node.toml` whose change waits for a restart, as they stand when the answer\nis made, in the order of its rules. Absent while none waits. Another change can land\nbetween this one and the answer, so the list is of the revision that runs then, and not of\nthis change alone."
+            "description": "The settings whose change waits for a restart, as they stand when the answer is made: those\nof `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and\n`stats_retention_days` where the value differs from the one that the start handed the query\nlog, also where the log did not open. Absent while none waits. Another change can land\nbetween this one and the answer, so the list is of the revision that runs then, and not of\nthis change alone."
           }
         }
+      },
+      "AsideReason": {
+        "type": "string",
+        "description": "Why a file stayed in place. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["full", "bytes", "names", "unfinished", "failed"]
+      },
+      "AsideRoomState": {
+        "type": "string",
+        "description": "What a start did with `set-aside/`. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["unlisted", "trimmed"]
       },
       "AttemptState": {
         "type": "string",
@@ -13141,16 +13382,53 @@
             "description": "On a catalog zone: each member that it lists."
           },
           {
+            "$ref": "#/components/schemas/ConsumerRow",
+            "description": "On a secondary catalog zone: its scope, its settings, its members and its last plan."
+          },
+          {
             "type": "string",
             "description": "On a primary or a secondary zone: the id of the catalog zone that lists it, the `catalog`\nof its `zone.toml`."
           }
         ],
-        "description": "The key `catalog` of the read of one zone, by the kind of the zone: an object that holds\n`members` for a catalog zone, or a string, the id of the catalog zone that lists a primary or\na secondary zone. The two have no tag, so a reader tells them by their type."
+        "description": "The key `catalog` of the read of one zone, by the kind of the zone: an object that holds\n`members` alone for a catalog zone, an object that holds `member_names` and `state` for a\nsecondary catalog zone, or a string, the id of the catalog zone that lists a primary or a\nsecondary zone. The three have no tag, so a reader tells them by their type and their keys:\neach object refuses the keys of the other."
       },
       "CatalogFormat": {
         "type": "string",
         "description": "The dialect that a source reads the list as, the key `format` of a `[[source]]`.",
         "enum": ["auto", "abp"]
+      },
+      "CatalogHealth": {
+        "type": "object",
+        "description": "One secondary catalog zone of the health report: a state that asks for a look, with fixed\nwords and its numbers. The words of the log and the names that the catalog lists stay in the\nread of the zone, which needs a credential.",
+        "required": ["zone", "state", "words"],
+        "properties": {
+          "frees_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where it is `paced` and the moment is known: when its bound of the day frees, in seconds\nsince 1970."
+          },
+          "held": {
+            "$ref": "#/components/schemas/HeldCounts",
+            "description": "Where it is `held`: the counts of the plan that waits."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CatalogHealthState",
+            "description": "`broken`, `held`, `paced`, `over-limit` or `failed`."
+          },
+          "words": {
+            "type": "string",
+            "description": "What the state means, in fixed words for each state."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the secondary catalog zone."
+          }
+        }
+      },
+      "CatalogHealthState": {
+        "type": "string",
+        "description": "The state of a secondary catalog zone that the health report names.",
+        "enum": ["broken", "held", "paced", "over-limit", "failed"]
       },
       "CatalogMemberRow": {
         "type": "object",
@@ -13192,9 +13470,34 @@
           }
         }
       },
+      "CatalogMoved": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "type": "object",
+            "required": ["held"],
+            "properties": {
+              "held": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/HeldRow",
+                    "description": "The plan that waits now. `null` where no plan waits."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The `409 catalog-moved` of a release: the problem, with the plan that waits now, which has\nanother digest, or `null` where none waits."
+      },
       "CatalogRow": {
         "type": "object",
-        "description": "The members of a catalog zone of this server, as its build lists them.",
+        "description": "The members of a catalog zone of this server, as its build lists them. The object holds\n`members` alone, so it never reads as the object of a secondary catalog zone.",
         "required": ["members"],
         "properties": {
           "members": {
@@ -13204,7 +13507,8 @@
             },
             "description": "Each member, in the order of the labels. A member zone that is off is still listed:\nturning a zone off does not delete it at each consumer, and taking it out of the catalog\ndoes."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CatalogTopic": {
         "type": "string",
@@ -13355,7 +13659,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The settings of `node.toml` whose change would wait for a restart, against what the process\nserves now, in the order of its rules. Empty where none would."
+            "description": "The settings whose change would wait for a restart, against what the process serves now:\nthose of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and\n`stats_retention_days` where the value differs from the one that the start handed the query\nlog, also where the log did not open. Empty where none would."
           }
         }
       },
@@ -13748,6 +14052,142 @@
         "description": "How far the server trusts the wall clock.",
         "enum": ["wrong", "unconfirmed", "synchronized", "assumed"]
       },
+      "ConsumerMemberRow": {
+        "type": "object",
+        "description": "One member that a secondary catalog zone made.",
+        "required": ["zone", "name", "label", "groups", "profile", "leaving_to"],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The groups of the member that name a profile of the catalog, its `member_groups`."
+          },
+          "label": {
+            "type": "string",
+            "description": "The label of the member in the catalog, its `member_label`."
+          },
+          "leaving_to": {
+            "type": ["string", "null"],
+            "description": "The catalog zone that the member moves to, where this catalog gives it a `coo`, and `null`\nelsewhere."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the member zone, with its final dot."
+          },
+          "profile": {
+            "type": ["string", "null"],
+            "description": "The profile that the member takes its settings from, or `null`."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the member zone."
+          }
+        }
+      },
+      "ConsumerRow": {
+        "type": "object",
+        "description": "The object `catalog` of a secondary catalog zone of this server: its scope, the settings that\nit gives its members in the shape that `PATCH /api/zones/{id}` takes, its members, and what\nthe last plan of it found.",
+        "required": ["member_names", "max_members", "member", "group", "state", "members", "refused", "held"],
+        "properties": {
+          "frees_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where the catalog is `paced`: when its bound of the day frees, in seconds since 1970.\nAbsent in every other state, and where the moment is not known yet, as before the server\ntrusts its clock."
+          },
+          "group": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileRow"
+            },
+            "description": "`[[group]]`: the profiles of the catalog in the order of the file, in the shape that\n`group` of `PATCH /api/zones/{id}` takes. A member takes the first profile that names one\nof its groups. Sent back unchanged, the list changes nothing."
+          },
+          "held": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HeldRow",
+                "description": "The plan that waits for the operator, which `POST /api/zones/{id}/catalog/release`\nreleases. `null` where no plan waits."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_sync": {
+            "$ref": "#/components/schemas/LastSyncRow",
+            "description": "The last sync of the catalog. Absent before the first one."
+          },
+          "max_members": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`max_members`: the most members that the catalog makes.",
+            "minimum": 0
+          },
+          "member": {
+            "$ref": "#/components/schemas/MemberSettingsRow",
+            "description": "`[member]`: the settings that each member takes where its own `zone.toml` and its profile\nwrite none, in the shape that `member` of `PATCH /api/zones/{id}` takes. An empty object\nwhere the catalog writes none. Sent back unchanged, it changes nothing."
+          },
+          "member_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`member_names`: the names under which the catalog makes its members, each absolute."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsumerMemberRow"
+            },
+            "description": "Each member that the catalog made, in the order of the labels: the zones whose\n`member_of` names it."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in the words of the log, for every state but `valid`, `off` and `pending`."
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedRow"
+            },
+            "description": "The first 100 members that the last plan refused, in its order."
+          },
+          "refused_more": {
+            "type": "integer",
+            "description": "How many more members the last plan refused. Absent where it refused no more.",
+            "minimum": 0
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the copy of the catalog that the last plan read. Absent where no copy read.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/ConsumerState",
+            "description": "Where the catalog stands: what its last plan found. `pending` where the refresh task has\nnot planned it yet, as for a moment after a revision, or where no task reports."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConsumerState": {
+        "type": "string",
+        "description": "Where a secondary catalog zone stands.",
+        "enum": [
+          "valid",
+          "broken",
+          "expired",
+          "unloaded",
+          "stopped",
+          "off",
+          "over-limit",
+          "held",
+          "paced",
+          "failed",
+          "pending"
+        ]
+      },
       "ConvertChecked": {
         "type": "object",
         "description": "What a check of a convert answers: what the convert of the same request would do.",
@@ -14072,6 +14512,58 @@
             "type": "integer",
             "description": "The names of the cuts, each once, though several stores hold it.",
             "minimum": 0
+          }
+        }
+      },
+      "DamageKind": {
+        "type": "string",
+        "description": "What was found damaged. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["frame", "bytes", "trailer", "footer", "month_frame"]
+      },
+      "DamagedHealth": {
+        "type": "object",
+        "description": "One piece of evidence of damage.",
+        "required": ["path", "kind"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DamageKind"
+          },
+          "path": {
+            "type": "string",
+            "description": "The path of the file under `telemetry/`, for a person."
+          },
+          "place": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The place of the damage in the file, in octets: of a frame or of a footer.",
+            "minimum": 0
+          },
+          "range": {
+            "$ref": "#/components/schemas/OctetRange",
+            "description": "The range of the damage in the file, in octets: of damaged bytes or of a frame of a month\nfile."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rows that the damage lost, where an index names them.",
+            "minimum": 0
+          }
+        }
+      },
+      "DamagedMore": {
+        "type": "object",
+        "description": "The evidence past the list.",
+        "required": ["count", "may_repeat"],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sightings of evidence that the list does not hold.",
+            "minimum": 0
+          },
+          "may_repeat": {
+            "type": "boolean",
+            "description": "Whether one piece of evidence can count more than once."
           }
         }
       },
@@ -14743,7 +15235,7 @@
         "properties": {
           "directory": {
             "type": "string",
-            "description": "The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a\nprogram to parse."
+            "description": "The folder of the tree of the log: `telemetry` in the state root, or `telemetry-<id>` in\nthe runtime root. A path of this server for a person to read, not for a program to parse."
           },
           "memory_mib": {
             "type": "integer",
@@ -15162,8 +15654,8 @@
       },
       "FullReason": {
         "type": "string",
-        "description": "Why a store in memory is full. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
-        "enum": ["allowance", "mount", "sqlite", "checkpoint"]
+        "description": "Why the log lacks room. The set is closed. This build sets `log_room` alone: the other words\nare those of the store of an earlier build, in memory.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["allowance", "mount", "sqlite", "checkpoint", "log_room"]
       },
       "GateWord": {
         "type": "string",
@@ -15238,6 +15730,13 @@
                 "type": "null"
               }
             ]
+          },
+          "catalogs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogHealth"
+            },
+            "description": "Each secondary catalog zone whose last plan asks for a look: `broken`, `held`, `paced`,\n`over-limit` or `failed`, with fixed words for each state and the numbers of a plan that\nwaits. The words of the reason and the names that a catalog lists are in\n`GET /api/zones/{id}`. Absent where no secondary catalog zone is in one of those states."
           },
           "certificates": {
             "type": "array",
@@ -15326,9 +15825,13 @@
             "type": "boolean",
             "description": "Always `true` in a response: a server that cannot answer this does not\nanswer at all, which is the only honest liveness check."
           },
+          "local_root": {
+            "$ref": "#/components/schemas/LocalRootHealth",
+            "description": "The local root, where the revision holds one that is on and not idle: `not_in_use` says why\nthe walk has not read its copy for more than 15 minutes, for a fault. Absent with no local\nroot, and for one that is off or idle. A dashboard alerts on `not_in_use`."
+          },
           "query_log": {
             "$ref": "#/components/schemas/QueryLogHealth",
-            "description": "The state of the query log: `opening` while the database opens, `ready` once it is open,\nand `off` when it did not open or this build has no query log.\nThe server answers DNS in all three. A write that\nfails after `ready` shows as lost rows in the server log, not in this field."
+            "description": "The state of the query log: `opening` while the log opens, `ready` once its flow runs,\nand `off` when it did not open or this build has no query log.\nThe server answers DNS in all three. A log that is `ready` can still drop questions or\nrefuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and\n`redaction_stopped`."
           },
           "revision": {
             "type": "integer",
@@ -15345,7 +15848,7 @@
           },
           "telemetry": {
             "$ref": "#/components/schemas/TelemetryHealth",
-            "description": "Where the query log is asked to run and where it runs, and why it is off, full,\nunmeasured, started empty or beside an old copy.\nAbsent on the answer that needs no credential, and where this build has no query log."
+            "description": "Where the query log is asked to run and where it runs, why it is off, full or beside an\nold copy, and the health of its flow: retention, damage, set asides, uncounted hours, how\nfar its writes are behind, and each wait or stop of its writes, its counts and its\nredactions.\nAbsent on the answer that needs no credential, and where this build has no query log."
           },
           "tsig_keys": {
             "$ref": "#/components/schemas/TsigKeysHealth",
@@ -15362,6 +15865,78 @@
               "$ref": "#/components/schemas/ZoneHealth"
             },
             "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A secondary zone with no copy yet, or whose copy\nexpired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen\nzone answers as before until its thaw, and carries a note where it has been frozen for more\nthan a day. None of them takes a dynamic update. Absent where every zone takes updates."
+          }
+        }
+      },
+      "HeldCounts": {
+        "type": "object",
+        "description": "The counts of a plan that waits, for the health report.",
+        "required": ["reason", "adds", "removes", "changes", "members"],
+        "properties": {
+          "adds": {
+            "type": "integer",
+            "description": "The members that the plan adds.",
+            "minimum": 0
+          },
+          "changes": {
+            "type": "integer",
+            "description": "The members that it changes.",
+            "minimum": 0
+          },
+          "members": {
+            "type": "integer",
+            "description": "The members in force.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "`removals` or `changed-elsewhere`."
+          },
+          "removes": {
+            "type": "integer",
+            "description": "The members that it removes.",
+            "minimum": 0
+          }
+        }
+      },
+      "HeldRow": {
+        "type": "object",
+        "description": "A plan of a secondary catalog zone that waits for the operator.",
+        "required": ["reason", "serial", "digest", "adds", "removes", "changes", "members"],
+        "properties": {
+          "adds": {
+            "type": "integer",
+            "description": "The members that the plan adds.",
+            "minimum": 0
+          },
+          "changes": {
+            "type": "integer",
+            "description": "The members that it changes.",
+            "minimum": 0
+          },
+          "digest": {
+            "type": "string",
+            "description": "The digest of the plan, 64 hex characters, which a release names."
+          },
+          "members": {
+            "type": "integer",
+            "description": "The members in force.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "`removals`: it removes at least 3 members and more than half of them. `changed-elsewhere`:\nthe members in force differ from those that the last sync wrote."
+          },
+          "removes": {
+            "type": "integer",
+            "description": "The members that it removes.",
+            "minimum": 0
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the copy that the plan read.",
+            "minimum": 0
           }
         }
       },
@@ -15395,7 +15970,7 @@
           },
           "behind": {
             "type": "boolean",
-            "description": "Whether the hour answers what was folded of it, though rows of it wait that the answer did\nnot count: the hour holds more than 30 000 rows, or the read waited a second for another\ncount. Such an hour can be minutes behind the query log, and `counting` is true too. It is\n`false` for an hour counted from the query log, which is 10 seconds behind it at most, and\nfor every hour that the folding has reached. One exception: after a restart, until the\nfirst fold reaches the rows that the server wrote since, the read cannot tell which rows of\nan hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded."
+            "description": "Always `false`: each hour answers every question that the log counted. A client of an\nearlier build read `true` as an hour that answered only what was folded of it."
           },
           "blocked": {
             "type": "integer",
@@ -15411,13 +15986,17 @@
           },
           "counting": {
             "type": "boolean",
-            "description": "Whether the hour is still being counted. It is `true` for the hour that holds now, and for\nthe hour before it where rows of it wait for a fold. Such an hour comes from the query log,\nup to 10 seconds behind it, or from what was folded of it where the hour holds more than\n30 000 rows or the read waited a second for another count. `behind` tells the two apart.\nAn hour that reads `false` can still change: a later fold, or a row written late into it,\ncan move its counts."
+            "description": "Whether the hour is still being counted: the hour of the clock, the open hour of the query\nlog, or the hour after it. Its counts come from what the log counted so far, which a read\nsees about a minute after a question: the counts take a row once a flush of the log\nappends it, every 60 seconds or sooner on a busy server. A read then sees them once the\nview of the counts is built again: a build is due 5 seconds after the start of the last\none, or 20 times the time of the last build after its start where that is longer, and the\nview shows its counts once that build ends. An hour that reads `false` can still change: a\nlate question of it counts as a correction."
           },
           "devices": {
             "type": ["integer", "null"],
             "format": "int64",
             "description": "How many distinct devices asked. A client that `clients.toml` names counts once, whatever\naddresses it used. A client with no name counts once for each address, so a phone with\ntemporary IPv6 addresses can count more than once. Absent for an hour where no question\nnames a client, for an hour first counted with `store_clients` off, and for an hour that\nan older build counted.",
             "minimum": 0
+          },
+          "estimated": {
+            "type": "boolean",
+            "description": "Whether `devices` or a percentile of the hour is an estimate, not an exact figure: past\nthe bounds of its counts, over more than one part of the hour, or after a correction, a\npurge or a part that went. Absent where false."
           },
           "failed": {
             "type": "integer",
@@ -15663,7 +16242,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The settings of the running revision whose change waits for a restart, in the order of the\nrules of `node.toml`. Absent while none waits."
+            "description": "The settings of the running revision whose change waits for a restart, in the order of the\nrules of `node.toml`, then of `server.toml`: `retention_days`, `retention_mib` and\n`stats_retention_days` where the value differs from the one that the start handed the query\nlog, also where the log did not open. Absent while none waits."
           }
         }
       },
@@ -15726,6 +16305,43 @@
           }
         }
       },
+      "LastSyncRow": {
+        "type": "object",
+        "description": "The last sync of a secondary catalog zone.",
+        "required": ["at", "outcome", "revision", "added", "removed", "changed"],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "description": "The members that it added.",
+            "minimum": 0
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it ended, in seconds since 1970."
+          },
+          "changed": {
+            "type": "integer",
+            "description": "The members that it changed.",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`applied`, `unchanged`, `held`, `paced`, `failed` or `unknown`. `unknown` is a sync whose\noutcome is not known: its revision can run or not."
+          },
+          "removed": {
+            "type": "integer",
+            "description": "The members that it removed.",
+            "minimum": 0
+          },
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The revision that an applied sync made, and `null` for any other outcome.",
+            "minimum": 0
+          }
+        }
+      },
       "LastTryRow": {
         "type": "object",
         "description": "The last try of a learned stub that ended.",
@@ -15760,11 +16376,11 @@
           },
           "behind": {
             "type": "boolean",
-            "description": "Whether an hour of the range answers what was folded of it, though rows of it wait that the\nfigures do not count: the hour holds more than 30,000 rows, or another read counted it for\nlonger than 1 second. The figures can then be minutes behind the query log, and they hold\nnone of the questions of such an hour before its first fold. `counting` is true too."
+            "description": "Always `false`: each hour of the range answers every question that the log counted. A\nclient of an earlier build read `true` as figures that held only what was folded."
           },
           "counting": {
             "type": "boolean",
-            "description": "Whether an hour of the range is still being counted, as `counting` of\n`GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding\nhas not reached all of its rows. Such an hour is counted from the query log, up to 10\nseconds behind it. Where the hour has more than 30,000 rows, or another read counts it for\nlonger than 1 second, it answers what was folded of it, which can be minutes behind, and\nnone of its questions before its first fold. It is true then too, and `behind` says so."
+            "description": "Whether an hour of the range is still being counted, as `counting` of\n`GET /api/stats/hourly`: the hour of the clock, the open hour of the query log, or the hour\nafter it. Its figures come from what the log counted so far, which a read sees within a\nsecond of a question."
           },
           "p50": {
             "oneOf": [
@@ -16217,6 +16833,28 @@
           }
         }
       },
+      "ListsOwedHealth": {
+        "type": "object",
+        "description": "The past UTC days whose daily lists are not written yet.",
+        "required": ["days", "first_day"],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many days.",
+            "minimum": 0
+          },
+          "first_day": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start of the first of them, in milliseconds since the Unix epoch."
+          },
+          "held": {
+            "type": "boolean",
+            "description": "A purge of a redaction holds them back until its job ends."
+          }
+        }
+      },
       "Liveness": {
         "type": "object",
         "description": "The open answer of `/api/health` on a TCP door, to a caller with no credential.",
@@ -16225,6 +16863,113 @@
           "live": {
             "type": "boolean",
             "description": "Always `true`: a server that cannot answer this does not answer at all."
+          }
+        }
+      },
+      "LocalRootBrief": {
+        "type": "object",
+        "description": "The local root in a row of `GET /api/zones`: whether the walk reads the copy, and why not.",
+        "required": ["in_use"],
+        "properties": {
+          "in_use": {
+            "type": "boolean",
+            "description": "Whether the walk answers from the copy now."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/LocalRootReason",
+            "description": "Why not, where `in_use` is false."
+          }
+        }
+      },
+      "LocalRootField": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/LocalRootBrief"
+          },
+          {
+            "$ref": "#/components/schemas/LocalRootRow"
+          }
+        ],
+        "description": "The key `local_root` of a zone row: `LocalRootBrief` in the list, and `LocalRootRow`, which holds `sources`, in the read of one zone"
+      },
+      "LocalRootHealth": {
+        "type": "object",
+        "description": "The local root in the health report.",
+        "required": ["zone"],
+        "properties": {
+          "not_in_use": {
+            "$ref": "#/components/schemas/NotInUse",
+            "description": "The warning of a copy that is out of use for more than 15 minutes for a fault. Absent\nwhile the walk reads the copy, and for a moment after a change."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the zone."
+          }
+        }
+      },
+      "LocalRootReason": {
+        "type": "string",
+        "description": "Why the walk does not read the copy of the root now.",
+        "enum": [
+          "off",
+          "forwarding",
+          "not-validating",
+          "unloaded",
+          "expired",
+          "withdrawn",
+          "no-anchor",
+          "clock",
+          "pending"
+        ]
+      },
+      "LocalRootRow": {
+        "type": "object",
+        "description": "The local root in `GET /api/zones/{id}`.",
+        "required": ["in_use", "sources"],
+        "properties": {
+          "in_use": {
+            "type": "boolean",
+            "description": "Whether the walk answers from the copy now. While the refresh task does not follow this\nlocal root yet, it is what the slot of the walk says, and the copy of the revision before\nstays as it was."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/LocalRootReason",
+            "description": "Why not, where `in_use` is false."
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the copy in force, of the copy that the walk withdrew, or of the copy that\nthe server holds. Absent with no copy.",
+            "minimum": 0
+          },
+          "sources": {
+            "$ref": "#/components/schemas/LocalRootSources",
+            "description": "Where the copy comes from."
+          },
+          "withdrawn": {
+            "$ref": "#/components/schemas/LocalRootWithdrawn",
+            "description": "When and why the walk withdrew the copy. Absent where it withdrew none, or where a copy\nloaded since."
+          }
+        }
+      },
+      "LocalRootSources": {
+        "type": "string",
+        "description": "Where a local root copies the root zone from.",
+        "enum": ["built-in", "listed"]
+      },
+      "LocalRootWithdrawn": {
+        "type": "object",
+        "description": "When and why the walk withdrew the copy of the root.",
+        "required": ["at", "detail"],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970.",
+            "minimum": 0
+          },
+          "detail": {
+            "type": "string",
+            "description": "The set that failed and why, at most 512 bytes."
           }
         }
       },
@@ -16327,6 +17072,97 @@
           "user": {
             "type": "string",
             "description": "The name the account logs in with."
+          }
+        }
+      },
+      "MemberRow": {
+        "type": "object",
+        "description": "The object `member` of a member of a secondary catalog zone: its keys in its catalog, its\nprofile, and the member settings that its own `zone.toml` writes.",
+        "required": ["label", "groups", "profile", "set_here"],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`member_groups`: its groups that name a profile of its catalog."
+          },
+          "label": {
+            "type": "string",
+            "description": "`member_label`: the label of the member in its catalog."
+          },
+          "profile": {
+            "type": ["string", "null"],
+            "description": "The profile of its catalog that it takes its settings from, or `null`."
+          },
+          "set_here": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The member settings that its own `zone.toml` writes, such as `query_from`. Each other one\ncomes from its profile, then `[member]` of its catalog, then `[zones]`."
+          }
+        }
+      },
+      "MemberSettingsRow": {
+        "type": "object",
+        "description": "The settings of `[member]` or of one `[[group]]` of a secondary catalog zone, each absent where\nthe table writes none, in the shape that `PATCH /api/zones/{id}` takes.",
+        "properties": {
+          "max_refresh": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`max_refresh` of a member, in seconds.",
+            "minimum": 0
+          },
+          "max_retry": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`max_retry` of a member, in seconds.",
+            "minimum": 0
+          },
+          "min_refresh": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`min_refresh` of a member, in seconds.",
+            "minimum": 0
+          },
+          "min_retry": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`min_retry` of a member, in seconds.",
+            "minimum": 0
+          },
+          "notify": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The secondaries that a member notifies, each an address with its port."
+          },
+          "notify_from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who, beside its primaries, can notify a member."
+          },
+          "primaries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The primaries of a member, each an address with its port."
+          },
+          "query_from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks whose clients get answers from a member."
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/TransferRow",
+            "description": "Who can transfer a member, as `replication.transfer` shows rules: each with its networks\nand the names of its keys."
           }
         }
       },
@@ -16521,7 +17357,22 @@
           },
           "kind": {
             "$ref": "#/components/schemas/NewZoneKind",
-            "description": "`primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and\n`name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone."
+            "description": "`primary`, the default, `stub`, `catalog`, `secondary`, `local_root` or\n`secondary_catalog`. A catalog zone takes `id` and `name` alone, a secondary zone `id`,\n`name`, `primaries` and `zonemd` alone, a local root `id`, the name `.` and `primaries`\nalone, and a secondary catalog zone those of a secondary with `member_names` and\n`max_members`."
+          },
+          "max_members": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most members that a secondary catalog zone makes, as `max_members` of its\n`zone.toml`: 1 to 200. Left out, 50. Refused on every other kind, and `null` on any kind.",
+            "example": 50,
+            "minimum": 0
+          },
+          "member_names": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The names under which a secondary catalog zone makes its members, as `member_names` of\nits `zone.toml`: 1 to 64 names, each once, and `\".\"` takes every name. Required on a\nsecondary catalog zone, and refused on every other kind, `null` too.",
+            "example": ["partner.example"]
           },
           "name": {
             "type": "string",
@@ -16576,7 +17427,7 @@
       "NewZoneKind": {
         "type": "string",
         "description": "What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.",
-        "enum": ["primary", "stub", "catalog", "secondary"]
+        "enum": ["primary", "stub", "catalog", "secondary", "local_root", "secondary_catalog"]
       },
       "Node": {
         "type": "object",
@@ -17017,8 +17868,8 @@
           "telemetry_memory_mib": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64\nby default. A change to memory, or of the room in memory, needs 128 at least. Its data takes\nthree quarters of it, and the hourly counts of `stats_retention_days` must fit a quarter of\nthat. A change waits for a restart. With `telemetry_storage = \"disk\"` it does nothing.",
-            "default": 64,
+            "description": "The room that a query log in memory may take on its tmpfs, in MiB, and 256 by default. The\nhourly counts take one half, and the rows the other half, or `retention_mib` where that is\nless. A change takes 128 to 4096. A file that holds 16 to 127 already still loads, with a\nwarning, and a start in memory then turns the query log off while DNS answers. A change\nwaits for a restart. With `telemetry_storage = \"disk\"` it does nothing.",
+            "default": 256,
             "maximum": 4096,
             "minimum": 16,
             "x-restart": true
@@ -17453,9 +18304,9 @@
           "telemetry_memory_mib": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64\nby default. A change to memory, or of the room in memory, needs 128 at least. Its data takes\nthree quarters of it, and the hourly counts of `stats_retention_days` must fit a quarter of\nthat. A change waits for a restart. With `telemetry_storage = \"disk\"` it does nothing.",
+            "description": "The room that a query log in memory may take on its tmpfs, in MiB, and 256 by default. The\nhourly counts take one half, and the rows the other half, or `retention_mib` where that is\nless. A change takes 128 to 4096. A file that holds 16 to 127 already still loads, with a\nwarning, and a start in memory then turns the query log off while DNS answers. A change\nwaits for a restart. With `telemetry_storage = \"disk\"` it does nothing.",
             "maximum": 4096,
-            "minimum": 16,
+            "minimum": 128,
             "x-restart": true
           },
           "telemetry_storage": {
@@ -17577,6 +18428,26 @@
         "description": "Why a record of a reply does not go into a zone (`zone::NotAddable`).",
         "enum": ["class", "soa", "signer-type", "opt", "not-data", "data"]
       },
+      "NotInUse": {
+        "type": "object",
+        "description": "Why the walk has not read the copy of the root for more than 15 minutes.",
+        "required": ["reason", "since", "words"],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/LocalRootReason"
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server first saw the copy out of use, in seconds since 1970, by the wall clock of\nthat moment.",
+            "minimum": 0
+          },
+          "words": {
+            "type": "string",
+            "description": "What it means, in plain words."
+          }
+        }
+      },
       "NoteItem": {
         "type": "object",
         "description": "The notes of one record: its comment and its expiry time.",
@@ -17618,6 +18489,23 @@
           }
         }
       },
+      "OctetRange": {
+        "type": "object",
+        "description": "A range of octets of a file, from its first to its end.",
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "OffReason": {
         "type": "string",
         "description": "Why telemetry is off. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.\n`store_file` also names a store in memory whose writer could not put the guard of its\nmemory back after the measure of a redaction.",
@@ -17641,7 +18529,9 @@
           "unopenable",
           "unmeasured",
           "no_thread",
-          "panicked"
+          "panicked",
+          "below_least",
+          "busy"
         ]
       },
       "OldCopyHealth": {
@@ -17656,7 +18546,7 @@
           "bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Where the state is `left`: the octets that its regular files take.",
+            "description": "Where the state is `left`: the octets that its regular files of this user take.",
             "minimum": 0
           },
           "directory": {
@@ -17665,7 +18555,8 @@
           },
           "files": {
             "type": "integer",
-            "description": "Where the state is `left`: how many names are there. The log names each file.",
+            "format": "int64",
+            "description": "Where the state is `left`: how many names are there, each file of a tree of the log\nwith its path. The warning of the log names the first 64 of them and counts the rest.",
             "minimum": 0
           },
           "problem": {
@@ -17797,6 +18688,29 @@
             "description": "The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted.\nPresent on `409 catalog-in-use` alone."
           }
         }
+      },
+      "ProfileRow": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MemberSettingsRow",
+            "description": "The settings that a member of the group takes."
+          },
+          {
+            "type": "object",
+            "required": ["name", "take"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The value of `group` that the profile is for."
+              },
+              "take": {
+                "type": "boolean",
+                "description": "Whether a member of the group is made."
+              }
+            }
+          }
+        ],
+        "description": "One `[[group]]` profile of a secondary catalog zone."
       },
       "Queries": {
         "type": "object",
@@ -18551,6 +19465,10 @@
         "description": "What a redaction did.",
         "required": ["column", "rows", "still_carried"],
         "properties": {
+          "at_least": {
+            "type": "boolean",
+            "description": "Where true, what is known is a lower bound: a file of the log was not counted in full, the\ncount after the job did not read, or the record of the job in the query log could not be\nwritten, so no row of the log says that it ran. Absent where false."
+          },
           "column": {
             "$ref": "#/components/schemas/QueryColumn",
             "description": "Which column was cleared: `name` or `client`."
@@ -18617,7 +19535,50 @@
         "properties": {
           "full": {
             "type": "boolean",
-            "description": "For a secondary zone: ask for a whole transfer (AXFR), with no check of the serial first.\nAbsent or `false` asks as the timers do. A stub zone refuses `true`."
+            "description": "For a secondary zone and the local root: ask for a whole transfer (AXFR), with no check of\nthe serial first.\nAbsent or `false` asks as the timers do. A stub zone refuses `true`."
+          }
+        }
+      },
+      "RefusedRow": {
+        "type": "object",
+        "description": "One member that the last plan of a secondary catalog zone refused.",
+        "required": ["name", "label", "reason"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Its label in the catalog."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the member, with its final dot."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,\n`above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`."
+          }
+        }
+      },
+      "ReleaseBody": {
+        "type": "object",
+        "description": "The body of a release: the digest of the plan that waits.",
+        "required": ["digest"],
+        "properties": {
+          "digest": {
+            "type": "string",
+            "description": "The `digest` of `catalog.held` of `GET /api/zones/{id}`: 64 hex characters, in either case.",
+            "example": "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Released": {
+        "type": "object",
+        "description": "What a release did: the sync that applied the plan.",
+        "required": ["last_sync"],
+        "properties": {
+          "last_sync": {
+            "$ref": "#/components/schemas/LastSyncRow",
+            "description": "The sync of the plan that waited, as `catalog.last_sync` of the read gives it."
           }
         }
       },
@@ -18640,20 +19601,24 @@
       "ReplicationRow": {
         "type": "object",
         "description": "What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the\nsame key of `[zones]` of `server.toml` whole. A field is `null` where `zone.toml` names nothing\nfor it, so the zone takes what `[zones]` names, which `GET /api/server` answers. `null` is not\nan empty value: a table with no rule, or an empty list, names nobody, whatever `[zones]` names.",
-        "required": ["transfer", "notify"],
+        "required": ["transfer", "notify", "notify_key"],
         "properties": {
           "notify": {
             "type": ["array", "null"],
             "items": {
               "type": "string"
             },
-            "description": "The secondaries that the zone notifies when its serial changes: the `notify` list of\n`zone.toml`, in the order of the file, each an address with its port, such as\n`192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the\nzone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so\nthe zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list\nchanges nothing."
+            "description": "The secondaries that the zone notifies when its serial changes: the `notify` list of\n`zone.toml`, in the order of the file, each an address with its port, such as\n`192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the\nzone notifies the list of `[zones]`, or a member of a secondary catalog zone the list of its\ncatalog first. An empty list where the file names `notify = []`, so\nthe zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list\nchanges nothing."
+          },
+          "notify_key": {
+            "type": ["string", "null"],
+            "description": "The TSIG key that signs the NOTIFY of the zone: the `notify_key` of `zone.toml`, in lower\ncase and without its last dot, such as `notify.example.com`. `null` where the file names\nnone, so the zone takes `zones.notify_key` of `server.toml`, and its NOTIFY goes unsigned\nwhere that names none either. A zone whose key the server does not hold sends no NOTIFY."
           },
           "transfer": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/TransferRow",
-                "description": "Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file\nholds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`."
+                "description": "Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file\nholds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`, or, for a\nmember of a secondary catalog zone, the rules of its catalog first."
               },
               {
                 "type": "null"
@@ -18676,6 +19641,27 @@
           "storage": {
             "$ref": "#/components/schemas/TelemetryStorage",
             "description": "`telemetry_storage`."
+          }
+        }
+      },
+      "RetentionBound": {
+        "type": "string",
+        "description": "The bound of a delete of retention. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["days", "size", "count"]
+      },
+      "RetentionHealth": {
+        "type": "object",
+        "description": "What retention bounds.",
+        "required": ["bound"],
+        "properties": {
+          "bound": {
+            "$ref": "#/components/schemas/RetentionBound",
+            "description": "The bound of the last delete: the days of `retention_days`, the size of `retention_mib`,\nor the most segment files of the log, 32,768."
+          },
+          "oldest": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the oldest row that the log holds, in milliseconds since the Unix epoch.\nAbsent where it holds none."
           }
         }
       },
@@ -18872,7 +19858,7 @@
         "properties": {
           "bounds": {
             "$ref": "#/components/schemas/CopyBoundsRow",
-            "description": "The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of\n`[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end\nwithin 2 seconds, and where the server already reads as many files at once as it lets\nitself, so that the read does not start."
+            "description": "The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of\n`[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end\nwithin 2 seconds, and where the server already reads as many files at once as it lets\nitself, so that the read does not start. A member of a secondary catalog zone takes each\nbound that its own file leaves out from its profile or `[member]` first."
           },
           "copy": {
             "$ref": "#/components/schemas/CopyRow",
@@ -18899,14 +19885,14 @@
             "items": {
               "type": "string"
             },
-            "description": "The `notify_from` of `zone.toml`: the networks that can notify the zone beside its\nprimaries. `null` where the file names none, so the zone takes `zones.notify_from` of\n`server.toml`. The primaries can always notify it."
+            "description": "The `notify_from` of `zone.toml`: the networks that can notify the zone beside its\nprimaries. `null` where the file names none, so the zone takes `zones.notify_from` of\n`server.toml`. The primaries can always notify it. A member of a secondary catalog zone\nshows the list in force: its own, else that of its profile or of `[member]`."
           },
           "primaries": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "The primaries, in the order of `zone.toml`, each an address with its port, such as\n`10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not\nread, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4\naddress."
+            "description": "The primaries, in the order of `zone.toml`, each an address with its port, such as\n`10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not\nread, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4\naddress. A member of a secondary catalog zone shows the primaries in force: its own, else\nthose of its profile, of `[member]` or of its catalog."
           },
           "running": {
             "type": "boolean",
@@ -18914,7 +19900,7 @@
           },
           "state": {
             "$ref": "#/components/schemas/SecondaryState",
-            "description": "Where the copy stands, from the report of the refresh task. `pending` where the task does\nnot follow the zone yet, as for a moment after a revision, or where no task reports.\nAbsent for a zone that `zone.toml` turns off: the task does not follow it."
+            "description": "Where the copy stands, from the report of the refresh task. `pending` where the task does\nnot follow the zone yet, as for a moment after a revision, or where no task reports.\nAbsent for a zone that `zone.toml` turns off: the task does not follow it. `idle` for a\nlocal root while the resolver forwards or does not check its answers by DNSSEC."
           },
           "timers": {
             "$ref": "#/components/schemas/CopyTimersRow",
@@ -18940,7 +19926,7 @@
       "SecondaryState": {
         "type": "string",
         "description": "Where the copy of a secondary zone stands.",
-        "enum": ["unloaded", "fresh", "due", "retrying", "expired", "pending"]
+        "enum": ["unloaded", "fresh", "due", "retrying", "expired", "pending", "idle"]
       },
       "SecretChanged": {
         "type": "object",
@@ -19399,18 +20385,20 @@
           "retention_days": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How long a query log row is kept, in days. 1 to 3650, and 30 by default.",
+            "description": "How long a query log row is kept, in days. 1 to 3650, and 30 by default. A change waits for\na restart.",
             "default": 30,
             "maximum": 3650,
-            "minimum": 1
+            "minimum": 1,
+            "x-restart": true
           },
           "retention_mib": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The most room that the query log and its statistics take, in MiB: the data and the\nwrite-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.\nThe rows give way to it oldest first, after the lists of the hours are held to a quarter of\nit.",
-            "default": 512,
-            "maximum": 65536,
-            "minimum": 64
+            "description": "The most room that the segments of the rows of the query log take on their disk, in MiB.\n64 to 262144, and 1024 by default. Past it, the oldest whole segment goes. The hourly\ncounts are apart from it: `stats_retention_days` keeps them. A change waits for a restart.",
+            "default": 1024,
+            "maximum": 262144,
+            "minimum": 64,
+            "x-restart": true
           },
           "root_hints": {
             "type": ["array", "null"],
@@ -19456,10 +20444,11 @@
           "stats_retention_days": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.\nAt about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.",
+            "description": "How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.\nAny days go with any `retention_mib`, because the counts are apart from the rows. A change\nwaits for a restart.",
             "default": 1826,
             "maximum": 3650,
-            "minimum": 30
+            "minimum": 30,
+            "x-restart": true
           },
           "store_clients": {
             "type": ["boolean", "null"],
@@ -19816,16 +20805,18 @@
           "retention_days": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How long a query log row is kept, in days. 1 to 3650, and 30 by default.",
+            "description": "How long a query log row is kept, in days. 1 to 3650, and 30 by default. A change waits for\na restart.",
             "maximum": 3650,
-            "minimum": 1
+            "minimum": 1,
+            "x-restart": true
           },
           "retention_mib": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The most room that the query log and its statistics take, in MiB: the data and the\nwrite-ahead log, not the free pages that SQLite reuses. 64 to 65536, and 512 by default.\nThe rows give way to it oldest first, after the lists of the hours are held to a quarter of\nit.",
-            "maximum": 65536,
-            "minimum": 64
+            "description": "The most room that the segments of the rows of the query log take on their disk, in MiB.\n64 to 262144, and 1024 by default. Past it, the oldest whole segment goes. The hourly\ncounts are apart from it: `stats_retention_days` keeps them. A change waits for a restart.",
+            "maximum": 262144,
+            "minimum": 64,
+            "x-restart": true
           },
           "root_hints": {
             "type": ["array", "null"],
@@ -19867,9 +20858,10 @@
           "stats_retention_days": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.\nAt about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.",
+            "description": "How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.\nAny days go with any `retention_mib`, because the counts are apart from the rows. A change\nwaits for a restart.",
             "maximum": 3650,
-            "minimum": 30
+            "minimum": 30,
+            "x-restart": true
           },
           "store_clients": {
             "type": ["boolean", "null"],
@@ -19954,6 +20946,10 @@
             },
             "description": "The networks whose hosts can notify a secondary zone, beside its primaries, for each\nsecondary whose `zone.toml` names none. Up to 64 entries, each an address or a subnet, such\nas `10.0.0.0/24`. None by default: the primaries of a zone can always notify it. A NOTIFY\nfrom inside one of them gets an answer, so keep the list to the hosts that notify.",
             "maxItems": 64
+          },
+          "zones.notify_key": {
+            "type": ["string", "null"],
+            "description": "The TSIG key that signs the NOTIFY of every zone whose `zone.toml` names no `notify_key`:\nthe name of a key of the server, such as `notify.example.com`, which `GET /api/tsig-keys`\nlists. No key by default, so a NOTIFY goes unsigned. A zone whose key the server does not\nhold sends no NOTIFY, and the log warns at each revision."
           },
           "zones.ns_ttl": {
             "type": ["integer", "null"],
@@ -20040,6 +21036,85 @@
             "format": "int32",
             "description": "Rules of the action of the source in it: block rules for a block source, and allow rules\nfor an allow source.",
             "minimum": 0
+          }
+        }
+      },
+      "SetAsideHealth": {
+        "type": "object",
+        "description": "A file of the log that a start set aside, or kept in place.",
+        "required": ["path"],
+        "properties": {
+          "new_name": {
+            "type": "string",
+            "description": "The name in `set-aside/` that it took, or that the move tried last."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path of the file under `telemetry/`, for a person."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Where the reason is `failed`: the error, for a person."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/AsideReason",
+            "description": "Why it stayed in place. Absent where the move ended."
+          }
+        }
+      },
+      "SetAsideRoomHealth": {
+        "type": "object",
+        "description": "What a start did with `set-aside/` past its bound.",
+        "required": ["state"],
+        "properties": {
+          "bound": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where the state is `trimmed`: the bound of the folder, in octets.",
+            "minimum": 0
+          },
+          "busy": {
+            "type": "boolean",
+            "description": "Where the state is `trimmed`: a backup held the folder, so nothing went yet."
+          },
+          "charged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where the state is `unlisted`: the octets that the account charges for the folder, the\nmost that it may hold.",
+            "minimum": 0
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where the state is `trimmed`: the paths of the oldest files that the trim deleted."
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where the state is `trimmed`: the paths of the files whose delete failed."
+          },
+          "held": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where the state is `trimmed`: the octets that the folder held, past its bound.",
+            "minimum": 0
+          },
+          "left": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where the state is `trimmed`: the octets that stayed.",
+            "minimum": 0
+          },
+          "problem": {
+            "type": "string",
+            "description": "Where the state is `unlisted`: why the list failed, for a person."
+          },
+          "state": {
+            "$ref": "#/components/schemas/AsideRoomState"
           }
         }
       },
@@ -20358,6 +21433,10 @@
         "description": "A value the log still holds after the setting that writes it was turned off.",
         "required": ["column", "clear_with"],
         "properties": {
+          "at_least": {
+            "type": "boolean",
+            "description": "Where true, `rows` is a lower bound: a file of the log was not counted in full. Absent\nwhere false."
+          },
           "clear_with": {
             "type": "string",
             "description": "What to call to clear them. Keeping them is the default, and this is the\nother choice."
@@ -20557,12 +21636,12 @@
       },
       "TelemetryFull": {
         "type": "object",
-        "description": "Why a store in memory writes no row now.",
+        "description": "Why the log lacks room. With `log_room`, the reason of this build: questions drop and count\nwhile its input is refused or a seal of its counts waits, on the disk and in memory. Where only\nthe daily lists found no room, the rows go on.",
         "required": ["reason", "problem"],
         "properties": {
           "problem": {
             "type": "string",
-            "description": "What the store measured, for a person."
+            "description": "What the log found, for a person."
           },
           "reason": {
             "$ref": "#/components/schemas/FullReason"
@@ -20574,17 +21653,38 @@
         "description": "The state of the telemetry store.",
         "required": ["requested"],
         "properties": {
+          "damaged": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DamagedHealth"
+            },
+            "description": "Each piece of evidence of damage that the starts and the reads of the run found in a file\nof the log or of its counts, once each, in the order of its record: 64 at most."
+          },
+          "damaged_more": {
+            "$ref": "#/components/schemas/DamagedMore",
+            "description": "The evidence past the list of `damaged`. Absent where the list holds every entry."
+          },
           "effective": {
             "$ref": "#/components/schemas/EffectivePlace",
             "description": "Where the store runs, once it was ready at this start. It stays after the store turns off\nat a pass. Absent while it opens, and where it never got ready."
           },
           "emptied": {
             "$ref": "#/components/schemas/TelemetryEmptied",
-            "description": "Why a store in memory started empty at this start."
+            "description": "Why a store in memory started empty at this start. The log of this build never sets it: it\nstays for a client of an earlier build."
           },
           "full": {
             "$ref": "#/components/schemas/TelemetryFull",
-            "description": "Why a store in memory writes no row now, for want of room. It ends once a checkpoint\ngives the room back."
+            "description": "Why the log lacks room (`log_room`): its input is refused for room, its start waits for\nroom, or the last close of its counts found no room for a seal or for daily lists. The\nquestions drop and count while the input is refused or a seal waits. Where only the daily\nlists found no room, the rows go on, and the lists wait in `lists_owed`. It ends once the\nroom comes back."
+          },
+          "lag": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The age in seconds of the oldest question that waits in the queue of the log, where it is\npast the bound of a lag. Absent where the queue keeps up.",
+            "minimum": 0
+          },
+          "lists_owed": {
+            "$ref": "#/components/schemas/ListsOwedHealth",
+            "description": "The past UTC days whose daily lists are not written yet. Absent where none is owed."
           },
           "off": {
             "$ref": "#/components/schemas/TelemetryOff",
@@ -20594,13 +21694,69 @@
             "$ref": "#/components/schemas/OldCopyHealth",
             "description": "A copy of the store at another place than the one that runs, which the server never\ndeletes, or the reason why where one is cannot be known."
           },
+          "redaction_restarts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The starts of the server that went on with the job of a redaction from its first step,\nwhere they passed 3: the job restarts in a loop, and each start can cost a segment of the\nlog. Absent where they did not pass 3.",
+            "minimum": 0
+          },
+          "redaction_stopped": {
+            "$ref": "#/components/schemas/TelemetryProblem",
+            "description": "Why the job of a redaction stopped or stalled in this run. The routes of the log and of\nthe stats answer 503 `still-clearing` until a restart, which goes on with the job. Absent\nwhere no job stopped."
+          },
+          "redaction_waits": {
+            "$ref": "#/components/schemas/TelemetryProblem",
+            "description": "Why the job of a redaction waits now, and goes on by itself. Absent where none waits."
+          },
           "requested": {
             "$ref": "#/components/schemas/RequestedPlace",
             "description": "What `node.toml` of the running revision asks for. A change waits for a restart, so it can\ndiffer from `effective`."
           },
+          "retention": {
+            "$ref": "#/components/schemas/RetentionHealth",
+            "description": "The bound of the last delete of retention in this run, and the oldest row that the log\nstill holds. Absent before the first delete of the run."
+          },
+          "rollups_from": {
+            "type": "string",
+            "description": "In memory, the oldest month, `YYYY-MM` in UTC, that the counts still reach back to after\na delete of month files for room in this run. Absent where no such delete ran.",
+            "example": "2026-11"
+          },
+          "rollups_stopped": {
+            "$ref": "#/components/schemas/TelemetryProblem",
+            "description": "Why the counts write nothing in this run, as for a month file of a later version. Absent\nwhile the counts run."
+          },
+          "rollups_waits": {
+            "$ref": "#/components/schemas/TelemetryProblem",
+            "description": "Why a seal of the counts waits now. While it waits, every question drops and counts.\nAbsent where no seal waits."
+          },
+          "set_aside": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SetAsideHealth"
+            },
+            "description": "Each file of the log that a start of the run set aside in `set-aside/`, or kept in place\nwith its reason: 32 at most."
+          },
+          "set_aside_room": {
+            "$ref": "#/components/schemas/SetAsideRoomHealth",
+            "description": "What the start did with `set-aside/` past its bound. Absent where the start found it\nwithin its bound."
+          },
+          "uncounted": {
+            "$ref": "#/components/schemas/UncountedHealth",
+            "description": "The hours that the start of the run left without a count. Absent where it left none."
+          },
           "unmeasured": {
             "$ref": "#/components/schemas/TelemetryUnmeasured",
-            "description": "Why a store in memory could not measure its room, and so writes no row now."
+            "description": "Why a store in memory could not measure its room, and so writes no row now. The log of\nthis build never sets it: it stays for a client of an earlier build."
+          },
+          "writes_behind": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The age in seconds of the oldest row that no sync covers yet, where it is more than twice\nthe gap of a sync. Absent where the writes keep up.",
+            "minimum": 0
+          },
+          "writes_stopped": {
+            "$ref": "#/components/schemas/TelemetryProblem",
+            "description": "Why the log writes nothing more until a restart. Absent while it writes."
           }
         }
       },
@@ -20619,6 +21775,16 @@
           "unfit": {
             "$ref": "#/components/schemas/UnfitHealth",
             "description": "Where the reason is `unfit`: the days of counts that are asked for, the most that fit, and\nthe room in MiB that the days need."
+          }
+        }
+      },
+      "TelemetryProblem": {
+        "type": "object",
+        "description": "What went wrong or what waits, for a person.",
+        "required": ["problem"],
+        "properties": {
+          "problem": {
+            "type": "string"
           }
         }
       },
@@ -20705,7 +21871,7 @@
         "properties": {
           "exact": {
             "type": "boolean",
-            "description": "Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a\nname that was 1001st in each of many hours can have the most blocks in the range and still\nbe missing. It is `false` where any hour of the range holds a partial list or none: more\nthan 1000 blocked names in an hour, an hour that an older build counted, an hour counted\nwith `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`\ntoo for a current hour that the answer took from what was folded of it while rows of it\nwait: an hour of more than 30 000 rows, or a read that waited a second for another count.\nAnd it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in`\nabove 1): its list stands for questions that no row holds."
+            "description": "Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a\nname that was 1001st in each of many hours can have the most blocks in the range and still\nbe missing. It is `false` where any hour of the range holds a partial list or none: more\nthan 1000 blocked names in an hour, an hour counted with `store_names` off, or an hour\nwhose names a purge of `name` dropped. It is `false` too where an hour of the range has no\nknown count or lost a part, or holds a correction of a late question, and where a day of\nthe range is not exact by its month file of the counts. It is `false` where the merge of\nthe lists reached its bound of memory, so later names went to `other`, and where the range\nholds hours after the last seal that the log cannot read yet. The hour that holds now\nanswers from what the log counted so far, and is exact by the same rules. And it is\n`false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its\nlist stands for questions that no row holds."
           },
           "kept": {
             "$ref": "#/components/schemas/Kept",
@@ -20736,6 +21902,10 @@
             "example": 10,
             "maximum": 1000,
             "minimum": 2
+          },
+          "rounded_to_days": {
+            "type": "boolean",
+            "description": "Whether a day of the range took its daily lists, so the hours of that day outside the\nrange count too. Absent where false."
           }
         }
       },
@@ -20778,6 +21948,10 @@
               "$ref": "#/components/schemas/Rank"
             },
             "description": "The busiest first, then one `other` row for what the answer left out."
+          },
+          "rounded_to_days": {
+            "type": "boolean",
+            "description": "Whether a day of the range took its daily lists, so the hours of that day outside the\nrange count too. Absent where false."
           }
         }
       },
@@ -21055,6 +22229,38 @@
           "directory_unread",
           "unsettled"
         ]
+      },
+      "UncountedBound": {
+        "type": "string",
+        "description": "Where the last hour with no count came from. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["head", "clock", "clock_before", "deleted"]
+      },
+      "UncountedHealth": {
+        "type": "object",
+        "description": "The hours that a start left without a count: retention deleted frames that only a lost seal\ncovered. They read as missing in the routes of the stats. Where `through` is before `from`,\nno hour is dark.",
+        "required": ["from", "through", "questions", "bound"],
+        "properties": {
+          "bound": {
+            "$ref": "#/components/schemas/UncountedBound",
+            "description": "Where `through` came from."
+          },
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first hour with no count, in milliseconds since the Unix epoch."
+          },
+          "questions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The questions of those hours that the run took.",
+            "minimum": 0
+          },
+          "through": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last hour with no count, in milliseconds since the Unix epoch."
+          }
+        }
       },
       "UnfitHealth": {
         "type": "object",
@@ -21352,6 +22558,10 @@
             "default": [],
             "maxItems": 64
           },
+          "notify_key": {
+            "type": ["string", "null"],
+            "description": "The TSIG key that signs the NOTIFY of every zone whose `zone.toml` names no `notify_key`:\nthe name of a key of the server, such as `notify.example.com`, which `GET /api/tsig-keys`\nlists. No key by default, so a NOTIFY goes unsigned. A zone whose key the server does not\nhold sends no NOTIFY, and the log warns at each revision."
+          },
           "ns_ttl": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -21493,7 +22703,7 @@
       "ZoneKind": {
         "type": "string",
         "description": "What kind of zone it is.",
-        "enum": ["primary", "stub", "catalog", "secondary"]
+        "enum": ["primary", "stub", "catalog", "secondary", "local_root", "secondary_catalog"]
       },
       "ZoneRow": {
         "type": "object",
@@ -21559,6 +22769,18 @@
           "kind": {
             "$ref": "#/components/schemas/ZoneKind",
             "description": "What kind of zone it is."
+          },
+          "local_root": {
+            "$ref": "#/components/schemas/LocalRootField",
+            "description": "For the local root: whether the walk reads its copy now, and why not. The list gives\n`in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its\nserial, and the withdraw of the walk."
+          },
+          "made_by": {
+            "type": "string",
+            "description": "The id of the secondary catalog zone of this server that made the zone, the `member_of` of\nits `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names\nthe catalog zone that lists the zone, a key apart: a member can be in both."
+          },
+          "member": {
+            "$ref": "#/components/schemas/MemberRow",
+            "description": "What a member of a secondary catalog zone is to its catalog: its label, its groups, its\nprofile, and the member settings that its own `zone.toml` writes. Present on\n`GET /api/zones/{id}` of a member alone."
           },
           "member_of": {
             "type": "string",

@@ -21,8 +21,8 @@ import type { SettingsFile } from "./fields.ts"
 // - checking: the check runs.
 // - accepted: the save passes every check that binds nothing. `already` is
 //   the revision of an earlier save of the same key, which the save gives
-//   again. `waits` names the settings of node.toml that wait for a restart
-//   after the save.
+//   again. `waits` names the settings that wait for a restart after the
+//   save, from the list of the server.
 // - refused: the save meets the same refusal. `field` is the key of the
 //   setting that the server named, or null for a problem with no field of
 //   this form.
@@ -148,21 +148,29 @@ export function checkLines(check: Check | null, count: number): CheckLine[] {
 
 const PROVISIONAL: CheckLine = { tone: "ochre", phrase: { key: "settings.check.provisional", values: {} } }
 
+// The files whose accepted check gives the list of what waits for a restart:
+// node.toml, and server.toml for the retention of the query log, which the
+// server compares with the retention that the log started with.
+function listsWaits(file: SettingsFile): boolean {
+  return file === "node" || file === "server"
+}
+
 // The line of the restart above the list. The server knows best which
-// settings of node.toml wait for a restart, so an accepted check of
-// node.toml gives its list. Else the line of the schema marks.
+// settings wait for a restart, so an accepted check of node.toml or of
+// server.toml gives its list. Else the line of the schema marks.
 export function restartLine(file: SettingsFile, check: Check | null, changes: readonly Change[]): Phrase | null {
   if (check?.kind === "accepted" && check.waits.length > 0) {
     return { key: "settings.check.waits", values: { count: check.waits.length } }
   }
-  if (check?.kind === "accepted" && file === "node") return null
+  if (check?.kind === "accepted" && listsWaits(file)) return null
   return restartPhrase(changes)
 }
 
 // Whether the row of a change says "Applies after a restart": from the list
-// of an accepted check of node.toml, else from the schema mark.
+// of an accepted check of node.toml or of server.toml, else from the schema
+// mark.
 export function waitsForRestart(file: SettingsFile, check: Check | null, change: Change): boolean {
-  if (check?.kind === "accepted" && file === "node") return check.waits.includes(change.key)
+  if (check?.kind === "accepted" && listsWaits(file)) return check.waits.includes(change.key)
   return change.restart
 }
 

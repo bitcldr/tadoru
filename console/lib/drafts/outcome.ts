@@ -122,7 +122,7 @@ export function afterSave(
   }
 }
 
-// One info toast when settings of node.toml wait for a restart after the
+// One info toast when settings of node.toml or server.toml wait for a restart after the
 // save: "1 saved setting waits for a restart of the server." The list is of
 // the revision that runs, so it can hold a setting of an earlier save.
 export function restartNotices(waits: readonly string[] | undefined): Notice[] {

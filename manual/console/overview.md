@@ -43,32 +43,36 @@ When the server has a problem, the panel names each problem on its own row. A pr
 page of the console fixes is a link to that page. For example, "DNSSEC validation fails" is
 failing, and "Blocking is off until 21:40" needs your attention.
 
-| Problem                                                    | What it means                                                                        |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| "2 of 3 blocklists serve no rules"                         | Some blocklists have no rules, so they block nothing                                 |
-| "Blocking is off until 21:40"                              | Someone turned blocking off for a time                                               |
-| "Blocking is off"                                          | Someone turned blocking off, with no end time                                        |
-| "Blocking is off in blocking.toml"                         | The setting Blocking turns blocking off for every device, until it turns on again    |
-| "Blocking is in the state paused"                          | A newer server reports a state that the console does not know. Blocking may not work |
-| "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                                                       |
-| "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now                                          |
-| "The certificate cert.pem could not be read"               | The last read was refused, or a new password waits. Any older certificate serves     |
-| "The certificate cert.pem could not be renewed"            | The automatic renewal failed                                                         |
-| "The certificate cert.pem waits for its first ACME order"  | The server waits for its first certificate                                           |
-| "The certificate server.p12 waits for its first read"      | The server waits to read the PKCS #12 file, so no certificate serves yet             |
-| "The certificate cert.pem is in the state revoked"         | A newer server reports a state that the console does not know                        |
-| "DNSSEC validation fails"                                  | The server cannot check the signatures of DNS answers                                |
-| "The clock of the server is wrong"                         | Signatures and certificates cannot be checked                                        |
-| "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                  |
-| "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                              |
-| "A change was refused"                                     | The server refused the last change of its settings                                   |
-| "The query log is off: the runtime root is not on a tmpfs" | The server answers DNS, but it records no query and no statistic                     |
-| "The query log in memory records nothing now: ..."         | The query log in memory has no room for now, and drops each new row                  |
-| "The query log in memory started empty: ..."               | The rows and the statistics of before are gone, and new ones are recorded            |
-| "An old copy of the query log stays at its old place"      | A change of place left the old files, which the server never deletes                 |
-| "The query log moves to memory at the next restart ..."    | A change of "Where the query log lives" waits for a restart of the server            |
-| "The device of the listener 192.0.2.1:53@wg0 ... is gone"  | The sockets of the listener lost their device, so they take no query                 |
-| "1 saved setting waits for a restart of the server"        | A change on the This node page applies only after a restart of the server            |
+| Problem                                                    | What it means                                                                                                                  |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| "2 of 3 blocklists serve no rules"                         | Some blocklists have no rules, so they block nothing                                                                           |
+| "Blocking is off until 21:40"                              | Someone turned blocking off for a time                                                                                         |
+| "Blocking is off"                                          | Someone turned blocking off, with no end time                                                                                  |
+| "Blocking is off in blocking.toml"                         | The setting Blocking turns blocking off for every device, until it turns on again                                              |
+| "Blocking is in the state paused"                          | A newer server reports a state that the console does not know. Blocking may not work                                           |
+| "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                                                                                                 |
+| "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now                                                                                    |
+| "The certificate cert.pem could not be read"               | The last read was refused, or a new password waits. Any older certificate serves                                               |
+| "The certificate cert.pem could not be renewed"            | The automatic renewal failed                                                                                                   |
+| "The certificate cert.pem waits for its first ACME order"  | The server waits for its first certificate                                                                                     |
+| "The certificate server.p12 waits for its first read"      | The server waits to read the PKCS #12 file, so no certificate serves yet                                                       |
+| "The certificate cert.pem is in the state revoked"         | A newer server reports a state that the console does not know                                                                  |
+| "DNSSEC validation fails"                                  | The server cannot check the signatures of DNS answers                                                                          |
+| "The clock of the server is wrong"                         | Signatures and certificates cannot be checked                                                                                  |
+| "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                                                            |
+| "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                                                                        |
+| "A change was refused"                                     | The server refused the last change of its settings                                                                             |
+| "The query log is off: the runtime root is not on a tmpfs" | The server answers DNS, but it records no query and no statistic                                                               |
+| "The query log in memory records nothing now: ..."         | An earlier server: the query log in memory has no room for now, and drops each new row                                         |
+| "The query log has no room now"                            | The query log is at its room, and drops new questions until there is room                                                      |
+| "The query log records nothing until a restart ..."        | A step of the query log failed, and only a restart takes rows again                                                            |
+| "2 files of the query log are damaged"                     | A part of these files does not read, so its rows are missing                                                                   |
+| "A clear in the query log stopped until a restart ..."     | The query log page and the statistics answer that a clear runs, until a restart                                                |
+| "The query log in memory started empty: ..."               | An earlier server: the rows and the statistics of before are gone                                                              |
+| "An old copy of the query log stays at its old place"      | A change of place left the old files, which the server never deletes                                                           |
+| "The query log moves to memory at the next restart ..."    | A change of "Where the query log lives" waits for a restart of the server                                                      |
+| "The device of the listener 192.0.2.1:53@wg0 ... is gone"  | The sockets of the listener lost their device, so they take no query                                                           |
+| "1 saved setting waits for a restart of the server"        | A change on the This node page or of the retention of the query log on the DNS page applies only after a restart of the server |
 
 The problems of blocking follow the blocking switch in the top bar at once. For example, click
 "Turn off for 5 minutes" in the top bar. The icon and its panel then say "Blocking is off until
@@ -137,19 +141,28 @@ The query log and the statistics of the overview live on the disk of the state r
 as "Where the query log lives" on the This node page chooses. When the query log cannot record,
 the panel says why, and the problem needs your attention. The server answers DNS all the same. Each
 problem of the query log links to the section "Query log store" of the tab Disk and API of the This
-node page. Where the server gives its own words, such as the room that it measured, they show in
-gray under the problem.
+node page, except "The query log has no room now" and the problems of the flow of the log below.
+Where the server gives its own words, such as the room that it measured, they show in gray under
+the problem.
 
-- "The query log is off" names one of 20 reasons. For a query log in memory, most reasons come from
+- "The query log is off" names one of 22 reasons. For a query log in memory, most reasons come from
   the [runtime root](../server/glossary.md#runtime-root), the directory of the server for files in
   memory, such as `/run/tadoru`. It needs a tmpfs, a file system in memory, with a size, and its
   free room must hold "Memory for the query log". The gray line says what to change, and then you
-  restart the server. Where the hourly counts of "Keep the hourly counts for" do not fit the memory
-  of the query log, the gray line names the days that fit and the room that the days need.
-- "The query log in memory records nothing now" means that the store has no room for the next row.
-  It drops each new row and counts it, and it records again by itself once there is room.
-- "The query log in memory started empty" means that the rows and the statistics of before are
-  gone, such as after an upgrade that did not fit the room.
+  restart the server. Where "Memory for the query log" is under 128 MiB, the gray line asks for
+  128 MiB or more. An earlier server can also say that the hourly counts of "Keep the hourly counts
+  for" do not fit the memory of the query log. The gray line then names the days that fit and the
+  room that the days need.
+- "The query log in memory records nothing now" comes from an earlier server only. It means that
+  the store has no room for the next row. It drops each new row and counts it, and it records again
+  by itself once there is room.
+- "The query log has no room now" means that the query log is at its room: "Room for the query
+  log" on the disk. In memory, it is half of "Memory for the query log", or "Room for the query log"
+  where that is smaller. Where the server cannot delete old rows yet, it drops each new question
+  and counts it, until there is room again. For a query log on the disk, its link opens "Room for
+  the query log" on the DNS page. For a query log in memory, it opens "Memory for the query log".
+- "The query log in memory started empty" comes from an earlier server only. It means that the
+  rows and the statistics of before are gone, such as after an upgrade that did not fit the room.
 - "An old copy of the query log stays at its old place" comes after a change of "Where the query
   log lives". The gray words name the directory. The server does not use the copy and never
   deletes it. Check the directory, and delete the files that the log of the server names. A copy
@@ -159,9 +172,34 @@ gray under the problem.
   too. Until then, the query log stays where it started. This line takes the place of these two
   settings in "saved settings wait for a restart of the server", so one change shows once.
 
+The flow of the log, which writes the rows and the hourly counts, gives more problems. These
+problems have no link, except the hourly counts in memory, because a fix on the machine of the
+server or a restart ends them. The gray words name the step that failed and its error, or the
+damaged files.
+
+- "The query log records nothing until a restart of the server" means that a step of the query log
+  failed, such as a sync on a failing disk. Fix what the gray words name, then restart the server.
+- "2 files of the query log are damaged" means that a part of these files does not read. The query
+  log page and the statistics pass over it. You do not have to do anything.
+- "The hourly counts wait for a write" means that the query log drops each new question until a
+  write of the counts works, such as when the disk has room again.
+- "The hourly counts take no new hour in this run of the server" comes after a return to an
+  older version of the server, which cannot read a file of the counts of the later version. A
+  restart of the same version gives the same problem. Run the version that wrote the file.
+- "The hourly counts in memory start at 2026-09" means that a query log in memory deleted the
+  counts of its oldest months for room. Its link opens "Memory for the query log".
+- "A clear in the query log waits" means that a clear, from "Clear names" or "Clear devices",
+  goes on by itself later. "A clear in the query log stopped until a restart of the server" means
+  that a step of the clear failed. Until a restart, the query log page and the statistics answer
+  that the server still clears the rows. "A clear in the query log started again 5 times" means
+  that more than 3 starts of the server went on with the same clear, and it does not end.
+
 The server manual lists each case in
-[The query log in memory](../server/troubleshooting.md#the-query-log-in-memory) and
-[The place file of the query log](../server/troubleshooting.md#the-place-file-of-the-query-log).
+[The query log in memory](../server/troubleshooting.md#the-query-log-in-memory),
+[The place file of the query log](../server/troubleshooting.md#the-place-file-of-the-query-log), and
+the [troubleshooting page](../server/troubleshooting.md) under "The query log has no room", "The
+query log writes nothing more until a restart", "A file of the query log is damaged" and "A
+redaction does not end".
 
 A listener with a device, such as `192.0.2.1:53@wg0`, answers only the queries that arrive on that
 device. Every 10 seconds the server checks that the sockets of each such listener still hold their

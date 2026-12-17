@@ -179,6 +179,20 @@ test("membersOf gives the members of a catalog zone, and none for a primary whos
   assert.deepEqual(zoneNames([], zone({ catalog: "catalog" })), new Map())
 })
 
+test("membersOf gives no member for a secondary catalog zone, whose object has a state", () => {
+  const consumer: ZoneRow["catalog"] = {
+    state: "valid",
+    group: [],
+    held: null,
+    max_members: 64,
+    member: {},
+    member_names: ["a.example."],
+    members: [{ groups: [], label: "a1", leaving_to: null, name: "a.example.", profile: null, zone: "a.example" }],
+    refused: [],
+  }
+  assert.deepEqual(membersOf(zone({ kind: "secondary_catalog", catalog: consumer })), [])
+})
+
 test("queryFromLine says that a catalog zone with no query_from answers this host alone, names the networks of a list, and warns of an empty list", () => {
   assert.deepEqual(queryFromLine({}), { phrase: { key: "zones.catalog.queryFrom", values: {} }, warn: false })
   assert.deepEqual(queryFromLine({ query_from: ["192.0.2.0/24", "2001:db8::/48"] }), {

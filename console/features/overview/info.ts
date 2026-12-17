@@ -14,10 +14,18 @@ export function runningPhrase(info: Info, readAt: number): Phrase {
   return { key: "overview.running", values: { since: formatHourOfDate(readAt - info.uptime_seconds * 1000) } }
 }
 
-// The settings of node.toml whose saved change waits for a restart. The
-// link opens the page where they are.
+// The settings whose saved change waits for a restart: of node.toml, and of
+// the retention of server.toml. The link opens the page of the first.
 export function restartProblem(info: Info | null | undefined): HealthProblem | null {
-  const count = info?.waits_for_restart?.length ?? 0
-  if (count === 0) return null
-  return { key: "overview.health.restart", level: "degraded", values: { count }, href: "/settings/node/" }
+  const waits = info?.waits_for_restart ?? []
+  const first = waits[0]
+  if (first === undefined) return null
+  // The server names the settings of node.toml first, then those of the
+  // retention of server.toml, so the first name gives the page.
+  const href = OF_SERVER_TOML.has(first) ? "/settings/dns/" : "/settings/node/"
+  return { key: "overview.health.restart", level: "degraded", values: { count: waits.length }, href }
 }
+
+// The settings of server.toml that can wait for a restart: the retention of
+// the query log, on the DNS page.
+const OF_SERVER_TOML: ReadonlySet<string> = new Set(["retention_days", "retention_mib", "stats_retention_days"])

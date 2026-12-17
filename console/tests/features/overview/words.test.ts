@@ -357,6 +357,8 @@ const OFF_REASONS: NonNullable<Telemetry["off"]>["reason"][] = [
   "unmeasured",
   "no_thread",
   "panicked",
+  "below_least",
+  "busy",
 ]
 
 const LISTEN_SETTINGS: Device["setting"][] = [
@@ -406,10 +408,21 @@ test("each state of the query log and of a listener device has its words and its
     partsOf({
       off: { reason: "unfit", problem: "p", unfit: { days: 1826, days_that_fit: 204, room_needed_mib: 571 } },
     }),
-    ...["allowance", "mount", "sqlite", "checkpoint", "spill"].map((reason) =>
+    ...["allowance", "mount", "sqlite", "checkpoint", "log_room", "spill"].map((reason) =>
       partsOf({ full: { reason: laterWord(reason), problem: "p" } }),
     ),
     partsOf({ unmeasured: { call: "statvfs", problem: "p" } }),
+    partsOf({
+      writes_stopped: { problem: "p" },
+      damaged: [{ kind: "frame", path: "log/1.seg" }],
+      rollups_waits: { problem: "p" },
+      rollups_stopped: { problem: "p" },
+      rollups_from: "2026-09",
+      redaction_waits: { problem: "p" },
+      redaction_stopped: { problem: "p" },
+      redaction_restarts: 4,
+    }),
+    partsOf({ damaged: [{ kind: "frame", path: "log/1.seg" }], damaged_more: { count: 1, may_repeat: false } }),
     ...["room", "marker_unread", "wiped"].map((reason) =>
       partsOf({ emptied: { reason: laterWord(reason), problem: "p" } }),
     ),
@@ -428,10 +441,12 @@ test("each state of the query log and of a listener device has its words and its
   const problems = healths.flatMap((health) => healthProblems(health, 0, null))
   const keys = new Set(problems.map((problem) => problem.key))
   const helps = new Set(problems.map((problem) => problemHelp(problem).key))
-  // 21 lines of off, 5 of full, 1 of unmeasured, 3 of emptied, 4 of an old copy, 4 of a restart, 4 of a device.
-  assert.equal(keys.size, 42)
-  // 8 helps of off, 5 of full, 1 of unmeasured, 3 of emptied, 4 of an old copy, 1 of a restart, 5 of a device.
-  assert.equal(helps.size, 27)
+  // 23 lines of off, 6 of full, 1 of unmeasured, 8 of the flow, 3 of emptied, 4 of an old copy, 4 of a restart,
+  // 4 of a device.
+  assert.equal(keys.size, 53)
+  // 9 helps of off, 6 of full, 1 of unmeasured, 9 of the flow, 3 of emptied, 4 of an old copy, 1 of a restart,
+  // 5 of a device.
+  assert.equal(helps.size, 38)
   const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
   for (const key of [...keys, ...helps]) {
     assert.equal(typeof english(key), "string", key)

@@ -70,22 +70,25 @@ const fromWords = (networks: string) => ({ key: "settings.table.ruleFrom", value
 const RULE_WORDS = [fromWords("192.0.2.53, 2001:db8::53"), fromWords("198.51.100.0/28")]
 
 test("transfersLines gives each row of the read with its choice and the entries of the zone", () => {
-  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: { allow: RULES }, notify: ["192.0.2.53:53"] }), [
-    { row: "transfer", choice: "these", entries: RULE_WORDS },
-    { row: "notify", choice: "these", entries: ["192.0.2.53:53"] },
-  ])
-  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: { allow: [] }, notify: [] }), [
+  assert.deepEqual(
+    transfersLines(["transfer", "notify"], { transfer: { allow: RULES }, notify: ["192.0.2.53:53"], notify_key: null }),
+    [
+      { row: "transfer", choice: "these", entries: RULE_WORDS },
+      { row: "notify", choice: "these", entries: ["192.0.2.53:53"] },
+    ],
+  )
+  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: { allow: [] }, notify: [], notify_key: null }), [
     { row: "transfer", choice: "nobody", entries: [] },
     { row: "notify", choice: "nobody", entries: [] },
   ])
-  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: null, notify: null }), [
+  assert.deepEqual(transfersLines(["transfer", "notify"], { transfer: null, notify: null, notify_key: null }), [
     { row: "transfer", choice: "dns", entries: [] },
     { row: "notify", choice: "dns", entries: [] },
   ])
 })
 
 test("transfersLines keeps only the rows that the schema gives", () => {
-  const replication = { transfer: null, notify: [] }
+  const replication = { transfer: null, notify: [], notify_key: null }
   assert.deepEqual(
     transfersLines(["notify"], replication).map((line) => line.row),
     ["notify"],
@@ -103,10 +106,13 @@ test("a read without replication gives no row", () => {
 
 test("the panel reads the DNS settings only where a row takes the value of [zones]", () => {
   const lines = (replication: ZoneRow["replication"]) => transfersLines(["transfer", "notify"], replication)
-  assert.equal(readsDnsSettings(lines({ transfer: null, notify: [] })), true)
-  assert.equal(readsDnsSettings(lines({ transfer: { allow: [] }, notify: null })), true)
-  assert.equal(readsDnsSettings(lines({ transfer: { allow: RULES }, notify: ["192.0.2.53:53"] })), false)
-  assert.equal(readsDnsSettings(lines({ transfer: { allow: [] }, notify: [] })), false)
+  assert.equal(readsDnsSettings(lines({ transfer: null, notify: [], notify_key: null })), true)
+  assert.equal(readsDnsSettings(lines({ transfer: { allow: [] }, notify: null, notify_key: null })), true)
+  assert.equal(
+    readsDnsSettings(lines({ transfer: { allow: RULES }, notify: ["192.0.2.53:53"], notify_key: null })),
+    false,
+  )
+  assert.equal(readsDnsSettings(lines({ transfer: { allow: [] }, notify: [], notify_key: null })), false)
   assert.equal(readsDnsSettings([]), false)
 })
 
@@ -187,7 +193,7 @@ test("serialLines keeps only the serial rows that it is given", () => {
 })
 
 test("the panel shows where the read fills a row, and a serial row with a dash alone gives no panel", () => {
-  const lines = transfersLines(["transfer"], { transfer: null, notify: null })
+  const lines = transfersLines(["transfer"], { transfer: null, notify: null, notify_key: null })
   const served = serialLines(["servedSerial"], zone({ served_serial: 9 }))
   const dash = serialLines(["servedSerial", "firstSerial"], zone())
   assert.equal(showsPanel(lines, dash), true)
@@ -270,9 +276,9 @@ test("a stub gets no Edit and no line, whoever asks", () => {
 
 // The drawer: its checks, its body, its step after each answer, and its key.
 
-const READ_RULES: ReplicationRow = { transfer: { allow: RULES }, notify: ["192.0.2.53:53"] }
-const READ_DNS: ReplicationRow = { transfer: null, notify: null }
-const READ_NOBODY: ReplicationRow = { transfer: { allow: [] }, notify: [] }
+const READ_RULES: ReplicationRow = { transfer: { allow: RULES }, notify: ["192.0.2.53:53"], notify_key: null }
+const READ_DNS: ReplicationRow = { transfer: null, notify: null, notify_key: null }
+const READ_NOBODY: ReplicationRow = { transfer: { allow: [] }, notify: [], notify_key: null }
 
 // The inputs of a read, with the choices given.
 function choose(read: ReplicationRow, transfer: Choice, notify: Choice): TransfersInputs {
@@ -489,7 +495,7 @@ test("transfersReview gives no line for no change", () => {
 
 // The read after a 409: another user turned the rules of the zone into the
 // rules of the DNS settings, and left the notify list alone.
-const READ_OTHER: ReplicationRow = { transfer: null, notify: ["192.0.2.53:53"] }
+const READ_OTHER: ReplicationRow = { transfer: null, notify: ["192.0.2.53:53"], notify_key: null }
 
 test("after a 409, a change of the notify list alone sends and reviews the notify list alone", () => {
   const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "nobody" as const, servers: "192.0.2.53:53" } }
@@ -509,7 +515,7 @@ test("after a 409, a change of the notify list alone sends and reviews the notif
 })
 
 test("after a 409, a setting that the user changed keeps the inputs, and the review shows the new read", () => {
-  const other: ReplicationRow = { transfer: { allow: RULES }, notify: [] }
+  const other: ReplicationRow = { transfer: { allow: RULES }, notify: [], notify_key: null }
   const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "these" as const, servers: "192.0.2.54" } }
   const rebased = transfersRebase(READ_RULES, other, inputs)
   assert.deepEqual(rebased, inputs)
@@ -524,7 +530,7 @@ test("after a 409, a setting that the user changed keeps the inputs, and the rev
 })
 
 test("after a 409, a setting that the user changed and changed back takes the new read", () => {
-  const other: ReplicationRow = { transfer: { allow: RULES }, notify: [] }
+  const other: ReplicationRow = { transfer: { allow: RULES }, notify: [], notify_key: null }
   // The user typed a server, then took it out again.
   const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "these" as const, servers: "192.0.2.53:53\n" } }
   const rebased = transfersRebase(READ_RULES, other, inputs)
@@ -546,7 +552,7 @@ test("transfersSaveBody holds only the rows of the drawer", () => {
 
 test("after an unknown outcome, transfersSaveBody sends the same body, also to a read that holds it", () => {
   const sent = { notify: [] }
-  const holds: ReplicationRow = { transfer: { allow: RULES }, notify: [] }
+  const holds: ReplicationRow = { transfer: { allow: RULES }, notify: [], notify_key: null }
   const inputs = { ...transfersInputs(READ_RULES), notify: { choice: "nobody" as const, servers: "" } }
   assert.deepEqual(transfersSaveBody(["transfer", "notify"], holds, inputs, null), {})
   assert.deepEqual(transfersSaveBody(["transfer", "notify"], holds, inputs, sent), sent)
@@ -743,10 +749,11 @@ test("transfersPendingAfter: every other outcome takes a new key", () => {
 // The rules that name TSIG keys: a rule names its networks, its keys or both. GET
 // /api/zones/{id} leaves `from` out where the rule names no network, and GET /api/server gives it
 // as null. The drawer edits the keys as it edits the networks, and a rule needs one of them.
-const KEY_ONLY: ReplicationRow = { transfer: { allow: [{ key: ["xfr.example"] }] }, notify: null }
+const KEY_ONLY: ReplicationRow = { transfer: { allow: [{ key: ["xfr.example"] }] }, notify: null, notify_key: null }
 const BOTH: ReplicationRow = {
   transfer: { allow: [{ from: ["192.0.2.53"], key: ["a.example", "b.example"] }] },
   notify: null,
+  notify_key: null,
 }
 const keyWords = (keys: string, count: number) => ({ key: "settings.table.ruleKey", values: { keys, count } })
 
@@ -861,7 +868,7 @@ test("a rule of the DNS settings with from null and a key shows its key", () => 
   assert.deepEqual(dnsEntries("transfer", settings), entries)
   assert.deepEqual(dnsView("transfer", { data: { settings }, error: null }), { kind: "entries", entries })
   // The zone takes those rules with no change.
-  const inherited: ReplicationRow = { transfer: null, notify: null }
+  const inherited: ReplicationRow = { transfer: null, notify: null, notify_key: null }
   assert.deepEqual(transfersBody(inherited, transfersInputs(inherited)), {})
 })
 

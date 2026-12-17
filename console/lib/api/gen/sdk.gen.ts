@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -893,9 +893,14 @@ export const queries = <ThrowOnError extends boolean = false>(options?: Options<
  * down in the query log's own record, because clearing a column is a thing somebody
  * did.
  *
- * First it measures what it can write, about the size of the rows of the log and of the index of
- * the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
- * cleared, and the detail names both figures.
+ * First it checks that the log has room for the job, and refuses with 507 `no-room` where it
+ * has not: nothing is cleared.
+ *
+ * The request, its job and its answer share one bound of 20 seconds. A job that does not end
+ * within it, or a request that the writer still writes into its job at the bound, answers 503
+ * `still-clearing` with the job in its detail: the outcome is not known, and a read of
+ * `/api/queries` says whether the column is clear. Where the record of the job in the query log
+ * could not be written, the 200 says `at_least`, as no row of the log says that the job ran.
  *
  * A redaction of `client` keeps the counts of each hour first, by the privacy settings. Before
  * the query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.
@@ -1123,13 +1128,10 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
 /**
  * What happened, hour by hour.
  *
- * From the buckets, which are kept for five years (1826 days) after the hour they count, so they
- * outlive the rows they were folded from. The hour that holds now, and the hour before it in
- * the minutes after it ended, are counted from the query log where the buckets do not hold all of
- * it yet, and `counting` marks them. One count of them answers every read of the statistics for
- * 10 seconds, so they can be that far behind the log. Such an hour that the read did not count
- * answers what was folded of it, and `behind` marks it. An older hour answers what was folded of
- * it, or is absent, until the folding reaches it.
+ * From the counts of the hours, which the query log keeps for `stats_retention_days` after the
+ * hour they count, so they outlive the rows. The hour of the clock, the open hour of the log and
+ * the hour after it come from what the log counted so far, which a read sees about a minute
+ * after a question, and `counting` marks them. `behind` is always `false`.
  *
  * One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
  * range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -1175,10 +1177,10 @@ export const latency = <ThrowOnError extends boolean = false>(options?: Options<
 /**
  * The busiest names or clients across a range.
  *
- * From the lists of the hours. The hour that holds now, and the hour before it in the minutes
- * after it ended, come from the query log where the lists do not hold all of it yet, up to 10
- * seconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or
- * `store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
+ * From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come
+ * from what the log counted so far, which a read sees about a minute after a question, as
+ * `counting` of `GET /api/stats/hourly` says. With
+ * `store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its
  * new questions.
  *
  * `names_since` says how far back the lists name anything. The oldest hours lose their lists
@@ -1360,6 +1362,11 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
  * from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
  * the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
  * its `zonemd` where the request names one, and holds no copy until the first transfer from them.
+ * The local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request
+ * names them, and the walk reads its copy once a transfer of the root loads.
+ * A secondary catalog zone gets its `zone.toml` alone, with its primaries, its `member_names`, and
+ * its `max_members` and `zonemd` where the request names them. Its sync makes its members once its
+ * first copy loads.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */
@@ -1379,9 +1386,12 @@ export const create = <ThrowOnError extends boolean = false>(options: Options<Cr
 
 /**
  * Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
- * one revision. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
+ * one revision. Deleting the local root takes its copy out of the walk, and the refresh task
+ * deletes the files of its copy. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
  * is deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The
- * `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.
+ * `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration. A secondary
+ * catalog zone goes with each member that it made, the zones whose `member_of` names it, in the
+ * same revision. A member of one is not deleted here: the next sync of its catalog makes it again.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */
@@ -1422,6 +1432,32 @@ export const patch = <ThrowOnError extends boolean = false>(options: Options<Pat
             type: 'apiKey'
         }],
     url: '/api/zones/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Release the plan of a secondary catalog zone that waits for the operator, for the digest that
+ * the read of the zone gives in `catalog.held.digest`, and answer what the sync did.
+ *
+ * The refresh task submits the sync at its next round, past the gap between two syncs and the
+ * wait after a sync that failed, because the operator asked. The bound of the syncs of a day still
+ * holds. A release passes the plan of that digest alone: where the copy of the catalog moved and
+ * the plan changed, the release is refused, and the operator reads the new plan first. The report
+ * of the zone shows the outcome before the answer comes.
+ *
+ * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ */
+export const release = <ThrowOnError extends boolean = false>(options: Options<ReleaseData, ThrowOnError>): RequestResult<ReleaseResponses, ReleaseErrors, ThrowOnError> => (options.client ?? client).post<ReleaseResponses, ReleaseErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zones/{id}/catalog/release',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -1663,12 +1699,12 @@ export const merge = <ThrowOnError extends boolean = false>(options: Options<Mer
 });
 
 /**
- * Refresh a stub zone that learns its servers, or a secondary zone, now: ask its primaries the
- * questions of its timers before the timers say, at most once a minute.
+ * Refresh a stub zone that learns its servers, a secondary zone or the local root, now: ask its
+ * primaries the questions of its timers before the timers say, at most once a minute.
  *
  * The minute counts from the start of the last try, whatever started it: the timers, a revision
  * or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a
- * secondary zone, `{"full": true}` asks for a whole transfer with no check of the serial first.
+ * secondary zone and the local root, `{"full": true}` asks for a whole transfer with no check of the serial first.
  * The answer says what the ask did. Read the zone again for the result.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.

@@ -21,11 +21,12 @@ test("a different info.version gives a mismatch with the number of the server", 
   assert.deepEqual(readContract({ info: { version: "1" } }), { match: false, server: "1" })
   assert.deepEqual(readContract({ info: { version: "2" } }), { match: false, server: "2" })
   assert.deepEqual(readContract({ info: { version: "3" } }), { match: false, server: "3" })
-  assert.deepEqual(readContract({ info: { version: "5" } }), { match: false, server: "5" })
+  assert.deepEqual(readContract({ info: { version: "4" } }), { match: false, server: "4" })
+  assert.deepEqual(readContract({ info: { version: "6" } }), { match: false, server: "6" })
 })
 
-test("the console supports contract 4, where a new token needs the password and a new password counts the tokens that ended", () => {
-  assert.equal(SUPPORTED_CONTRACT, "4")
+test("the console supports contract 5, where the query log runs on a log of segments and the health gives its flow", () => {
+  assert.equal(SUPPORTED_CONTRACT, "5")
 })
 
 test("a missing info.version gives a mismatch with no number of the server", () => {

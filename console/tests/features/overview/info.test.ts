@@ -36,6 +36,20 @@ test("restartProblem counts the settings that wait, and links to This node", () 
   })
 })
 
+test("restartProblem links to the DNS page where every setting that waits is of server.toml", () => {
+  assert.deepEqual(restartProblem({ ...INFO, waits_for_restart: ["retention_days"] }), {
+    key: "overview.health.restart",
+    level: "degraded",
+    values: { count: 1 },
+    href: "/settings/dns/",
+  })
+  // The settings of node.toml come first, and give their page.
+  assert.equal(
+    restartProblem({ ...INFO, waits_for_restart: ["udp_workers", "retention_mib"] })?.href,
+    "/settings/node/",
+  )
+})
+
 test("restartProblem gives nothing with no setting that waits, and with no info", () => {
   assert.equal(restartProblem(INFO), null)
   assert.equal(restartProblem({ ...INFO, waits_for_restart: [] }), null)
