@@ -102,6 +102,35 @@ impl Data {
         (server, listen)
     }
 
+    /// Stop `server` with SIGTERM, as a service manager stops it, and wait up to [`LIMIT`] for it
+    /// to end with success. A stop writes each row that waits into a frame of the log first, so
+    /// the store keeps the rows that a read saw in memory.
+    fn stop(&self, mut server: Server) {
+        let sent = Command::new("kill")
+            .arg("-TERM")
+            .arg(server.process.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(sent.success(), "SIGTERM was not sent");
+        let began = Instant::now();
+        loop {
+            if let Some(status) = server.process.try_wait().expect("a status") {
+                assert!(
+                    status.success(),
+                    "the server ended with {status}:\n{}",
+                    self.log()
+                );
+                return;
+            }
+            assert!(
+                began.elapsed() < LIMIT,
+                "the server did not stop in {LIMIT:?}:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Wait until `done`, up to [`LIMIT`].
     fn wait(&self, what: &str, mut done: impl FnMut() -> bool) {
         let began = Instant::now();
@@ -231,19 +260,28 @@ fn ask(listen: &str) -> u8 {
     panic!("no answer from {listen} in {LIMIT:?}");
 }
 
-/// Every byte of each file under `directory`, by name.
+/// Every byte of each file at any depth under `directory`, by its path below it, such as
+/// `log/2026/12/17/001.seg` and `rollups/2026-12.rollup`. No link is followed.
 fn bytes_under(directory: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(directory)
-        .expect("the directory reads")
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| {
-            (
-                entry.file_name().to_string_lossy().into_owned(),
-                std::fs::read(entry.path()).expect("the file reads"),
-            )
-        })
-        .collect();
+    let mut all = Vec::new();
+    let mut folders = vec![directory.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("the directory reads") {
+            let entry = entry.expect("an entry reads");
+            let kind = entry.file_type().expect("its kind reads");
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let name = entry
+                    .path()
+                    .strip_prefix(directory)
+                    .expect("below the directory")
+                    .to_string_lossy()
+                    .into_owned();
+                all.push((name, std::fs::read(entry.path()).expect("the file reads")));
+            }
+        }
+    }
     all.sort();
     all
 }
@@ -259,7 +297,9 @@ impl Drop for Cleanup {
     }
 }
 
-/// The original runs its query log in memory, saves the row of `test.`, and stops. A copy of its
+/// The original starts once, so that its state file holds the account of the test, then runs its
+/// query log in memory, saves the row of `test.`, and stops on SIGTERM,
+/// which writes the row into a segment of the log. A copy of its
 /// whole data directory, as `cp -a` makes it, starts on the disk with the same runtime root: its
 /// health names no old copy, also after the minute of its look, its line names the directory that
 /// it leaves, its `telemetry.place` has an id of its own, and the store of the original stays byte
@@ -286,6 +326,12 @@ fn a_copy_of_a_state_root_never_reports_the_store_in_memory_of_its_original() {
         dir: a_dir.clone(),
         runtime: runtime.clone(),
     };
+    // A room above the least that a tree in memory takes.
+    let memory = "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 256\n";
+    // A first start makes the state file, which the command of the accounts needs.
+    let (server, _) = original.start(memory);
+    original.wait_until_ready();
+    original.stop(server);
     let passphrase = a_dir.join("passphrase");
     std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
     let added = Command::new(BINARY)
@@ -306,8 +352,6 @@ fn a_copy_of_a_state_root_never_reports_the_store_in_memory_of_its_original() {
         .expect("the command runs");
     assert!(added.status.success(), "{added:?}");
 
-    // 1826 days of counts need 571 MiB, so this room fits the default retention.
-    let memory = "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 571\n";
     let (server, listen) = original.start(memory);
     let telemetry = original.wait_until_ready();
     assert_eq!(telemetry["effective"]["storage"], "memory", "{telemetry}");
@@ -315,9 +359,19 @@ fn a_copy_of_a_state_root_never_reports_the_store_in_memory_of_its_original() {
     original.wait_for_the_row();
     let id = original.id();
     let store = runtime.join(format!("telemetry-{id}"));
-    assert!(store.join("telemetry.sqlite").exists());
-    drop(server);
+    assert!(
+        store.join("log").is_dir(),
+        "the tree of the log is in memory"
+    );
+    original.stop(server);
     let kept = bytes_under(&store);
+    assert!(
+        kept.iter().any(|(name, bytes)| name.starts_with("log/")
+            && name.ends_with(".seg")
+            && !bytes.is_empty()),
+        "a segment of the log holds the row: {:?}",
+        kept.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
 
     let copied = Command::new("cp")
         .arg("-a")
@@ -349,7 +403,7 @@ fn a_copy_of_a_state_root_never_reports_the_store_in_memory_of_its_original() {
         assert!(telemetry.get("old_copy").is_none(), "{telemetry}");
         std::thread::sleep(Duration::from_secs(1));
     }
-    drop(server);
+    copy.stop(server);
     assert_eq!(bytes_under(&store), kept);
 
     let (server, _) = original.start(memory);

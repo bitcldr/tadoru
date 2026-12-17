@@ -35,10 +35,13 @@ fn folder(path: &Path, mode: u32) -> PathBuf {
 /// The query log of `roots` with a tree of a month file and a segment, and its `rollups.lock`,
 /// which the answer names.
 pub(super) fn a_tree(roots: &Roots) -> PathBuf {
-    drop(
-        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-            .unwrap(),
-    );
+    // The file of the query log of an older build, as an upgrade leaves it: plain bytes, since no
+    // build opens it.
+    std::fs::write(
+        roots.state.path.join(query_log::FILE),
+        b"the query log of an older build",
+    )
+    .unwrap();
     let tree = folder(&roots.state.path.join(query_log::backup::TREE), 0o700);
     folder(&tree.join("rollups"), 0o700);
     folder(&tree.join("log/2026/12/11"), 0o700);
@@ -890,10 +893,11 @@ fn a_restore_that_leaves_the_query_log_keeps_the_part_of_the_node() {
 #[test]
 fn an_archive_with_the_store_of_today_alone_keeps_the_part_of_the_node() {
     let (dir, roots) = adopted();
-    drop(
-        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-            .unwrap(),
-    );
+    std::fs::write(
+        roots.state.path.join(query_log::FILE),
+        b"the query log of an older build",
+    )
+    .unwrap();
     state::testing::query_log_logged(&roots.state.path, 1 << 20, &[(1, 0, "a")]).unwrap();
     let archive = dir.path().join("archive.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();

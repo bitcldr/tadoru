@@ -11,7 +11,6 @@
 use std::path::Path;
 
 use crate::open::seen::OPENED;
-use query_log::Retention;
 
 /// The settings of the last open of `file` on this thread: `synchronous` and `secure_delete`.
 fn opened(file: &str) -> (i64, i64) {
@@ -55,7 +54,6 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
             .unwrap(),
     );
     drop(crate::AuthStore::open(root).unwrap());
-    drop(query_log::TelemetryStore::open(root, Retention::default()).unwrap());
     drop(control);
 
     let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/databases.md");
@@ -66,7 +64,6 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
         ("serials", "state.sqlite"),
         ("record_times", "state.sqlite"),
         ("auth", "state.sqlite"),
-        ("telemetry.sqlite", "telemetry.sqlite"),
     ] {
         let (sync, secure_delete) = opened(opened_as);
         let cells = row(&page, file);

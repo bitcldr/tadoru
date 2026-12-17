@@ -532,16 +532,21 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
     assert_eq!(written.place, Place::new(Root::State, ID));
     assert_eq!(written.cleanup.unwrap().runtime_root, Some(held));
 
-    let mut telemetry =
-        ::query_log::TelemetryStore::start_unplaced(::query_log::Retention::default());
-    telemetry.writer.place(::query_log::Asked {
-        storage: Storage::Disk,
-        room: ::query_log::Room::DEFAULT,
-        id: ::query_log::IdFrom::PlaceFile,
-        retention: ::query_log::Retention::default(),
-        state_root: root.clone(),
-        runtime_root: runtime.clone(),
-    });
+    ::query_log::testing::make_part(root);
+    let mut telemetry = ::query_log::LogStore::start_unplaced();
+    telemetry.placer.place(
+        ::query_log::Asked {
+            storage: Storage::Disk,
+            room: ::query_log::Room::DEFAULT,
+            id: ::query_log::IdFrom::PlaceFile,
+            retention: ::query_log::Retention::default(),
+            state_root: root.clone(),
+            runtime_root: runtime.clone(),
+        },
+        ::query_log::Privacy::STORE_ALL,
+        false,
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as ::query_log::Hold))),
+    );
     let began = std::time::Instant::now();
     while telemetry.store.lifecycle() == ::query_log::Lifecycle::Opening
         && began.elapsed() < std::time::Duration::from_secs(60)
@@ -812,16 +817,21 @@ fn a_restore_says_what_the_start_after_it_reports() {
         };
         assert_eq!(written.cleanup, Some(store), "{case}");
 
-        let mut telemetry =
-            ::query_log::TelemetryStore::start_unplaced(::query_log::Retention::default());
-        telemetry.writer.place(::query_log::Asked {
-            storage: Storage::Disk,
-            room: ::query_log::Room::DEFAULT,
-            id: ::query_log::IdFrom::PlaceFile,
-            retention: ::query_log::Retention::default(),
-            state_root: root.clone(),
-            runtime_root: runtime.clone(),
-        });
+        ::query_log::testing::make_part(root);
+        let mut telemetry = ::query_log::LogStore::start_unplaced();
+        telemetry.placer.place(
+            ::query_log::Asked {
+                storage: Storage::Disk,
+                room: ::query_log::Room::DEFAULT,
+                id: ::query_log::IdFrom::PlaceFile,
+                retention: ::query_log::Retention::default(),
+                state_root: root.clone(),
+                runtime_root: runtime.clone(),
+            },
+            ::query_log::Privacy::STORE_ALL,
+            false,
+            std::sync::Arc::new(|| Ok(Some(Box::new(()) as ::query_log::Hold))),
+        );
         let began = std::time::Instant::now();
         while telemetry.store.lifecycle() == ::query_log::Lifecycle::Opening
             && began.elapsed() < std::time::Duration::from_secs(60)

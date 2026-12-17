@@ -103,7 +103,12 @@ fn stores(dir: &Path) -> std::path::PathBuf {
     state::testing::state_file(&state).unwrap();
     state::testing::older_accounts_file(&state).unwrap();
     state::testing::older_ledger_file(&state).unwrap();
-    drop(query_log::TelemetryStore::open(&state, query_log::Retention::default()).unwrap());
+    // The file of the query log of an older build: plain bytes, since no build opens it.
+    std::fs::write(
+        state.join(query_log::FILE),
+        b"the query log of an older build",
+    )
+    .unwrap();
     state
 }
 
@@ -119,13 +124,13 @@ fn older_files(state: &Path) -> Vec<(&'static str, Option<Vec<u8>>)> {
 /// The inode of the state file and of `telemetry.sqlite` of an older build under `state`, where
 /// each is there, by its name: the rewrite replaces the first and never the second.
 fn inodes(state: &Path) -> Vec<(String, Option<u64>)> {
-    state::rewrite::Store::ALL
+    [state::STATE_FILE, query_log::FILE]
         .iter()
-        .map(|store| {
-            let inode = std::fs::metadata(state.join(store.file()))
+        .map(|name| {
+            let inode = std::fs::metadata(state.join(name))
                 .ok()
                 .map(|metadata| metadata.ino());
-            (store.file().to_owned(), inode)
+            ((*name).to_owned(), inode)
         })
         .collect()
 }
@@ -433,16 +438,13 @@ fn the_words_of_the_older_stores_are_refused() {
 /// A refusal of the state file stops the run and says what it rewrote: a start that did not finish a
 /// publication of `state.sqlite` refuses at the look, before any write. The run takes one store, so
 /// it lists none as not reached, also beside `telemetry.sqlite` of an older build, which it never
-/// looks at, at any schema. Breaks: the run goes on after a refusal; the old query log chosen.
+/// looks at and leaves byte for byte. Breaks: the run goes on after a refusal; the old query log
+/// chosen.
 #[test]
 fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
-    // The old query log at a schema of a later build, which a rewrite of it would refuse.
-    rusqlite::Connection::open(state.join(query_log::FILE))
-        .unwrap()
-        .execute_batch("INSERT INTO schema_version (version) VALUES (999)")
-        .unwrap();
+    // The old query log of an older build, which no store reads.
     let log = std::fs::read(state.join(query_log::FILE)).unwrap();
     std::fs::write(state.join(state::publish::NEW_FILE), b"").unwrap();
     let before = inodes(&state);

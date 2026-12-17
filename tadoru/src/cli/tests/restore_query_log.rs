@@ -124,9 +124,16 @@ fn a_run_again_after_a_stop_in_the_publication_names_the_old_log_once() {
 }
 
 /// A restore of an archive whose `telemetry.sqlite` is a real SQLite database never opens the
-/// staged copy as a database: at the last step of the run, before the staging goes, the staged file
-/// has the bytes of the archive, and no side file stands beside it. Break: open the staged copy with
-/// the store of before, which writes the file.
+/// staged copy: from the moment the stage returns the checked archive, before the restore reads any
+/// staged file, to the last step of the run, before the staging goes, the staged file keeps the
+/// bytes of the archive and no side file stands beside it. On Linux, also no descriptor of this
+/// process names it, and inotify sees no event of a file of the old log at all: no open, no close,
+/// no change and no file made. The test drains the events before its own read of the bytes. Four
+/// checks apart, in that order. Breaks: write a byte to the staged copy, and its bytes differ; make
+/// its `-wal`, and the side file shows; hold it open with `rusqlite::Connection::open` through the
+/// run, and the descriptor shows; open it, read it and drop the connection, and inotify sees the
+/// open and the close after a write; open it read only right as the stage returns, read it and drop
+/// the connection, and inotify sees the open and the close with no write.
 #[test]
 fn a_restore_never_opens_the_staged_old_log() {
     use std::cell::RefCell;
@@ -144,36 +151,127 @@ fn a_restore_never_opens_the_staged_old_log() {
     assert_eq!(&archived[..16], b"SQLite format 3\0", "a real database");
     drop(staged);
 
+    // What the last step saw: the bytes of the staged copy, the names of its side files that
+    // stand, and on Linux what the kernel saw.
+    type Seen = Option<(Vec<u8>, Vec<String>, linux::Seen)>;
     let root: Rc<RefCell<Option<PathBuf>>> = Rc::default();
-    // The bytes of the staged copy, and the names of its side files that stand.
-    type Seen = Option<(Vec<u8>, Vec<String>)>;
+    let watch: Rc<RefCell<Option<linux::Watch>>> = Rc::default();
     let seen: Rc<RefCell<Seen>> = Rc::default();
-    let at = Rc::clone(&root);
-    crate::cli::restore::STAGED_HOOK.with(|hook| {
+    let (at, watching) = (Rc::clone(&root), Rc::clone(&watch));
+    crate::cli::restore::STAGE_IN_HOOK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |state: &Path| {
             *at.borrow_mut() = Some(state.to_path_buf());
+            *watching.borrow_mut() = Some(linux::watch(state));
         }));
     });
-    let (at, into) = (Rc::clone(&root), Rc::clone(&seen));
+    let (at, into, watched) = (Rc::clone(&root), Rc::clone(&seen), Rc::clone(&watch));
     crate::cli::restore::RESTORE_RUNS_AT.with(|runs| {
         *runs.borrow_mut() = Some((
             "after the reconcile",
             Box::new(move || {
                 let state = at.borrow().clone().expect("the stage");
+                // The kernel first, before any read of this test opens the staged copy.
+                let kernel = linux::seen(
+                    &state,
+                    watched.borrow_mut().take().expect("the watch of the stage"),
+                );
                 let file = std::fs::read(state.join(query_log::FILE)).unwrap();
                 let sides = ["-wal", "-shm", "-journal"]
                     .iter()
                     .map(|side| format!("{}{side}", query_log::FILE))
                     .filter(|name| state.join(name).exists())
                     .collect();
-                *into.borrow_mut() = Some((file, sides));
+                *into.borrow_mut() = Some((file, sides, kernel));
             }),
         ));
     });
     let ran = restore(&roots, &crafted, None, true, "0.1.0");
     crate::cli::restore::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
+    crate::cli::restore::STAGE_IN_HOOK.with(|hook| *hook.borrow_mut() = None);
     ran.unwrap();
-    let (file, sides) = seen.borrow_mut().take().expect("the last step ran");
+    let (file, sides, kernel) = seen.borrow_mut().take().expect("the last step ran");
     assert!(file == archived, "the staged copy changed");
     assert!(sides.is_empty(), "{sides:?}");
+    linux::assert_untouched(&kernel);
+}
+
+/// What the kernel of Linux shows of the staged copy: a watch of inotify on the staged folder, and
+/// the descriptors of this process in `/proc/self/fd`. Another system has neither, so there the test
+/// keeps the checks of the bytes and of the side files alone.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::Path;
+
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+
+    pub(super) type Watch = std::os::fd::OwnedFd;
+
+    /// Whether a descriptor of this process names the staged copy, and each event of a file of the
+    /// old log, with its name and its flags.
+    pub(super) type Seen = (bool, Vec<(String, ReadFlags)>);
+
+    /// A watch of the folder `state`: each open and each close of a file in it, each change, and
+    /// each file made.
+    pub(super) fn watch(state: &Path) -> Watch {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(
+            &fd,
+            state,
+            WatchFlags::OPEN
+                | WatchFlags::MODIFY
+                | WatchFlags::CLOSE_WRITE
+                | WatchFlags::CLOSE_NOWRITE
+                | WatchFlags::CREATE,
+        )
+        .unwrap();
+        fd
+    }
+
+    /// The events of `watch` of the files of the old log, drained, and then whether a descriptor
+    /// of this process names the staged copy of `state`.
+    pub(super) fn seen(state: &Path, watch: Watch) -> Seen {
+        let mut events = Vec::new();
+        let mut buffer = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+        let mut reader = inotify::Reader::new(&watch, &mut buffer);
+        while let Ok(event) = reader.next() {
+            let name = event
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.starts_with(query_log::FILE) {
+                events.push((name, event.events()));
+            }
+        }
+        let staged = std::fs::canonicalize(state.join(query_log::FILE)).unwrap();
+        let held = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .any(|target| target == staged);
+        (held, events)
+    }
+
+    /// No descriptor names the staged copy, and no event of a file of the old log came.
+    pub(super) fn assert_untouched((held, events): &Seen) {
+        assert!(!held, "a descriptor of the restore holds the staged copy");
+        assert!(
+            events.is_empty(),
+            "the restore opened, changed or made a file of the old log: {events:?}"
+        );
+    }
+}
+
+/// Another system than Linux sees nothing of the kernel.
+#[cfg(not(target_os = "linux"))]
+mod linux {
+    use std::path::Path;
+
+    pub(super) type Watch = ();
+    pub(super) type Seen = ();
+
+    pub(super) fn watch(_: &Path) -> Watch {}
+
+    pub(super) fn seen(_: &Path, (): Watch) -> Seen {}
+
+    pub(super) fn assert_untouched((): &Seen) {}
 }

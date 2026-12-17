@@ -443,6 +443,12 @@ fn staged_archive(
     let staged =
         state::backup::stage_in(pinned, archive, version, passphrase.as_ref(), without_mac)
             .map_err(|error| error.to_string())?;
+    #[cfg(test)]
+    STAGE_IN_HOOK.with(|hook| {
+        if let Some(run) = hook.borrow_mut().take() {
+            run(&staged.directory.path().join("state"));
+        }
+    });
     archive_ledger_staged(&staged)?;
 
     println!(
@@ -1318,6 +1324,11 @@ thread_local! {
     /// staged files.
     #[cfg(test)]
     pub(super) static STAGED_HOOK: std::cell::RefCell<Option<StagedHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once by a test on the staged state root of a restore, right as the stage returns the
+    /// checked archive, before the restore reads any staged file.
+    #[cfg(test)]
+    pub(super) static STAGE_IN_HOOK: std::cell::RefCell<Option<StagedHook>> =
         const { std::cell::RefCell::new(None) };
     /// Told once, where a test set it, when a restore finds the lock of the accounts held and is
     /// about to wait for it.

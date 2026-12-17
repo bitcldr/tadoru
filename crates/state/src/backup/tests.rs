@@ -45,14 +45,16 @@ pub(super) fn a_server() -> (tempfile::TempDir, What) {
     (dir, what)
 }
 
-/// [`a_server`] with the query log, which the backup carries: the one database that a backup
-/// copies as a file of its own and that a restore puts in place with its side files.
+/// [`a_server`] that asks for the query log, with the file of the query log of an older build
+/// in its state root, as an upgrade leaves it: plain bytes, since no build opens that file. Each
+/// test builds the tree of the log of segments that it needs.
 pub(super) fn a_server_with_telemetry() -> (tempfile::TempDir, What) {
     let (dir, mut what) = a_server();
-    let telemetry =
-        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
-            .unwrap();
-    drop(telemetry.writer);
+    std::fs::write(
+        what.state_root.join(::query_log::FILE),
+        b"the query log of an older build",
+    )
+    .unwrap();
     what.telemetry = true;
     (dir, what)
 }

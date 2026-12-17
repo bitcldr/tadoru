@@ -105,8 +105,10 @@ fn the_server_leaves_a_damaged_query_log_of_before_as_it_was() {
         .output()
         .expect("the command runs");
     assert!(added.status.success(), "{added:?}");
-    query_log::testing::damaged_at_nineteen(&roots.state(), query_log::testing::Damage::LeafTwice);
+    // A damaged query log of an older build: plain bytes that no SQLite reads, since this build
+    // never opens the file.
     let old = roots.state().join("telemetry.sqlite");
+    std::fs::write(&old, b"SQLite format 3\0 and then a damaged page").expect("the old file");
     let bytes = std::fs::read(&old).expect("the old file reads");
 
     let listen = format!("127.0.0.1:{}", port());
