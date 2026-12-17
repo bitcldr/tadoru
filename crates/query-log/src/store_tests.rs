@@ -905,6 +905,429 @@ fn a_move_to_memory_records_the_old_copy_and_a_look_ends_it() {
     assert_eq!(running.store.old_copy(), None);
 }
 
+/// Plant in the folder `tree` of an old copy the names of a test of the walk: a file two folders
+/// deep, a link to a folder with a file of its own, a file that goes during the walk, and a chain
+/// of 20 folders with a file at its end. Gives the folder that the link names, which the walk
+/// never reads.
+fn plant_in_old_tree(tree: &std::path::Path) -> tempfile::TempDir {
+    std::fs::create_dir_all(tree.join("deep/er")).unwrap();
+    let chain = vec!["d"; 20].join("/");
+    std::fs::create_dir_all(tree.join(&chain)).unwrap();
+    std::fs::write(tree.join(chain).join("bottom"), b"past the depth").unwrap();
+    std::fs::write(tree.join("deep/er/file"), vec![7_u8; 9000]).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("not-of-the-copy"), b"x").unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), tree.join("link")).unwrap();
+    std::fs::write(tree.join("going"), b"a file that goes").unwrap();
+    crate::old_copy::hook::going(&tree.join("going"));
+    elsewhere
+}
+
+/// Whether the walk of the tree under `prefix` counts the folder 16 levels below its top as one
+/// name with no room, and names nothing in it.
+fn stops_at_the_depth(names: &std::collections::BTreeMap<String, bool>, prefix: &str) -> bool {
+    let at = format!("{prefix}{}", vec!["d"; 16].join("/"));
+    names.get(&at) == Some(&false) && !names.keys().any(|name| name.starts_with(&format!("{at}/")))
+}
+
+/// What a report of an old copy names, by name: whether each name has its room.
+fn named(left: &crate::Left) -> std::collections::BTreeMap<String, bool> {
+    left.files
+        .iter()
+        .map(|file| (file.name.clone(), file.bytes.is_some()))
+        .collect()
+}
+
+/// A move from the disk to memory leaves the tree `telemetry/` in the state root: the report
+/// names each file of it, the segments of the log and a file two folders deep, with its room; a
+/// link counts as one name with no room and is not followed; a name that goes during the walk is
+/// passed over; and a folder 16 levels deep counts as one name. Breaks: count only the top names
+/// of the tree; follow a link; read a name that goes as a read that fails; walk past the depth.
+#[test]
+fn a_move_to_memory_names_each_file_of_the_tree_that_stays() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    let _elsewhere = plant_in_old_tree(&roots.state.join("telemetry"));
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Left(left)) = running.store.old_copy() else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    let names = named(&left);
+    assert_eq!(
+        names.get("telemetry/deep/er/file"),
+        Some(&true),
+        "{names:?}"
+    );
+    assert_eq!(names.get("telemetry/link"), Some(&false), "{names:?}");
+    assert_eq!(names.get("telemetry.sqlite"), Some(&true), "{names:?}");
+    assert!(
+        names
+            .keys()
+            .any(|name| name.starts_with("telemetry/log/") && name.ends_with(".seg")),
+        "{names:?}"
+    );
+    assert!(
+        !names.keys().any(|name| name.contains("going")),
+        "{names:?}"
+    );
+    assert!(
+        !names.keys().any(|name| name.contains("not-of-the-copy")),
+        "{names:?}"
+    );
+    assert!(!roots.state.join("telemetry/going").exists());
+    assert!(stops_at_the_depth(&names, "telemetry/"), "{names:?}");
+    assert!(left.bytes >= 9000, "{left:?}");
+}
+
+/// A move from memory to the disk leaves the tree `telemetry-<id>` in the runtime root: the
+/// report names each file of it, as the move the other way does. Breaks: as for the move to
+/// memory.
+#[test]
+fn a_move_to_the_disk_names_each_file_of_the_tree_that_stays() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    {
+        let (mut running, _clock, _ticking) = unplaced();
+        place(&mut running, in_memory(&roots));
+        crate::testing::until_ready(&running.store);
+    }
+    let old = roots
+        .runtime
+        .join(recorded(&roots).place.id().directory_name());
+    let _elsewhere = plant_in_old_tree(&old);
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, on_the_disk(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Left(left)) = running.store.old_copy() else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    let names = named(&left);
+    assert_eq!(names.get("deep/er/file"), Some(&true), "{names:?}");
+    assert_eq!(names.get("link"), Some(&false), "{names:?}");
+    assert!(
+        names
+            .keys()
+            .any(|name| name.starts_with("log/") && name.ends_with(".seg")),
+        "{names:?}"
+    );
+    assert!(
+        !names.keys().any(|name| name.contains("going")),
+        "{names:?}"
+    );
+    assert!(
+        !names.keys().any(|name| name.contains("not-of-the-copy")),
+        "{names:?}"
+    );
+    assert!(!old.join("going").exists());
+    assert!(stops_at_the_depth(&names, ""), "{names:?}");
+}
+
+/// The report of an old tree of 100 files keeps the first 64 names in the order of their bytes,
+/// and counts every name and its room. Break: keep every name.
+#[test]
+fn the_report_of_a_wide_old_tree_keeps_its_first_64_names() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    let wide = roots.state.join("telemetry/wide");
+    std::fs::create_dir_all(&wide).unwrap();
+    for n in 0..100 {
+        std::fs::write(wide.join(format!("{n:03}")), vec![1_u8; 4096]).unwrap();
+    }
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Left(left)) = running.store.old_copy() else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    assert_eq!(left.files.len(), 64, "{left:?}");
+    assert!(left.count > 100, "{left:?}");
+    assert!(left.bytes >= 100 * 4096, "{left:?}");
+    let names: Vec<&str> = left.files.iter().map(|file| file.name.as_str()).collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted);
+    assert_eq!(names[0], "telemetry.sqlite", "{names:?}");
+}
+
+/// A walk of an old place that passes its bound of names stops there: the copy reads as not read,
+/// with its directory and the bound, and the record stays. Break: no bound.
+#[test]
+fn a_walk_past_its_bound_of_names_keeps_the_record() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    crate::old_copy::hook::bound_names(&roots.state, 3);
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Unread {
+        directory, problem, ..
+    }) = running.store.old_copy()
+    else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    assert_eq!(directory.as_deref(), Some(roots.state.as_path()));
+    assert!(problem.contains("holds more than 3 names"), "{problem}");
+    assert!(recorded(&roots).cleanup.is_some());
+}
+
+/// A link that takes the place of a folder between its read and its open counts as one name and
+/// is not followed, and a folder on another device counts as one name and is not walked. Breaks:
+/// open a folder with the link followed; walk a folder on another device.
+#[test]
+fn a_link_in_the_place_of_a_folder_and_another_device_are_one_name_each() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    let tree = roots.state.join("telemetry");
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("not-of-the-copy"), b"x").unwrap();
+    std::fs::create_dir_all(tree.join("swapped")).unwrap();
+    std::fs::write(tree.join("swapped/inside"), b"x").unwrap();
+    crate::old_copy::hook::link_before_open(&tree.join("swapped"), elsewhere.path());
+    std::fs::create_dir_all(tree.join("mounted")).unwrap();
+    std::fs::write(tree.join("mounted/inside"), b"x").unwrap();
+    crate::old_copy::hook::other_device_at(&tree.join("mounted"));
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Left(left)) = running.store.old_copy() else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    let names = named(&left);
+    assert_eq!(names.get("telemetry/swapped"), Some(&false), "{names:?}");
+    assert!(
+        !names.keys().any(|name| name.contains("not-of-the-copy")),
+        "{names:?}"
+    );
+    assert_eq!(names.get("telemetry/mounted"), Some(&false), "{names:?}");
+    assert!(!names.contains_key("telemetry/mounted/inside"), "{names:?}");
+}
+
+/// A folder that another takes the place of while the look reads it, in the state root and in
+/// the runtime root: the copy reads as not read, with its directory, and the record stays, so no
+/// report pairs the names of one directory with the path of another. Breaks: no second read of a
+/// folder after its walk; no second read of the directory in the runtime root after its walk.
+#[test]
+fn a_folder_swapped_during_the_look_keeps_the_record() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    crate::old_copy::hook::swap_after_walk(&roots.state.join("telemetry"));
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Unread {
+        directory, problem, ..
+    }) = running.store.old_copy()
+    else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    assert_eq!(directory.as_deref(), Some(roots.state.as_path()));
+    assert!(
+        problem.contains("changed while the server read it"),
+        "{problem}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
+    drop(running);
+
+    // The other way: the directory of the store in memory, which the start before left.
+    let old = roots
+        .runtime
+        .join(recorded(&roots).place.id().directory_name());
+    let (mut running, _clock, _ticking) = unplaced();
+    crate::old_copy::hook::swap_after_walk(&old);
+    place(&mut running, on_the_disk(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Unread {
+        directory, problem, ..
+    }) = running.store.old_copy()
+    else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    assert_eq!(directory.as_deref(), Some(old.as_path()));
+    assert!(
+        problem.contains("changed while the server read it"),
+        "{problem}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
+}
+
+/// The tree of an old copy that sits on its own mount is walked, as what is under its top is
+/// compared with the top itself. Two names whose bytes read the same once made text stay two
+/// names, each shown with its bytes. A file of another user is named with no room, and adds
+/// none. Breaks: compare the top of the tree with the state root; key the names by their text;
+/// show a name as lossy text; count the room of a file of another user.
+#[test]
+fn the_names_of_an_old_tree_keep_their_bytes_their_mount_and_their_user() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    let tree = roots.state.join("telemetry");
+    for raw in [&b"x\xff"[..], &b"x\xfe"[..]] {
+        std::fs::write(tree.join(std::ffi::OsStr::from_bytes(raw)), b"x").unwrap();
+    }
+    std::fs::write(tree.join("theirs"), vec![3_u8; 65_536]).unwrap();
+    crate::old_copy::hook::other_user_at(&tree.join("theirs"));
+    crate::old_copy::hook::other_device_at(&tree);
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Left(left)) = running.store.old_copy() else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    let names = named(&left);
+    assert!(
+        names
+            .keys()
+            .any(|name| name.starts_with("telemetry/log/") && name.ends_with(".seg")),
+        "{names:?}"
+    );
+    assert_eq!(names.get("telemetry/x\\xff"), Some(&true), "{names:?}");
+    assert_eq!(names.get("telemetry/x\\xfe"), Some(&true), "{names:?}");
+    assert_eq!(names.get("telemetry/theirs"), Some(&false), "{names:?}");
+    // Every name is in the report, so its room is the room of the names that have one.
+    assert_eq!(
+        u64::try_from(left.files.len()).unwrap(),
+        left.count,
+        "{left:?}"
+    );
+    let room: u64 = left.files.iter().filter_map(|file| file.bytes).sum();
+    assert_eq!(left.bytes, room, "{left:?}");
+}
+
+/// Each entry of the state root counts against the bound of the walk, also one that is no name
+/// of the store: a state root of many other names stops the look, and the record stays. Break:
+/// count only the names of the store.
+#[test]
+fn the_other_names_of_the_state_root_count_against_the_bound() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    for n in 0..100 {
+        std::fs::write(roots.state.join(format!("other-{n:03}")), b"x").unwrap();
+    }
+    crate::old_copy::hook::bound_names(&roots.state, 40);
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Unread { problem, .. }) = running.store.old_copy() else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    assert!(problem.contains("holds more than 40 names"), "{problem}");
+    assert!(recorded(&roots).cleanup.is_some());
+}
+
+/// A state root that another directory takes the place of while the look reads it: the copy
+/// reads as not read, and the record stays. Break: no second read of the state root at its path.
+#[test]
+fn a_state_root_swapped_during_the_look_keeps_the_record() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    ran_on_the_disk(&roots);
+    crate::old_copy::hook::swap_after_walk(&roots.state);
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, in_memory(&roots));
+    // The start can fail once its state root went: the look before it says what it read.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while running.store.lifecycle() == Lifecycle::Opening {
+        assert!(Instant::now() < deadline, "{:?}", running.store.reports().0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let read = running.store.old_copy();
+    drop(running);
+    // The state root of the test goes back to its place before the record is read.
+    let mut moved = roots.state.as_os_str().to_owned();
+    moved.push(".moved");
+    std::fs::remove_dir_all(&roots.state).unwrap();
+    std::fs::rename(&moved, &roots.state).unwrap();
+    let Some(crate::OldCopy::Unread {
+        directory, problem, ..
+    }) = read
+    else {
+        panic!("{read:?}");
+    };
+    assert_eq!(directory.as_deref(), Some(roots.state.as_path()));
+    assert!(
+        problem.contains("changed while the server read it"),
+        "{problem}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
+}
+
+/// A runtime root that another directory takes the place of while the look reads the old copy in
+/// it: the copy reads as not read, with no directory, as the path now names another, and the
+/// record stays. Break: no read of the runtime root at its path after the walk.
+#[test]
+fn a_runtime_root_swapped_during_the_look_keeps_the_record() {
+    let roots = crate::mount_tests::roots();
+    let _tmpfs = crate::mount_tests::tmpfs(&roots.runtime, 4096 * crate::mount_tests::MIB);
+    {
+        let (mut running, _clock, _ticking) = unplaced();
+        place(&mut running, in_memory(&roots));
+        crate::testing::until_ready(&running.store);
+    }
+    crate::old_copy::hook::swap_after_walk(&roots.runtime);
+    let (mut running, _clock, _ticking) = unplaced();
+    place(&mut running, on_the_disk(&roots));
+    crate::testing::until_ready(&running.store);
+    let Some(crate::OldCopy::Unread {
+        directory, problem, ..
+    }) = running.store.old_copy()
+    else {
+        panic!("{:?}", running.store.old_copy());
+    };
+    assert_eq!(directory, None);
+    assert!(
+        problem.contains("changed while the server read it"),
+        "{problem}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
+}
+
+/// The warning of an old copy with 70 names, of which the report keeps the first 64, names those
+/// 64, each with its room, and counts the 6 that it leaves out. Break: count the rest from the
+/// names that the report keeps.
+#[test]
+fn the_warning_of_an_old_copy_names_its_first_64_names_and_counts_the_rest() {
+    let left = crate::Left {
+        place: crate::Place::new(crate::Root::State, crate::StoreId::from_bytes([5; 16])),
+        directory: std::path::PathBuf::from("/var/lib/tadoru"),
+        files: (0..64)
+            .map(|n| crate::LeftFile {
+                name: format!("telemetry/log/{n:03}.seg"),
+                bytes: Some(4096),
+            })
+            .collect(),
+        count: 70,
+        bytes: 70 * 4096,
+        boot_unknown: false,
+    };
+    let (guard, kept) = captured();
+    crate::old_copy::tell(None, &crate::old_copy::Looked::Left(left));
+    drop(guard);
+    let text = String::from_utf8(kept.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("telemetry/log/000.seg (4096 octets)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("telemetry/log/063.seg (4096 octets)"),
+        "{text}"
+    );
+    assert!(!text.contains("telemetry/log/064.seg"), "{text}");
+    assert!(
+        text.contains("telemetry/log/063.seg (4096 octets), and 6 more"),
+        "{text}"
+    );
+}
+
 /// A start whose writes stop after the publish of its flow and before its ids, as a hold of the
 /// backups that fails: the reads and the health both say that the log is off, with the same
 /// reason. Break: let the health say `opening` for a flow with no ids.

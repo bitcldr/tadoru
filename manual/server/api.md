@@ -218,7 +218,7 @@ A failure, with no good check yet:
 
 ```json
 {
-  "contract": "4",
+  "contract": "5",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -234,7 +234,7 @@ A failure after a good check that found a newer release, which it keeps:
 
 ```json
 {
-  "contract": "4",
+  "contract": "5",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -255,7 +255,7 @@ A failure after a good check that found no release:
 
 ```json
 {
-  "contract": "4",
+  "contract": "5",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -274,7 +274,7 @@ The update check is off, so `update` is absent:
 ```json
 {
   "build": "c1847881",
-  "contract": "4",
+  "contract": "5",
   "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
@@ -289,7 +289,7 @@ A good check that found a newer release:
 
 ```json
 {
-  "contract": "4",
+  "contract": "5",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -308,7 +308,7 @@ A good check that found no release:
 
 ```json
 {
-  "contract": "4",
+  "contract": "5",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -324,7 +324,7 @@ The update check is on, and no check has ended yet:
 
 ```json
 {
-  "contract": "4",
+  "contract": "5",
   "started_at": 1789137416,
   "update": {
     "state": "waiting"
@@ -3643,8 +3643,8 @@ What happened, hour by hour.
 
 From the counts of the hours, which the query log keeps for `stats_retention_days` after the
 hour they count, so they outlive the rows. The hour of the clock, the open hour of the log and
-the hour after it come from what the log counted so far, which a read sees within a second of
-a question, and `counting` marks them. `behind` is always `false`.
+the hour after it come from what the log counted so far, which a read sees about a minute
+after a question, and `counting` marks them. `behind` is always `false`.
 
 One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -3781,7 +3781,8 @@ curl -s --unix-socket $S -H "$A" \
 The busiest names or clients across a range.
 
 From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come
-from what the log counted so far, which a read sees within a second of a question. With
+from what the log counted so far, which a read sees about a minute after a question, as
+`counting` of `GET /api/stats/hourly` says. With
 `store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its
 new questions.
 
@@ -4795,6 +4796,24 @@ What a change answers with.
 | `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
 | `waits_for_restart` | array of string | no | The settings of `node.toml` whose change waits for a restart, as they stand when the answer is made, in the order of its rules. Absent while none waits. Another change can land between this one and the answer, so the list is of the revision that runs then, and not of this change alone. |
 
+<a id="schema-asidereason"></a>
+
+### AsideReason
+
+Why a file stayed in place. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `full`, `bytes`, `names`, `unfinished`, `failed`.
+
+<a id="schema-asideroomstate"></a>
+
+### AsideRoomState
+
+What a start did with `set-aside/`. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `unlisted`, `trimmed`.
+
 <a id="schema-attemptstate"></a>
 
 ### AttemptState
@@ -5681,6 +5700,40 @@ of each stub zone.
 | `bytes` | integer | yes |  |
 | `cuts` | integer | yes | The names of the cuts, each once, though several stores hold it. |
 
+<a id="schema-damagekind"></a>
+
+### DamageKind
+
+What was found damaged. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `frame`, `bytes`, `trailer`, `footer`, `month_frame`.
+
+<a id="schema-damagedhealth"></a>
+
+### DamagedHealth
+
+One piece of evidence of damage.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kind` | [`DamageKind`](#schema-damagekind) | yes |  |
+| `path` | string | yes | The path of the file under `telemetry/`, for a person. |
+| `place` | integer | no | The place of the damage in the file, in octets: of a frame or of a footer. |
+| `range` | [`OctetRange`](#schema-octetrange) | no | The range of the damage in the file, in octets: of damaged bytes or of a frame of a month file. |
+| `rows` | integer | no | The rows that the damage lost, where an index names them. |
+
+<a id="schema-damagedmore"></a>
+
+### DamagedMore
+
+The evidence past the list.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `count` | integer | yes | The sightings of evidence that the list does not hold. |
+| `may_repeat` | boolean | yes | Whether one piece of evidence can count more than once. |
+
 <a id="schema-difference"></a>
 
 ### Difference
@@ -5993,7 +6046,7 @@ Where the store runs.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `directory` | string | yes | The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a program to parse. |
+| `directory` | string | yes | The folder of the tree of the log: `telemetry` in the state root, or `telemetry-<id>` in the runtime root. A path of this server for a person to read, not for a program to parse. |
 | `memory_mib` | integer | no | The room of a store in memory, which only a restart changes. Absent on the disk. |
 | `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | yes |  |
 
@@ -6245,10 +6298,11 @@ What a freeze answers.
 
 ### FullReason
 
-Why a store in memory is full. The set is closed.
+Why the log lacks room. The set is closed. This build sets `log_room` alone: the other words
+are those of the store of an earlier build, in memory.
 A client that meets a word that it does not know, from a later build, shows it as other.
 
-One of `allowance`, `mount`, `sqlite`, `checkpoint`.
+One of `allowance`, `mount`, `sqlite`, `checkpoint`, `log_room`.
 
 <a id="schema-gateword"></a>
 
@@ -6321,10 +6375,10 @@ Whether the server is answering, and what it is answering with.
 | `listener_devices` | array of [`ListenerDeviceHealth`](#schema-listenerdevicehealth) | no | Each served listener with a device whose sockets do not all hold the index of the device of the name of its entry, as the server last read them, every 10 seconds. It lists the faults that a read saw, not every listener. A socket on an index that no device has takes no query. A restart binds the device of the name, once a device has it. It gives the kernel index of the device of the sockets, the index of the device that has the name now, and the new name of a renamed device. Absent where every socket holds the device of its name, on a system that is not Linux, and on the answer that needs no credential. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `local_root` | [`LocalRootHealth`](#schema-localroothealth) | no | The local root, where the revision holds one that is on and not idle: `not_in_use` says why the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local root, and for one that is off or idle. A dashboard alerts on `not_in_use`. |
-| `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
+| `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the log opens, `ready` once its flow runs, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A log that is `ready` can still drop questions or refuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and `redaction_stopped`. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
-| `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, and why it is off, full, unmeasured, started empty or beside an old copy. Absent on the answer that needs no credential, and where this build has no query log. |
+| `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
@@ -6379,7 +6433,7 @@ One hour of the aggregates.
 | `behind` | boolean | yes | Always `false`: each hour answers every question that the log counted. A client of an earlier build read `true` as an hour that answered only what was folded of it. |
 | `blocked` | integer | yes | How many of them a blocklist answered. |
 | `cached` | integer | yes | How many the cache answered without asking anybody. |
-| `counting` | boolean | yes | Whether the hour is still being counted: the hour of the clock, the open hour of the query log, or the hour after it. Its counts come from what the log counted so far, which a read sees within a second of a question. An hour that reads `false` can still change: a late question of it counts as a correction. |
+| `counting` | boolean | yes | Whether the hour is still being counted: the hour of the clock, the open hour of the query log, or the hour after it. Its counts come from what the log counted so far, which a read sees about a minute after a question: the counts take a row once a flush of the log appends it, every 60 seconds or sooner on a busy server. A read then sees them once the view of the counts is built again: a build is due 5 seconds after the start of the last one, or 20 times the time of the last build after its start where that is longer, and the view shows its counts once that build ends. An hour that reads `false` can still change: a late question of it counts as a correction. |
 | `devices` | integer | no | How many distinct devices asked. A client that `clients.toml` names counts once, whatever addresses it used. A client with no name counts once for each address, so a phone with temporary IPv6 addresses can count more than once. Absent for an hour where no question names a client, for an hour first counted with `store_clients` off, and for an hour that an older build counted. |
 | `estimated` | boolean | no | Whether `devices` or a percentile of the hour is an estimate, not an exact figure: past the bounds of its counts, over more than one part of the hour, or after a correction, a purge or a part that went. Absent where false. |
 | `failed` | integer | yes | How many were answered with SERVFAIL, such as after a timeout or where no upstream answered. `failures` counts every code of a failure. |
@@ -6725,6 +6779,18 @@ The sockets of a listener in one state.
 | `named` | integer | no | The index of the device that has the name of the entry now. Present for `made_again`, and for `renamed` where a device has the name. Absent for `gone`. |
 | `sockets` | [`SocketCountsHealth`](#schema-socketcountshealth) | yes | The sockets in this state. |
 | `state` | [`ListenerDeviceState`](#schema-listenerdevicestate) | yes | What the kernel showed of these sockets. |
+
+<a id="schema-listsowedhealth"></a>
+
+### ListsOwedHealth
+
+The past UTC days whose daily lists are not written yet.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `days` | integer | yes | How many days. |
+| `first_day` | integer | yes | The start of the first of them, in milliseconds since the Unix epoch. |
+| `held` | boolean | no | A purge of a redaction holds them back until its job ends. |
 
 <a id="schema-liveness"></a>
 
@@ -7249,6 +7315,17 @@ The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the val
 | `in_force` | integer | yes | The lifetime of a new NS set, one that the zone does not serve, where an add names none, in seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the lifetime of that set. |
 | `set` | integer or `null` | yes | The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone inherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it. |
 
+<a id="schema-octetrange"></a>
+
+### OctetRange
+
+A range of octets of a file, from its first to its end.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | integer | yes |  |
+| `to` | integer | yes |  |
+
 <a id="schema-offreason"></a>
 
 ### OffReason
@@ -7269,9 +7346,9 @@ A copy of the store at another place.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `boot_unknown` | boolean | no | Where the state is `left`: a boot is not known, so the server cannot show that this is the copy that it left. Check the directory before you delete it. |
-| `bytes` | integer | no | Where the state is `left`: the octets that its regular files take. |
+| `bytes` | integer | no | Where the state is `left`: the octets that its regular files of this user take. |
 | `directory` | string | no | The absolute directory of the old place: a path of this server for a person to read, not for a program to parse. Absent where it is not known. |
-| `files` | integer | no | Where the state is `left`: how many names are there. The log names each file. |
+| `files` | integer | no | Where the state is `left`: how many names are there, each file of a tree of the log with its path. The warning of the log names the first 64 of them and counts the rest. |
 | `problem` | string | no | Where the state is `unknown` or `unread`: what went wrong, for a person. |
 | `state` | [`OldCopyState`](#schema-oldcopystate) | yes |  |
 | `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | no | Where the old place is: the disk or memory. Absent where it is not known. |
@@ -7831,6 +7908,26 @@ What `node.toml` asks for.
 | `memory_mib` | integer | yes | `telemetry_memory_mib`. |
 | `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | yes | `telemetry_storage`. |
 
+<a id="schema-retentionbound"></a>
+
+### RetentionBound
+
+The bound of a delete of retention. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `days`, `size`, `count`.
+
+<a id="schema-retentionhealth"></a>
+
+### RetentionHealth
+
+What retention bounds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bound` | [`RetentionBound`](#schema-retentionbound) | yes | The bound of the last delete: the days of `retention_days`, the size of `retention_mib`, or the most segment files of the log, 32,768. |
+| `oldest` | integer | no | The time of the oldest row that the log holds, in milliseconds since the Unix epoch. Absent where it holds none. |
+
 <a id="schema-revision"></a>
 
 ### Revision
@@ -8215,6 +8312,37 @@ The set of one source that is answering queries.
 | `fetched_at` | integer | no | When the body it was compiled from arrived, in seconds since the epoch. The body's own age. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old, so this and `last_attempt.succeeded_at` are two numbers. Absent where this server cannot say which body is serving, which is a restart after a pass whose write to disk failed. |
 | `rules` | integer | yes | Rules of the action of the source in it: block rules for a block source, and allow rules for an allow source. |
 
+<a id="schema-setasidehealth"></a>
+
+### SetAsideHealth
+
+A file of the log that a start set aside, or kept in place.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `new_name` | string | no | The name in `set-aside/` that it took, or that the move tried last. |
+| `path` | string | yes | The path of the file under `telemetry/`, for a person. |
+| `problem` | string | no | Where the reason is `failed`: the error, for a person. |
+| `reason` | [`AsideReason`](#schema-asidereason) | no | Why it stayed in place. Absent where the move ended. |
+
+<a id="schema-setasideroomhealth"></a>
+
+### SetAsideRoomHealth
+
+What a start did with `set-aside/` past its bound.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bound` | integer | no | Where the state is `trimmed`: the bound of the folder, in octets. |
+| `busy` | boolean | no | Where the state is `trimmed`: a backup held the folder, so nothing went yet. |
+| `charged` | integer | no | Where the state is `unlisted`: the octets that the account charges for the folder, the most that it may hold. |
+| `deleted` | array of string | no | Where the state is `trimmed`: the paths of the oldest files that the trim deleted. |
+| `failed` | array of string | no | Where the state is `trimmed`: the paths of the files whose delete failed. |
+| `held` | integer | no | Where the state is `trimmed`: the octets that the folder held, past its bound. |
+| `left` | integer | no | Where the state is `trimmed`: the octets that stayed. |
+| `problem` | string | no | Where the state is `unlisted`: why the list failed, for a person. |
+| `state` | [`AsideRoomState`](#schema-asideroomstate) | yes |  |
+
 <a id="schema-setblockingstate"></a>
 
 ### SetBlockingState
@@ -8509,11 +8637,13 @@ Why a store in memory started empty.
 
 ### TelemetryFull
 
-Why a store in memory writes no row now.
+Why the log lacks room. With `log_room`, the reason of this build: questions drop and count
+while its input is refused or a seal of its counts waits, on the disk and in memory. Where only
+the daily lists found no room, the rows go on.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `problem` | string | yes | What the store measured, for a person. |
+| `problem` | string | yes | What the log found, for a person. |
 | `reason` | [`FullReason`](#schema-fullreason) | yes |  |
 
 <a id="schema-telemetryhealth"></a>
@@ -8524,13 +8654,29 @@ The state of the telemetry store.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `damaged` | array of [`DamagedHealth`](#schema-damagedhealth) | no | Each piece of evidence of damage that the starts and the reads of the run found in a file of the log or of its counts, once each, in the order of its record: 64 at most. |
+| `damaged_more` | [`DamagedMore`](#schema-damagedmore) | no | The evidence past the list of `damaged`. Absent where the list holds every entry. |
 | `effective` | [`EffectivePlace`](#schema-effectiveplace) | no | Where the store runs, once it was ready at this start. It stays after the store turns off at a pass. Absent while it opens, and where it never got ready. |
-| `emptied` | [`TelemetryEmptied`](#schema-telemetryemptied) | no | Why a store in memory started empty at this start. |
-| `full` | [`TelemetryFull`](#schema-telemetryfull) | no | Why a store in memory writes no row now, for want of room. It ends once a checkpoint gives the room back. |
+| `emptied` | [`TelemetryEmptied`](#schema-telemetryemptied) | no | Why a store in memory started empty at this start. The log of this build never sets it: it stays for a client of an earlier build. |
+| `full` | [`TelemetryFull`](#schema-telemetryfull) | no | Why the log lacks room (`log_room`): its input is refused for room, its start waits for room, or the last close of its counts found no room for a seal or for daily lists. The questions drop and count while the input is refused or a seal waits. Where only the daily lists found no room, the rows go on, and the lists wait in `lists_owed`. It ends once the room comes back. |
+| `lag` | integer | no | The age in seconds of the oldest question that waits in the queue of the log, where it is past the bound of a lag. Absent where the queue keeps up. |
+| `lists_owed` | [`ListsOwedHealth`](#schema-listsowedhealth) | no | The past UTC days whose daily lists are not written yet. Absent where none is owed. |
 | `off` | [`TelemetryOff`](#schema-telemetryoff) | no | Why no query and no statistic is recorded. Absent while the store runs or opens. |
 | `old_copy` | [`OldCopyHealth`](#schema-oldcopyhealth) | no | A copy of the store at another place than the one that runs, which the server never deletes, or the reason why where one is cannot be known. |
+| `redaction_restarts` | integer | no | The starts of the server that went on with the job of a redaction from its first step, where they passed 3: the job restarts in a loop, and each start can cost a segment of the log. Absent where they did not pass 3. |
+| `redaction_stopped` | [`TelemetryProblem`](#schema-telemetryproblem) | no | Why the job of a redaction stopped or stalled in this run. The routes of the log and of the stats answer 503 `still-clearing` until a restart, which goes on with the job. Absent where no job stopped. |
+| `redaction_waits` | [`TelemetryProblem`](#schema-telemetryproblem) | no | Why the job of a redaction waits now, and goes on by itself. Absent where none waits. |
 | `requested` | [`RequestedPlace`](#schema-requestedplace) | yes | What `node.toml` of the running revision asks for. A change waits for a restart, so it can differ from `effective`. |
-| `unmeasured` | [`TelemetryUnmeasured`](#schema-telemetryunmeasured) | no | Why a store in memory could not measure its room, and so writes no row now. |
+| `retention` | [`RetentionHealth`](#schema-retentionhealth) | no | The bound of the last delete of retention in this run, and the oldest row that the log still holds. Absent before the first delete of the run. |
+| `rollups_from` | string | no | In memory, the oldest month, `YYYY-MM` in UTC, that the counts still reach back to after a delete of month files for room in this run. Absent where no such delete ran. |
+| `rollups_stopped` | [`TelemetryProblem`](#schema-telemetryproblem) | no | Why the counts write nothing in this run, as for a month file of a later version. Absent while the counts run. |
+| `rollups_waits` | [`TelemetryProblem`](#schema-telemetryproblem) | no | Why a seal of the counts waits now. While it waits, every question drops and counts. Absent where no seal waits. |
+| `set_aside` | array of [`SetAsideHealth`](#schema-setasidehealth) | no | Each file of the log that a start of the run set aside in `set-aside/`, or kept in place with its reason: 32 at most. |
+| `set_aside_room` | [`SetAsideRoomHealth`](#schema-setasideroomhealth) | no | What the start did with `set-aside/` past its bound. Absent where the start found it within its bound. |
+| `uncounted` | [`UncountedHealth`](#schema-uncountedhealth) | no | The hours that the start of the run left without a count. Absent where it left none. |
+| `unmeasured` | [`TelemetryUnmeasured`](#schema-telemetryunmeasured) | no | Why a store in memory could not measure its room, and so writes no row now. The log of this build never sets it: it stays for a client of an earlier build. |
+| `writes_behind` | integer | no | The age in seconds of the oldest row that no sync covers yet, where it is more than twice the gap of a sync. Absent where the writes keep up. |
+| `writes_stopped` | [`TelemetryProblem`](#schema-telemetryproblem) | no | Why the log writes nothing more until a restart. Absent while it writes. |
 
 <a id="schema-telemetryoff"></a>
 
@@ -8543,6 +8689,16 @@ Why telemetry is off.
 | `problem` | string | yes | What went wrong, for a person. |
 | `reason` | [`OffReason`](#schema-offreason) | yes |  |
 | `unfit` | [`UnfitHealth`](#schema-unfithealth) | no | Where the reason is `unfit`: the days of counts that are asked for, the most that fit, and the room in MiB that the days need. |
+
+<a id="schema-telemetryproblem"></a>
+
+### TelemetryProblem
+
+What went wrong or what waits, for a person.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `problem` | string | yes |  |
 
 <a id="schema-telemetrystorage"></a>
 
@@ -8607,7 +8763,7 @@ The names with the most blocked questions across a range.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too for an hour whose count is missing or lost a part, an hour with a correction of a late question, a day of the range that is not exact, and a range whose names pass the bound of the merge of one read, where the rest goes to `other`. The hour that holds now answers from what the log counted so far, and is exact by the same rules. And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for questions that no row holds. |
+| `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too where an hour of the range has no known count or lost a part, or holds a correction of a late question, and where a day of the range is not exact by its month file of the counts. It is `false` where the merge of the lists reached its bound of memory, so later names went to `other`, and where the range holds hours after the last seal that the log cannot read yet. The hour that holds now answers from what the log counted so far, and is exact by the same rules. And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for questions that no row holds. |
 | `kept` | [`Kept`](#schema-kept) | yes | What the rows that the list rests on were kept as, over the range: `all` where every question is a row, `one_in` where each row was kept as one question in `one_in` and weighs that many, so the list is an estimate, `mixed` where the rows of the range were kept under more than one N, and `counts_alone` where no row of the range holds an N, so its questions are in `other` alone. The totals of the list stay exact. A change between two N above 1 can leave a few questions counted in an hour whose rows show the other N, or in an hour of counts alone, so a range can read `one_in` with one N, as `Kept` says. |
 | `names` | array of [`BlockedRank`](#schema-blockedrank) | yes | The most blocked first, then one `other` row for what the answer left out. |
 | `names_missing` | boolean | yes | Whether an hour of the range after `names_since` had blocked questions and its list names no blocked name: it holds no list, because `store_names` was off then, a purge cleared it or an older build counted it, or `other` alone, because its questions named nothing, or because the log keeps one question in N (`keep_one_row_in` above 1) and kept no blocked row of the hour. Its blocked questions are in `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is absent: then no hour names a blocked name. It is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before `names_since` that had blocked questions, and a current hour that the answer did not count from the query log. |
@@ -8792,6 +8948,30 @@ Why the key file of TSIG does not read. The words that start with `directory_` a
 `secrets/` or `secrets/tsig/` under the state root.
 
 One of `link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `too_large`, `unread`, `not_toml`, `version`, `bad_entry`, `duplicate`, `too_many`, `directory_link`, `directory_not_a_directory`, `directory_wrong_owner`, `directory_wrong_mode`, `directory_unread`, `unsettled`.
+
+<a id="schema-uncountedbound"></a>
+
+### UncountedBound
+
+Where the last hour with no count came from. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `head`, `clock`, `clock_before`, `deleted`.
+
+<a id="schema-uncountedhealth"></a>
+
+### UncountedHealth
+
+The hours that a start left without a count: retention deleted frames that only a lost seal
+covered. They read as missing in the routes of the stats. Where `through` is before `from`,
+no hour is dark.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bound` | [`UncountedBound`](#schema-uncountedbound) | yes | Where `through` came from. |
+| `from` | integer | yes | The first hour with no count, in milliseconds since the Unix epoch. |
+| `questions` | integer | yes | The questions of those hours that the run took. |
+| `through` | integer | yes | The last hour with no count, in milliseconds since the Unix epoch. |
 
 <a id="schema-unfithealth"></a>
 

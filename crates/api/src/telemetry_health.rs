@@ -1,10 +1,13 @@
 //! The field `telemetry` of the full health: where the query log is asked to run, where it runs,
-//! and why it is off, full, unmeasured, started empty or beside an old copy.
+//! and why it is off, full, unmeasured, started empty or beside an old copy. With the health of
+//! its flow: what retention bounds, the damage and the set asides that its starts and reads found,
+//! the hours that a start left without a count, and how far its writes are behind.
 //!
 //! Words of closed sets for a program, and the text of the store for a person. A directory is a
 //! path of this machine, which the full report gives as it gives the file of a certificate: to the
 //! socket and to a caller with a credential of any role, never to the answer of liveness.
 
+use query_log::flow::{AsideRoom, Bound, DarkBound, Evidence, Health, Stayed};
 use query_log::{Emptied, Full, Off, OldCopy, Reports, Root, Storage};
 use serde::Serialize;
 
@@ -23,16 +26,21 @@ pub struct TelemetryHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub off: Option<TelemetryOff>,
-    /// Why a store in memory writes no row now, for want of room. It ends once a checkpoint
-    /// gives the room back.
+    /// Why the log lacks room (`log_room`): its input is refused for room, its start waits for
+    /// room, or the last close of its counts found no room for a seal or for daily lists. The
+    /// questions drop and count while the input is refused or a seal waits. Where only the daily
+    /// lists found no room, the rows go on, and the lists wait in `lists_owed`. It ends once the
+    /// room comes back.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub full: Option<TelemetryFull>,
-    /// Why a store in memory could not measure its room, and so writes no row now.
+    /// Why a store in memory could not measure its room, and so writes no row now. The log of
+    /// this build never sets it: it stays for a client of an earlier build.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub unmeasured: Option<TelemetryUnmeasured>,
-    /// Why a store in memory started empty at this start.
+    /// Why a store in memory started empty at this start. The log of this build never sets it: it
+    /// stays for a client of an earlier build.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub emptied: Option<TelemetryEmptied>,
@@ -41,6 +49,395 @@ pub struct TelemetryHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub old_copy: Option<OldCopyHealth>,
+    /// The bound of the last delete of retention in this run, and the oldest row that the log
+    /// still holds. Absent before the first delete of the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub retention: Option<RetentionHealth>,
+    /// Each piece of evidence of damage that the starts and the reads of the run found in a file
+    /// of the log or of its counts, once each, in the order of its record: 64 at most.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub damaged: Vec<DamagedHealth>,
+    /// The evidence past the list of `damaged`. Absent where the list holds every entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub damaged_more: Option<DamagedMore>,
+    /// Each file of the log that a start of the run set aside in `set-aside/`, or kept in place
+    /// with its reason: 32 at most.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<SetAsideHealth>,
+    /// What the start did with `set-aside/` past its bound. Absent where the start found it
+    /// within its bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub set_aside_room: Option<SetAsideRoomHealth>,
+    /// The hours that the start of the run left without a count. Absent where it left none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub uncounted: Option<UncountedHealth>,
+    /// The age in seconds of the oldest row that no sync covers yet, where it is more than twice
+    /// the gap of a sync. Absent where the writes keep up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub writes_behind: Option<u64>,
+    /// Why the log writes nothing more until a restart. Absent while it writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub writes_stopped: Option<TelemetryProblem>,
+    /// The age in seconds of the oldest question that waits in the queue of the log, where it is
+    /// past the bound of a lag. Absent where the queue keeps up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub lag: Option<u64>,
+    /// The past UTC days whose daily lists are not written yet. Absent where none is owed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub lists_owed: Option<ListsOwedHealth>,
+    /// Why the job of a redaction waits now, and goes on by itself. Absent where none waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub redaction_waits: Option<TelemetryProblem>,
+    /// Why the job of a redaction stopped or stalled in this run. The routes of the log and of
+    /// the stats answer 503 `still-clearing` until a restart, which goes on with the job. Absent
+    /// where no job stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub redaction_stopped: Option<TelemetryProblem>,
+    /// The starts of the server that went on with the job of a redaction from its first step,
+    /// where they passed 3: the job restarts in a loop, and each start can cost a segment of the
+    /// log. Absent where they did not pass 3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub redaction_restarts: Option<u32>,
+    /// Why a seal of the counts waits now. While it waits, every question drops and counts.
+    /// Absent where no seal waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rollups_waits: Option<TelemetryProblem>,
+    /// Why the counts write nothing in this run, as for a month file of a later version. Absent
+    /// while the counts run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rollups_stopped: Option<TelemetryProblem>,
+    /// In memory, the oldest month, `YYYY-MM` in UTC, that the counts still reach back to after
+    /// a delete of month files for room in this run. Absent where no such delete ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "2026-11")]
+    pub rollups_from: Option<String>,
+}
+
+/// What went wrong or what waits, for a person.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TelemetryProblem {
+    pub problem: String,
+}
+
+/// What retention bounds.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RetentionHealth {
+    /// The bound of the last delete: the days of `retention_days`, the size of `retention_mib`,
+    /// or the most segment files of the log, 32,768.
+    pub bound: RetentionBound,
+    /// The time of the oldest row that the log holds, in milliseconds since the Unix epoch.
+    /// Absent where it holds none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub oldest: Option<i64>,
+}
+
+/// The bound of a delete of retention. The set is closed.
+/// A client that meets a word that it does not know, from a later build, shows it as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionBound {
+    Days,
+    Size,
+    Count,
+}
+
+impl From<Bound> for RetentionBound {
+    fn from(bound: Bound) -> Self {
+        match bound {
+            Bound::Days => Self::Days,
+            Bound::Size => Self::Size,
+            Bound::Count => Self::Count,
+        }
+    }
+}
+
+/// One piece of evidence of damage.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct DamagedHealth {
+    /// The path of the file under `telemetry/`, for a person.
+    pub path: String,
+    pub kind: DamageKind,
+    /// The place of the damage in the file, in octets: of a frame or of a footer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub place: Option<u64>,
+    /// The range of the damage in the file, in octets: of damaged bytes or of a frame of a month
+    /// file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub range: Option<OctetRange>,
+    /// The rows that the damage lost, where an index names them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rows: Option<u64>,
+}
+
+/// A range of octets of a file, from its first to its end.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OctetRange {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// What was found damaged. The set is closed.
+/// A client that meets a word that it does not know, from a later build, shows it as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DamageKind {
+    /// A frame that an index names, or a head, that does not read.
+    Frame,
+    /// Damaged bytes between valid frames.
+    Bytes,
+    /// A trailer that does not read behind a footer that reads.
+    Trailer,
+    /// A footer that marks damaged bytes, which an earlier start sealed.
+    Footer,
+    /// A frame of a month file of the counts that does not read.
+    MonthFrame,
+}
+
+impl From<&query_log::flow::Damage> for DamagedHealth {
+    fn from(damage: &query_log::flow::Damage) -> Self {
+        let (kind, place, range) = match damage.evidence {
+            Evidence::Frame { at } => (DamageKind::Frame, Some(at), None),
+            Evidence::Bytes { from, to } => {
+                (DamageKind::Bytes, None, Some(OctetRange { from, to }))
+            }
+            Evidence::Trailer { footer } => (DamageKind::Trailer, Some(footer), None),
+            Evidence::Footer => (DamageKind::Footer, None, None),
+            Evidence::MonthFrame { from, to } => {
+                (DamageKind::MonthFrame, None, Some(OctetRange { from, to }))
+            }
+        };
+        Self {
+            path: damage.path.clone(),
+            kind,
+            place,
+            range,
+            rows: damage.rows,
+        }
+    }
+}
+
+/// The evidence past the list.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct DamagedMore {
+    /// The sightings of evidence that the list does not hold.
+    pub count: u64,
+    /// Whether one piece of evidence can count more than once.
+    pub may_repeat: bool,
+}
+
+/// A file of the log that a start set aside, or kept in place.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SetAsideHealth {
+    /// The path of the file under `telemetry/`, for a person.
+    pub path: String,
+    /// The name in `set-aside/` that it took, or that the move tried last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub new_name: Option<String>,
+    /// Why it stayed in place. Absent where the move ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<AsideReason>,
+    /// Where the reason is `failed`: the error, for a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub problem: Option<String>,
+}
+
+/// Why a file stayed in place. The set is closed.
+/// A client that meets a word that it does not know, from a later build, shows it as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AsideReason {
+    /// `set-aside/` holds the most files.
+    Full,
+    /// The file takes `set-aside/` past its bound of octets.
+    Bytes,
+    /// Each name of the file in `set-aside/` for that second is taken.
+    Names,
+    /// The move began, and its end is not known: the file can have both names.
+    Unfinished,
+    /// A step of the move failed.
+    Failed,
+}
+
+impl From<&query_log::flow::Aside> for SetAsideHealth {
+    fn from(aside: &query_log::flow::Aside) -> Self {
+        let (reason, problem) = match &aside.stayed {
+            None => (None, None),
+            Some(Stayed::Full) => (Some(AsideReason::Full), None),
+            Some(Stayed::Bytes) => (Some(AsideReason::Bytes), None),
+            Some(Stayed::Names) => (Some(AsideReason::Names), None),
+            Some(Stayed::Unfinished) => (Some(AsideReason::Unfinished), None),
+            Some(Stayed::Failed(problem)) => (Some(AsideReason::Failed), Some(problem.clone())),
+        };
+        Self {
+            path: aside.path.clone(),
+            new_name: aside.to.clone(),
+            reason,
+            problem,
+        }
+    }
+}
+
+/// What a start did with `set-aside/` past its bound.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SetAsideRoomHealth {
+    pub state: AsideRoomState,
+    /// Where the state is `unlisted`: why the list failed, for a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub problem: Option<String>,
+    /// Where the state is `unlisted`: the octets that the account charges for the folder, the
+    /// most that it may hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub charged: Option<u64>,
+    /// Where the state is `trimmed`: the octets that the folder held, past its bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub held: Option<u64>,
+    /// Where the state is `trimmed`: the octets that stayed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub left: Option<u64>,
+    /// Where the state is `trimmed`: the bound of the folder, in octets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub bound: Option<u64>,
+    /// Where the state is `trimmed`: the paths of the oldest files that the trim deleted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
+    /// Where the state is `trimmed`: the paths of the files whose delete failed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    /// Where the state is `trimmed`: a backup held the folder, so nothing went yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub busy: bool,
+}
+
+/// What a start did with `set-aside/`. The set is closed.
+/// A client that meets a word that it does not know, from a later build, shows it as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AsideRoomState {
+    /// The list of the folder failed, and the account charges its bound.
+    Unlisted,
+    /// The start deleted the oldest files of the folder down to its bound.
+    Trimmed,
+}
+
+impl From<&AsideRoom> for SetAsideRoomHealth {
+    fn from(room: &AsideRoom) -> Self {
+        let none = Self {
+            state: AsideRoomState::Unlisted,
+            problem: None,
+            charged: None,
+            held: None,
+            left: None,
+            bound: None,
+            deleted: Vec::new(),
+            failed: Vec::new(),
+            busy: false,
+        };
+        match room {
+            AsideRoom::Unlisted { problem, charged } => Self {
+                problem: Some(problem.clone()),
+                charged: Some(*charged),
+                ..none
+            },
+            AsideRoom::Trimmed {
+                held,
+                left,
+                bound,
+                deleted,
+                failed,
+                busy,
+            } => Self {
+                state: AsideRoomState::Trimmed,
+                held: Some(*held),
+                left: Some(*left),
+                bound: Some(*bound),
+                deleted: deleted.clone(),
+                failed: failed.clone(),
+                busy: *busy,
+                ..none
+            },
+        }
+    }
+}
+
+/// The hours that a start left without a count: retention deleted frames that only a lost seal
+/// covered. They read as missing in the routes of the stats. Where `through` is before `from`,
+/// no hour is dark.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct UncountedHealth {
+    /// The first hour with no count, in milliseconds since the Unix epoch.
+    pub from: i64,
+    /// The last hour with no count, in milliseconds since the Unix epoch.
+    pub through: i64,
+    /// The questions of those hours that the run took.
+    pub questions: u64,
+    /// Where `through` came from.
+    pub bound: UncountedBound,
+}
+
+/// Where the last hour with no count came from. The set is closed.
+/// A client that meets a word that it does not know, from a later build, shows it as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UncountedBound {
+    /// A head of the log past the gap.
+    Head,
+    /// The clock: a question of a later hour can still hide there.
+    Clock,
+    /// A head of a run whose own bound came from the clock.
+    ClockBefore,
+    /// The latest hour of a question of the files that a job of a redaction deleted, from the
+    /// record of the job.
+    Deleted,
+}
+
+impl From<DarkBound> for UncountedBound {
+    fn from(bound: DarkBound) -> Self {
+        match bound {
+            DarkBound::Head => Self::Head,
+            DarkBound::Clock => Self::Clock,
+            DarkBound::ClockBefore => Self::ClockBefore,
+            DarkBound::Deleted => Self::Deleted,
+        }
+    }
+}
+
+/// The past UTC days whose daily lists are not written yet.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ListsOwedHealth {
+    /// How many days.
+    pub days: u32,
+    /// The start of the first of them, in milliseconds since the Unix epoch.
+    pub first_day: i64,
+    /// A purge of a redaction holds them back until its job ends.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub held: bool,
 }
 
 /// Where a store lives. The set is closed.
@@ -85,8 +482,8 @@ pub struct RequestedPlace {
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct EffectivePlace {
     pub storage: TelemetryStorage,
-    /// The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a
-    /// program to parse.
+    /// The folder of the tree of the log: `telemetry` in the state root, or `telemetry-<id>` in
+    /// the runtime root. A path of this server for a person to read, not for a program to parse.
     pub directory: String,
     /// The room of a store in memory, which only a restart changes. Absent on the disk.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -217,15 +614,18 @@ impl From<&Off> for OffReason {
     }
 }
 
-/// Why a store in memory writes no row now.
+/// Why the log lacks room. With `log_room`, the reason of this build: questions drop and count
+/// while its input is refused or a seal of its counts waits, on the disk and in memory. Where only
+/// the daily lists found no room, the rows go on.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TelemetryFull {
     pub reason: FullReason,
-    /// What the store measured, for a person.
+    /// What the log found, for a person.
     pub problem: String,
 }
 
-/// Why a store in memory is full. The set is closed.
+/// Why the log lacks room. The set is closed. This build sets `log_room` alone: the other words
+/// are those of the store of an earlier build, in memory.
 /// A client that meets a word that it does not know, from a later build, shows it as other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +638,11 @@ pub enum FullReason {
     Sqlite,
     /// A checkpoint failed, and its write-ahead log keeps its room.
     Checkpoint,
+    /// The log refuses its input for room, its start waits for room, or the last close of its
+    /// counts found no room for a seal or for daily lists. Questions drop and count while the
+    /// input is refused or a seal waits. Where only the daily lists found no room, the rows go on.
+    /// The only reason that this build sets.
+    LogRoom,
 }
 
 impl From<&Full> for FullReason {
@@ -301,11 +706,12 @@ pub struct OldCopyHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub directory: Option<String>,
-    /// Where the state is `left`: how many names are there. The log names each file.
+    /// Where the state is `left`: how many names are there, each file of a tree of the log
+    /// with its path. The warning of the log names the first 64 of them and counts the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub files: Option<usize>,
-    /// Where the state is `left`: the octets that its regular files take.
+    pub files: Option<u64>,
+    /// Where the state is `left`: the octets that its regular files of this user take.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub bytes: Option<u64>,
@@ -352,7 +758,7 @@ impl From<&OldCopy> for OldCopyHealth {
                 state: OldCopyState::Left,
                 storage: Some(left.place.root().into()),
                 directory: Some(left.directory.display().to_string()),
-                files: Some(left.files.len()),
+                files: Some(left.count),
                 bytes: Some(left.bytes),
                 boot_unknown: left.boot_unknown,
                 ..none
@@ -374,10 +780,21 @@ impl From<&OldCopy> for OldCopyHealth {
     }
 }
 
+/// The words of `full` where the flow says that the log has no room.
+const LOG_ROOM: &str = "the query log has no room: it refuses its input, its start waits for \
+                        room, or the last close of its counts found no room for a seal or for \
+                        daily lists. Questions drop and count while the input is refused or a \
+                        seal waits. Where only the daily lists found no room, the rows go on";
+
+/// Whole seconds of `age`.
+fn seconds(age: std::time::Duration) -> u64 {
+    age.as_secs()
+}
+
 impl TelemetryHealth {
-    /// The field for `node` of the running revision and the reports of its store, read in one step
-    /// ([`query_log::TelemetryStore::reports`]).
-    pub(crate) fn of(node: &config::Node, reports: &Reports) -> Self {
+    /// The field for `node` of the running revision, the reports of its store and the health of
+    /// its flow where one runs, read in one step ([`query_log::LogStore::reports`]).
+    pub(crate) fn of(node: &config::Node, reports: &Reports, health: Option<&Health>) -> Self {
         Self {
             requested: RequestedPlace {
                 storage: node.telemetry_storage().into(),
@@ -402,10 +819,16 @@ impl TelemetryHealth {
                     _ => None,
                 },
             }),
-            full: reports.full.as_ref().map(|full| TelemetryFull {
-                reason: full.into(),
-                problem: full.to_string(),
-            }),
+            full: match (health, reports.full.as_ref()) {
+                (Some(health), _) if health.full => Some(TelemetryFull {
+                    reason: FullReason::LogRoom,
+                    problem: String::from(LOG_ROOM),
+                }),
+                (_, full) => full.map(|full| TelemetryFull {
+                    reason: full.into(),
+                    problem: full.to_string(),
+                }),
+            },
             unmeasured: reports
                 .unmeasured
                 .as_ref()
@@ -418,6 +841,63 @@ impl TelemetryHealth {
                 problem: emptied.to_string(),
             }),
             old_copy: reports.old_copy.as_ref().map(OldCopyHealth::from),
+            retention: health
+                .and_then(|health| health.retention)
+                .map(|retained| RetentionHealth {
+                    bound: retained.bound.into(),
+                    oldest: retained.oldest_at,
+                }),
+            damaged: health.map_or_else(Vec::new, |health| {
+                health.damaged.iter().map(DamagedHealth::from).collect()
+            }),
+            damaged_more: health
+                .and_then(|health| health.damaged_more)
+                .map(|more| DamagedMore {
+                    count: more.count,
+                    may_repeat: more.may_repeat,
+                }),
+            set_aside: health.map_or_else(Vec::new, |health| {
+                health.set_aside.iter().map(SetAsideHealth::from).collect()
+            }),
+            set_aside_room: health
+                .and_then(|health| health.set_aside_room.as_ref())
+                .map(SetAsideRoomHealth::from),
+            uncounted: health.and_then(|health| health.uncounted).map(|uncounted| {
+                UncountedHealth {
+                    from: uncounted.from,
+                    through: uncounted.through,
+                    questions: uncounted.questions,
+                    bound: uncounted.bound.into(),
+                }
+            }),
+            writes_behind: health.and_then(|health| health.writes_behind).map(seconds),
+            writes_stopped: health
+                .and_then(|health| health.writes_stopped.clone())
+                .map(|problem| TelemetryProblem { problem }),
+            lag: health.and_then(|health| health.lag).map(seconds),
+            lists_owed: health
+                .and_then(|health| health.lists_owed)
+                .map(|owed| ListsOwedHealth {
+                    days: owed.days,
+                    first_day: owed.first_day,
+                    held: owed.held,
+                }),
+            redaction_waits: health
+                .and_then(|health| health.redaction_waits.clone())
+                .map(|problem| TelemetryProblem { problem }),
+            redaction_stopped: health
+                .and_then(|health| health.redaction_stopped.clone())
+                .map(|problem| TelemetryProblem { problem }),
+            redaction_restarts: health.and_then(|health| health.redaction_restarts),
+            rollups_waits: health
+                .and_then(|health| health.rollups_waits.clone())
+                .map(|problem| TelemetryProblem { problem }),
+            rollups_stopped: health
+                .and_then(|health| health.rollups_stopped.clone())
+                .map(|problem| TelemetryProblem { problem }),
+            rollups_from: health
+                .and_then(|health| health.rollups_from)
+                .map(|(year, month)| format!("{year:04}-{month:02}")),
         }
     }
 }

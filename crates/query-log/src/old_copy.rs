@@ -2,9 +2,18 @@
 //!
 //! The server never deletes, renames or writes a file at the old place (the maintainer chose this
 //! on 2026-11-17). It looks there, through `lstat`, `openat` with no link followed and `fstat`, and
-//! says what stays: the absolute directory, the names of the files and their room. It gives no
-//! command: a person checks the directory and deletes the files by hand. The pending record of
-//! `telemetry.place` (its cleanup) ends once the copy is gone.
+//! says what stays: the absolute directory, the names of the files and their room. The tree of
+//! the log of segments that stays there, `telemetry/` in the state root or the directory
+//! `telemetry-<id>` in memory, is walked to its files: each folder opens from the descriptor of
+//! its parent with no link followed, and each name is read with no link followed. A link counts as
+//! one name and is not followed, and a name that goes during the walk is passed over. A folder on
+//! another device, or 16 levels down, counts as one name. The walk reads 100,000 names at most:
+//! past them, the old place reads as not read, and the record stays. Each folder keeps its device
+//! and inode from its read to its open and to the end of its walk, else the look reads as not read,
+//! so a report never pairs the names of one directory with the path of another. The report keeps
+//! the first 64 names, their count and their room. It gives no command: a person checks the
+//! directory and deletes the files by hand. The pending record of `telemetry.place` (its cleanup)
+//! ends once the copy is gone.
 //!
 //! - An old copy in the state root is judged by the state root of this start. Its boot proves
 //!   nothing about a disk directory, and its device number can change at a reboot.
@@ -22,6 +31,7 @@
 //! - Only a name that is not found is absent. Any other refusal of the system is a place that does
 //!   not read, and the record stays.
 
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -86,9 +96,14 @@ pub struct Left {
     pub place: Place,
     /// The directory, as an absolute path that follows no link (`std::path::absolute`).
     pub directory: PathBuf,
-    /// Each name there: in the state root the names of the store, in the runtime root every entry.
+    /// The first 64 names there, in the order of their bytes: in the state root the names
+    /// of the store and each name in its tree, in the runtime root each name in the tree. A name
+    /// in a tree is its path in the old directory, with `/` between its folders. A folder is no
+    /// name: its names are.
     pub files: Vec<LeftFile>,
-    /// The room that the regular files take, in octets.
+    /// How many names are there, those of `files` too.
+    pub count: u64,
+    /// The room that the regular files of this user take, in octets, of every name.
     pub bytes: u64,
     /// A boot is not known, so the server cannot show that this is the copy that it left.
     pub boot_unknown: bool,
@@ -98,8 +113,215 @@ pub struct Left {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftFile {
     pub name: String,
-    /// The room of a regular file, or `None` for anything else at the name.
+    /// The room of a regular file of this user, or `None` for anything else at the name.
     pub bytes: Option<u64>,
+}
+
+/// The most folders deep that the walk of a tree goes. A folder past it counts as one name.
+const DEPTH: usize = 16;
+
+/// The most names that a look reads at an old place, so its work has a bound. A log of segments
+/// holds 32,768 segments at most, with its counts and its folders.
+const MOST_NAMES: usize = 100_000;
+
+/// The most names of an old copy that a report keeps, and that its warning names.
+const NAMED: usize = 64;
+
+/// What a walk found: the first [`NAMED`] names, by their bytes and in their order, with the room
+/// of each, and the count and the room of every name. Two names that read the same once made text
+/// stay two names.
+#[derive(Debug, Default)]
+pub(crate) struct Inventory {
+    first: std::collections::BTreeMap<Vec<u8>, Option<u64>>,
+    count: u64,
+    bytes: u64,
+}
+
+/// The name of the bytes `name` for a person: its text, with each byte that is no UTF-8 as
+/// `\xNN` and each backslash as two, so two names never read the same.
+fn shown_name(name: &[u8]) -> String {
+    let mut shown = String::new();
+    for chunk in name.utf8_chunks() {
+        shown.push_str(&chunk.valid().replace('\\', "\\\\"));
+        for byte in chunk.invalid() {
+            shown.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    shown
+}
+
+impl Inventory {
+    fn push(&mut self, found: Found) {
+        self.count = self.count.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(found.bytes.unwrap_or(0));
+        self.first.insert(found.name, found.bytes);
+        if self.first.len() > NAMED {
+            self.first.pop_last();
+        }
+    }
+}
+
+/// A walk of an old place under `top`: the names that it may still read, the device of its top,
+/// and what it found.
+struct Walk<'a> {
+    top: &'a Path,
+    left: usize,
+    most: usize,
+    device: u64,
+    found: Inventory,
+}
+
+/// The words of a folder that changed while a walk read it.
+fn changed(at: &Path) -> String {
+    format!(
+        "{}: the old place changed while the server read it",
+        at.display()
+    )
+}
+
+/// The words of a call on `at` that failed.
+fn failed(at: &Path, error: rustix::io::Errno) -> String {
+    format!("{}: {}", at.display(), std::io::Error::from(error))
+}
+
+impl<'a> Walk<'a> {
+    fn new(top: &'a Path, device: u64) -> Self {
+        let most = hook::most_names(top).unwrap_or(MOST_NAMES);
+        Self {
+            top,
+            left: most,
+            most,
+            device,
+            found: Inventory::default(),
+        }
+    }
+
+    /// Count one more name read, within the bound of the walk.
+    fn spend(&mut self) -> Result<(), String> {
+        self.left = self.left.checked_sub(1).ok_or_else(|| {
+            format!(
+                "{}: the old place holds more than {} names, so the server stops its look there",
+                self.top.display(),
+                self.most
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Walk the folder `folder`, at `shown`, whose names go under `prefix`, `depth` folders down.
+    /// Each entry read counts against the bound. A read that fails gives its error.
+    fn folder(
+        &mut self,
+        folder: &rustix::fd::OwnedFd,
+        shown: &Path,
+        prefix: &[u8],
+        depth: usize,
+    ) -> Result<(), String> {
+        let listing = rustix::fs::Dir::read_from(folder)
+            .map_err(|error| format!("listing {}", failed(shown, error)))?;
+        for entry in listing {
+            let entry = entry.map_err(|error| format!("listing {}", failed(shown, error)))?;
+            let name = entry.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            self.spend()?;
+            let at = shown.join(std::ffi::OsStr::from_bytes(name));
+            hook::fail_at(&at, Read::Entry)
+                .map_err(|error| format!("{}: {error}", at.display()))?;
+            self.entry(
+                folder,
+                entry.file_name(),
+                &at,
+                [prefix, name].concat(),
+                depth,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The name `name` in `folder`, at `at`, as `path` in the report, which its caller counted
+    /// against the bound: a name that is no folder with the room of a regular file of this user,
+    /// and a folder walked in turn from the descriptor of its parent, with no link followed. A
+    /// name that goes before its read is passed over. A folder 16 levels down, or on another
+    /// device than the top of its tree, counts as one name. At `depth` 0 the name is the top of a
+    /// tree, whose own device the names under it are compared with. A folder whose device and
+    /// inode change from its read to its open, or to the end of its walk, fails the walk.
+    fn entry<N: rustix::path::Arg + Copy>(
+        &mut self,
+        folder: &rustix::fd::OwnedFd,
+        name: N,
+        at: &Path,
+        path: Vec<u8>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let stat = match rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(failed(at, error)),
+        };
+        let one_name = Found {
+            name: path,
+            bytes: None,
+        };
+        if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory {
+            self.found.push(Found::in_tree(one_name.name, &stat, at));
+            return Ok(());
+        }
+        // The top of a tree on its own mount is walked: what is under it is compared with it.
+        if depth == 0 {
+            self.device = device_of(&stat, at);
+        }
+        if depth >= DEPTH || device_of(&stat, at) != self.device {
+            self.found.push(one_name);
+            return Ok(());
+        }
+        hook::before_open(at);
+        let inner = match rustix::fs::openat(
+            folder,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(inner) => inner,
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            // Something that is no folder took the name between the read and the open.
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                self.found.push(one_name);
+                return Ok(());
+            }
+            Err(error) => return Err(failed(at, error)),
+        };
+        let read = super::mount::identity_of(&stat);
+        let opened = rustix::fs::fstat(&inner).map_err(|error| failed(at, error))?;
+        if super::mount::identity_of(&opened) != read {
+            return Err(changed(at));
+        }
+        self.folder(
+            &inner,
+            at,
+            &[one_name.name.as_slice(), b"/"].concat(),
+            depth + 1,
+        )?;
+        hook::after_walk(at);
+        match rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(again) if super::mount::identity_of(&again) == read => Ok(()),
+            _ => Err(changed(at)),
+        }
+    }
+}
+
+/// The device of the name at `at`, as its read gave it.
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "the type of the field differs between platforms"
+)]
+fn device_of(stat: &rustix::fs::Stat, at: &Path) -> u64 {
+    let device = stat.st_dev as u64;
+    match hook::other_device(at) {
+        true => device.wrapping_add(1),
+        false => device,
+    }
 }
 
 /// What a look found.
@@ -347,15 +569,14 @@ impl Watch {
             Verdict::Left { boot_unknown } => Looked::Left(Left {
                 place: cleanup.place,
                 directory,
-                bytes: files
-                    .iter()
-                    .filter_map(|found| found.bytes)
-                    .fold(0, u64::saturating_add),
+                count: files.count,
+                bytes: files.bytes,
                 files: files
+                    .first
                     .into_iter()
-                    .map(|found| LeftFile {
-                        name: found.name,
-                        bytes: found.bytes,
+                    .map(|(name, bytes)| LeftFile {
+                        name: shown_name(&name),
+                        bytes,
                     })
                     .collect(),
                 boot_unknown,
@@ -363,35 +584,63 @@ impl Watch {
         }
     }
 
-    fn state_facts(&self, directory: &Path) -> Result<(Facts, Vec<Found>), String> {
-        let shown = |error: std::io::Error| format!("{}: {error}", directory.display());
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(directory).map_err(shown)? {
-            let entry = entry.map_err(shown)?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+    /// The facts of an old copy in the state root `directory`, read from one descriptor of it: the
+    /// names of the store, and the tree of the log walked from it. The path must still name that
+    /// directory at the end, else the look fails, so a report never pairs these names with
+    /// another directory.
+    fn state_facts(&self, directory: &Path) -> Result<(Facts, Inventory), String> {
+        let shown = |error: rustix::io::Errno| failed(directory, error);
+        let root = rustix::fs::open(
+            directory,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(shown)?;
+        let held = rustix::fs::fstat(&root).map_err(shown)?;
+        let state_root = super::mount::identity_of(&held);
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "the type of the field differs between platforms"
+        )]
+        let mut walk = Walk::new(directory, held.st_dev as u64);
+        let listing = rustix::fs::Dir::read_from(&root)
+            .map_err(|error| format!("listing {}", shown(error)))?;
+        for entry in listing {
+            let entry = entry.map_err(|error| format!("listing {}", shown(error)))?;
+            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                continue;
+            }
+            // Each entry counts against the bound, also one that is no name of the store, so a
+            // state root of many other names cannot make the look read them all.
+            walk.spend()?;
+            let Some(name) = entry.file_name().to_str().ok().map(str::to_owned) else {
                 continue;
             };
-            if !is_store_name(&name) {
+            if name != crate::mount::TREE && !is_store_name(&name) {
                 continue;
             }
-            hook::fail_at(&directory.join(&name), Read::Entry).map_err(shown)?;
-            match std::fs::symlink_metadata(directory.join(&name)) {
-                Ok(metadata) => files.push(Found::of(&name, &metadata)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(shown(error)),
-            }
+            let at = directory.join(&name);
+            hook::fail_at(&at, Read::Entry)
+                .map_err(|error| format!("{}: {error}", at.display()))?;
+            // Only the tree is walked: a folder at a name of the store counts as one name.
+            let depth = if name == crate::mount::TREE { 0 } else { DEPTH };
+            walk.entry(&root, entry.file_name(), &at, name.into_bytes(), depth)?;
         }
-        files.sort_by(|a, b| a.name.cmp(&b.name));
-        let state_root = identity_of(directory).map_err(shown)?;
         // The state root is the old place itself, so only the directory of the store that runs
         // counts here.
         let overlaps = self.overlaps(directory, state_root, false)?;
+        hook::after_walk(directory);
+        if identity_of(directory).map_err(|error| format!("{}: {error}", directory.display()))?
+            != state_root
+        {
+            return Err(changed(directory));
+        }
         Ok((
             Facts::State {
-                any: !files.is_empty(),
+                any: walk.found.count > 0,
                 overlaps,
             },
-            files,
+            walk.found,
         ))
     }
 
@@ -399,7 +648,7 @@ impl Watch {
     /// name only where the look proved it the directory that the record keeps, and apart from the
     /// store that runs and the state root: that store can have the same id under another runtime
     /// root, so a failure before that proof never offers its directory to a person to delete.
-    fn runtime_facts(&self, cleanup: &Cleanup) -> Result<(Facts, Vec<Found>), Unreadable> {
+    fn runtime_facts(&self, cleanup: &Cleanup) -> Result<(Facts, Inventory), Unreadable> {
         let name = cleanup.place.id().directory_name();
         let unnamed = |problem: String| Unreadable {
             problem,
@@ -419,7 +668,10 @@ impl Watch {
         // no failure of a read, and no identity that the system gave again, can name a directory
         // of this boot as that copy.
         if cleanup.boot.is_some() && boot.is_some() && cleanup.boot != boot {
-            return Ok((facts(RuntimeRoot::Missing, AtName::Missing), Vec::new()));
+            return Ok((
+                facts(RuntimeRoot::Missing, AtName::Missing),
+                Inventory::default(),
+            ));
         }
         let runtime = match rustix::fs::open(
             &self.runtime_root,
@@ -428,7 +680,10 @@ impl Watch {
         ) {
             Ok(fd) => fd,
             Err(rustix::io::Errno::NOENT) => {
-                return Ok((facts(RuntimeRoot::Missing, AtName::Missing), Vec::new()));
+                return Ok((
+                    facts(RuntimeRoot::Missing, AtName::Missing),
+                    Inventory::default(),
+                ));
             }
             Err(error) => {
                 return Err(unnamed(format!(
@@ -454,10 +709,10 @@ impl Watch {
         ) {
             Ok(fd) => fd,
             Err(rustix::io::Errno::NOENT) => {
-                return Ok((facts(root, AtName::Missing), Vec::new()));
+                return Ok((facts(root, AtName::Missing), Inventory::default()));
             }
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
-                return Ok((facts(root, AtName::NotDirectory), Vec::new()));
+                return Ok((facts(root, AtName::NotDirectory), Inventory::default()));
             }
             Err(error) => return Err(unnamed(format!("{name}: {}", shown(error)))),
         };
@@ -477,7 +732,7 @@ impl Watch {
                         overlaps,
                     },
                 ),
-                Vec::new(),
+                Inventory::default(),
             ));
         }
         // The directory of the record, apart from the store that runs and the state root: a read
@@ -486,45 +741,34 @@ impl Watch {
             problem,
             named: true,
         };
-        let mut files = Vec::new();
-        let listing = rustix::fs::Dir::read_from(&held)
-            .map_err(|error| named(format!("listing {name}: {}", shown(error))))?;
-        for entry in listing {
-            let entry =
-                entry.map_err(|error| named(format!("listing {name}: {}", shown(error))))?;
-            let entry_name = entry.file_name().to_string_lossy().into_owned();
-            if entry_name == "." || entry_name == ".." {
-                continue;
-            }
-            hook::fail_at(&directory.join(&entry_name), Read::Entry).map_err(|error| {
-                named(format!(
-                    "{}: {error}",
-                    directory.join(&entry_name).display()
-                ))
-            })?;
-            match rustix::fs::statat(&held, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => files.push(Found::of_stat(&entry_name, &stat)),
-                Err(rustix::io::Errno::NOENT) => {}
-                Err(error) => {
-                    return Err(named(format!(
-                        "{}: {}",
-                        directory.join(&entry_name).display(),
-                        shown(error)
-                    )));
-                }
-            }
+        let mut walk = Walk::new(&directory, identity.0);
+        walk.folder(&held, &directory, b"", 1).map_err(named)?;
+        // The name must still give the directory that the walk read.
+        hook::after_walk(&directory);
+        match rustix::fs::statat(&runtime, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(again) if super::mount::identity_of(&again) == identity => {}
+            _ => return Err(named(changed(&directory))),
         }
-        files.sort_by(|a, b| a.name.cmp(&b.name));
+        // And the runtime root must still be at its path: a root renamed and replaced during the
+        // walk leaves the path to another directory, which no report names.
+        hook::after_walk(&self.runtime_root);
+        let at_its_path = match (identity_of(&self.runtime_root), root) {
+            (Ok(now), RuntimeRoot::On(read)) => now == read,
+            _ => false,
+        };
+        if !at_its_path {
+            return Err(unnamed(changed(&self.runtime_root)));
+        }
         Ok((
             facts(
                 root,
                 AtName::Directory {
                     identity,
-                    empty: files.is_empty(),
+                    empty: walk.found.count == 0,
                     overlaps: false,
                 },
             ),
-            files,
+            walk.found,
         ))
     }
 
@@ -605,34 +849,27 @@ impl Watch {
     }
 }
 
-/// A name found at the old place.
+/// A name found at the old place, by its bytes.
 #[derive(Debug, Clone)]
 pub(crate) struct Found {
-    name: String,
+    name: Vec<u8>,
     bytes: Option<u64>,
 }
 
 impl Found {
-    fn of(name: &str, metadata: &std::fs::Metadata) -> Self {
-        Self {
-            name: name.to_owned(),
-            bytes: metadata
-                .file_type()
-                .is_file()
-                .then(|| metadata.blocks().saturating_mul(512)),
-        }
-    }
-
+    /// A name at `name`, of the store or of a tree: a regular file of this user has its room by its blocks, and
+    /// anything else, a link or a file of another user too, none.
     #[allow(
         clippy::unnecessary_cast,
         reason = "the type of the field differs between platforms"
     )]
-    fn of_stat(name: &str, stat: &rustix::fs::Stat) -> Self {
+    fn in_tree(name: Vec<u8>, stat: &rustix::fs::Stat, at: &Path) -> Self {
         let regular =
             rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile;
+        let mine = stat.st_uid == rustix::process::geteuid().as_raw() && !hook::other_user(at);
         Self {
-            name: name.to_owned(),
-            bytes: regular.then(|| (stat.st_blocks as u64).saturating_mul(512)),
+            name,
+            bytes: (regular && mine).then(|| (stat.st_blocks as u64).saturating_mul(512)),
         }
     }
 }
@@ -676,14 +913,20 @@ pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
         Looked::Left(left) if before != Some(&OldCopy::Left(left.clone())) => {
             #[cfg(test)]
             look_now::warned(&left.directory);
-            let files: Vec<String> = left
+            // A tree can hold many files: the report keeps the first of them, and the line names
+            // those and counts the rest.
+            let mut files: Vec<String> = left
                 .files
                 .iter()
                 .map(|file| match file.bytes {
                     Some(bytes) => format!("{} ({bytes} octets)", file.name),
-                    None => format!("{} (no regular file)", file.name),
+                    None => format!("{} (no regular file of this user)", file.name),
                 })
                 .collect();
+            let named = u64::try_from(files.len()).unwrap_or(u64::MAX);
+            if left.count > named {
+                files.push(format!("and {} more", left.count - named));
+            }
             tracing::warn!(target: TARGET,
                 directory = %left.directory.display(),
                 files = %files.join(", "),
@@ -760,6 +1003,101 @@ pub mod hook {
 
     static FAILED: Mutex<Vec<(PathBuf, Read)>> = Mutex::new(Vec::new());
 
+    /// The names that go at their read in a listing, once each.
+    static GOING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Delete the name `path`, a file or a folder, at its read in a listing, as if it went
+    /// between the list and the read.
+    pub(crate) fn going(path: &Path) {
+        GOING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(path.to_path_buf());
+    }
+
+    /// The folders that a link to another folder takes the place of, between their read and
+    /// their open, once each.
+    static LINKED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+    /// The folders that another folder takes the place of after their walk, once each.
+    static SWAPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// The bounds of names of a walk, by its top.
+    static BOUNDS: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    /// The folders that a walk reads as on another device, with each name under them.
+    static DEVICES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// The names that a walk reads as of another user.
+    static USERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn held<T>(list: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+        list.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Put a link to `target` in the place of the folder `path`, after its read and before its
+    /// open, as if a person swapped them.
+    pub(crate) fn link_before_open(path: &Path, target: &Path) {
+        held(&LINKED).push((path.to_path_buf(), target.to_path_buf()));
+    }
+
+    /// Put another folder in the place of the folder `path` after its walk, and keep the old one
+    /// beside it as `path` with `.moved`.
+    pub(crate) fn swap_after_walk(path: &Path) {
+        held(&SWAPPED).push(path.to_path_buf());
+    }
+
+    /// Give the walk of the old place `top` a bound of `names`.
+    pub(crate) fn bound_names(top: &Path, names: usize) {
+        held(&BOUNDS).push((top.to_path_buf(), names));
+    }
+
+    /// Read the folder `path`, and each name under it, as on another device.
+    pub(crate) fn other_device_at(path: &Path) {
+        held(&DEVICES).push(path.to_path_buf());
+    }
+
+    /// Read the name `path` as of another user.
+    pub(crate) fn other_user_at(path: &Path) {
+        held(&USERS).push(path.to_path_buf());
+    }
+
+    pub(super) fn before_open(path: &Path) {
+        let mut linked = held(&LINKED);
+        if let Some(at) = linked.iter().position(|(armed, _)| armed == path) {
+            let (_, target) = linked.remove(at);
+            let _ = std::fs::remove_dir_all(path);
+            let _ = std::os::unix::fs::symlink(target, path);
+        }
+    }
+
+    pub(super) fn after_walk(path: &Path) {
+        let mut swapped = held(&SWAPPED);
+        if let Some(at) = swapped.iter().position(|armed| armed == path) {
+            swapped.remove(at);
+            let mut moved = path.as_os_str().to_owned();
+            moved.push(".moved");
+            let _ = std::fs::rename(path, moved);
+            let _ = std::fs::create_dir(path);
+        }
+    }
+
+    pub(super) fn most_names(top: &Path) -> Option<usize> {
+        held(&BOUNDS)
+            .iter()
+            .find(|(armed, _)| armed == top)
+            .map(|(_, names)| *names)
+    }
+
+    pub(super) fn other_device(path: &Path) -> bool {
+        held(&DEVICES).iter().any(|armed| path.starts_with(armed))
+    }
+
+    pub(super) fn other_user(path: &Path) -> bool {
+        held(&USERS).iter().any(|armed| armed == path)
+    }
+
     fn failed() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Read)>> {
         FAILED
             .lock()
@@ -782,6 +1120,15 @@ pub mod hook {
     }
 
     pub(super) fn fail_at(path: &Path, read: Read) -> std::io::Result<()> {
+        if read == Read::Entry {
+            let mut going = GOING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(at) = going.iter().position(|going| going == path) {
+                going.remove(at);
+                let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
+            }
+        }
         match failed()
             .iter()
             .any(|(armed, at)| armed == path && *at == read)
@@ -801,6 +1148,22 @@ mod hook {
     )]
     pub(super) fn fail_at(_: &std::path::Path, _: super::Read) -> std::io::Result<()> {
         Ok(())
+    }
+
+    pub(super) const fn before_open(_: &std::path::Path) {}
+
+    pub(super) const fn after_walk(_: &std::path::Path) {}
+
+    pub(super) const fn most_names(_: &std::path::Path) -> Option<usize> {
+        None
+    }
+
+    pub(super) const fn other_device(_: &std::path::Path) -> bool {
+        false
+    }
+
+    pub(super) const fn other_user(_: &std::path::Path) -> bool {
+        false
     }
 }
 

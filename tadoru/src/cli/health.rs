@@ -98,10 +98,65 @@ const OFF_WORDS: [&str; 22] = [
     "busy",
 ];
 
+/// What the flow of the query log reports, in the order of `manual/server/cli.md`: `full` for a log
+/// that lacks room, `unmeasured` for one that cannot measure its room, `writes stopped` for a log
+/// that takes no row until a restart, `damaged` for damage that its starts or reads found, `counts
+/// wait` for a seal of the counts that waits, `counts stopped` for counts that write nothing,
+/// `counts from` the oldest month that the counts reach in memory, and `redaction waits`,
+/// `redaction stopped` and `redaction restarted N times` for the job of a redaction.
+fn flow_parts(telemetry: &serde_json::Value, said: &mut String) {
+    let words: [(&str, &str); 8] = [
+        ("full", "full"),
+        // A store in memory that cannot measure its room writes no row either.
+        ("unmeasured", "unmeasured"),
+        // A log whose writes stopped takes no row until a restart.
+        ("writes_stopped", "writes stopped"),
+        // Damage that a start or a read found: `--json` names each file.
+        ("damaged", "damaged"),
+        // While a seal waits, every question drops.
+        ("rollups_waits", "counts wait"),
+        ("rollups_stopped", "counts stopped"),
+        ("redaction_waits", "redaction waits"),
+        // The reads answer 503 until a restart.
+        ("redaction_stopped", "redaction stopped"),
+    ];
+    for (field, word) in words {
+        let more = field == "damaged" && telemetry.get("damaged_more").is_some();
+        if telemetry.get(field).is_some() || more {
+            said.push_str(&format!(", query log {word}"));
+        }
+        // The month of the counts comes after their stop, as both speak of the counts.
+        if field == "rollups_stopped"
+            && let Some(month) = telemetry
+                .get("rollups_from")
+                .and_then(serde_json::Value::as_str)
+                .filter(|month| is_month(month))
+        {
+            said.push_str(&format!(", query log counts from {month}"));
+        }
+    }
+    if let Some(restarts) = telemetry
+        .get("redaction_restarts")
+        .and_then(serde_json::Value::as_u64)
+    {
+        said.push_str(&format!(", query log redaction restarted {restarts} times"));
+    }
+}
+
+/// Whether `text` is a month as `YYYY-MM`, so a word of a later server never reaches the line.
+fn is_month(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 7
+        && bytes[4] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(at, byte)| at == 4 || byte.is_ascii_digit())
+}
+
 /// What the line says of the place of the query log after its state: `in memory` for a log that
-/// runs there, the reason word of a log that is off, `full` for a log in memory that writes no row
-/// for want of room, and the directory of an old copy, and `unmeasured` for one that cannot measure
-/// its room. None of them changes the exit code.
+/// runs there, the reason word of a log that is off, then what its flow reports in any state
+/// ([`flow_parts`]), and the directory of an old copy. None of them changes the exit code.
 fn telemetry_parts(state: &str, telemetry: Option<&serde_json::Value>) -> String {
     let Some(telemetry) = telemetry else {
         return String::new();
@@ -134,16 +189,11 @@ fn telemetry_parts(state: &str, telemetry: Option<&serde_json::Value>) -> String
                 Some("other") => said.push_str(" in other storage"),
                 _ => {}
             }
-            if telemetry.get("full").is_some() {
-                said.push_str(", query log full");
-            }
-            // A store in memory that cannot measure its room writes no row either.
-            if telemetry.get("unmeasured").is_some() {
-                said.push_str(", query log unmeasured");
-            }
         }
         _ => {}
     }
+    // In every state: a start can wait for room, or find damage, before the log is ready.
+    flow_parts(telemetry, &mut said);
     if let Some(old_copy) = telemetry.get("old_copy") {
         match (
             word(old_copy, "state").map(|state| known(state, &["unknown", "left", "unread"])),

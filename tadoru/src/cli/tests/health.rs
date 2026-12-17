@@ -202,8 +202,9 @@ fn the_health_line_keeps_the_order_of_the_manual() {
     );
 }
 
-/// The line names a query log in memory, the reason of a log that is off, a full log and an
-/// old copy, as `manual/server/cli.md` gives them. Break: leave the place out of the line.
+/// The line names a query log in memory, the reason of a log that is off, a full log, a log whose
+/// writes stopped, a damaged log and an old copy, as `manual/server/cli.md` gives them. Breaks:
+/// leave the place out of the line; leave the writes that stopped out of the line.
 #[test]
 fn the_health_line_names_the_place_of_the_query_log() {
     let line = |health: serde_json::Value| super::health_line(12, &health);
@@ -268,6 +269,29 @@ fn the_health_line_names_the_place_of_the_query_log() {
         })),
         "ok, revision 12, query log ready in memory, query log unmeasured"
     );
+    // A log whose writes stopped, and one with damage, which `--json` names.
+    assert_eq!(
+        line(serde_json::json!({
+            "query_log": "ready",
+            "telemetry": {"requested": {"storage": "disk", "memory_mib": 128},
+                          "effective": {"storage": "disk", "directory": "/var/lib/tadoru"},
+                          "full": {"reason": "log_room", "problem": "p"},
+                          "writes_stopped": {"problem": "p"},
+                          "damaged": [{"path": "log/2026/12/02/001.seg", "kind": "frame",
+                                       "place": 0}]},
+        })),
+        "ok, revision 12, query log ready, query log full, query log writes stopped, query log \
+         damaged"
+    );
+    assert_eq!(
+        line(serde_json::json!({
+            "query_log": "ready",
+            "telemetry": {"requested": {"storage": "disk", "memory_mib": 128},
+                          "effective": {"storage": "disk", "directory": "/var/lib/tadoru"},
+                          "damaged_more": {"count": 2, "may_repeat": false}},
+        })),
+        "ok, revision 12, query log ready, query log damaged"
+    );
     // Words of a later server read as other.
     assert_eq!(
         line(serde_json::json!({
@@ -285,6 +309,50 @@ fn the_health_line_names_the_place_of_the_query_log() {
                           "effective": {"storage": "a_later_storage", "directory": "/x"}},
         })),
         "ok, revision 12, query log ready in other storage"
+    );
+}
+
+/// The line names what the flow of the query log reports in every state: a log that opens names
+/// its room and its damage too, and each wait and stop of the counts and of a redaction has its
+/// words, as `manual/server/cli.md` gives them. A month of a later server that is no month stays
+/// out. Breaks: name the flow only for a log that is ready; leave the stop of a redaction out of
+/// the line; leave the wait of a seal out of the line.
+#[test]
+fn the_health_line_names_each_wait_and_stop_of_the_flow() {
+    let line = |health: serde_json::Value| super::health_line(12, &health);
+    assert_eq!(
+        line(serde_json::json!({
+            "query_log": "opening",
+            "telemetry": {"requested": {"storage": "disk", "memory_mib": 128},
+                          "full": {"reason": "log_room", "problem": "p"},
+                          "damaged": [{"path": "log/2026/12/02/001.seg", "kind": "frame"}]},
+        })),
+        "ok, revision 12, query log opening, query log full, query log damaged"
+    );
+    assert_eq!(
+        line(serde_json::json!({
+            "query_log": "ready",
+            "telemetry": {"requested": {"storage": "memory", "memory_mib": 128},
+                          "effective": {"storage": "memory", "directory": "/run/tadoru/t",
+                                        "memory_mib": 128},
+                          "rollups_waits": {"problem": "p"},
+                          "rollups_stopped": {"problem": "p"},
+                          "rollups_from": "2026-11",
+                          "redaction_waits": {"problem": "p"},
+                          "redaction_stopped": {"problem": "p"},
+                          "redaction_restarts": 5},
+        })),
+        "ok, revision 12, query log ready in memory, query log counts wait, query log counts \
+         stopped, query log counts from 2026-11, query log redaction waits, query log redaction \
+         stopped, query log redaction restarted 5 times"
+    );
+    assert_eq!(
+        line(serde_json::json!({
+            "query_log": "ready",
+            "telemetry": {"requested": {"storage": "disk", "memory_mib": 128},
+                          "rollups_from": "a later word"},
+        })),
+        "ok, revision 12, query log ready"
     );
 }
 

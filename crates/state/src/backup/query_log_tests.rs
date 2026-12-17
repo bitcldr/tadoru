@@ -703,6 +703,7 @@ fn a_restore_says_what_the_start_after_it_reports() {
                 name: String::from("telemetry.sqlite"),
                 bytes: Some(bytes),
             }],
+            count: 1,
             bytes,
             boot_unknown: false,
         }))

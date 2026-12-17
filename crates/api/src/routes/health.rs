@@ -125,13 +125,16 @@ pub struct Health {
     /// credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub listener_devices: Vec<crate::listener_device_health::ListenerDeviceHealth>,
-    /// The state of the query log: `opening` while the database opens, `ready` once it is open,
+    /// The state of the query log: `opening` while the log opens, `ready` once its flow runs,
     /// and `off` when it did not open or this build has no query log.
-    /// The server answers DNS in all three. A write that
-    /// fails after `ready` shows as lost rows in the server log, not in this field.
+    /// The server answers DNS in all three. A log that is `ready` can still drop questions or
+    /// refuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and
+    /// `redaction_stopped`.
     pub query_log: QueryLogHealth,
-    /// Where the query log is asked to run and where it runs, and why it is off, full,
-    /// unmeasured, started empty or beside an old copy.
+    /// Where the query log is asked to run and where it runs, why it is off, full or beside an
+    /// old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how
+    /// far its writes are behind, and each wait or stop of its writes, its counts and its
+    /// redactions.
     /// Absent on the answer that needs no credential, and where this build has no query log.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -1043,9 +1046,9 @@ pub(super) async fn health(
         .as_ref()
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
-    // The state of the query log and its reports in one read, so `query_log` and `telemetry`
-    // never disagree.
-    let reports = state.queries.as_ref().map(|store| store.reports().0);
+    // The state of the query log, its reports and the health of its flow in one read, so
+    // `query_log` and `telemetry` never disagree.
+    let reports = state.queries.as_ref().map(query_log::LogStore::reports);
     Json(Health {
         live: true,
         revision: Revision::new(snapshot.revision),
@@ -1056,10 +1059,10 @@ pub(super) async fn health(
             .map(ToString::to_string)
             .collect(),
         upstreams: snapshot.server.forwarders().len(),
-        query_log: QueryLogHealth::of(reports.as_ref().map(|reports| reports.lifecycle)),
-        telemetry: reports
-            .as_ref()
-            .map(|reports| crate::telemetry_health::TelemetryHealth::of(&snapshot.node, reports)),
+        query_log: QueryLogHealth::of(reports.as_ref().map(|(reports, _)| reports.lifecycle)),
+        telemetry: reports.as_ref().map(|(reports, health)| {
+            crate::telemetry_health::TelemetryHealth::of(&snapshot.node, reports, health.as_ref())
+        }),
         last_failure,
         blocking: state
             .blocking

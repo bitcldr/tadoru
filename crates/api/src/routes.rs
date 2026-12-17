@@ -1448,7 +1448,11 @@ impl utoipa::Modify for HealthIsEither {
 ///   list alone, and both top lists carry `names_since`.
 /// - 4: `POST /api/tokens` needs `password`, the current password of the account, and
 ///   `PUT /api/accounts/{account}/password` answers 200 with `tokens_ended` in place of 204.
-pub const CONTRACT_VERSION: &str = "4";
+/// - 5: the query log runs on a log of segments. The routes of the log and of the stats answer
+///   503 `still-clearing` while a redaction runs and 429 `busy` past their bounds, `behind` is
+///   always false, `GET /api/stats/hourly` gains `estimated`, both top lists gain
+///   `rounded_to_days`, and `telemetry` of the health gains the health of the flow of the log.
+pub const CONTRACT_VERSION: &str = "5";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

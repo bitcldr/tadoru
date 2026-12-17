@@ -137,8 +137,12 @@ pub struct Hour {
     pub rcodes: Option<BTreeMap<String, u64>>,
     /// Whether the hour is still being counted: the hour of the clock, the open hour of the query
     /// log, or the hour after it. Its counts come from what the log counted so far, which a read
-    /// sees within a second of a question. An hour that reads `false` can still change: a late
-    /// question of it counts as a correction.
+    /// sees about a minute after a question: the counts take a row once a flush of the log
+    /// appends it, every 60 seconds or sooner on a busy server. A read then sees them once the
+    /// view of the counts is built again: a build is due 5 seconds after the start of the last
+    /// one, or 20 times the time of the last build after its start where that is longer, and the
+    /// view shows its counts once that build ends. An hour that reads `false` can still change: a
+    /// late question of it counts as a correction.
     pub counting: bool,
     /// Always `false`: each hour answers every question that the log counted. A client of an
     /// earlier build read `true` as an hour that answered only what was folded of it.
@@ -392,8 +396,8 @@ pub const MAX_RANKED: usize = 1000;
 ///
 /// From the counts of the hours, which the query log keeps for `stats_retention_days` after the
 /// hour they count, so they outlive the rows. The hour of the clock, the open hour of the log and
-/// the hour after it come from what the log counted so far, which a read sees within a second of
-/// a question, and `counting` marks them. `behind` is always `false`.
+/// the hour after it come from what the log counted so far, which a read sees about a minute
+/// after a question, and `counting` marks them. `behind` is always `false`.
 ///
 /// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 /// range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -459,7 +463,8 @@ pub(super) async fn hourly(
 /// The busiest names or clients across a range.
 ///
 /// From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come
-/// from what the log counted so far, which a read sees within a second of a question. With
+/// from what the log counted so far, which a read sees about a minute after a question, as
+/// `counting` of `GET /api/stats/hourly` says. With
 /// `store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its
 /// new questions.
 ///
@@ -601,14 +606,15 @@ pub struct TopBlocked {
     /// Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a
     /// name that was 1001st in each of many hours can have the most blocks in the range and still
     /// be missing. It is `false` where any hour of the range holds a partial list or none: more
-    /// than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
-    /// with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
-    /// too for an hour whose count is missing or lost a part, an hour with a correction of a late
-    /// question, a day of the range that is not exact, and a range whose names pass the bound of
-    /// the merge of one read, where the rest goes to `other`. The hour that holds now answers from
-    /// what the log counted so far, and is exact by the same rules. And it is `false` for an hour
-    /// of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for
-    /// questions that no row holds.
+    /// than 1000 blocked names in an hour, an hour counted with `store_names` off, or an hour
+    /// whose names a purge of `name` dropped. It is `false` too where an hour of the range has no
+    /// known count or lost a part, or holds a correction of a late question, and where a day of
+    /// the range is not exact by its month file of the counts. It is `false` where the merge of
+    /// the lists reached its bound of memory, so later names went to `other`, and where the range
+    /// holds hours after the last seal that the log cannot read yet. The hour that holds now
+    /// answers from what the log counted so far, and is exact by the same rules. And it is
+    /// `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its
+    /// list stands for questions that no row holds.
     pub exact: bool,
     /// The start of the oldest hour of the range whose list names a blocked name, in milliseconds
     /// since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names

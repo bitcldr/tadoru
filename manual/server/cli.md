@@ -1872,12 +1872,26 @@ ok, revision 12, 3 of 3 blocklists serving, query log ready in memory
 ok, revision 12, 3 of 3 blocklists serving, query log off: not_memory
 ```
 
-The line adds `query log full` while a query log in memory writes no row for want of room. It adds
-`query log unmeasured` while it writes none because its room cannot be measured. It adds `an old
-copy of the query log at` its directory while a change of `telemetry_storage` left one. A word that
-this build does not know, from a later server, reads as `other`. The `telemetry` object of `--json`
-holds the whole report: the place that `node.toml` asks for, the place where the log runs, and each
-reason. None of them changes the exit code.
+In every state, the line then names what the flow of the log reports. A log that is `ready` can
+still drop questions or refuse reads, and these words say why:
+
+- `query log full` while the log lacks room: for its input, for its start, or for a seal or the
+  daily lists of its counts. Questions drop while its input is refused or a seal waits.
+- `query log writes stopped` while the log takes no row until a restart.
+- `query log damaged` where a start or a read of the log found damage, which `telemetry.damaged` of
+  `--json` names file by file.
+- `query log counts wait` while a seal of the counts waits, and every question drops.
+  `query log counts stopped` where the counts write nothing in this run. `query log counts from` a
+  month, in memory, where a delete for room left the counts no older than that month.
+- `query log redaction waits` while the job of a redaction waits and goes on by itself, and
+  `query log redaction stopped` where it stopped or stalled: the routes of the log answer 503 until
+  a restart. `query log redaction restarted 5 times` where the starts went on with one job more
+  than 3 times.
+
+The line adds `an old copy of the query log at` its directory while a change of
+`telemetry_storage` left one. A word that this build does not know, from a later server, reads as
+`other`. The `telemetry` object of `--json` holds the whole report: the place that `node.toml` asks
+for, the place where the log runs, and each reason. None of them changes the exit code.
 
 The line also names the clock, where no time client set it yet or where it reads earlier than this
 build:

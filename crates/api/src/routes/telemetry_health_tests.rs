@@ -30,7 +30,7 @@ fn node(text: &str) -> config::Node {
 }
 
 fn field(node: &config::Node, reports: Reports) -> serde_json::Value {
-    serde_json::to_value(TelemetryHealth::of(node, &reports)).unwrap()
+    serde_json::to_value(TelemetryHealth::of(node, &reports, None)).unwrap()
 }
 
 /// The reports of a ready store with nothing to say.
@@ -364,6 +364,8 @@ fn the_states_of_an_old_copy() {
                         bytes: None,
                     },
                 ],
+                // The report keeps the first names alone: `files` is the count of all.
+                count: 70,
                 bytes: 4096,
                 boot_unknown: true,
             }),
@@ -371,7 +373,7 @@ fn the_states_of_an_old_copy() {
                 "state": "left",
                 "storage": "memory",
                 "directory": "/run/tadoru/telemetry-old",
-                "files": 2,
+                "files": 70,
                 "bytes": 4096,
                 "boot_unknown": true
             }),
@@ -455,4 +457,333 @@ fn every_reason_of_off_is_in_its_list() {
         words.iter().map(ToString::to_string).collect();
     assert_eq!(distinct.len(), words.len());
     assert_eq!(words.len(), 22);
+}
+
+/// The health of a flow with nothing to say: the start passed, the writes keep up, no retention
+/// ran, and nothing was found.
+fn quiet() -> query_log::flow::Health {
+    query_log::flow::Health {
+        starting: false,
+        writes_behind: None,
+        writes_stopped: None,
+        lag: None,
+        full: false,
+        retention: None,
+        rollups_waits: None,
+        late_dropped: 0,
+        lists_dropped: 0,
+        rollups_stopped: None,
+        redaction_restarts: None,
+        redaction_stopped: None,
+        redaction_waits: None,
+        rollups_from: None,
+        lists_owed: None,
+        damaged: Vec::new(),
+        damaged_more: None,
+        set_aside: Vec::new(),
+        set_aside_room: None,
+        uncounted: None,
+    }
+}
+
+/// The field for a ready store with the health `health`.
+fn with_health(health: &query_log::flow::Health) -> serde_json::Value {
+    let node = node("");
+    serde_json::to_value(TelemetryHealth::of(&node, &reports(), Some(health))).unwrap()
+}
+
+/// The names of the fields of the health of the flow in `telemetry`.
+const FLOW_FIELDS: [&str; 16] = [
+    "retention",
+    "damaged",
+    "damaged_more",
+    "set_aside",
+    "set_aside_room",
+    "uncounted",
+    "writes_behind",
+    "writes_stopped",
+    "lag",
+    "lists_owed",
+    "redaction_waits",
+    "redaction_stopped",
+    "redaction_restarts",
+    "rollups_waits",
+    "rollups_stopped",
+    "rollups_from",
+];
+
+/// Each field of the health of the flow, from a planted health: absent where the flow has nothing
+/// to say, and with its words and figures where it has. `full` takes `log_room` from the flow. The
+/// fields that the log of this build never sets stay absent. Break: drop the
+/// `skip_serializing_if` of `uncounted`, and a quiet flow says `"uncounted": null`. Breaks:
+/// leave `redaction_stopped` out; leave `rollups_waits` out; give the month of
+/// `rollups_from` with no leading zero.
+#[test]
+fn each_field_of_the_flow_is_set_or_absent() {
+    use query_log::flow::{
+        Aside, AsideRoom, Bound, Damage, DarkBound, Evidence, ListsOwed, More, Retained, Stayed,
+        Uncounted,
+    };
+    let read = with_health(&quiet());
+    for name in FLOW_FIELDS.iter().chain(&["full", "unmeasured", "emptied"]) {
+        assert!(read.get(*name).is_none(), "{name}: {read}");
+    }
+
+    let loud = query_log::flow::Health {
+        writes_behind: Some(std::time::Duration::from_millis(7_400)),
+        writes_stopped: Some(String::from("a write of the log failed")),
+        lag: Some(std::time::Duration::from_secs(3)),
+        full: true,
+        retention: Some(Retained {
+            bound: Bound::Size,
+            oldest_at: Some(1_789_134_000_000),
+        }),
+        redaction_waits: Some(String::from("the floor of the seals")),
+        redaction_stopped: Some(String::from("a job stalled")),
+        redaction_restarts: Some(5),
+        rollups_waits: Some(String::from("a month file does not read")),
+        rollups_stopped: Some(String::from("a month file of a later version")),
+        rollups_from: Some((2026, 3)),
+        lists_owed: Some(ListsOwed {
+            days: 2,
+            first_day: 1_789_084_800_000,
+            held: true,
+        }),
+        damaged: vec![
+            Damage {
+                path: String::from("log/2026/12/02/001.seg"),
+                evidence: Evidence::Frame { at: 4096 },
+                rows: Some(12),
+            },
+            Damage {
+                path: String::from("log/2026/12/02/002.seg"),
+                evidence: Evidence::Bytes { from: 10, to: 90 },
+                rows: None,
+            },
+            Damage {
+                path: String::from("log/2026/12/02/003.seg"),
+                evidence: Evidence::Trailer { footer: 700 },
+                rows: None,
+            },
+            Damage {
+                path: String::from("log/2026/12/02/004.seg"),
+                evidence: Evidence::Footer,
+                rows: None,
+            },
+            Damage {
+                path: String::from("rollups/2026-12.month"),
+                evidence: Evidence::MonthFrame { from: 5, to: 50 },
+                rows: None,
+            },
+        ],
+        damaged_more: Some(More {
+            count: 3,
+            may_repeat: true,
+        }),
+        set_aside: vec![
+            Aside {
+                path: String::from("log/2026/12/02/005.seg"),
+                to: Some(String::from("005-1789134000.seg")),
+                stayed: None,
+            },
+            Aside {
+                path: String::from("log/2026/12/02/006.seg"),
+                to: None,
+                stayed: Some(Stayed::Failed(String::from("a rename failed"))),
+            },
+            Aside {
+                path: String::from("log/2026/12/02/007.seg"),
+                to: None,
+                stayed: Some(Stayed::Bytes),
+            },
+        ],
+        set_aside_room: Some(AsideRoom::Trimmed {
+            held: 900,
+            left: 400,
+            bound: 500,
+            deleted: vec![String::from("set-aside/001-1.seg")],
+            failed: Vec::new(),
+            busy: false,
+        }),
+        uncounted: Some(Uncounted {
+            from: 1_789_134_000_000,
+            through: 1_789_137_600_000,
+            questions: 42,
+            bound: DarkBound::ClockBefore,
+        }),
+        ..quiet()
+    };
+    let read = with_health(&loud);
+    assert_eq!(read["writes_behind"], 7, "{read}");
+    assert_eq!(read["lag"], 3, "{read}");
+    assert_eq!(
+        read["writes_stopped"],
+        serde_json::json!({"problem": "a write of the log failed"})
+    );
+    assert_eq!(read["full"]["reason"], "log_room", "{read}");
+    assert_eq!(
+        read["retention"],
+        serde_json::json!({"bound": "size", "oldest": 1_789_134_000_000_i64})
+    );
+    assert_eq!(
+        read["redaction_waits"],
+        serde_json::json!({"problem": "the floor of the seals"})
+    );
+    // Each state in which the log drops questions or refuses reads has its reason.
+    assert_eq!(
+        read["redaction_stopped"],
+        serde_json::json!({"problem": "a job stalled"})
+    );
+    assert_eq!(read["redaction_restarts"], 5, "{read}");
+    assert_eq!(
+        read["rollups_waits"],
+        serde_json::json!({"problem": "a month file does not read"})
+    );
+    assert_eq!(
+        read["rollups_stopped"],
+        serde_json::json!({"problem": "a month file of a later version"})
+    );
+    assert_eq!(read["rollups_from"], "2026-03", "{read}");
+    assert_eq!(
+        read["lists_owed"],
+        serde_json::json!({"days": 2, "first_day": 1_789_084_800_000_i64, "held": true})
+    );
+    assert_eq!(
+        read["damaged"],
+        serde_json::json!([
+            {"path": "log/2026/12/02/001.seg", "kind": "frame", "place": 4096, "rows": 12},
+            {"path": "log/2026/12/02/002.seg", "kind": "bytes", "range": {"from": 10, "to": 90}},
+            {"path": "log/2026/12/02/003.seg", "kind": "trailer", "place": 700},
+            {"path": "log/2026/12/02/004.seg", "kind": "footer"},
+            {"path": "rollups/2026-12.month", "kind": "month_frame", "range": {"from": 5, "to": 50}},
+        ])
+    );
+    assert_eq!(
+        read["damaged_more"],
+        serde_json::json!({"count": 3, "may_repeat": true})
+    );
+    assert_eq!(
+        read["set_aside"],
+        serde_json::json!([
+            {"path": "log/2026/12/02/005.seg", "new_name": "005-1789134000.seg"},
+            {"path": "log/2026/12/02/006.seg", "reason": "failed", "problem": "a rename failed"},
+            {"path": "log/2026/12/02/007.seg", "reason": "bytes"},
+        ])
+    );
+    assert_eq!(
+        read["set_aside_room"],
+        serde_json::json!({"state": "trimmed", "held": 900, "left": 400, "bound": 500,
+                           "deleted": ["set-aside/001-1.seg"]})
+    );
+    assert_eq!(
+        read["uncounted"],
+        serde_json::json!({"from": 1_789_134_000_000_i64, "through": 1_789_137_600_000_i64,
+                           "questions": 42, "bound": "clock_before"})
+    );
+    assert!(read.get("unmeasured").is_none() && read.get("emptied").is_none());
+
+    let unlisted = query_log::flow::Health {
+        set_aside_room: Some(AsideRoom::Unlisted {
+            problem: String::from("a list failed"),
+            charged: 64,
+        }),
+        uncounted: Some(Uncounted {
+            from: 1,
+            through: 0,
+            questions: 0,
+            bound: DarkBound::Head,
+        }),
+        ..quiet()
+    };
+    let read = with_health(&unlisted);
+    assert_eq!(
+        read["set_aside_room"],
+        serde_json::json!({"state": "unlisted", "problem": "a list failed", "charged": 64})
+    );
+    assert_eq!(read["uncounted"]["bound"], "head");
+    let clock = query_log::flow::Health {
+        uncounted: Some(Uncounted {
+            from: 1,
+            through: 2,
+            questions: 0,
+            bound: DarkBound::Clock,
+        }),
+        ..quiet()
+    };
+    assert_eq!(with_health(&clock)["uncounted"]["bound"], "clock");
+    let deleted = query_log::flow::Health {
+        uncounted: Some(Uncounted {
+            from: 1,
+            through: 2,
+            questions: 0,
+            bound: DarkBound::Deleted,
+        }),
+        ..quiet()
+    };
+    assert_eq!(with_health(&deleted)["uncounted"]["bound"], "deleted");
+}
+
+/// The OpenAPI document declares each field of the health of the flow in `telemetry`, the word
+/// `log_room` of `full` and the words of `bound` of `uncounted`, at the contract 5. Break: keep
+/// the contract at 4.
+#[tokio::test]
+async fn the_document_declares_the_health_of_the_flow_at_contract_5() {
+    let (_dir, router, _) = crate::routes::tests::served();
+    let (_, body) =
+        crate::routes::tests::call(&router, crate::routes::tests::get("/api/openapi.json")).await;
+    let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(document["info"]["version"], "5");
+    let schemas = &document["components"]["schemas"];
+    let properties = &schemas["TelemetryHealth"]["properties"];
+    for name in FLOW_FIELDS {
+        assert!(properties.get(name).is_some(), "{name}: {properties}");
+    }
+    let words = |schema: &str| -> Vec<String> {
+        schemas[schema]["enum"]
+            .as_array()
+            .map(|words| {
+                words
+                    .iter()
+                    .filter_map(|word| word.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(words("FullReason").contains(&String::from("log_room")));
+    assert_eq!(
+        words("UncountedBound"),
+        ["head", "clock", "clock_before", "deleted"]
+    );
+    assert_eq!(
+        words("DamageKind"),
+        ["frame", "bytes", "trailer", "footer", "month_frame"]
+    );
+}
+
+/// The health of the flow that runs reaches `GET /api/health`: a start on a tree whose segment
+/// does not read sets it aside, and `telemetry.set_aside` names it. Break: give the field the
+/// reports of the store alone, and the set aside is absent.
+#[tokio::test]
+async fn the_health_of_the_flow_reaches_the_route() {
+    let (_dir, mut state, _manager, _) = crate::testing::served();
+    let root = tempfile::tempdir().unwrap();
+    let segment = root.path().join("telemetry/log/2026/12/02");
+    std::fs::create_dir_all(&segment).unwrap();
+    std::fs::write(segment.join("001.seg"), vec![0x5a_u8; 4096]).unwrap();
+    let mut running = crate::routes::tests::with_unplaced_log(&mut state);
+    crate::routes::tests::place_log(&mut running, root.path());
+    assert_eq!(
+        crate::routes::tests::settled(&running.store).await,
+        Lifecycle::Ready
+    );
+    let socket = crate::testing::router(state, crate::Door::Socket);
+    let (status, read) = health_of(&socket, &[]).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{read}");
+    let aside = &read["telemetry"]["set_aside"];
+    assert_eq!(
+        aside[0]["path"], "log/2026/12/02/001.seg",
+        "{}",
+        read["telemetry"]
+    );
+    drop(running);
 }
