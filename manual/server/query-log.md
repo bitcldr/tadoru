@@ -25,6 +25,19 @@ holds 8 MiB at most. Past a bound, an item drops and is counted, a read answers 
 figure of the statistics becomes an estimate. So a burst of long rows never grows the memory of
 the server.
 
+The bounds of all the parts add up to about 698 MiB, under the worst rows that the settings allow
+and the default five years of hourly counts. A test of the build measures the whole store under such
+rows, as the peak resident memory (`VmHWM`) of a test process. That figure leaves out memory that
+the store allocates and never touches. The log holds three segments of 64 MiB, two of them sealed,
+with frames at their bound and rows whose paths of 1,200 bytes do not compress, and the month files
+of five worst years. The writer waits in a sync, the queue fills to its bytes, four reads of pages
+run at once, and two merges pass their bound. In the steady state the peak of the process was 112.0
+MiB, 70.3 MiB over its setup, and the reads took 50.6 MiB of that. With the queue full as the store
+started, the setup is a store that is not placed yet, so the rise holds the start of the store too:
+the peak was 120.7 MiB, 105.7 MiB over its setup, and the reads took 49.7 MiB. Each figure is the
+highest of three runs. The test fails where the store rises past 663 MiB, or the reads alone past
+238 MiB.
+
 ## While the log opens
 
 The server opens the query log beside its start, and answers DNS before the log is open. On most

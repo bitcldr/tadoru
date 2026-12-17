@@ -85,8 +85,10 @@ const CEILINGS: [(&str, u64); 4] = [
     ("frames", bound() as u64 + MIB + MIB + STACKS),
 ];
 
-/// The ceiling of the rise of the whole store: the sum of the bounds of the table of memory,
-/// about 663 MiB under the worst rows with the default five years of seals.
+/// The ceiling of the rise of the whole store: 663 MiB, the sum of the bounds of the table of
+/// memory before the dictionary and the index of the open segment were published, under the worst
+/// rows with the default five years of seals. The table now sums to about 698 MiB, so the test
+/// holds the store below it.
 const WHOLE_CEILING: u64 = 663 * MIB;
 
 /// The segments of 64 MiB of the log of the whole store: two sealed and one open.
@@ -424,11 +426,12 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// The parent of the whole store: it makes the state root once, and runs each child of the whole
-/// store on a copy of its own, then checks the rise of each against the sum of the bounds of the
-/// table of memory, 663 MiB, and the rise of its reads alone against the rows of the table that
-/// the reads press, [`READS_CEILING`]. Each child prints its peak, the whole `VmHWM` of the child,
-/// and its rise over its setup apart. It skips where `/proc/self/status` cannot be read. Break:
-/// a read that holds the whole segment that it reads, and lets it go at the end of the segment.
+/// store on a copy of its own, then checks the rise of each against [`WHOLE_CEILING`], 663 MiB,
+/// below the sum of the bounds of the table of memory, and the rise of its reads alone against the
+/// rows of the table that the reads press, [`READS_CEILING`]. Each child prints its peak, the whole
+/// `VmHWM` of the child, and its rise over its setup apart. It skips where `/proc/self/status`
+/// cannot be read. Break: a read that holds the whole segment that it reads, and lets it go at the
+/// end of the segment.
 #[test]
 fn the_peak_of_the_whole_store_stays_within_the_table() {
     if let Err(why) = status_field("VmHWM:") {
