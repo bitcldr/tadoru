@@ -39,6 +39,7 @@ These pages are for whoever builds, measures or changes the server:
 
 | Page                                                | Read it for                                           |
 | --------------------------------------------------- | ----------------------------------------------------- |
+| [How Tadoru is built](server/architecture.md)       | The parts, the storage, the API, the console, threads |
 | [Build and test from source](server/building.md)    | Build from source, tests, lints and fuzzing           |
 | [The crates](server/crates.md)                      | What each crate of the workspace holds                |
 | [Measure how fast it answers](server/benchmarks.md) | Measure how fast your own hardware answers            |
