@@ -2219,7 +2219,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`, a field of the read alone: its `[update]` table as the file writes it, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no local root with this id |
@@ -5768,6 +5768,18 @@ The evidence past the list.
 | `count` | integer | yes | The sightings of evidence that the list does not hold. |
 | `may_repeat` | boolean | yes | Whether one piece of evidence can count more than once. |
 
+<a id="schema-defaultttlrow"></a>
+
+### DefaultTtlRow
+
+The lifetime of a record that an add gives a primary zone where it names none: the key of
+`zone.toml`, and the value that applies.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `in_force` | integer | yes | The lifetime that an add gives a record that names none, in seconds: `set`, else `default_ttl` of `[zones]`. |
+| `set` | integer or `null` | yes | The `default_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone inherits. Sent back as `default_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it. |
+
 <a id="schema-difference"></a>
 
 ### Difference
@@ -8204,6 +8216,26 @@ How the server moves the serial of a zone.
 
 One of `increment`, `unixtime`, `date`.
 
+<a id="schema-serialschemerow"></a>
+
+### SerialSchemeRow
+
+How the server moves the serial of a primary zone: the key of `zone.toml`, and the scheme that
+applies.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `in_force` | [`SerialSchemeWord`](#schema-serialschemeword) | yes | The scheme that moves the serial at a change of the zone: `set`, else `serial` of `[zones]`, else `increment`. |
+| `set` | [`SerialSchemeWord`](#schema-serialschemeword) or `null` | yes | The `serial` of `zone.toml`. `null` where the file names none, so the zone inherits. Sent back as `serial` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it. |
+
+<a id="schema-serialschemeword"></a>
+
+### SerialSchemeWord
+
+The words of the schemes of a serial, as `serial` of `zone.toml` writes them.
+
+One of `increment`, `unixtime`, `date`.
+
 <a id="schema-server"></a>
 
 ### Server
@@ -9114,6 +9146,32 @@ fields, and the others are absent.
 | `state` | [`UpdateState`](#schema-updatestate) | yes | `waiting` before the first check, `ok` after a good check, `failed` after a failure. |
 | `url` | string | no | The page of that release on GitHub, built from its tag. Present with `latest`. |
 
+<a id="schema-updateagingrow"></a>
+
+### UpdateAgingRow
+
+`[update.aging]` as the file writes it: each interval is `null` where the file leaves it out,
+and not the 7 days that apply then.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `no_refresh_interval` | string or `null` | yes | How long after a refresh a further refresh of a record changes nothing, such as `"7d"`. |
+| `refresh_interval` | string or `null` | yes | How long after the no-refresh interval a record that nobody refreshed stays, such as `"36h"`. |
+
+<a id="schema-updateallowrow"></a>
+
+### UpdateAllowRow
+
+One `[[update.allow]]` as the file writes it. A key that the file leaves out is absent.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | array of string | no | The networks a sender comes from, in the text of the file: `2001:DB8::/32` stays so, and is not `2001:db8::/32`. |
+| `key` | array of string | no | The names of the TSIG keys that sign the update, in the text of the file. |
+| `names` | array of string | no | The names that the rule covers, in the text of the file. |
+| `types` | array of string | no | The types that the rule covers, in the text of the file. |
+| `udp` | boolean | no | Whether the rule takes an update over UDP, where the file says so. |
+
 <a id="schema-updatereason"></a>
 
 ### UpdateReason
@@ -9121,6 +9179,17 @@ fields, and the others are absent.
 Why the last check failed, as `reason` names it.
 
 One of `connect`, `proxy`, `tls`, `timeout`, `unavailable`, `limit`, `status`, `body`, `version`.
+
+<a id="schema-updaterow"></a>
+
+### UpdateRow
+
+The `[update]` table of the `zone.toml` of a primary zone, as the file writes it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `aging` | [`UpdateAgingRow`](#schema-updateagingrow) or `null` | yes | The `[update.aging]` table. `null` where the file has none. |
+| `allow` | array of [`UpdateAllowRow`](#schema-updateallowrow) or `null` | yes | The rules, one for each `[[update.allow]]`, in the order of the file. `null` where the file names none, so the zone takes no update. |
 
 <a id="schema-updatestate"></a>
 
@@ -9285,6 +9354,7 @@ One zone of an operator, as the server runs it.
 | `catalog_epoch` | integer | no | The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can be 0. Absent where it writes none, and the label then takes the epoch 0. Present on `GET /api/zones/{id}` alone. |
 | `catalog_groups` | array of string | no | The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
 | `catalog_leaving` | string | no | The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
+| `default_ttl` | [`DefaultTtlRow`](#schema-defaultttlrow) | no | The lifetime of a record that an add gives where it names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
 | `expiry` | [`ZoneExpiryRow`](#schema-zoneexpiryrow) | no | What blocks the removal of the records of the zone at their expiry times: the next due time, and why a group past its time is still there. Present for a primary zone with `record_expiry` on `GET /api/zones/{id}` alone. |
 | `first_serial` | integer | no | The first serial of the history of the apex in the serial witness: every serial that the apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present with it alone, so absent for a secondary zone that holds no copy yet. |
@@ -9306,10 +9376,12 @@ One zone of an operator, as the server runs it.
 | `replication` | [`ReplicationRow`](#schema-replicationrow) | no | What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of `server.toml`. Present for a primary, a catalog and a secondary zone on `GET /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it has none. Where it is absent, it says nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`. |
 | `secondary` | [`SecondaryRow`](#schema-secondaryrow) | no | Where a secondary zone copies its records from, and where its copy and its tries stand. Present for a secondary zone on `GET /api/zones/{id}` alone, so the list stays small. |
 | `serial` | integer | no | The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of its own, and for a secondary zone that holds no copy yet. |
+| `serial_scheme` | [`SerialSchemeRow`](#schema-serialschemerow) | no | How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is not the serial number, which is `serial`. |
 | `served_serial` | integer | no | The last serial that the apex of the zone served, from its row in the serial witness. A zone of the apex never serves a serial behind it. The value is the last copy of the rows that the witness published, so a write in flight can leave it behind the row on the disk for a moment. It can be ahead of `serial`: the row is written before the zone serves its new serial, and a zone that the witness stops can hold a serial behind its row until its serial moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or past the bound too, and absent for a secondary zone that holds no copy yet, whatever row stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under any id, counts from it. |
 | `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy expired. Absent where the zone answers from its records and takes the changes that its state says. It follows the stop that the server published: a copy whose deadline passed answers until its stop is published, a moment later. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
 | `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |
+| `update` | [`UpdateRow`](#schema-updaterow) | no | The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an RFC 2136 update, and the intervals of aging. A field of the read alone, `PATCH` takes no such key yet. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null` where the file has no table. Absent where the file did not read, or the server could not read it now (no free place, or past 2 s). A line of the log says which, and the rest of the row answers as before. |
 | `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
 
 <a id="schema-zonestate"></a>

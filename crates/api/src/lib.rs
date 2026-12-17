@@ -66,6 +66,7 @@ pub mod zone_local_root;
 pub mod zone_records;
 pub mod zone_refresh;
 pub mod zone_secondary;
+pub mod zone_update;
 pub mod zones;
 
 #[cfg(all(test, unix))]

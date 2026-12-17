@@ -198,6 +198,27 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub record_expiry: Option<bool>,
+    /// The lifetime of a record that an add gives where it names none, with the key of
+    /// `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the
+    /// list leaves it out to stay small, and a stub zone takes no such key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub default_ttl: Option<DefaultTtlRow>,
+    /// How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets
+    /// it. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is
+    /// not the serial number, which is `serial`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub serial_scheme: Option<SerialSchemeRow>,
+    /// The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an
+    /// RFC 2136 update, and the intervals of aging. A field of the read alone, `PATCH` takes no such
+    /// key yet. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null`
+    /// where the file has no table. Absent where the file did not read, or the server could not
+    /// read it now (no free place, or past 2 s). A line of the log says which, and the rest of the
+    /// row answers as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, read_only)]
+    pub update: Option<crate::zone_update::UpdateRow>,
     /// What blocks the removal of the records of the zone at their expiry times: the next due
     /// time, and why a group past its time is still there. Present for a primary zone with
     /// `record_expiry` on `GET /api/zones/{id}` alone.
@@ -297,6 +318,9 @@ impl ZoneRow {
             first_serial: None,
             ns_ttl: None,
             record_expiry: None,
+            default_ttl: None,
+            serial_scheme: None,
+            update: None,
             expiry: None,
             journal: None,
             catalog: None,
@@ -325,6 +349,55 @@ pub struct NsTtlRow {
     /// `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the
     /// lifetime of that set.
     pub in_force: u32,
+}
+
+/// The lifetime of a record that an add gives a primary zone where it names none: the key of
+/// `zone.toml`, and the value that applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct DefaultTtlRow {
+    /// The `default_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone
+    /// inherits. Sent back as `default_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and
+    /// `null` clears it.
+    #[schema(required = true)]
+    pub set: Option<u32>,
+    /// The lifetime that an add gives a record that names none, in seconds: `set`, else
+    /// `default_ttl` of `[zones]`.
+    pub in_force: u32,
+}
+
+/// The words of the schemes of a serial, as `serial` of `zone.toml` writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SerialSchemeWord {
+    /// The old serial plus 1.
+    Increment,
+    /// The Unix time in seconds, where it is ahead of the old serial.
+    Unixtime,
+    /// `YYYYMMDD00` for the day in UTC, where it is ahead of the old serial.
+    Date,
+}
+
+impl From<zone::SerialScheme> for SerialSchemeWord {
+    fn from(scheme: zone::SerialScheme) -> Self {
+        match scheme {
+            zone::SerialScheme::Increment => Self::Increment,
+            zone::SerialScheme::UnixTime => Self::Unixtime,
+            zone::SerialScheme::Date => Self::Date,
+        }
+    }
+}
+
+/// How the server moves the serial of a primary zone: the key of `zone.toml`, and the scheme that
+/// applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SerialSchemeRow {
+    /// The `serial` of `zone.toml`. `null` where the file names none, so the zone inherits. Sent
+    /// back as `serial` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it.
+    #[schema(required = true)]
+    pub set: Option<SerialSchemeWord>,
+    /// The scheme that moves the serial at a change of the zone: `set`, else `serial` of `[zones]`,
+    /// else `increment`.
+    pub in_force: SerialSchemeWord,
 }
 
 /// What `zone.toml` of a primary zone names for zone transfers and NOTIFY. Each field replaces the
@@ -659,7 +732,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`, a field of the read alone: its `[update]` table as the file writes it, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -814,6 +887,32 @@ pub async fn one(
                         .ns_lifetime(zone.overrides()),
                 });
                 row.record_expiry = primary.map(zone::Zone::record_expiry);
+                row.default_ttl = primary.map(|zone| {
+                    let defaults = view.snapshot.server.zone_defaults();
+                    DefaultTtlRow {
+                        set: zone.overrides().default_ttl(),
+                        in_force: zone
+                            .overrides()
+                            .default_ttl()
+                            .unwrap_or_else(|| defaults.default_ttl()),
+                    }
+                });
+                row.serial_scheme = primary.map(|zone| {
+                    let defaults = view.snapshot.server.zone_defaults();
+                    SerialSchemeRow {
+                        set: zone.overrides().serial().map(SerialSchemeWord::from),
+                        in_force: zone
+                            .overrides()
+                            .serial()
+                            .unwrap_or_else(|| defaults.serial())
+                            .into(),
+                    }
+                });
+                // The raw file of the revision, on a blocking thread: the checked policy is not
+                // what the file says.
+                if let Some(id) = primary.map(|zone| zone.id().clone()) {
+                    row.update = crate::zone_update::update_of(&state, revision, &id).await;
+                }
                 // From the zone that the route serves, and the report of the scheduler where it
                 // read the zone at the same version.
                 let report = state.expiry.as_ref().map(crate::Published::load);
@@ -993,6 +1092,9 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         first_serial: None,
         ns_ttl: None,
         record_expiry: None,
+        default_ttl: None,
+        serial_scheme: None,
+        update: None,
         expiry: None,
         journal: None,
         catalog: None,
@@ -1253,6 +1355,9 @@ fn row_of(
         first_serial: None,
         ns_ttl: None,
         record_expiry: None,
+        default_ttl: None,
+        serial_scheme: None,
+        update: None,
         expiry: None,
         journal: None,
         catalog: None,
@@ -1769,6 +1874,9 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod stub_settings_tests;
+
+#[cfg(test)]
+mod settings_tests;
 
 #[cfg(test)]
 mod journal_tests;
