@@ -94,6 +94,66 @@ A query takes this path:
    queue.
 7. The transport sends the answer.
 
+### How the answer stage reads the cache
+
+The cache is in the memory of the server, in `crates/cache`. A read takes a few hundred nanoseconds and cannot fail, so
+the read runs on the thread of the query with no wait. The cache has one shard for each processor core, and
+`cache_bytes` sets its size, 64 MiB by default.
+
+```mermaid
+flowchart TB
+    q["The answer stage<br/>has a question"] --> key["Make the cache key<br/>name, class, generation, route"]
+    key --> tailored{"A tailored answer for the<br/>network of the client?"}
+    tailored -- yes --> hit
+    tailored -- no --> plain{"A fresh answer in<br/>the plain cache?"}
+    plain -- yes --> hit["Answer from the cache,<br/>with the TTL that is left"]
+    hit --> due{"Is the TTL that is left<br/>under prefetch_trigger_percent?"}
+    due -- yes --> prefetch["Refresh the answer<br/>behind this one, once"]
+    due -- no --> done(["Answer goes out"])
+    prefetch --> done
+    plain -- no --> denial{"Do proven denials<br/>cover the name?"}
+    denial -- yes --> neg["Negative answer,<br/>made from the denials"] --> done
+    denial -- no --> flight{"Does a query ask<br/>for this key now?"}
+    flight -- yes --> wait["Wait for that one answer"] --> done
+    flight -- no --> ask["Ask a forwarder,<br/>or walk from the root"]
+    ask -- "answer in time" --> store["Store it, with the TTL held<br/>between minimum_ttl and maximum_ttl"] --> done
+    ask -- "failure, or past stale_max_wait_ms" --> stale{"An old answer within<br/>stale_ttl of its end?"}
+    stale -- yes --> old["The old answer goes out<br/>with stale_answer_ttl"] --> done
+    stale -- no --> fail["SERVFAIL, and the failure<br/>is held for failure_ttl"] --> done
+```
+
+The cache key is the name, the class, the generation of the configuration, and the route. The record type is not in
+the key: every type of one name is in one entry, so an answer for one type and a denial of the whole name cannot
+disagree. The name compares with no regard to case, so `EXAMPLE.com` and `example.COM` are one key.
+
+Two parts of the key keep an answer where it belongs:
+
+- The generation is a number. A change of the configuration that alters what a cached answer means makes it go up.
+  An entry of an older generation is then a miss, and the server does not walk the cache to delete it.
+- The route names the part of the cache that holds the entry. A stub zone and each `[[forward]]` have a part of their
+  own. So the answer of a router behind a forward for a name never answers a query on the ordinary route.
+
+The answer stage reads the cache in this order:
+
+1. A tailored answer for the network of the client comes first, where the cache holds one for the name. The server
+   stores such an answer for the client subnet of RFC 7871.
+2. Then the plain cache. A fresh answer goes out with the TTL that is left. Where the TTL that is left is under
+   `prefetch_trigger_percent` of the whole TTL, the first such read also refreshes the answer behind it. The client
+   gets the cached answer at once, and the next client gets the new one.
+3. Then the proven denials. Records that prove a span of names does not exist can make a negative answer with no
+   question upstream.
+4. On a miss, one query asks upstream and the others wait for its answer. So fifty clients that ask for one name in the
+   same moment make one question upstream, and not fifty. This is the single flight.
+5. A new answer goes into the cache, with its TTL held between `minimum_ttl` and `maximum_ttl`.
+
+An answer past its TTL stays in the cache for `stale_ttl`, three days by default. Where the upstream fails, or does
+not answer within `stale_max_wait_ms`, the old answer goes out with the TTL `stale_answer_ttl` (RFC 8767). After a
+refresh fails, the old answer goes out at once for `stale_reset_ttl`, with no new try. A failure with no old answer is
+held for `failure_ttl`, so the server does not ask again for each query.
+
+The server writes the cache to `STATE/cache/snapshot.bin` every `cache_snapshot_minutes`, and once more at a stop. A start reads the file back, so a restart does not begin with an empty cache. [Configuration](configuration.md)
+gives the range of each setting, and `tadoru cache show` prints what the cache holds for one name.
+
 A query never waits for the query log. The row goes into a bounded queue, and a full queue drops the row and counts it.
 [The query log](query-log.md#how-fast-the-log-keeps-up) says how the log keeps up.
 
