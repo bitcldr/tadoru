@@ -12,52 +12,34 @@ use super::fault_tests::{
 use super::finish_tests::{ask, dirt, open_gate, records, shut_gate, until_done, with_rows};
 use super::months_tests::{daily_days, daily_name_keys, months_done, with_daily};
 use super::rewrite_tests::{cleared, stalled, tick_until};
+use super::walk_tests::{Cleared as Gone, Needles, walk};
 use super::{Cleared, JOB_FILE};
 use crate::Column;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken};
 use crate::frame::Body;
 
-/// The names of rows that a raw walk of the files under `telemetry` finds: in the rows of each
-/// frame of the log that decodes, and in the raw bytes of each file, the part and its side files
-/// among them. With `rollups`, the walk of the bytes takes the month files too: a clear with no
-/// purge keeps the names there.
+/// The names of `names` that the walk of the store above `telemetry` finds: in each field of each
+/// row, in the names of each trailer, in the unpacked bytes of each frame of rows or of a trailer,
+/// and in the raw bytes of each file that is not a file of frames, the part with its side files
+/// among them. With `rollups`, the walk takes the keys of the lists too: a clear with no purge
+/// keeps the names there. A span that the walk does not decode is unpacked where it can be, and
+/// searched by its raw bytes.
 fn names_under(telemetry: &Path, names: &[String], rollups: bool) -> Vec<String> {
-    let mut found = Vec::new();
-    frames_under(&telemetry.join("log"), &mut |path, body| {
-        if let Body::Rows(rows) = body {
-            for row in rows.iter() {
-                if let Some(name) = row.name.as_ref()
-                    && names
-                        .iter()
-                        .any(|wanted| name.to_string().contains(wanted.as_str()))
-                {
-                    found.push(format!("{}: {name}", path.display()));
-                }
-            }
-        }
-    });
-    let mut walk = vec![telemetry.to_path_buf()];
-    while let Some(folder) = walk.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let in_rollups = path.starts_with(telemetry.join("rollups"));
-            if path.is_dir() {
-                walk.push(path);
-            } else if (rollups || !in_rollups)
-                && let Ok(bytes) = std::fs::read(&path)
-            {
-                for name in names {
-                    if bytes
-                        .windows(name.len())
-                        .any(|window| window == name.as_bytes())
-                    {
-                        found.push(format!("{}: {name}", path.display()));
-                    }
-                }
-            }
-        }
-    }
-    found
+    let needles = Needles {
+        names: names.to_vec(),
+        ..Needles::default()
+    };
+    let cleared = Gone {
+        line: 0,
+        rows: Vec::new(),
+        lists: if rollups {
+            vec![Column::Name]
+        } else {
+            Vec::new()
+        },
+        through: None,
+    };
+    walk(telemetry.parent().unwrap(), &needles, &cleared).found
 }
 
 /// The names of the rows that [`with_rows`] sends.
@@ -77,10 +59,13 @@ fn purge(run: &Run) -> super::Ticket {
     ticket
 }
 
-/// 12c-2: after `Done`, a raw walk reads each file of the store, the part with its `-wal` and
-/// `-shm` among them, and each frame that decodes: no name of a row sent before the request
-/// stands, nor the bytes of a `.new` of the log that held one, and no `.new` or job file stands.
-/// Break: neither step 1 nor step 5 deletes a `.new`.
+/// 12c-2: after `Done`, the walk reads each file of the store and the part beside it with its
+/// `-wal` and `-shm`, and each frame, also one that does not read: no field of the name of a row
+/// sent before the request stands, nor such a name in a trailer, in the unpacked bytes of a frame
+/// or in the raw bytes of a `.new` of the log that held one. Each name of a trailer is a name of
+/// a row of its segment, and the walk meets no span that it does not decode. No `.new` or job file
+/// stands. Breaks: neither step 1 nor step 5 deletes a `.new`; the trailer of a segment written
+/// again keeps the names of the rows before their clear.
 #[test]
 fn after_done_a_raw_walk_finds_no_cleared_value() {
     let mut run = with_rows();
@@ -96,6 +81,17 @@ fn after_done_a_raw_walk_finds_no_cleared_value() {
     assert_eq!(until_done(&run, ticket), Cleared { record_lost: false });
     let found = names_under(&run.telemetry(), &sent_names(), false);
     assert!(found.is_empty(), "{found:?}");
+    let needles = Needles {
+        names: sent_names(),
+        ..Needles::default()
+    };
+    let cleared = Gone {
+        line: u64::MAX,
+        rows: vec![Column::Name],
+        lists: Vec::new(),
+        through: Some(u64::MAX),
+    };
+    walk(run.root.path(), &needles, &cleared).assert_clean(&[], "after Done");
     assert!(raw_value_under(&run.telemetry()).is_empty());
     assert!(
         dirt(&run.telemetry()).is_empty(),

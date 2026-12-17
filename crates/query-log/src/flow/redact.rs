@@ -70,6 +70,8 @@ mod step_one_tests;
 mod strays_tests;
 #[cfg(test)]
 mod tries_tests;
+#[cfg(test)]
+pub(in crate::flow) mod walk_tests;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it.
 const TARGET: &str = "state::telemetry::flow::redact";

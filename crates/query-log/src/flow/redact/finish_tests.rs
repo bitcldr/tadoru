@@ -1192,8 +1192,38 @@ fn each_cut_of_steps_5_and_6(next: bool) {
         );
         let left = uncleared(&cut.telemetry());
         assert!(left.is_empty(), "{said}: {left:?}");
+        // The walk of every frame and every file. The one span that a cut can leave is a torn tail
+        // at the end of the newest segment of the log, which the walk unpacks as far as it goes
+        // and searches by its raw bytes too.
+        let walked = super::walk_tests::walk(cut.root.path(), &c56_needles(), &c56_cleared());
+        assert!(walked.found.is_empty(), "{said}: {:#?}", walked.found);
+        walked.assert_torn_tail_at_most(&cut.telemetry(), &said);
     });
     assert!(images > 3, "{images}");
+}
+
+/// The values of the rows of [`with_client_rows`], which a job of the names and the clients
+/// clears.
+fn c56_needles() -> super::walk_tests::Needles {
+    let mut needles = super::walk_tests::Needles::default();
+    for n in 0..10 {
+        let (client, name, group, via) = client_of(n);
+        needles.names.push(format!("host-{n}.example"));
+        needles.addresses.extend([client, via]);
+        needles.client_texts.extend([name, group]);
+    }
+    needles
+}
+
+/// A clear of the names and of the clients, with no purge, of every row of the log: the rows of
+/// [`with_client_rows`] all come before the job.
+fn c56_cleared() -> super::walk_tests::Cleared {
+    super::walk_tests::Cleared {
+        line: u64::MAX,
+        rows: vec![Column::Name, Column::Client],
+        lists: Vec::new(),
+        through: Some(u64::MAX),
+    }
 }
 
 /// What a walk of the files under `telemetry` past the month files finds of the names and the

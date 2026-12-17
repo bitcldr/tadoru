@@ -15,7 +15,7 @@ use crate::testing::facts;
 use crate::{Column, Privacy, QueryRow, Source};
 
 /// A row with each field of each column, and of neither.
-fn full_row() -> frame::Row<'static> {
+pub(super) fn full_row() -> frame::Row<'static> {
     use std::net::IpAddr;
     frame::Row {
         id: 7,

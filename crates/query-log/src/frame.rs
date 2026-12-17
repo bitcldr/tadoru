@@ -722,6 +722,55 @@ pub(crate) fn job_frame_with_tail(job: &Job, tail: &[u8]) -> Vec<u8> {
     header.frame(&packed)
 }
 
+/// The frame at `number` of `rows` with `edit` made to its header and streams before the pack,
+/// with no read back: a frame that this build reads, for the controls of a walk of the files.
+#[cfg(test)]
+fn rows_frame_edited(
+    number: u32,
+    rows: &[Row<'_>],
+    edit: impl FnOnce(&mut Header, &mut Vec<wire::Out>),
+) -> Vec<u8> {
+    let (mut streams, mut header) = rows::encode(rows);
+    edit(&mut header, &mut streams);
+    let unpacked = wire::join(&streams);
+    let packed = wire::pack(&unpacked).unwrap_or_default();
+    header.number = number;
+    header.unpacked_len = u32::try_from(unpacked.len()).unwrap_or(u32::MAX);
+    header.body_len = u32::try_from(packed.len()).unwrap_or(u32::MAX);
+    header.frame(&packed)
+}
+
+/// The frame at `number` of `rows` whose dictionary of names holds `spare` too, a name that no
+/// row uses: it reads, and no row of it gives the name.
+#[cfg(test)]
+pub(crate) fn rows_frame_with_spare_name(number: u32, rows: &[Row<'_>], spare: &str) -> Vec<u8> {
+    rows_frame_edited(number, rows, |_, streams| {
+        let mut names: Vec<&str> = Vec::new();
+        for name in rows.iter().filter_map(|row| row.name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.push(spare);
+        let mut dictionary = wire::Out::default();
+        dictionary.varint(names.len() as u64);
+        names.iter().for_each(|name| dictionary.text(name));
+        streams[24] = dictionary;
+    })
+}
+
+/// The frame at `number` of `rows` whose bloom of the clients in its header holds `address` too.
+#[cfg(test)]
+pub(crate) fn rows_frame_with_bloom_of(
+    number: u32,
+    rows: &[Row<'_>],
+    address: std::net::IpAddr,
+) -> Vec<u8> {
+    rows_frame_edited(number, rows, |header, _| {
+        rows::add_to_bloom_for_tests(&mut header.client_bloom, address);
+    })
+}
+
 /// The body of `job` as its frame holds it unpacked, for the tests of the tags of the job file.
 #[cfg(test)]
 pub(crate) fn job_body(job: &Job) -> Vec<u8> {

@@ -400,6 +400,12 @@ fn bloom_bits(address: IpAddr) -> [usize; 2] {
     [(hash & 0xff) as usize, ((hash >> 32) & 0xff) as usize]
 }
 
+/// [`add_to_bloom`], for the builders of frames of the tests.
+#[cfg(test)]
+pub(super) fn add_to_bloom_for_tests(bloom: &mut [u8; BLOOM_BYTES], address: IpAddr) {
+    add_to_bloom(bloom, address);
+}
+
 fn add_to_bloom(bloom: &mut [u8; BLOOM_BYTES], address: IpAddr) {
     for bit in bloom_bits(address) {
         bloom[bit / 8] |= 1 << (bit % 8);
