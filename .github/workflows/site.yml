@@ -1,0 +1,34 @@
+name: Site
+
+# The build of the public site on Cloudflare Pages, which takes its docs from manual/ of this
+# repository. A push to main that changes the manual, a published release, or a run by hand calls
+# the deploy hook of the Pages project, and Pages builds the site again. The URL of the hook is the
+# secret CLOUDFLARE_DEPLOY_HOOK: anyone with it can start a build, so no log shows it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "manual/**"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+# A build reads the newest manual, so a new call replaces one that waits.
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+jobs:
+  deploy-hook:
+    name: build the site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Call the deploy hook of Cloudflare Pages
+        env:
+          HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
+        run: |
+          [ -n "$HOOK" ] || { echo "::error::no secret CLOUDFLARE_DEPLOY_HOOK"; exit 1; }
+          curl --fail --silent --show-error --retry 3 --max-time 30 -X POST "$HOOK" -o /dev/null
