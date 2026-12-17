@@ -14,7 +14,7 @@ use super::clock::Clock;
 use super::counts::Counts;
 use super::held::Held;
 use crate::Switches;
-use crate::counted::Span;
+use crate::count::Span;
 use crate::frame::IndexEntry;
 use crate::index::OpenNames;
 use crate::part::Ids;

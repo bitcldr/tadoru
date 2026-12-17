@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::QueryCount;
 use crate::bands::band_of;
-use crate::counted::QueryCount;
 use crate::frame::{CountGroup, Counters, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES};
 use crate::{HOUR_MS, Source};
 

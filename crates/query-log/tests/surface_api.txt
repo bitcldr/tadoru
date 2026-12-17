@@ -1,7 +1,11 @@
 address.rs impl ToSql for Packed
-admit.rs impl std fmt Display for Full
 admit.rs impl std fmt Display for Stall
-admit.rs impl std fmt Display for Unmeasured
+answers.rs - const OTHER
+answers.rs - const REMAINDER
+answers.rs - const TOP_CODES_PER_HOUR
+answers.rs - const TOP_TYPES_PER_HOUR
+answers.rs Top from_label
+answers.rs Top label
 backup.rs - const BUSY_AGAIN
 backup.rs - const BUSY_MOST
 backup.rs - const ROLLUPS_LOCK
@@ -38,14 +42,16 @@ bands.rs Sums counts
 bands.rs Sums percentile
 bands.rs Sums total
 bands.rs impl Default for Sums
-counted.rs OneIn const EVERY
-counted.rs OneIn get
-counted.rs OneIn of
-counted.rs QueryCount new
+column.rs Column from_label
+column.rs Column label
+count.rs OneIn const EVERY
+count.rs OneIn get
+count.rs OneIn of
+count.rs QueryCount new
+count.rs impl Default for OneIn
 counted.rs QueryLog count
 counted.rs QueryLog keeps
 counted.rs impl Default for Counts
-counted.rs impl Default for OneIn
 damage.rs - const DAMAGED_BEFORE_COPY
 damage.rs - found_damaged
 durable.rs DurableError is_no_room
@@ -136,11 +142,7 @@ flow/writer/redact.rs impl std fmt Debug for Redaction
 flow/writer/redact.rs impl std fmt Display for Operation
 flow/writer/redact.rs impl std ops Deref for Out
 fold.rs - const AGGREGATE_EVERY
-fold.rs - const OTHER
-fold.rs - const REMAINDER
-fold.rs - const TOP_CODES_PER_HOUR
 fold.rs - const TOP_PER_HOUR
-fold.rs - const TOP_TYPES_PER_HOUR
 folding.rs impl Drop for Folding
 folding.rs impl std fmt Debug for Running
 frame.rs Budget of_bytes
@@ -310,8 +312,6 @@ reader.rs Reader count
 reader.rs Reader hourly
 reader.rs Reader top
 reader.rs Reader top_blocked
-reader.rs Top from_label
-reader.rs Top label
 reads.rs impl From CacheFull for ReadError
 reads.rs impl From SegmentError for ReadError
 reads.rs impl std fmt Debug for Published C
@@ -336,10 +336,12 @@ reads/walk.rs impl From CacheFull for Fault
 reads/walk.rs impl From DurableError for Fault
 reads/walk.rs impl From ReadError for Fault
 reads/walk.rs impl From SegmentError for Fault
+reasons.rs impl std fmt Display for Emptied
+reasons.rs impl std fmt Display for Full
+reasons.rs impl std fmt Display for Unmeasured
 recount.rs impl Drop for Recount
 recount.rs impl std fmt Debug for Running
 reset.rs - const MARKER
-reset.rs impl std fmt Display for Emptied
 retention.rs AsideRoom trim_waits
 retention/account.rs Held file
 retention/account.rs Held generation
@@ -476,5 +478,3 @@ writer.rs Writer place_keeping
 writer.rs impl Default for Slot
 writer.rs impl Drop for InSlot
 writer.rs impl Drop for Writer
-writer/redaction.rs Column from_label
-writer/redaction.rs Column label

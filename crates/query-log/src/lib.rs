@@ -59,6 +59,9 @@ pub use crate::row::{QueryFacts, QueryRow};
 const TARGET: &str = "state::telemetry";
 
 mod address;
+mod answers;
+mod column;
+mod count;
 mod counted;
 #[cfg(test)]
 mod counted_review_tests;
@@ -71,8 +74,12 @@ mod kept;
 #[cfg(test)]
 mod kept_tests;
 mod runs;
-pub use counted::{OneIn, QueryCount};
-pub use hour::{BlockedRanked, BlockedTop, RankedTop, Tallied};
+pub use answers::{
+    BlockedRanked, BlockedTop, Breakdown, Hourly, Latency, OTHER, REMAINDER, Ranked, RankedTop,
+    TOP_CODES_PER_HOUR, TOP_TYPES_PER_HOUR, Tallied, Top, Transports,
+};
+pub use column::Column;
+pub use count::{OneIn, QueryCount};
 pub(crate) use hour::{Bucket, Tally, blocked_of, bucket_of, tally_of, top_of};
 #[cfg(test)]
 use hour::{IN_BAND, band_reads, holding, in_band};
@@ -210,6 +217,7 @@ mod prune;
 #[cfg(test)]
 mod prune_tests;
 mod reader;
+mod reasons;
 // The raw reads and stats give rows and lists with no body and no lease past the call, so they are
 // no way in from outside the crate, but for the benches, through their door.
 #[cfg(feature = "bench-internals")]
@@ -345,14 +353,10 @@ pub fn write_old_log(state_root: &Path, version: usize, rows: i64) {
 #[path = "gate_off.rs"]
 pub(crate) mod gate;
 
-pub use admit::{Full, Unmeasured};
 pub use damage::{DAMAGED_BEFORE_COPY, found_damaged};
 pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
-pub use fold::{
-    AGGREGATE_EVERY, Folded, OTHER, REMAINDER, TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR,
-};
+pub use fold::{AGGREGATE_EVERY, Folded, TOP_PER_HOUR};
 pub use keep_out::{Hold, KeepBackupsOut};
-pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use mount::{Asked, IdFrom, Off};
@@ -361,14 +365,13 @@ pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, P
 pub use place::{BadStoreId, Effective, Place, Room, Root, Storage, StoreId, Unfit};
 #[cfg(test)]
 use prune::rows::prune_beside;
-pub use reader::{Answered, Breakdown, Hourly, LIVE_HOURS, Ranked, Reader, Top, Transports};
-pub use reset::Emptied;
+pub use reader::{Answered, LIVE_HOURS, Reader};
+pub use reasons::{Emptied, Full, Unmeasured};
 pub use reset::MARKER as RESET_MARKER;
 // How long a row is kept and how much room the log takes: a value of the settings, in
 // `tadoru-core` so that `config` reads it with no edge to this crate. Its path here stays.
 pub use tadoru_core::query_log_settings::Retention;
 use writer::opening::{count_while_off, place_in_thread};
-pub use writer::redaction::Column;
 use writer::{Dropped, Ended, said_ready, write_rows};
 pub use writer::{QueryLog, Writer};
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::counts::{Counts, frame_bound, merge_groups, split};
 use super::testing::{HOUR, NOW, count};
-use crate::counted::QueryCount;
+use crate::QueryCount;
 use crate::frame::{
     self, Body, CountGroup, Counters, MAX_GROUPS, MAX_HEADER, MAX_KEYS, MAX_RCODES, MAX_TYPES,
 };

@@ -87,7 +87,7 @@ pub use crate::retention::{AsideRoom, Bound, Retained};
 pub use crate::rollup::ListsOwed;
 pub use crate::segment::{Aside, Damage, DarkBound, Evidence, More, Stayed, Uncounted};
 
-use crate::counted::QueryCount;
+use crate::QueryCount;
 use crate::row::QueryRow;
 use crate::writer::Loss;
 use shared::Shared;

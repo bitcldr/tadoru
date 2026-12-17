@@ -29,8 +29,8 @@ use std::io::{Read as _, Write as _};
 
 use rustix::fs::{AtFlags, Mode, OFlags};
 
-use super::FILE;
 use super::mount::{Held, Off};
+use super::{Emptied, FILE};
 
 /// The name of the marker in the directory of the store.
 pub const MARKER: &str = "telemetry.reset";
@@ -46,39 +46,6 @@ const STORE_FILES: [&str; 4] = [
     "telemetry.sqlite-wal",
     "telemetry.sqlite-shm",
 ];
-
-/// Why a store in memory started empty at this start: the field `telemetry` of the health gives it
-/// as `emptied`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Emptied {
-    /// The migration that did not fit, the octets that it needed, and those that the room had.
-    Room {
-        migration: u32,
-        needed: u64,
-        free: u64,
-    },
-    /// A reset that a stop or a crash left, whose marker did not read: its figures are not known.
-    MarkerUnread,
-}
-
-impl std::fmt::Display for Emptied {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Room {
-                migration,
-                needed,
-                free,
-            } => write!(
-                f,
-                "the upgrade of the query log in memory to version {migration} needs {needed} \
-                 octets, and the room has {free}"
-            ),
-            Self::MarkerUnread => f.write_str(
-                "a reset of the query log in memory that a stop left, whose figures did not read",
-            ),
-        }
-    }
-}
 
 impl Emptied {
     /// The text of a marker of version 2, with its figures and whether the removals are done.

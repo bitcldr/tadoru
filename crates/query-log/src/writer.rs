@@ -12,16 +12,17 @@ use dns_proto::RecordType;
 use rusqlite::{Connection, params};
 use tadoru_core::{ClientName, GroupName, Transport, UnixMillis, Validation};
 
-use crate::admit::Full;
+use crate::Column;
+use crate::Full;
+use crate::QueryCount;
 use crate::checks::Checks;
-use crate::counted::QueryCount;
 use crate::error::StoreError;
 use crate::fold::{FoldRoom, Folded, aggregate_within};
 use crate::keep_out::KeepBackupsOut;
 use crate::live::Live;
 use crate::mount::{Asked, Off};
 use crate::row::{NameFacts, QueryRow};
-use crate::writer::redaction::{Column, redact_column};
+use crate::writer::redaction::redact_column;
 use crate::{
     BATCH, BATCH_MOST, BATCH_WAIT, BlockOrigin, FILE, Gone, HOUR_MS, Lifecycle, Limits,
     OPENING_STOP_WAIT, QUEUE_DEPTH, Stage, Switches, address, admit, checkpoint_without_waiting,
@@ -1257,9 +1258,7 @@ fn after_a_stall(sink: &Sink<'_>, folding: &mut folding::Folding, path: &Path) {
                 "could not fold in the query log's write-ahead log"
             );
             sink.stage
-                .stall(Some(admit::Stall::Full(admit::Full::Checkpoint {
-                    wal_bytes,
-                })));
+                .stall(Some(admit::Stall::Full(Full::Checkpoint { wal_bytes })));
         }
         folding.cancel_for_room();
     }

@@ -7,11 +7,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tadoru_core::{ClientName, Transport};
 
 use super::counted::{CountedHour, Facet, How, Tally as Counted};
-use super::kept::{HourKept, Kept};
+use super::kept::HourKept;
 use super::{
-    Breakdown, OTHER, Privacy, REMAINDER, Ranked, Source, StoreError, TOP_CODES_PER_HOUR,
-    TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS as ALL_TRANSPORTS, TRANSPORTS, Top, Transports,
-    address, bands, hour_end,
+    BlockedRanked, Breakdown, OTHER, Privacy, REMAINDER, Ranked, Source, StoreError,
+    TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS as ALL_TRANSPORTS, TRANSPORTS,
+    Tallied, Top, Transports, address, bands, hour_end,
 };
 use crate::fold::{LARGEST_CODE, LARGEST_TYPE};
 
@@ -694,58 +694,6 @@ pub(crate) enum Tally {
     Types,
     /// The response code answered, `rcode`.
     Codes,
-}
-
-/// One record type or one response code of an hour, and how many questions had it. The key is
-/// [`REMAINDER`] for the questions that the list leaves out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tallied {
-    pub key: i64,
-    pub queries: u64,
-}
-
-/// The busiest names or clients of a range, and how far back the list names them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RankedTop {
-    /// The busiest first, then one [`OTHER`] row for the rest, where something is left out.
-    pub ranked: Vec<Ranked>,
-    /// The oldest hour of the range whose list holds a key, as [`Reader::top`] says.
-    pub names_since: Option<i64>,
-    /// Whether an hour of the range after [`Self::names_since`] had questions and its list names
-    /// no key, as [`Reader::top`] says. False where `names_since` is `None`.
-    pub names_missing: bool,
-    /// What the rows that the list rests on were kept as, over the range, as
-    /// [`crate::Reader::top`] says.
-    pub kept: Kept,
-}
-
-/// The most blocked names of a range, whether the list is the whole truth, and how far back it
-/// names them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockedTop {
-    /// The most blocked first, then one [`OTHER`] row for the rest, where something is left out.
-    pub names: Vec<BlockedRanked>,
-    /// Whether every folded hour of the range held its whole list.
-    pub exact: bool,
-    /// The oldest hour of the range whose list holds a name, as [`Reader::top`] says.
-    pub names_since: Option<i64>,
-    /// Whether an hour of the range after [`Self::names_since`] had blocked questions and its list
-    /// names no name, as [`Reader::top_blocked`] says. False where `names_since` is `None`.
-    pub names_missing: bool,
-    /// What the rows that the list rests on were kept as, over the range, as
-    /// [`crate::Reader::top`] says.
-    pub kept: Kept,
-}
-
-/// One blocked name of an hour, and how many of its questions were blocked. The key is [`OTHER`]
-/// for the blocked questions that the list leaves out.
-///
-/// Its own type, and not [`Ranked`]: the list ranks by the blocked questions alone, and keeps no
-/// count of every question of the name, so a `queries` would have nothing to hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockedRanked {
-    pub key: String,
-    pub blocked: u64,
 }
 
 /// The record types or the response codes of one hour, from the rows and the counts, the most

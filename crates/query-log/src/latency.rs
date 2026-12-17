@@ -2,39 +2,9 @@
 
 use rusqlite::params;
 
-use super::bands::{Band, Bands, Sums};
-use super::{HOUR_MS, Reader, live};
+use super::bands::{Bands, Sums};
+use super::{HOUR_MS, Latency, Reader, live};
 use crate::error::StoreError;
-
-/// The 50th, 95th and 99th percentiles of how long the answers of a range of hours took, each as
-/// the band of time that holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Latency {
-    /// The questions that the figures count: those of the hours of the range that keep bands.
-    pub answers: u64,
-    /// Every question of the range, as [`Reader::hourly`] sums them. More than `answers` where an
-    /// hour keeps no bands: an hour that a build before migration 18 counted and that no new row
-    /// has reached, an hour of 2^31 questions or more, or an hour whose blob does not read.
-    pub queries: u64,
-    /// The start of the oldest hour of the range that keeps bands. A later hour can keep none.
-    pub since: Option<i64>,
-    /// Whether an hour of the range is still being counted: the hour that holds now where it has
-    /// questions, or a clock hour with rows past the watermark. Such an hour is counted from its
-    /// rows, up to [`super::LIVE_EVERY`] behind them, or, past [`super::LIVE_ROWS`] or after a wait
-    /// of [`super::LIVE_WAIT`], answers what was folded of it, which is nothing before its first
-    /// fold. `hourly` marks only the hours that it answers, so this is true also where the hour is
-    /// absent there.
-    pub counting: bool,
-    /// Whether an hour of the range answers what was folded of it, though rows of it wait that
-    /// the read did not count: past [`super::LIVE_ROWS`], or after a wait of [`super::LIVE_WAIT`].
-    /// The figures can then be minutes behind the rows, and they hold none of the questions of
-    /// such an hour before its first fold. `counting` is true then too.
-    pub behind: bool,
-    /// The band of each share, or `None` where no answer is counted.
-    pub p50: Option<Band>,
-    pub p95: Option<Band>,
-    pub p99: Option<Band>,
-}
 
 /// One hour as the figures of a range read it.
 #[derive(Debug)]

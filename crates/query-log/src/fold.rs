@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::StoreError;
 #[cfg(test)]
 use crate::folding_tests;
-use crate::hour::{BlockedRanked, Bucket, Tallied, Tally, blocked_of, bucket_of, tally_of, top_of};
-use crate::reader::{Ranked, Top};
+use crate::hour::{Bucket, Tally, blocked_of, bucket_of, tally_of, top_of};
+use crate::{BlockedRanked, Ranked, Tallied, Top};
 use crate::{HOUR_MS, Privacy, Switches, admit, pages, share};
 
 /// A write of a fold that fails, for the tests, once, on the thread that arms it.
@@ -45,26 +45,8 @@ pub struct Folded {
     pub more: bool,
 }
 
-/// The key the remainder of a bucket is written under.
-///
-/// Not an address and not a name, so it cannot collide with a real one. It is what
-/// keeps a top list's total equal to the bucket's total, and without it every
-/// percentage a dashboard draws is wrong.
-pub const OTHER: &str = "other";
-
 /// How many keys a top list keeps per hour, before the rest becomes `other`.
 pub const TOP_PER_HOUR: usize = 1000;
-
-/// How many record types an hour keeps, before the rest goes into one row under [`REMAINDER`].
-/// A client chooses the type, out of 65 536 numbers, so the list has a bound.
-pub const TOP_TYPES_PER_HOUR: usize = 32;
-
-/// How many response codes an hour keeps, before the rest goes into one row under [`REMAINDER`].
-pub const TOP_CODES_PER_HOUR: usize = 16;
-
-/// The key of the row that holds the rest of the types or the codes of an hour. No type and no
-/// code is negative, so it cannot collide with one.
-pub const REMAINDER: i64 = -1;
 
 /// The largest record type, and the largest response code with the extended bits of EDNS
 /// (RFC 6891 section 6.1.3). A value past them, or below 0, names nothing.

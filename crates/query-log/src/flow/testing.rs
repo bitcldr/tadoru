@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::clock::{Clock, Manual};
 use super::{Flow, Settings};
-use crate::counted::QueryCount;
+use crate::QueryCount;
 use crate::durable::Tree;
 use crate::durable::hooks::Recorder;
 use crate::frame::{self, Body, Kind};

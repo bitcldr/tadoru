@@ -7,13 +7,13 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
+use crate::Emptied;
 use crate::error::StoreError;
 use crate::keep_out::KeepBackupsOut;
 use crate::mount::Off;
 use crate::old_copy::OldCopy;
 use crate::open::{Durability, Freed, Steps, open_committing_with};
 use crate::place::Room;
-use crate::reset::Emptied;
 use crate::writer::{DRAIN_PASSES, Dropped, Loss, Work};
 use crate::{
     BATCH, BATCH_WAIT, FILE, Lifecycle, Limits, MIGRATIONS, Stage, admit, damage, gate, guard,
