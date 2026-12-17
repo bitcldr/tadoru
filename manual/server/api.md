@@ -944,7 +944,7 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 [
   {
-    "as_of": "2026-11-15",
+    "as_of": "2026-12-17",
     "dnssec": "yes",
     "ecs": "no",
     "entries": [
@@ -968,6 +968,12 @@ curl -s --unix-socket $S -H "$A" \
           "https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
         ],
         "transport": "https"
+      },
+      {
+        "entries": [
+          "h3://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
+        ],
+        "transport": "h3"
       }
     ],
     "filters": [],

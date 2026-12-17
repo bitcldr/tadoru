@@ -15,7 +15,7 @@
 //! above each profile records the evidence, and the review of a change to the table reads it.
 
 use tadoru_core::Transport;
-use tadoru_core::Transport::{Https, Tls, Udp};
+use tadoru_core::Transport::{Http3, Https, Tls, Udp};
 
 /// The most profiles the table may hold. The console shows them all in one picker.
 pub const MAX_PROFILES: usize = 60;
@@ -193,14 +193,21 @@ const fn over(transport: Transport, entries: &'static [&'static str]) -> Transpo
 /// reader can hold each entry against the page it comes from.
 #[rustfmt::skip]
 pub const FORWARDERS: &[ForwarderProfile] = &[
-    // Evidence, read on 2026-11-15:
+    // Evidence, read on 2026-12-17, every page again that day (first read on 2026-11-15, and the
+    // pages said the same):
     // - The addresses, and "no content filtering":
     //   https://developers.cloudflare.com/1.1.1.1/ip-addresses/. DoT on them by the name
     //   one.one.one.one: https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-tls/. DoH at
-    //   https://one.one.one.one/dns-query:
+    //   https://one.one.one.one/dns-query, which the example of the page shows:
     //   https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/.
     // - dnssec, "a DNSSEC-validating resolver", and ecs, "It does not send the EDNS Client Subnet
-    //   (ECS) header": https://developers.cloudflare.com/1.1.1.1/faq/.
+    //   (ECS) header": https://developers.cloudflare.com/1.1.1.1/faq/. The page of the privacy
+    //   policy, "1.1.1.1 Public DNS Resolver", is `privacy`.
+    // - The transport h3, "DoH supports the HTTP, HTTP/2, and HTTP/3 protocols":
+    //   https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/. Its endpoint is the
+    //   DoH one above, and the page of API requests says "use HTTP/2 or HTTP/3, which supports
+    //   multiplexing multiple requests over a single connection". Its addresses are those of the
+    //   first bullet.
     // - one.one.one.one resolves to the four addresses, and the certificate on 1.1.1.1 holds the
     //   name.
     ForwarderProfile {
@@ -214,10 +221,11 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
             over(Udp, &["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]),
             over(Tls, &["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]),
             over(Https, &["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]),
+            over(Http3, &["h3://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]),
         ],
         privacy: "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
         homepage: "https://developers.cloudflare.com/1.1.1.1/",
-        as_of: "2026-11-15",
+        as_of: "2026-12-17",
     },
     // Evidence, read on 2026-11-15:
     // - The addresses, under "Block malware":

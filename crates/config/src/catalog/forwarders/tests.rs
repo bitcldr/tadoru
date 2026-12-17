@@ -328,6 +328,89 @@ fn an_entry_is_written_as_the_server_shows_it() {
     assert!(plain > 0);
 }
 
+/// The comment of evidence above the profile `id` in `file`: the lines between the end of the
+/// profile before it, or the start of the table, and its `ForwarderProfile {`.
+fn comment_above<'a>(file: &'a str, id: &str) -> &'a str {
+    let Some(at) = file.find(&format!("id: \"{id}\",")) else {
+        panic!("{id} is not in the table");
+    };
+    let head = &file[..at];
+    let Some(start) = head
+        .rfind("\n    },\n")
+        .or_else(|| head.find("pub const FORWARDERS"))
+    else {
+        panic!("{id} has no start");
+    };
+    &head[start..]
+}
+
+/// What the comment of evidence of each profile that lists `h3://` or `quic://` entries lacks, as
+/// the id and the missing part. Each such comment names the date of the read, which is `as_of`,
+/// a page that is `https`, and the word of the transport as the page puts it.
+fn missing_evidence(table: &[ForwarderProfile], file: &str) -> Vec<(&'static str, &'static str)> {
+    let mut missing = Vec::new();
+    for profile in table {
+        let words = profile
+            .entries
+            .iter()
+            .filter_map(|list| match list.transport {
+                Transport::Http3 => Some("HTTP/3"),
+                Transport::Quic => Some("QUIC"),
+                _ => None,
+            });
+        let comment = comment_above(file, profile.id);
+        let read = format!("read on {}", profile.as_of);
+        for word in words {
+            if !comment.contains(&read) {
+                missing.push((profile.id, "the date of the read"));
+            }
+            if !comment.contains("https://") {
+                missing.push((profile.id, "a page"));
+            }
+            if !comment.contains(word) {
+                missing.push((profile.id, word));
+            }
+        }
+    }
+    missing
+}
+
+/// A profile with an `h3://` or `quic://` entry records the page that names that transport, and the
+/// date of the read, as the evidence of the table asks. Break: delete the comment of the evidence
+/// of the h3 entry, or give `as_of` another date.
+#[test]
+fn an_h3_or_quic_entry_has_its_evidence_above_it() {
+    assert_eq!(missing_evidence(FORWARDERS, FILE), []);
+    let new_transports = FORWARDERS
+        .iter()
+        .flat_map(|profile| profile.entries())
+        .filter(|list| matches!(list.transport(), Transport::Http3 | Transport::Quic))
+        .count();
+    assert!(new_transports > 0);
+
+    let Some(h3) = FORWARDERS.iter().find(|profile| {
+        profile
+            .entries()
+            .iter()
+            .any(|list| list.transport() == Transport::Http3)
+    }) else {
+        panic!("no profile lists h3");
+    };
+    let without = FILE.replacen("HTTP/3", "HTTP-3", usize::MAX);
+    assert_eq!(
+        missing_evidence(FORWARDERS, &without),
+        [(h3.id(), "HTTP/3")]
+    );
+    let other_date = ForwarderProfile {
+        as_of: "2026-01-01",
+        ..*h3
+    };
+    assert_eq!(
+        missing_evidence(&[other_date], FILE),
+        [(h3.id(), "the date of the read")]
+    );
+}
+
 #[test]
 fn each_list_of_the_table_is_the_forwarders_that_it_names() {
     for profile in FORWARDERS {
@@ -428,14 +511,19 @@ fn an_entry_of_another_transport_is_refused() {
 
 #[test]
 fn an_encrypted_transport_with_two_entries_is_refused() {
-    for transport in [Transport::Tls, Transport::Https, Transport::Quic] {
+    for transport in [
+        Transport::Tls,
+        Transport::Https,
+        Transport::Quic,
+        Transport::Http3,
+    ] {
         let scheme = transport.label();
         let list = texts(
             ["dns.example.net", "dns.example.org"]
                 .into_iter()
                 .map(|name| format!("{scheme}://{name}/dns-query (192.0.2.1)"))
                 .map(|entry| match transport {
-                    Transport::Https => entry,
+                    Transport::Https | Transport::Http3 => entry,
                     _ => entry.replace("/dns-query", ""),
                 })
                 .collect(),

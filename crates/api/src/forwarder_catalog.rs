@@ -75,7 +75,7 @@ pub enum ForwarderTransport {
     Https,
     /// A `quic://` entry: DNS over QUIC.
     Quic,
-    /// An `h3://` entry: DNS over HTTPS on HTTP/3. The catalog lists none yet.
+    /// An `h3://` entry: DNS over HTTPS on HTTP/3.
     #[serde(rename = "h3")]
     Http3,
 }
@@ -231,7 +231,7 @@ fn entry_of(profile: &ForwarderProfile, lists: &[Vec<Destination>]) -> Forwarder
     path = "/api/forwarders/catalog",
     tag = "configuration",
     responses(
-        (status = 200, body = Vec<ForwarderCatalogEntry>, description = "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use", example = json!([{"id": "cloudflare", "operator": "Cloudflare", "service": "1.1.1.1", "filters": [], "dnssec": "yes", "ecs": "no", "entries": [{"transport": "udp", "entries": ["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]}, {"transport": "tls", "entries": ["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "https", "entries": ["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}], "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/", "homepage": "https://developers.cloudflare.com/1.1.1.1/", "as_of": "2026-11-15", "in_use": ["tls"]}])),
+        (status = 200, body = Vec<ForwarderCatalogEntry>, description = "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use", example = json!([{"id": "cloudflare", "operator": "Cloudflare", "service": "1.1.1.1", "filters": [], "dnssec": "yes", "ecs": "no", "entries": [{"transport": "udp", "entries": ["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]}, {"transport": "tls", "entries": ["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "https", "entries": ["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "h3", "entries": ["h3://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}], "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/", "homepage": "https://developers.cloudflare.com/1.1.1.1/", "as_of": "2026-12-17", "in_use": ["tls"]}])),
         (status = 401, body = crate::problem::Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
     ),
 )]
@@ -456,6 +456,30 @@ mod tests {
         assert_eq!(in_use(&body, "quad9-secure"), ["https"]);
     }
 
+    /// The `h3://` entry of a profile puts `h3` in use, apart from the `https://` entry of the same
+    /// name, and the `https://` entry does not put `h3` in use. Break: read an `h3://` entry as
+    /// `https`.
+    #[tokio::test]
+    async fn an_h3_entry_is_in_use_apart_from_the_https_entry() {
+        let (_dir, state, manager, token) = crate::testing::served();
+        let h3 = toml_list("cloudflare", Transport::Http3);
+        let https = toml_list("cloudflare", Transport::Https);
+        assert_ne!(h3, https);
+        let router = crate::testing::router(state, crate::Door::Api);
+        replace_server(&manager, &format!("forwarders = {h3}\n"));
+        let (_, _, body) = get(&router, Some(&token)).await;
+        assert_eq!(in_use(&body, "cloudflare"), ["h3"]);
+        replace_server(&manager, &format!("forwarders = {https}\n"));
+        let (_, _, body) = get(&router, Some(&token)).await;
+        assert_eq!(in_use(&body, "cloudflare"), ["https"]);
+        replace_server(
+            &manager,
+            &format!("forwarders = {https}\n\n[[forward]]\nsuffix = \"home.lan\"\nto = {h3}\n"),
+        );
+        let (_, _, body) = get(&router, Some(&token)).await;
+        assert_eq!(in_use(&body, "cloudflare"), ["https", "h3"]);
+    }
+
     /// A part of a list is not in use, and the entries of one transport spread over two lists are
     /// not in use. Break: count one entry as the transport.
     #[tokio::test]
@@ -574,6 +598,7 @@ mod tests {
             Transport::Tls,
             Transport::Https,
             Transport::Quic,
+            Transport::Http3,
         ] {
             assert_eq!(
                 word(&ForwarderTransport::from(transport)),
