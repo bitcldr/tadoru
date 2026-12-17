@@ -172,12 +172,20 @@ pub struct Applied {
 #[derive(Debug, Clone)]
 pub enum CheckedChange {
     /// What the change writes already runs as `revision`, so a save without a key changes nothing.
-    Unchanged { revision: u64 },
+    /// `settings` are the `node.toml` and the `server.toml` of `revision`, read under the same lock,
+    /// so what waits for a restart is judged on the revision that the check found, and not on one
+    /// that a later save made. `None` where either does not read.
+    Unchanged {
+        revision: u64,
+        settings: Option<Box<(crate::Node, crate::Server)>>,
+    },
     /// The change passed every check of a save that binds nothing, against the running revision
-    /// `revision`, which is `None` where none runs. `node` is the `node.toml` that it would run.
+    /// `revision`, which is `None` where none runs. `node` and `server` are the `node.toml` and
+    /// the `server.toml` that it would run, as the same check judged them.
     Passed {
         revision: Option<u64>,
         node: Box<crate::Node>,
+        server: Box<crate::Server>,
         /// What the change gives that only an admin may give, judged against `revision` under the
         /// same lock ([`crate::grants`]). The caller refuses a role that does not give it.
         grants: crate::grants::Grants,
@@ -977,6 +985,29 @@ impl ConfigManager {
             .and_then(|row| skipped_record_refusal(&row)))
     }
 
+    /// The `node.toml` and the `server.toml` of `revision`, each read alone as its manifest records
+    /// it, for what of them waits for a restart. `None` where either does not read or validate.
+    fn settings_of(&self, revision: u64) -> Option<(crate::Node, crate::Server)> {
+        let text = |file: &str| {
+            let bytes = self.file_of(revision, Path::new(file)).ok().flatten()?;
+            String::from_utf8(bytes).ok()
+        };
+        let node_file = self.roots.config.path.join(crate::node::FILE);
+        let server_file = self.roots.config.path.join(crate::server::FILE);
+        let node: crate::raw::Node = toml::from_str(&text(crate::node::FILE)?).ok()?;
+        let node = crate::Node::validate(node, &node_file).ok()?;
+        let server: crate::raw::Server = toml::from_str(&text(crate::server::FILE)?).ok()?;
+        // A reader of a value of a generation, as the anchors of the one that runs: it serves
+        // nothing, so it warns of nothing.
+        let server = crate::Server::validate_deferred(
+            server,
+            &server_file,
+            crate::cross_file::Judged::History,
+        )
+        .ok()?;
+        Some((node, server))
+    }
+
     /// What one revision holds, as a file set.
     pub fn files_of(&self, revision: u64) -> Result<FileSet, CommandError> {
         read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
@@ -1768,6 +1799,7 @@ impl ConfigManager {
         if if_changed && let Some(applied) = self.already_running(command)? {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
+                settings: self.settings_of(applied.revision).map(Box::new),
             });
         }
         self.no_waiting_thaw()?;
@@ -1795,6 +1827,7 @@ impl ConfigManager {
         Ok(CheckedChange::Passed {
             revision: current,
             node: Box::new(judged.snapshot.node),
+            server: Box::new(judged.snapshot.server),
             grants,
             convert: next.converted,
         })

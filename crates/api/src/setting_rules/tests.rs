@@ -1028,8 +1028,9 @@ fn the_check_refuses_an_entry_without_a_required_key_alone() {
     }
 }
 
-/// `x-restart` is on exactly the eleven settings that need a restart, in the read of
-/// `node.toml` and in its body, and on no other property of any component.
+/// `x-restart` is on exactly the eleven settings of `node.toml` that need a restart and the three
+/// of the retention of `server.toml`, in each read and in each body, and on no other property of
+/// any component. Break: leave the mark off a setting of the retention.
 #[test]
 fn a_restart_is_named_on_exactly_its_settings() {
     let document = document();
@@ -1057,6 +1058,9 @@ fn a_restart_is_named_on_exactly_its_settings() {
                 "tls_listen",
                 "udp_workers",
             ],
+            "Server" | "ServerPatch" => {
+                &["retention_days", "retention_mib", "stats_retention_days"]
+            }
             _ => &[],
         };
         assert_eq!(named, wanted, "{component}");

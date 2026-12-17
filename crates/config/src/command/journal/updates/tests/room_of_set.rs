@@ -483,7 +483,7 @@ fn a_dry_run_says_what_the_save_says() {
     );
     let again = manager.check(&set("dry", "4"), true, 230).outcome.unwrap();
     assert!(
-        matches!(again, crate::CheckedChange::Unchanged { revision } if revision == applied.revision),
+        matches!(again, crate::CheckedChange::Unchanged { revision, .. } if revision == applied.revision),
         "{again:?}"
     );
     let repeated = manager.submit_if_changed(set("again", "4"), 230);
@@ -657,7 +657,7 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
     // a key answers unchanged.
     let unkeyed = manager.check(&set("other", "4"), true, 220);
     assert!(
-        matches!(unkeyed.outcome, Ok(crate::CheckedChange::Unchanged { revision }) if revision == applied.revision),
+        matches!(unkeyed.outcome, Ok(crate::CheckedChange::Unchanged { revision, .. }) if revision == applied.revision),
         "{unkeyed:?}"
     );
     assert!(!unkeyed.results_owed);

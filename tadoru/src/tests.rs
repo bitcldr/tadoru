@@ -3073,6 +3073,7 @@ fn a_commit_writes_what_runs_and_warns_for_what_waits() {
         devices: [((tadoru_core::ListenList::Listen, address), None)].into(),
         clock_grace: minutes(10),
         telemetry: None,
+        retention: None,
     };
     assert_eq!(**reload.serving.load(), first);
     let at_once = "udp_workers = 1\nclock_grace_minutes = 10\nname = \"dns1\"";
@@ -3134,7 +3135,10 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
 
     commit(1, "telemetry_storage = \"memory\"\n");
     assert_eq!(served(), None, "before the start asks");
-    reload.serve_telemetry(tadoru_core::TelemetryServed::Disk);
+    reload.serve_telemetry(
+        tadoru_core::TelemetryServed::Disk,
+        config::Server::default().retention_served(),
+    );
     assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
     let logged = commit(
         2,
@@ -3148,13 +3152,112 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
     commit(3, "telemetry_storage = \"memory\"\nname = \"dns1\"\n");
     assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
     // A second ask of the same process changes nothing.
-    reload.serve_telemetry(tadoru_core::TelemetryServed::Memory { mib: 128 });
+    reload.serve_telemetry(
+        tadoru_core::TelemetryServed::Memory { mib: 128 },
+        config::Server::default().retention_served(),
+    );
     assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
     let logged = commit(4, "");
     assert!(
         !logged.contains("the query log keeps the place"),
         "back to the start: {logged}"
     );
+}
+
+/// The retention that a start asks of the store is the one that it serves, and each commit keeps it:
+/// a commit that changes `retention_days` warns with the value that runs and the one asked for, and
+/// a commit before the start asked serves none. After a restart, the start of the new revision
+/// serves its own retention, and nothing waits. Breaks: serve the default retention at the start;
+/// build it from the revision at each commit.
+#[test]
+fn a_commit_keeps_the_retention_that_the_start_asked_for() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_with(dir.path(), "");
+    let server_of = |text: &str| {
+        let raw: config::raw::Server = toml::from_str(text).unwrap();
+        config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+    };
+    let started = server_of("retention_days = 7\nretention_mib = 128\nstats_retention_days = 90");
+    let asked = telemetry_place::asked(&roots, &config::Node::default(), &started);
+    let retention = telemetry_place::retention_served(&asked);
+    assert_eq!(retention, started.retention_served());
+    assert_eq!(
+        retention,
+        tadoru_core::RetentionServed {
+            days: 7,
+            mib: 128,
+            stats_days: 90,
+        }
+    );
+
+    let reload = test_reload(&runtime, dir.path());
+    let kept = aname::testing::Kept::default();
+    // Each process binds an address of its own: the listener of one that ends can still hold its
+    // address for a moment.
+    let commit = |reload: &Reload, address: SocketAddr, revision: u64, server: &config::Server| {
+        let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n");
+        let raw: config::raw::Node = toml::from_str(&text).unwrap();
+        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let snapshot = config::Snapshot::new(
+            revision,
+            node,
+            server.clone(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        );
+        reload.listeners.bind_for(&snapshot, None).unwrap();
+        let before = kept.text().len();
+        tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+            reload.commit(&snapshot);
+        });
+        kept.text()[before..].to_string()
+    };
+
+    let address = listeners::testing::free_address();
+    commit(&reload, address, 1, &started);
+    assert_eq!(
+        reload.serving.load().retention,
+        None,
+        "before the start asks"
+    );
+    reload.serve_telemetry(telemetry_place::served(&asked), retention);
+    assert_eq!(reload.serving.load().retention, Some(retention));
+    let longer = server_of("retention_days = 8\nretention_mib = 128\nstats_retention_days = 90");
+    let logged = commit(&reload, address, 2, &longer);
+    assert!(
+        logged.contains("the query log keeps the retention of its start")
+            && logged.contains("setting=\"retention_days\"")
+            && logged.contains("asked=8")
+            && logged.contains("kept=7"),
+        "{logged}"
+    );
+    assert_eq!(reload.serving.load().retention, Some(retention));
+    assert_eq!(
+        longer.waits_for_restart(&reload.serving.load()),
+        ["retention_days"]
+    );
+    drop(reload);
+
+    // The restart: a new process that starts with the revision of 8 days.
+    let reload = test_reload(&runtime, dir.path());
+    let asked = telemetry_place::asked(&roots, &config::Node::default(), &longer);
+    reload.serve_telemetry(
+        telemetry_place::served(&asked),
+        telemetry_place::retention_served(&asked),
+    );
+    let logged = commit(&reload, listeners::testing::free_address(), 3, &longer);
+    assert!(!logged.contains("retention of its start"), "{logged}");
+    assert_eq!(
+        reload.serving.load().retention.map(|served| served.days),
+        Some(8)
+    );
+    assert!(longer.waits_for_restart(&reload.serving.load()).is_empty());
 }
 
 /// A commit that gives a served address another device warns once, with each address that is

@@ -14,7 +14,7 @@ use tadoru_core::redact;
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
-use crate::rules::{Limit, Rule, between, between_u64};
+use crate::rules::{Applies, Limit, Rule, between, between_u64};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "server.toml";
@@ -776,9 +776,12 @@ impl Server {
         Rule::of("local_zones", &[]),
         Rule::of("store_names", &[]),
         Rule::of("store_clients", &[]),
-        Rule::of("retention_days", &[between(Self::RETENTION)]),
-        Rule::of("retention_mib", &[between(Self::RETENTION_MIB)]),
-        Rule::of("stats_retention_days", &[between(Self::STATS_RETENTION)]),
+        Rule::of("retention_days", &[between(Self::RETENTION)])
+            .with_applies(Applies::SometimesAfterRestart),
+        Rule::of("retention_mib", &[between(Self::RETENTION_MIB)])
+            .with_applies(Applies::SometimesAfterRestart),
+        Rule::of("stats_retention_days", &[between(Self::STATS_RETENTION)])
+            .with_applies(Applies::SometimesAfterRestart),
         Rule::of("keep_one_row_in", &[between(Self::KEEP_ONE_ROW_IN)]),
         Rule::of("forward", &[Limit::Tables(Self::MAX_FORWARDS)]),
         Rule::of(

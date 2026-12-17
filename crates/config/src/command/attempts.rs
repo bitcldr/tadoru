@@ -225,6 +225,6 @@ fn the_dry_run_reads_the_newest_attempt() {
     let landed = manager.submit_without_key(change(), None, 240).unwrap();
     assert!(matches!(
         manager.check_without_key(&change(), 250).outcome,
-        Ok(CheckedChange::Unchanged { revision }) if revision == landed.revision
+        Ok(CheckedChange::Unchanged { revision, .. }) if revision == landed.revision
     ));
 }

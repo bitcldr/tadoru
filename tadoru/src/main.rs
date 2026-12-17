@@ -1563,9 +1563,10 @@ fn read_running(
     // comes before the load of the blocklists and the replay and the publish of the running
     // revision below.
     let asked = telemetry_place::asked(roots, &held.node, &held.server);
-    reloading
-        .reload
-        .serve_telemetry(telemetry_place::served(&asked));
+    reloading.reload.serve_telemetry(
+        telemetry_place::served(&asked),
+        telemetry_place::retention_served(&asked),
+    );
     telemetry_place::place(
         &mut telemetry.placer,
         asked,
@@ -2922,6 +2923,7 @@ fn nothing_served(clock: &tadoru_core::ClockGate) -> Arc<arc_swap::ArcSwap<tador
         devices: std::collections::BTreeMap::new(),
         clock_grace: clock.window(),
         telemetry: None,
+        retention: None,
     }))
 }
 
@@ -2990,6 +2992,23 @@ fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Servi
     }
 }
 
+/// The warning for `setting` of the retention of `server`, which waits for a restart against the
+/// retention `running` that the query log started with.
+fn warn_retention(setting: &str, server: &config::Server, running: tadoru_core::RetentionServed) {
+    let asked = server.retention_served();
+    let (asked, kept) = match setting {
+        "retention_days" => (asked.days, running.days),
+        "retention_mib" => (asked.mib, running.mib),
+        _ => (asked.stats_days, running.stats_days),
+    };
+    tracing::warn!(
+        setting,
+        asked,
+        kept,
+        "the query log keeps the retention of its start, and a new one needs a restart"
+    );
+}
+
 struct Reload {
     /// What the stub zones that learn their servers kept in `stub.zone`, which each commit of the
     /// start loads before the pipeline reloads.
@@ -3039,10 +3058,10 @@ struct Reload {
     /// What the process serves that only a restart moves, which each commit writes and the API
     /// reads for `waits_for_restart`.
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
-    /// The place of the query log that the start asked for, set once after the reconcile of the
-    /// start. Each commit serves it as it is, so a revision that changes the place waits for a
-    /// restart.
-    telemetry: std::sync::OnceLock<tadoru_core::TelemetryServed>,
+    /// The place of the query log that the start asked for, and the retention that the log
+    /// started with, set once after the reconcile of the start. Each commit serves them as they
+    /// are, so a revision that changes the place or the retention waits for a restart.
+    telemetry: std::sync::OnceLock<(tadoru_core::TelemetryServed, tadoru_core::RetentionServed)>,
     /// The store of the accounts, whose gauge of the cut of its log is set again once the recorder
     /// of metrics is installed. `None` in the tests that build no store.
     auth: Option<Arc<state::AuthStore>>,
@@ -3222,20 +3241,26 @@ impl Reload {
         }
     }
 
-    /// Keep the place of the query log that the start asked for, once, and serve it from now on.
-    fn serve_telemetry(&self, asked: tadoru_core::TelemetryServed) {
-        let _ = self.telemetry.set(asked);
+    /// Keep the place of the query log that the start asked for, and the retention that the log
+    /// starts with, once, and serve them from now on.
+    fn serve_telemetry(
+        &self,
+        asked: tadoru_core::TelemetryServed,
+        retention: tadoru_core::RetentionServed,
+    ) {
+        let _ = self.telemetry.set((asked, retention));
         self.keep_telemetry();
     }
 
-    /// Put the place that the start asked for into what is served, where a commit stored a value
-    /// built before the start asked. Nothing else ever changes it.
+    /// Put the place that the start asked for, and its retention, into what is served, where a
+    /// commit stored a value built before the start asked. Nothing else ever changes them.
     fn keep_telemetry(&self) {
-        let Some(asked) = self.telemetry.get().copied() else {
+        let Some((asked, retention)) = self.telemetry.get().copied() else {
             return;
         };
         self.serving.rcu(|serving| tadoru_core::Serving {
             telemetry: Some(asked),
+            retention: Some(retention),
             ..(**serving).clone()
         });
     }
@@ -3399,10 +3424,16 @@ impl Reload {
             udp_workers: self.listeners.udp_workers(),
             devices: self.listeners.devices(),
             clock_grace: self.clock.window(),
-            telemetry: self.telemetry.get().copied(),
+            telemetry: self.telemetry.get().map(|(asked, _)| *asked),
+            retention: self.telemetry.get().map(|(_, retention)| *retention),
         };
         for setting in snapshot.node.waits_for_restart(&serving) {
             warn_restart(setting, &snapshot.node, &serving);
+        }
+        if let Some(running) = serving.retention {
+            for setting in snapshot.server.waits_for_restart(&serving) {
+                warn_retention(setting, &snapshot.server, running);
+            }
         }
         self.serving.store(Arc::new(serving));
         // A start that asked for its place while this commit built its value.

@@ -145,8 +145,8 @@ pub async fn delete_list_file(
         .ok()
         .and_then(|Path(id)| SourceId::new(id).ok());
     match deleted(&state, &headers, client, path).await {
-        Ok(Landed::Applied(applied)) => applied_answer(&applied),
-        Ok(Landed::Repeat(repeated)) => applied_answer(repeated.first()),
+        Ok(Landed::Applied(applied)) => applied_answer(&state, &applied),
+        Ok(Landed::Repeat(repeated)) => applied_answer(&state, repeated.first()),
         // A delete always changes the revision, so the applier never finds that it writes what
         // runs. Answered rather than assumed away.
         Ok(Landed::Unchanged(unchanged)) => Problem::new(
@@ -217,15 +217,16 @@ async fn deleted(
     }
 }
 
-/// The `200` of a delete that landed, or of the first try of its key.
-fn applied_answer(applied: &config::Applied) -> Response {
+/// The `200` of a delete that landed, or of the first try of its key, with what waits for a restart
+/// in the revision that runs then, as the answer of a save gives it.
+fn applied_answer(state: &ApiState, applied: &config::Applied) -> Response {
     (
         StatusCode::OK,
         Json(crate::routes::Applied {
             revision: tadoru_core::Revision::new(applied.revision),
             command: applied.id.to_string(),
             still_stored: Vec::new(),
-            waits_for_restart: Vec::new(),
+            waits_for_restart: crate::routes::running_waits(state),
         }),
     )
         .into_response()

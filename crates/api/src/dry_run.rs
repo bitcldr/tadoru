@@ -31,9 +31,7 @@ use tadoru_core::Revision;
 
 use crate::guard::Charge;
 use crate::problem::Problem;
-use crate::routes::{
-    keyed_id, now_seconds, replace_payload, settings_payload, too_many_changes, waits_for_restart,
-};
+use crate::routes::{keyed_id, now_seconds, replace_payload, settings_payload, too_many_changes};
 use crate::settings_file::SettingsFile;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
@@ -55,8 +53,10 @@ pub struct CheckedChange {
     /// answers with that command and its revision again. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// The settings of `node.toml` whose change would wait for a restart, against what the process
-    /// serves now, in the order of its rules. Empty where none would.
+    /// The settings whose change would wait for a restart, against what the process serves now:
+    /// those of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and
+    /// `stats_retention_days` where the value differs from the one that the start handed the query
+    /// log, also where the log did not open. Empty where none would.
     pub waits_for_restart: Vec<String>,
     /// Whether a zone owes a result of a change of records that the save tries to settle first.
     /// The try can change the answer both ways, so this answer is provisional while it is true. A
@@ -241,7 +241,10 @@ fn answer(
         outcome,
         results_owed,
     } = dry;
-    let running = || waits_for_restart(state, &state.live.snapshot().node);
+    let running = || {
+        let snapshot = state.live.snapshot();
+        crate::info::waits_for_restart(state, &snapshot.node, &snapshot.server)
+    };
     let answer = match outcome {
         // A change that gives what an admin alone gives is refused as its save refuses it, judged
         // under the lock of the check.
@@ -251,18 +254,28 @@ fn answer(
         {
             return crate::routes::needs_admin(caller, &grants).into_response();
         }
-        Ok(config::CheckedChange::Passed { revision, node, .. }) => CheckedChange {
+        Ok(config::CheckedChange::Passed {
+            revision,
+            node,
+            server,
+            ..
+        }) => CheckedChange {
             revision: revision.map(Revision::new),
             unchanged: false,
             command: None,
-            waits_for_restart: waits_for_restart(state, &node),
+            waits_for_restart: crate::info::waits_for_restart(state, &node, &server),
             results_owed,
         },
-        Ok(config::CheckedChange::Unchanged { revision }) => CheckedChange {
+        // What waits for a restart, of the revision that the check found, and not of one that a
+        // save made since.
+        Ok(config::CheckedChange::Unchanged { revision, settings }) => CheckedChange {
             revision: Some(Revision::new(revision)),
             unchanged: true,
             command: None,
-            waits_for_restart: running(),
+            waits_for_restart: match settings.as_deref() {
+                Some((node, server)) => crate::info::waits_for_restart(state, node, server),
+                None => running(),
+            },
             results_owed: false,
         },
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.

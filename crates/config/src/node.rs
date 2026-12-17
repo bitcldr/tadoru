@@ -5190,6 +5190,7 @@ mod tests {
                 .collect(),
             clock_grace: node.clock_grace(),
             telemetry: Some(node.telemetry_served()),
+            retention: None,
         }
     }
 
@@ -5426,6 +5427,7 @@ mod tests {
                 devices: std::collections::BTreeMap::new(),
                 clock_grace: std::time::Duration::from_secs(600),
                 telemetry: Some(tadoru_core::TelemetryServed::Disk),
+                retention: None,
             }
         };
         let both = "listen = [\"127.0.0.1:5300\", \"127.0.0.1:5301\"]\n";

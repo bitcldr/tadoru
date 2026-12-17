@@ -668,14 +668,16 @@ pub struct Server {
     /// Whether the query log stores who asked: the address, and the client that
     /// `clients.toml` names for it. On by default.
     pub store_clients: Option<bool>,
-    /// How long a query log row is kept, in days. 1 to 3650, and 30 by default.
+    /// How long a query log row is kept, in days. 1 to 3650, and 30 by default. A change waits for
+    /// a restart.
     pub retention_days: Option<u32>,
     /// The most room that the segments of the rows of the query log take on their disk, in MiB.
     /// 64 to 262144, and 1024 by default. Past it, the oldest whole segment goes. The hourly
-    /// counts are apart from it: `stats_retention_days` keeps them.
+    /// counts are apart from it: `stats_retention_days` keeps them. A change waits for a restart.
     pub retention_mib: Option<u32>,
     /// How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
-    /// Any days go with any `retention_mib`, because the counts are apart from the rows.
+    /// Any days go with any `retention_mib`, because the counts are apart from the rows. A change
+    /// waits for a restart.
     pub stats_retention_days: Option<u32>,
     /// Keep one question in this many as a row of the query log. A question that is not kept as a
     /// row still counts in the hourly counts, which stay exact; the busiest lists, the devices and

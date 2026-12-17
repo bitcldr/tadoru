@@ -430,6 +430,7 @@ async fn a_new_device_of_a_served_address_keeps_the_socket() {
         devices: listeners.devices(),
         clock_grace: Duration::from_secs(600),
         telemetry: None,
+        retention: None,
     };
     let first = snapshot(1, &format!("listen = [\"{plain}\", \"{on_lo}@lo\"]"));
     apply(&listeners, &first, &service).unwrap();

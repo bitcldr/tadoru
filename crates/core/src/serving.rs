@@ -31,6 +31,18 @@ pub struct Serving {
     /// reconcile of the start. A commit keeps it as it is, and never takes it from the revision or
     /// from where the store runs.
     pub telemetry: Option<TelemetryServed>,
+    /// The retention that the query log started with, `None` until the start asks for its place,
+    /// as for [`Self::telemetry`]. The log keeps it until a restart.
+    pub retention: Option<RetentionServed>,
+}
+
+/// The retention that the query log started with, which only a restart changes: the values of
+/// `retention_days`, `retention_mib` and `stats_retention_days` of the revision of the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionServed {
+    pub days: u32,
+    pub mib: u32,
+    pub stats_days: u32,
 }
 
 /// The place of the query log that a start asked for, which only a restart changes: the storage of

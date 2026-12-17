@@ -1224,7 +1224,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 # store_names = true
 
 #: How long a query log row is kept, in days. The oldest go first, and the log
-#: also has a size it will not grow past, whichever limit is reached first.
+#: also has a size it will not grow past, whichever limit is reached first. A
+#: change waits for a restart.
 #:
 #: Between 1 and 3650 days.
 
@@ -1232,14 +1233,15 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: The most room the segments of the query log rows take on their disk, in
 #: MiB. Past it, the oldest whole segment goes. The hourly counts are apart
-#: from it.
+#: from it. A change waits for a restart.
 #:
 #: Between 64 and 262144 MiB.
 
 # retention_mib = 1024
 
 #: How long the hourly counts are kept, in days. Any days go with any
-#: retention_mib, because the counts are apart from the rows.
+#: retention_mib, because the counts are apart from the rows. A change waits
+#: for a restart.
 #:
 #: Between 30 and 3650 days.
 

@@ -103,7 +103,7 @@ pub use route::{
     RequestKind, Route, RouteProblem, Routes, Target, UserMisfit,
 };
 pub use secret::Secret;
-pub use serving::{Serving, TelemetryServed};
+pub use serving::{RetentionServed, Serving, TelemetryServed};
 pub use signatures::{Report, Signatures};
 pub use subnet::{DeclaredNetwork, SendBits, SubnetPolicy};
 pub use switch::Switch;

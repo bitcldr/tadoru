@@ -1201,3 +1201,53 @@ fn the_document_gives_both_bodies_and_the_answer() {
     required.sort_unstable();
     assert_eq!(required, ["results_owed", "unchanged", "waits_for_restart"]);
 }
+
+/// The answer of an unchanged check names what waits for a restart from the settings of the
+/// revision that the check found, and not from the revision that runs when the answer is made: a
+/// check that found 7 days while the log started with 30 names `retention_days`, though a save
+/// put 30 back in between. Break: read the running revision for an unchanged check.
+#[tokio::test]
+async fn an_unchanged_check_names_what_waits_of_its_revision() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    let snapshot = state.live.snapshot();
+    state.serving = Some(Arc::new(arc_swap::ArcSwap::from_pointee(
+        tadoru_core::Serving {
+            metrics: snapshot.node.metrics_listen(),
+            udp_workers: std::collections::BTreeMap::new(),
+            devices: std::collections::BTreeMap::new(),
+            clock_grace: snapshot.node.clock_grace(),
+            telemetry: Some(snapshot.node.telemetry_served()),
+            retention: Some(snapshot.server.retention_served()),
+        },
+    )));
+    let caller = crate::auth::Caller {
+        id: String::from("admin"),
+        name: String::from("admin"),
+        role: tadoru_core::Role::Admin,
+        how: crate::auth::How::Token,
+    };
+    let raw: config::raw::Server = toml::from_str("retention_days = 7").unwrap();
+    let found = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let answer = super::answer(
+        &state,
+        &caller,
+        config::DryRun {
+            outcome: Ok(config::CheckedChange::Unchanged {
+                revision: 2,
+                settings: Some(Box::new((snapshot.node.clone(), found))),
+            }),
+            results_owed: false,
+        },
+    );
+    assert_eq!(answer.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let read = json(&String::from_utf8_lossy(&bytes));
+    assert_eq!(read["unchanged"], true, "{read}");
+    assert_eq!(
+        read["waits_for_restart"],
+        serde_json::json!(["retention_days"]),
+        "{read}"
+    );
+}

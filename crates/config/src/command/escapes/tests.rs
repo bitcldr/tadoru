@@ -215,7 +215,7 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
     ));
     assert!(matches!(
         manager.check(&meta("meta-2"), true, 210).outcome,
-        Ok(CheckedChange::Unchanged { revision: 1 })
+        Ok(CheckedChange::Unchanged { revision: 1, .. })
     ));
 }
 

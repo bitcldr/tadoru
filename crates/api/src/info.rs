@@ -113,7 +113,9 @@ pub struct Info {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     /// The settings of the running revision whose change waits for a restart, in the order of the
-    /// rules of `node.toml`. Absent while none waits.
+    /// rules of `node.toml`, then of `server.toml`: `retention_days`, `retention_mib` and
+    /// `stats_retention_days` where the value differs from the one that the start handed the query
+    /// log, also where the log did not open. Absent while none waits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waits_for_restart: Vec<String>,
     /// What the update check found. Present only while `update_check` of `node.toml` is on.
@@ -131,7 +133,7 @@ pub struct Info {
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970", examples(
+        (status = 200, body = Info, description = "What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings whose change waits for a restart: those of `node.toml`, then the three of the retention where the saved value differs from the one that the start handed the query log, also where the log did not open. It is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970", examples(
             ("off" = (summary = "The update check is off, so `update` is absent", value = json!({"version": "0.1.0", "build": "c1847881", "contract": crate::routes::CONTRACT_VERSION, "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]}))),
             ("waiting" = (summary = "The update check is on, and no check has ended yet", value = json!({"version": "0.1.0", "contract": crate::routes::CONTRACT_VERSION, "started_at": 1789137416, "uptime_seconds": 60, "update": {"state": "waiting"}}))),
             ("ok_none" = (summary = "A good check that found no release", value = json!({"version": "0.1.0", "contract": crate::routes::CONTRACT_VERSION, "started_at": 1789137416, "uptime_seconds": 3600, "update": {"state": "ok", "checked_at": 1789137716, "newer": false}}))),
@@ -164,9 +166,34 @@ pub(crate) async fn read(
     let snapshot = state.live.snapshot();
     #[cfg(test)]
     tests::at(tests::Point::AfterSnapshot);
-    let waiting = crate::routes::waits_for_restart(&state, &snapshot.node);
+    let waiting = waits_for_restart(&state, &snapshot.node, &snapshot.server);
     Json(process.info(Instant::now(), &snapshot.node, waiting)).into_response()
 }
+
+/// The settings of `node` and `server` whose change waits for a restart, against what the process
+/// serves: those of `node.toml` in the order of its rules, then those of the retention of the
+/// query log. Empty where nothing handed the API what it serves, as in a state built by hand.
+pub(crate) fn waits_for_restart(
+    state: &ApiState,
+    node: &config::Node,
+    server: &config::Server,
+) -> Vec<String> {
+    let mut waiting = crate::routes::waits_for_restart(state, node);
+    if let Some(serving) = &state.serving {
+        waiting.extend(
+            server
+                .waits_for_restart(&serving.load())
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
+    waiting
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "info/restart_tests.rs"]
+mod restart_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -436,12 +436,21 @@ pub struct Applied {
     /// the ones already there, so this field names what is left.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub still_stored: Vec<StillStored>,
-    /// The settings of `node.toml` whose change waits for a restart, as they stand when the answer
-    /// is made, in the order of its rules. Absent while none waits. Another change can land
+    /// The settings whose change waits for a restart, as they stand when the answer is made: those
+    /// of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and
+    /// `stats_retention_days` where the value differs from the one that the start handed the query
+    /// log, also where the log did not open. Absent while none waits. Another change can land
     /// between this one and the answer, so the list is of the revision that runs then, and not of
     /// this change alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waits_for_restart: Vec<String>,
+}
+
+/// The settings of the running revision whose change waits for a restart, of `node.toml` and of
+/// `server.toml`.
+pub(crate) fn running_waits(state: &ApiState) -> Vec<String> {
+    let snapshot = state.live.snapshot();
+    crate::info::waits_for_restart(state, &snapshot.node, &snapshot.server)
 }
 
 /// The settings of `node` whose change waits for a restart, against what the process serves.
@@ -702,7 +711,7 @@ fn refused(state: &ApiState, error: &CommandError, refine: Refinement) -> axum::
                 // log still carries is a fact about now rather than about then.
                 still_stored: Vec::new(),
                 // A fact about now too, as the field says of every answer.
-                waits_for_restart: waits_for_restart(state, &state.live.snapshot().node),
+                waits_for_restart: running_waits(state),
             }),
         )
             .into_response(),
@@ -1075,7 +1084,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
                 still_stored: still_carried(state, turned_off).await,
                 // The running revision is the one of the change, published before the submit
                 // returned, unless a later change landed in between. Then the list is of that one.
-                waits_for_restart: waits_for_restart(state, &state.live.snapshot().node),
+                waits_for_restart: running_waits(state),
             }),
         )
             .into_response(),

@@ -685,6 +685,7 @@ async fn a_change_names_what_waits_for_a_restart() {
                 .collect(),
             clock_grace: node.clock_grace(),
             telemetry: Some(node.telemetry_served()),
+            retention: Some(state.live.snapshot().server.retention_served()),
         },
     )));
     let router = crate::testing::router(state, crate::Door::Socket);

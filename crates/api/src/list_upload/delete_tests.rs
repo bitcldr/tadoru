@@ -796,3 +796,45 @@ async fn only_whole_words_of_the_delete_are_its_own() {
         assert!(!super::own_words(words, &id(named)), "{words}");
     }
 }
+
+/// The `200` of a delete names what waits for a restart in the revision that runs then, as the
+/// answer of a save does: a save of `retention_days` before it, while the query log runs 30 days,
+/// leaves `retention_days` waiting. Break: answer an empty list.
+#[tokio::test]
+async fn a_delete_names_what_waits_for_a_restart() {
+    let server = serving("waits").await;
+    let mut state = server.state.clone();
+    let snapshot = state.live.snapshot();
+    state.serving = Some(std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+        tadoru_core::Serving {
+            metrics: snapshot.node.metrics_listen(),
+            udp_workers: std::collections::BTreeMap::new(),
+            devices: std::collections::BTreeMap::new(),
+            clock_grace: snapshot.node.clock_grace(),
+            telemetry: Some(snapshot.node.telemetry_served()),
+            retention: Some(snapshot.server.retention_served()),
+        },
+    )));
+    let router = crate::testing::router(state, crate::Door::Api);
+    let patch = Request::builder()
+        .method("PATCH")
+        .uri("/api/server")
+        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"retention_days": 7}"#))
+        .unwrap();
+    let (status, body) = call(&router, patch).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["waits_for_restart"],
+        serde_json::json!(["retention_days"]),
+        "{body}"
+    );
+    let (status, body) = call(&router, delete("waits", &[])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["waits_for_restart"],
+        serde_json::json!(["retention_days"]),
+        "the delete: {body}"
+    );
+}

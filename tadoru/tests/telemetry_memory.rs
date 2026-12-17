@@ -561,6 +561,82 @@ fn a_small_room_in_memory_turns_telemetry_off_and_dns_answers() {
     drop(server);
 }
 
+/// The names that wait for a restart in a JSON answer, empty where the field is absent.
+fn waiting(body: &str) -> Vec<String> {
+    let read: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    read.get("waits_for_restart")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Through the binary: a server whose log started with 7 days takes a save of 8 days, and the
+/// answer of the save and `GET /api/info` name `retention_days` as waiting for a restart. After a
+/// restart from the same roots, the start hands the store the 8 days of the saved revision, and
+/// nothing waits: a dry run of the 8 days names nothing either. Break: leave out the call that
+/// serves the retention of the start in `read_running`.
+#[test]
+fn a_change_of_the_retention_waits_for_a_restart_and_the_restart_runs_it() {
+    let roots = Roots::under("retention-restart", &std::env::temp_dir());
+    let (server, listen) = roots.start("", "retention_days = 7\n");
+    roots.wait_for_log("ready");
+    let (cookie, csrf) = roots.log_in();
+    let (status, body) = roots.request_with(
+        "PATCH /api/server",
+        &cookie,
+        &csrf,
+        r#"{"retention_days": 8}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(waiting(&body), ["retention_days"], "the save: {body}");
+    let (status, body) = roots.request("GET /api/info", &cookie, "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(waiting(&body), ["retention_days"], "the info: {body}");
+    assert_eq!(ask(&listen), 3);
+    drop(server);
+
+    let (server, listen) = roots.start("", "");
+    roots.wait_for_log("ready");
+    let (cookie, csrf) = roots.log_in();
+    let (status, body) = roots.request("GET /api/info", &cookie, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        waiting(&body).is_empty(),
+        "the info after the restart: {body}"
+    );
+    let (status, body) = roots.request_with(
+        "POST /api/server/check",
+        &cookie,
+        &csrf,
+        r#"{"retention_days": 8}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        waiting(&body).is_empty(),
+        "a dry run after the restart: {body}"
+    );
+    let (status, body) = roots.request_with(
+        "POST /api/server/check",
+        &cookie,
+        &csrf,
+        r#"{"retention_days": 7}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        waiting(&body),
+        ["retention_days"],
+        "7 days now wait: {body}"
+    );
+    assert_eq!(ask(&listen), 3);
+    drop(server);
+}
+
 /// A `telemetry.place` that does not read, in memory: DNS answers, telemetry is off with
 /// `place_unread`, the old copy is not known, and the file stays byte for byte.
 /// Break: report the old copy on the disk alone.

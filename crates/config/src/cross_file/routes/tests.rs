@@ -810,3 +810,41 @@ fn a_change_that_takes_the_socks5_route_from_a_named_entry_is_refused() {
         assert_eq!(manager.generations().current().unwrap(), running, "{name}");
     }
 }
+
+/// An unchanged check of a running generation that holds a listed entry under onion reads the
+/// settings of that generation for what waits for a restart, and logs no warning: the warning is
+/// for a start, and a check under the lock of the applier serves nothing. Break: read the
+/// settings as the running generation.
+#[test]
+fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    crate::prepare(&roots).unwrap();
+    let manager = crate::ConfigManager::open(&roots).unwrap();
+    older_build::with(|| {
+        manager.submit(command("older", replace("server.toml", LISTED_ONION)), 100)
+    })
+    .unwrap();
+    let running = manager.generations().current().unwrap();
+    let mut checked = None;
+    let logged = crate::zones::tests::logged(|| {
+        checked = Some(
+            manager
+                .check(
+                    &command("again", replace("server.toml", LISTED_ONION)),
+                    true,
+                    200,
+                )
+                .outcome,
+        );
+    });
+    match checked.unwrap() {
+        Ok(crate::CheckedChange::Unchanged {
+            revision,
+            settings: Some(_),
+        }) => assert_eq!(Some(revision), running),
+        other => panic!("{other:?}"),
+    }
+    assert!(!logged.contains("served as before"), "{logged}");
+    assert!(!logged.contains("WARN"), "{logged}");
+}

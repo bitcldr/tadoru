@@ -5,7 +5,7 @@ Every setting lives in a TOML file you can edit, and every change becomes a numb
 way underneath. You edit a file, and the watcher turns your edit into a revision. Or you
 call the API, and it writes the file for you.
 
-Most changes take effect with no restart. Seven wait for the next start:
+Most changes take effect with no restart. Eight wait for the next start:
 
 - Moving the metrics endpoint.
 - Turning the metrics endpoint off.
@@ -13,6 +13,7 @@ Most changes take effect with no restart. Seven wait for the next start:
 - A longer `clock_grace_minutes`.
 - A new `telemetry_storage`.
 - A new `telemetry_memory_mib` while the query log runs in memory.
+- A new `retention_days`, `retention_mib` or `stats_retention_days`: the query log keeps the retention of its start.
 - A change of the device of an address that is already served in one of the six DNS listen lists, taking the device off the entry too ([A listener on a device](#a-listener-on-a-device)).
 
 An address that leaves its list does not wait for a restart. A new address in `listen` takes the new `udp_workers` at once. With
@@ -2020,8 +2021,17 @@ setting by one segment for a while. In memory the log takes the half of `telemet
 that is not for the counts, or `retention_mib` where that is less.
 
 The log keeps the values of `retention_days`, `retention_mib` and `stats_retention_days` that it
-started with. A new value takes effect at the next start. Then a lower value deletes the oldest
-segments, and the rows do not come back when you raise it again.
+started with. A new value takes effect at the next start, and until then `waits_for_restart` names
+it, in the answer of the change, its dry run and `GET /api/info`. A value set back to the one that
+runs waits for nothing. The values that count are the ones that the start handed the log, also where
+a log in memory did not open.
+
+From the next start, the log keeps the rows within the new `retention_days` and `retention_mib`: the
+oldest whole segments go where the new limit asks for it, and no others. In memory, a lower
+`retention_mib` changes nothing where the half of `telemetry_memory_mib` is the smaller of the two
+bounds. A lower `stats_retention_days` takes the older hours out of the answers of the statistics
+from that start. The file of the counts of a month goes once the whole month is past the limit,
+at the next prune. What goes does not come back when you raise the value again.
 
 The hourly counts are apart from `retention_mib`: `stats_retention_days` alone keeps them, so
 any days go with any room, and the counts never push the rows out.

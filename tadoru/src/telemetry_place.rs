@@ -43,6 +43,19 @@ pub(crate) fn served(asked: &query_log::Asked) -> tadoru_core::TelemetryServed {
     }
 }
 
+/// The retention that the store of `asked` starts with, as the process keeps it for the wait of a
+/// restart: the days of its rows and of its counts, and its room in MiB.
+pub(crate) fn retention_served(asked: &query_log::Asked) -> tadoru_core::RetentionServed {
+    const DAY: u64 = 24 * 60 * 60;
+    const MIB: u64 = 1024 * 1024;
+    let whole = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+    tadoru_core::RetentionServed {
+        days: whole(asked.retention.max_age.as_secs() / DAY),
+        mib: whole(asked.retention.max_bytes / MIB),
+        stats_days: whole(asked.retention.stats_max_age.as_secs() / DAY),
+    }
+}
+
 /// The hold that keeps `tadoru backup` off the query log while a start moves a damaged file aside:
 /// `prune.lock` of the state root, exclusive and with no wait. A backup holds it shared while it
 /// copies the databases.

@@ -45,6 +45,7 @@ fn router_serving(served: tadoru_core::TelemetryServed) -> (tempfile::TempDir, a
             devices: std::collections::BTreeMap::new(),
             clock_grace: node.clock_grace(),
             telemetry: Some(served),
+            retention: None,
         },
     )));
     (dir, crate::testing::router(state, crate::Door::Socket))

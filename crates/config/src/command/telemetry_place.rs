@@ -305,3 +305,43 @@ fn a_bad_value_of_the_place_makes_the_running_place_not_known() {
         Some((Storage::Memory, Room::new(128).unwrap()))
     );
 }
+
+/// A dry run that passes carries the `server.toml` that it judged, the candidate, so the answer
+/// compares its retention with what runs, and not the running file. Break: give the running server.
+#[test]
+fn a_dry_run_carries_the_server_that_it_judged() {
+    let (_dir, manager) = adopted();
+    let dry = command(
+        "api:j1",
+        replace("server.toml", "retention_days = 7\nretention_mib = 2048\n"),
+    );
+    match manager.check(&dry, false, 200).outcome.unwrap() {
+        CheckedChange::Passed { server, .. } => {
+            assert_eq!((server.retention_days(), server.retention_mib()), (7, 2048));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(running(&manager), Some(1));
+}
+
+/// A check of a change that runs already, with no key, answers `Unchanged` with the settings of the
+/// revision that it found under the lock, so what waits for a restart is of that revision: 7 days
+/// saved in revision 2 and checked again. Break: read the settings of another revision.
+#[test]
+fn an_unchanged_check_carries_the_settings_of_its_revision() {
+    let (_dir, manager) = adopted();
+    let change = || replace("server.toml", "retention_days = 7\n");
+    assert_eq!(save(&manager, "api:v1", change()).unwrap(), 2);
+    let dry = command("api:v2", change());
+    match manager.check(&dry, true, 200).outcome.unwrap() {
+        CheckedChange::Unchanged {
+            revision,
+            settings: Some(settings),
+        } => {
+            assert_eq!(revision, 2);
+            assert_eq!(settings.1.retention_days(), 7);
+            assert_eq!(settings.0.telemetry_storage(), Storage::Disk);
+        }
+        other => panic!("{other:?}"),
+    }
+}

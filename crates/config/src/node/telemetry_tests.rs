@@ -25,6 +25,7 @@ fn waits(text: &str, served: Option<TelemetryServed>) -> Vec<&'static str> {
         devices: std::collections::BTreeMap::new(),
         clock_grace: std::time::Duration::from_secs(600),
         telemetry: served,
+        retention: None,
     };
     node(text).waits_for_restart(&serving)
 }
