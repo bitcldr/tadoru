@@ -902,9 +902,9 @@ The log goes to standard output, so `journalctl -u tadoru` reads it under the sy
 environment variables `TADORU_LOG` and `TADORU_LOG_FORMAT` do the same and win over the file.
 [Logs and metrics](observability.md) says how to read a line and how to choose what is logged.
 
-`SIGTERM` and `SIGINT` both stop the server through the same path, which writes the cache
-snapshot once more and flushes the query log. The snapshot write has three seconds of its own,
-and one that is not ready by then keeps the previous file.
+`SIGTERM` and `SIGINT` both stop the server through the same path. The stop first writes the
+cache snapshot once more. The snapshot write has three seconds of its own, and one that is not
+ready by then keeps the previous file.
 
 Then the stop waits for each writer of the configuration, in this order:
 
@@ -919,6 +919,10 @@ one warning, and then waits on with no bound:
 - `the stop waits for a checkpoint to finish`
 - `the stop waits for the watcher to finish a pass`
 - `the stop waits for a change of the configuration to finish`
+
+After these waits, the stop ends the runtime of the server, so no query adds a row any more. Then
+the query log drains and flushes what it holds. A stop that still waits for a writer of the
+configuration has not flushed the query log yet.
 
 A second `SIGTERM` or `SIGINT` during the stop ends the process within half a second, with the
 warning `asked again to stop, so the stop ends here`. The stop goes on in that half second, while
