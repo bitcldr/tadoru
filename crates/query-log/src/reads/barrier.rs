@@ -340,7 +340,7 @@ impl Barrier {
 
     /// The count of the leases, with those that a refused lease holds between its add and its
     /// sub.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn leases(&self) -> u64 {
         self.core.word.load(Ordering::SeqCst) & COUNT
     }

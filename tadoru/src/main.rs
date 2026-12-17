@@ -781,6 +781,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let mut stops = Stops::listen(logged.pipe.clone());
 
     let (_owner, mut state_opened) = (claim_state(&roots)?, state_open::opened(&roots)?);
+    // Whether the step of the start made the part of the query log again from a loss: the log
+    // says so in the row of its store.
+    let query_log_remade = state_opened.query_log_found().remade();
     let opened = open_node(&roots, state_opened.auth()?)?;
     let mut path = build_query_path(&opened.secrets.tsig);
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
@@ -807,7 +810,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
 
-    let held = read_running(&manager, &roots, &reloading, &mut path.telemetry)?;
+    let held = read_running(
+        &manager,
+        &roots,
+        &reloading,
+        &mut path.telemetry,
+        query_log_remade,
+    )?;
     let loaded = load_blocklists(&opened.runtime, &mut stops, &manager, &held, &path.compiled);
     let loaded = match loaded {
         Ok(loaded) => loaded,
@@ -1072,8 +1081,8 @@ fn build_query_path(tsig: &secrets::tsig::TsigServed) -> QueryPath {
     // holds DNS. Until the open ends, rows wait in its queue and the routes of the log answer 503
     // `query-log-starting`. A place or a database that will not do leaves the server answering and
     // the log off, which is the rule: losing the log is not worth losing DNS.
-    let telemetry = query_log::TelemetryStore::start_unplaced(Retention::default());
-    let queries = Some(Arc::new(telemetry.store.clone()));
+    let telemetry = query_log::LogStore::start_unplaced();
+    let queries = Some(telemetry.store.clone());
 
     // What the query path answers with, before any configuration is read. The
     // first commit below reloads both with what the running generation says, and
@@ -1140,9 +1149,9 @@ struct QueryPath {
     /// The cache of the answers.
     cache: Arc<cache::Cache>,
     /// The store of the query log.
-    queries: Option<Arc<query_log::TelemetryStore>>,
+    queries: Option<query_log::LogStore>,
     /// The query log and its writer.
-    telemetry: query_log::Telemetry,
+    telemetry: query_log::Running,
 }
 
 /// The running configuration, the clock gate, the trust tasks that wake to the first revision, the
@@ -1502,7 +1511,8 @@ fn read_running(
     manager: &config::ConfigManager,
     roots: &Roots,
     reloading: &Reloading,
-    telemetry: &mut query_log::Telemetry,
+    telemetry: &mut query_log::Running,
+    remade: bool,
 ) -> Result<config::Unserved, Box<dyn std::error::Error>> {
     // No fallback to the defaults here, and that is the point. Once a
     // generation is running, a file that is missing is somebody's deletion:
@@ -1551,7 +1561,13 @@ fn read_running(
     reloading
         .reload
         .serve_telemetry(telemetry_place::served(&asked));
-    telemetry_place::place(&mut telemetry.writer, asked, roots);
+    telemetry_place::place(
+        &mut telemetry.placer,
+        asked,
+        privacy_of(&held.server),
+        remade,
+        roots,
+    );
     Ok(held)
 }
 
@@ -1778,7 +1794,6 @@ fn serve_and_stop(
                 manager: &manager,
                 auth: &opened.auth,
                 queries: path.queries.clone(),
-                query_log: Some(path.telemetry.log.clone()),
                 compiled: &path.compiled,
                 switch: &path.switch,
                 loaded,
@@ -2982,7 +2997,7 @@ struct Reload {
     service: DnsService,
     cache: Arc<cache::Cache>,
     /// The query log, for the retention a generation asks for.
-    queries: Option<Arc<query_log::TelemetryStore>>,
+    queries: Option<query_log::LogStore>,
     /// What the recursive mode learned about zone cuts, and the walk that used it, kept across
     /// reloads.
     ///
@@ -3283,7 +3298,7 @@ impl Reload {
         // it first is what stops that query's name reaching a row. The other order left a window
         // that wrote a name after `store_names` went false. Found by review.
         if let Some(queries) = &self.queries {
-            queries.reload(retention(settings), privacy_of(settings));
+            queries.set_privacy(privacy_of(settings));
         }
 
         // The outbound rules of the encrypted forwarders before the pipeline, the direction of the
@@ -3429,8 +3444,7 @@ struct Parts<'a> {
     live: &'a Arc<config::Live>,
     manager: &'a Arc<config::ConfigManager>,
     auth: &'a Arc<state::AuthStore>,
-    queries: Option<Arc<query_log::TelemetryStore>>,
-    query_log: Option<query_log::QueryLog>,
+    queries: Option<query_log::LogStore>,
     /// The compiled blocklists, which the refresh task writes and the query path reads.
     compiled: &'a Arc<arc_swap::ArcSwap<blocklist::Sources>>,
     /// Whether blocking is on, which the query path reads and `/api/blocking/state` writes.
@@ -3496,7 +3510,6 @@ async fn run(
         manager,
         auth,
         queries,
-        query_log,
         compiled,
         switch,
         loaded,
@@ -3592,7 +3605,6 @@ async fn run(
         scanning: Arc::new(tokio::sync::Semaphore::new(api::SCANNING_AT_ONCE)),
         bodies: Arc::default(),
         queries,
-        query_log,
         blocking: Some(api::Blocking {
             held: Arc::clone(compiled),
             records: Arc::clone(&records),
@@ -4191,7 +4203,7 @@ fn stopped_early(
     signal: &str,
     stops: &Stops,
     runtime: tokio::runtime::Runtime,
-    telemetry: query_log::Telemetry,
+    telemetry: query_log::Running,
 ) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%signal, "stopping before the start ends");
     stops.begin_stop();

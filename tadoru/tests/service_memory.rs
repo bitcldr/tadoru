@@ -769,9 +769,10 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
     wait("the row before the stop", || logged(&cookie, &second));
 
     stop().unwrap_or_else(|problem| panic!("{problem}"));
+    // The tree of the log in memory: its segments are in `log/`.
     assert!(
-        store.join("telemetry.sqlite").is_file(),
-        "a stop kept the store {} in {RUNTIME_ROOT}",
+        store.join("log").is_dir(),
+        "a stop kept the tree {} in {RUNTIME_ROOT}",
         store.display()
     );
     systemctl("start").unwrap_or_else(|problem| panic!("{problem}"));

@@ -30,6 +30,56 @@ use crate::{Column, StoreError};
 
 #[cfg(test)]
 pub(crate) mod hooks;
+
+/// The records of the parts that fail next, by the path of the part, for a test of the writer or
+/// of a caller of it, such as a route of the API: a record that fails writes no row, as a commit
+/// that fails.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) mod record_faults {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    /// The state roots whose part fails its next records, with the count of them.
+    static FAILS: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+
+    /// The key of the directory `root`: its path with each link resolved, as SQLite names the
+    /// directory of the file that it opened, or `root` where it does not resolve.
+    fn key(root: &Path) -> PathBuf {
+        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+    }
+
+    /// The state root of the part at `path`, the state file.
+    fn root_of(path: &Path) -> &Path {
+        path.parent().unwrap_or(path)
+    }
+
+    /// Make the next `count` records of the part at `path` fail.
+    #[cfg(test)]
+    pub(crate) fn fail(path: &Path, count: u32) {
+        fail_in(root_of(path), count);
+    }
+
+    /// Make the next `count` records of the part in the state root `state_root` fail.
+    pub(crate) fn fail_in(state_root: &Path, count: u32) {
+        let root = key(state_root);
+        let mut fails = FAILS.lock().unwrap_or_else(PoisonError::into_inner);
+        fails.retain(|(at, _)| *at != root);
+        fails.push((root, count));
+    }
+
+    /// Whether this record of the part at `path` fails, as a test asked.
+    pub(crate) fn take(path: &Path) -> bool {
+        let root = key(root_of(path));
+        let mut fails = FAILS.lock().unwrap_or_else(PoisonError::into_inner);
+        match fails.iter_mut().find(|(at, _)| *at == root) {
+            Some((_, count)) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+}
 mod ids;
 #[cfg(test)]
 mod ids_tests;
@@ -479,11 +529,13 @@ impl Part {
             }
         }
         #[cfg(test)]
-        {
-            hooks::before_record(&self.path);
-            if hooks::record_fails(&self.path) {
-                hooks::fail_next_commit();
-            }
+        hooks::before_record(&self.path);
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        if record_faults::take(&self.path) {
+            return Err(PartError::Store(StoreError::unopenable(
+                &self.path,
+                &"the record fails, as a test asked",
+            )));
         }
         self.write("recording a redaction", |transaction| {
             for redaction in redactions {

@@ -339,6 +339,42 @@ pub fn write_starts(state_root: &std::path::Path, now: i64) -> std::path::PathBu
     path
 }
 
+/// The names of the rows that the segments of the tree `tree` hold, decoded from their frames,
+/// in the order of the files and their frames, `None` for a row with no name. A file of the tree
+/// is read to its first frame that does not read. For the tests of the binary, which read the
+/// tree of a server or of an archive.
+pub fn names_in_tree(tree: &std::path::Path) -> Vec<Option<String>> {
+    let mut files = Vec::new();
+    let mut walk = vec![tree.join("log")];
+    while let Some(folder) = walk.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match path.is_dir() {
+                true => walk.push(path),
+                false if path.extension().is_some_and(|extension| extension == "seg") => {
+                    files.push(path);
+                }
+                false => {}
+            }
+        }
+    }
+    files.sort();
+    let mut names = Vec::new();
+    for file in files {
+        let bytes = std::fs::read(&file).expect("a segment of the tree reads");
+        let (mut at, mut unpacked) = (0, Vec::new());
+        while let Ok(crate::frame::Read::Valid { header, body }) =
+            crate::frame::read(&bytes, at, crate::frame::Before::default(), &mut unpacked)
+        {
+            if let crate::frame::Body::Rows(rows) = &body {
+                names.extend(rows.iter().map(|row| row.name.map(str::to_owned)));
+            }
+            at += header.frame_len();
+        }
+    }
+    names
+}
+
 /// Make the state file of `state_root` with the part of the query log, as the step of the start
 /// of the server makes it, where none stands. A file that stands stays as it is.
 pub fn make_part(state_root: &std::path::Path) {
@@ -389,6 +425,26 @@ pub fn place_on_disk(placer: &mut crate::Placer, state_root: &std::path::Path, p
     );
 }
 
+/// [`place_on_disk`], where a backup holds the lock of the tree while `held` is set: the start
+/// publishes its flow, and the run gets no ids until `held` clears.
+pub fn place_on_disk_held(
+    placer: &mut crate::Placer,
+    state_root: &std::path::Path,
+    privacy: Privacy,
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    make_part(state_root);
+    placer.place(
+        crate::Asked::disk(state_root, Retention::default()),
+        privacy,
+        false,
+        std::sync::Arc::new(move || {
+            Ok((!held.load(std::sync::atomic::Ordering::Acquire))
+                .then(|| Box::new(()) as crate::Hold))
+        }),
+    );
+}
+
 /// Step `clock`, the clock of a store of [`store_on_disk_at`], by `by`, then wait up to 30 seconds
 /// until its writer ended each turn that the clock asked for: the flush, the close of the hours,
 /// the view of the open hour and the prune.
@@ -424,6 +480,146 @@ pub fn until_taken(store: &crate::LogStore) {
             "the intake did not take its queue"
         );
         std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Wait up to 30 seconds until every row that the intake of the flow of `store` took is in the
+/// snapshot of the flow: until the intake took its queue, and then published its open rows at a
+/// tick that read `clock` past the moment of that wait. The clock is `clock`, the manual clock of the store, which
+/// this steps by a tick of the intake.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn until_published(store: &crate::LogStore, clock: &crate::flow::Manual) {
+    until_taken(store);
+    let taken = clock.mono();
+    clock.step(crate::flow::PUBLISH_EVERY);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // A tick that read the clock past `taken` came after the step, so after the intake took
+    // every row: the tick at `taken` itself can come before the last take.
+    while clock.intake_published() <= taken {
+        assert!(
+            Instant::now() < deadline,
+            "the intake did not publish its rows within 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The fault of a read whose thread gave no answer, for the tests of the answers of a route.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub const fn fault_ended() -> crate::Fault {
+    crate::Fault::ended()
+}
+
+/// The leases of the reads of the flow of `store` that are out now: each body of a read and each
+/// chunk of it that a transport holds keeps one. None where no flow runs.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub fn leases(store: &crate::LogStore) -> Option<u64> {
+    let flow = store.flow().ok()?;
+    Some(flow.shared_of_tests().barrier().leases())
+}
+
+/// The items that the queue of the flow of `store` holds now, or none where no flow runs.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub fn queued(store: &crate::LogStore) -> Option<usize> {
+    let flow = store.flow().ok()?;
+    Some(flow.shared_of_tests().queued.load(Ordering::Acquire))
+}
+
+/// A hold of the intake of one flow: the intake waits at the top of its loop while this lives,
+/// for [`HELD_AT_MOST`] at most, so the queue fills as no item leaves it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub struct HeldIntake {
+    key: usize,
+    gate: std::sync::Arc<JobGate>,
+}
+
+/// The holds of the intakes, by the address of the shared state of their flow.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+type IntakeHolds = std::sync::Mutex<Vec<(usize, std::sync::Arc<JobGate>)>>;
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+static INTAKE_HOLDS: IntakeHolds = std::sync::Mutex::new(Vec::new());
+
+/// Hold the intake of the flow of `store` at the top of its loop, from its next turn until the
+/// value drops.
+///
+/// # Panics
+///
+/// Where the store has no flow that runs.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub fn hold_intake(store: &crate::LogStore) -> HeldIntake {
+    let flow = store.flow().expect("a store that runs");
+    let key = std::sync::Arc::as_ptr(flow.shared_of_tests()) as usize;
+    let gate = std::sync::Arc::new(JobGate::default());
+    INTAKE_HOLDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((key, std::sync::Arc::clone(&gate)));
+    // The intake looks at its holds at the top of its loop: an item wakes it there.
+    flow.feed().wake();
+    HeldIntake { key, gate }
+}
+
+/// Where the intake of the flow whose shared state is at the address `key` is held, wait until
+/// the hold lets go.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) fn intake_holds(key: usize) {
+    let gate = INTAKE_HOLDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(held, _)| *held == key)
+        .map(|(_, gate)| std::sync::Arc::clone(gate));
+    if let Some(gate) = gate {
+        gate.hold();
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl HeldIntake {
+    /// Wait up to `within` until the intake reached the hold. Whether it did.
+    #[must_use]
+    pub fn until_held(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while state.0 == 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .gate
+                .moved
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl Drop for HeldIntake {
+    fn drop(&mut self) {
+        INTAKE_HOLDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(key, _)| *key != self.key);
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.1 = true;
+        self.gate.moved.notify_all();
     }
 }
 
@@ -612,4 +808,26 @@ impl Drop for HeldReads {
         state.1 = true;
         self.gate.moved.notify_all();
     }
+}
+
+/// Make the next `count` records of a redaction in the part of the state root `state_root` fail,
+/// as a write that fails: a job whose record fails 3 times ends with its record lost.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn fail_redaction_records(state_root: &std::path::Path, count: u32) {
+    crate::part::record_faults::fail_in(state_root, count);
+}
+
+/// The ticket of the request `request` of the job `job`, for a test of the answers of a route.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub const fn ticket(job: u64, request: u32) -> crate::flow::Ticket {
+    crate::flow::Ticket { job, request }
+}
+
+/// The most chunks of one body of an answer that were alive at once, as the cuts of chunks on
+/// this thread saw them since the last call, which starts the count again.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[must_use]
+pub fn most_chunks_at_once() -> usize {
+    crate::reads::body::MOST_LIVE.with(|most| most.replace(0))
 }

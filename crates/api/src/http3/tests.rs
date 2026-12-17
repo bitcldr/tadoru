@@ -1477,3 +1477,170 @@ async fn a_published_stop_is_read_before_a_bound() {
     assert!(by >= before + Duration::from_secs(10));
     drop(published);
 }
+
+/// A leased page of the query log that a stream of HTTP/3 does not take within its deadline
+/// gives the lease of its read back by the deadline: the client grants each stream 64 KiB and
+/// reads no byte of a page of 1,000 long rows. The glue copies each chunk into quinn, so the
+/// source alone holds the lease while the stream waits for credit. The lease is out before the
+/// deadline, and goes at it, as the stream resets with `H3_REQUEST_CANCELLED`. Break: hold a
+/// leased body out of the watch of its connection, and the lease stays.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_page_not_taken_in_time_gives_its_lease_back_on_http3() {
+    const DEADLINE: Duration = Duration::from_secs(2);
+    let (_dir, running) = crate::testing::filled_log().await;
+    let app = crate::testing::leased_router(running.store.clone(), DEADLINE);
+    let (address, root) = door(app, Waits::SERVED);
+    let leases = || query_log::testing::leases(&running.store).unwrap();
+    let connection = raw(address, root, 3, 64 * 1024).await;
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let sent = std::time::Instant::now();
+    send.write_all(&head("GET", "/leased", &[])).await.unwrap();
+    send.finish().unwrap();
+    tokio::time::sleep(DEADLINE / 4).await;
+    assert!(
+        leases() > 0,
+        "the page went out before its deadline, so the test holds nothing back"
+    );
+    assert!(
+        within(|| leases() == 0).await,
+        "the lease is out past its bound"
+    );
+    let given = sent.elapsed();
+    assert!(given >= DEADLINE, "the lease went after {given:?}");
+    assert!(
+        given < DEADLINE + Duration::from_secs(2),
+        "the lease went past its deadline: {given:?}"
+    );
+    assert_eq!(reset_of(&mut recv).await, REQUEST_CANCELLED);
+}
+
+/// A leased page of the query log that the client reads to its end over HTTP/3: the status, the
+/// whole page, the lease back once the peer acknowledged the answer, and no panic of the task of
+/// the request, which reads the stop of the answer once. Break: keep the stop after the wait that
+/// read it, and the task polls the finished future again and panics.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_leased_page_read_to_its_end_gives_its_lease_back_with_no_panic() {
+    let (kept, _guard) = crate::testing::capture();
+    let (_dir, running) = crate::testing::filled_log().await;
+    let app = crate::testing::leased_router(running.store.clone(), Duration::from_secs(20));
+    let (address, root) = door(app, Waits::SERVED);
+    let leases = || query_log::testing::leases(&running.store).unwrap();
+    let (mut asking, _connection) = client(address, root).await;
+    let answer = ask(&mut asking, to("GET", "/leased").body(()).unwrap(), &[]).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+    let page: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(page["rows"].as_array().map(Vec::len), Some(1000));
+    assert!(within(|| leases() == 0).await, "the lease is still out");
+    // The task of the request ends after the stop of its answer, and its reap logs a panic.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let logged = kept.text();
+    assert!(!logged.contains("a request of HTTP/3 panicked"), "{logged}");
+}
+
+/// A relay of UDP between one client and a door, which drops each datagram of the client once it
+/// is muted, so the door gets no acknowledgment of what it sent.
+#[cfg(debug_assertions)]
+struct Muting {
+    address: SocketAddr,
+    muted: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(debug_assertions)]
+impl Muting {
+    async fn to(door: SocketAddr) -> Self {
+        let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let address = socket.local_addr().unwrap();
+        let muted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = tokio::spawn({
+            let muted = Arc::clone(&muted);
+            async move {
+                let mut client = None;
+                let mut buffer = vec![0_u8; 65_536];
+                while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+                    let to = match from == door {
+                        true => match client {
+                            Some(client) => client,
+                            None => continue,
+                        },
+                        false if muted.load(Ordering::SeqCst) => continue,
+                        false => {
+                            client = Some(from);
+                            door
+                        }
+                    };
+                    let _ = socket.send_to(&buffer[..length], to).await;
+                }
+            }
+        });
+        Self {
+            address,
+            muted,
+            task,
+        }
+    }
+
+    fn mute(&self) {
+        self.muted.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for Muting {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// A leased page whose whole answer and its end went into quinn, while the peer acknowledges
+/// none of its last data: the lease stays out until the deadline, past the end of the write,
+/// and goes back at it, after the stream resets, also after its end. The client grants the whole
+/// page, so the door writes it at once, and the relay drops each datagram of the client once its
+/// first octet came. Breaks: let the lease go with the last chunk that quinn copied, and it goes
+/// before the deadline. Keep a reset after the end from going out, and the client reads the page
+/// to its end with no reset.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_page_whose_end_is_not_acknowledged_keeps_its_lease_to_its_deadline() {
+    const DEADLINE: Duration = Duration::from_secs(2);
+    let (_dir, running) = crate::testing::filled_log().await;
+    let app = crate::testing::leased_router(running.store.clone(), DEADLINE);
+    let (address, root) = door(app, Waits::SERVED);
+    let leases = || query_log::testing::leases(&running.store).unwrap();
+    let relay = Muting::to(address).await;
+    let (connection, _) = raw_with(relay.address, root, |transport| {
+        transport
+            .max_concurrent_uni_streams(quinn::VarInt::from_u32(3))
+            .stream_receive_window(quinn::VarInt::from_u32(16 << 20))
+            .receive_window(quinn::VarInt::from_u32(32 << 20));
+    })
+    .await;
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let sent = std::time::Instant::now();
+    send.write_all(&head("GET", "/leased", &[])).await.unwrap();
+    send.finish().unwrap();
+    let mut first = [0_u8; 1];
+    tokio::time::timeout(AT_MOST, recv.read_exact(&mut first))
+        .await
+        .expect("a first octet within its deadline")
+        .unwrap();
+    relay.mute();
+    tokio::time::sleep(DEADLINE / 2).await;
+    assert!(
+        leases() > 0,
+        "the lease went before the peer acknowledged the answer"
+    );
+    assert!(
+        within(|| leases() == 0).await,
+        "the lease is out past its bound"
+    );
+    let given = sent.elapsed();
+    assert!(given >= DEADLINE, "the lease went after {given:?}");
+    assert!(
+        given < DEADLINE + Duration::from_secs(2),
+        "the lease went past its deadline: {given:?}"
+    );
+    assert_eq!(reset_of(&mut recv).await, REQUEST_CANCELLED);
+}

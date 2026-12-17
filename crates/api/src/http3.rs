@@ -479,6 +479,10 @@ async fn request(
     // The watch of this request alone, so a delivery past its deadline resets its own stream.
     let watch = crate::logs::Watch::new();
     request.extensions_mut().insert(watch.clone());
+    // A leased body that dropped keeps the hold of its lease until this drops, as the task ends:
+    // after the reset of the stream, or after the peer acknowledged the answer. A local declared
+    // after the stream drops before it.
+    let _transport = watch.io(());
     let mut stopped = Some(taken.stopped);
     let answer = match route(app, request, &fate, &mut stopped).await {
         Ok(answer) => answer,
@@ -597,39 +601,78 @@ async fn deliver(
     stopped: &mut Option<http3_quic::Stopped>,
     wait: Duration,
 ) -> Result<(), Code> {
-    let writing = write(send, answer, wait);
-    tokio::pin!(writing);
-    loop {
-        // The fate of the body comes before the write, so a 400 that the guard made of a body that
-        // failed in the same poll never goes out: the first poll reads it before the head.
-        let seen = tokio::select! {
-            biased;
-            () = watch.expired() => {
-                let dropped = watch.drop_overdue(Instant::now());
-                tracing::debug!(dropped, "a body of HTTP/3 was not taken within its deadline");
-                Seen::Failed(Code::H3_REQUEST_CANCELLED)
+    // A leased body keeps the hold of its lease until the peer acknowledged the answer to its
+    // end, or until the stream resets.
+    let leased = answer.extensions().get::<crate::logs::Leased>().is_some();
+    let body = {
+        let writing = write(send, answer, wait);
+        tokio::pin!(writing);
+        loop {
+            // The fate of the body comes before the write, so a 400 that the guard made of a body
+            // that failed in the same poll never goes out: the first poll reads it before the head.
+            let seen = tokio::select! {
+                biased;
+                () = watch.expired() => {
+                    let dropped = watch.drop_overdue(Instant::now());
+                    tracing::debug!(dropped, "a body of HTTP/3 was not taken within its deadline");
+                    Seen::Failed(Code::H3_REQUEST_CANCELLED)
+                }
+                code = fate.failure() => Seen::Failed(code),
+                code = fate.reset() => Seen::Failed(code),
+                stop = stop_of(stopped) => Seen::Stopped(stop),
+                written = &mut writing => Seen::Done(written),
+            };
+            match seen {
+                Seen::Done(Ok(body)) if leased && stopped.is_some() => break body,
+                Seen::Done(written) => return written.map(drop),
+                Seen::Failed(code) => return Err(code),
+                Seen::Stopped(http3_quic::Stop::Finished) => *stopped = None,
+                Seen::Stopped(_) => return Err(Code::H3_REQUEST_CANCELLED),
             }
-            code = fate.failure() => Seen::Failed(code),
-            code = fate.reset() => Seen::Failed(code),
-            stop = stop_of(stopped) => Seen::Stopped(stop),
-            written = &mut writing => Seen::Done(written),
-        };
-        match seen {
-            Seen::Done(written) => return written,
-            Seen::Failed(code) => return Err(code),
-            Seen::Stopped(http3_quic::Stop::Finished) => *stopped = None,
-            Seen::Stopped(_) => return Err(Code::H3_REQUEST_CANCELLED),
         }
+    };
+    until_read(body, send, watch, fate, stopped).await
+}
+
+/// Hold `body`, a leased body whose end went out, with the hold of its lease, until the peer
+/// acknowledged the stream to its end, or until the deadline of the watch or a stop of the peer:
+/// then the stream resets, also after its end where quinn still holds bytes of it, and only then
+/// the body drops with the lease. A stop that says that the answer finished is read once.
+async fn until_read(
+    body: axum::body::Body,
+    send: &mut Answering,
+    watch: &crate::logs::Watch,
+    fate: &body::Fate,
+    stopped: &mut Option<http3_quic::Stopped>,
+) -> Result<(), Code> {
+    let seen = tokio::select! {
+        biased;
+        () = watch.expired() => {
+            let dropped = watch.drop_overdue(Instant::now());
+            tracing::debug!(dropped, "a leased answer of HTTP/3 was not read within its deadline");
+            Err(Code::H3_REQUEST_CANCELLED)
+        }
+        stop = stop_of(stopped) => match stop {
+            http3_quic::Stop::Finished => Ok(()),
+            _ => Err(Code::H3_REQUEST_CANCELLED),
+        },
+    };
+    // The stop resolved, or is not read again after the reset: its future never polls again.
+    *stopped = None;
+    if let Err(code) = seen {
+        end(send, fate, code);
     }
+    drop(body);
+    seen
 }
 
 /// The head, the body and the end of `answer`, each within `wait`. Trailers are dropped: no answer
-/// of the API has any.
+/// of the API has any. It gives the body back, at its end, so a leased body can outlive the write.
 async fn write(
     send: &mut Answering,
     answer: axum::response::Response,
     wait: Duration,
-) -> Result<(), Code> {
+) -> Result<axum::body::Body, Code> {
     use http_body_util::BodyExt as _;
     let (mut parts, mut body) = answer.into_parts();
     for name in CONNECTION_FIELDS {
@@ -658,7 +701,8 @@ async fn write(
     tokio::time::timeout(wait, send.finish())
         .await
         .map_err(cancelled)?
-        .map_err(cancelled)
+        .map_err(cancelled)?;
+    Ok(body)
 }
 
 /// The code of an act of an answer that failed or passed its bound: the stream resets as a cancel.

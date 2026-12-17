@@ -8,9 +8,11 @@ use axum::response::IntoResponse;
 use serde::Serialize;
 use tadoru_core::UnixMillis;
 
+#[cfg(all(test, debug_assertions))]
+use super::query_path;
 use super::{
     QueryBlockOrigin, QueryColumn, QueryKind, QueryOrder, QueryPath, QueryPolicy, QuerySort,
-    QuerySource, now_seconds, query_cursor, query_filter, query_path,
+    QuerySource, now_seconds, query_cursor, query_filter,
 };
 use crate::problem::Problem;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
@@ -342,7 +344,8 @@ pub struct Queries {
         (status = 200, body = Queries, description = "The rows, in the order of `sort` and `order`", example = json!({"rows": [{"id": 99, "at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0, "after": "v1.130", "caught_up": true, "limit": 100, "sort": "time", "order": "desc", "unreadable": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a `name_contains` that is empty, longer than 255 characters, or holds a space, a control character or a letter outside ASCII, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "The disk of the query log has no room for this read (`no-room`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has any filter, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`"),
     ),
@@ -351,6 +354,7 @@ pub(super) async fn queries(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<Range>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     // Every role reads the log, including `viewer`. That is what `viewer` is for.
@@ -396,45 +400,38 @@ pub(super) async fn queries(
     let limit = asked.limit.unwrap_or(query_log::MAX_PAGE);
     // A read that `Filter::scans` names can read up to the bound of a page in rows that it does
     // not give. [`crate::SCANNING_AT_ONCE`] run at once. One that finds no place free waits in
-    // turn for [`crate::SCANNING_WAIT`], then answers 429. The permit goes into the read and ends
-    // with it, so a caller that goes away holds it until its page is read, one page at most.
-    let scanning = if filter.scans(from, to, order, cursor) {
-        match std::sync::Arc::clone(&state.scanning).try_acquire_owned() {
-            Ok(permit) => Some(permit),
-            Err(_) => {
-                tracing::debug!(target: "api::routes", "a read of the query log waits for a place");
-                let taking = std::sync::Arc::clone(&state.scanning).acquire_owned();
-                match tokio::time::timeout(crate::SCANNING_WAIT, taking).await {
-                    Ok(Ok(permit)) => Some(permit),
-                    _ => return scanning_busy(),
-                }
-            }
-        }
-    } else {
-        None
+    // turn for [`crate::SCANNING_WAIT`], then answers 429, before the state of the log. The
+    // permit goes into the job of the read and ends with it, also where this route stops waiting
+    // for it.
+    let scanning = match filter.scans(from, to, order, cursor) {
+        true => match scanning_place(&state).await {
+            Some(permit) => Some(permit),
+            None => return scanning_busy(),
+        },
+        false => None,
+    };
+    let flow = match store.flow() {
+        Ok(flow) => flow,
+        Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_READ),
     };
 
-    // On a blocking thread, and through the read-only connection: a month of
-    // history is a slow query and it must not stall ingestion.
+    // On a blocking thread: the read waits for a thread of the reads for twice its time at most.
     let read = tokio::task::spawn_blocking(move || {
-        let _scanning = scanning;
-        store
-            .reader()?
-            .sorted(from, to, &filter, order, cursor, limit)
+        let ask = query_log::Ask {
+            from,
+            to,
+            order,
+            cursor,
+            limit,
+            filter: &filter,
+        };
+        flow.page_holding(&ask, scanning)
     })
     .await;
 
     match read {
-        Ok(Ok(page)) => Json(queries_of(page, order)).into_response(),
-        // The cursor's order was checked above, and `state` checks it again. Its refusal is the
-        // same 400.
-        Ok(Err(state::StoreError::Refused { problem })) => {
-            query_cursor::refused(&problem).into_response()
-        }
-        Ok(Err(error)) => {
-            Problem::query_log("The query log could not be read", NOTHING_TO_READ, &error)
-                .into_response()
-        }
+        Ok(Ok(mut body)) => super::log_answers::leased(watch, move || body.next_chunk()),
+        Ok(Err(error)) => super::log_answers::read_error(&error),
         Err(error) => Problem::storage(
             "The query log could not be read",
             crate::problem::ended(&error),
@@ -443,6 +440,23 @@ pub(super) async fn queries(
     }
 }
 
+/// A place among the reads of the query log that its indexes do not answer alone: at once, or
+/// within [`crate::SCANNING_WAIT`] in turn. None where none came.
+pub(super) async fn scanning_place(state: &ApiState) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    if let Ok(permit) = std::sync::Arc::clone(&state.scanning).try_acquire_owned() {
+        return Some(permit);
+    }
+    tracing::debug!(target: "api::routes", "a read of the query log waits for a place");
+    let taking = std::sync::Arc::clone(&state.scanning).acquire_owned();
+    match tokio::time::timeout(crate::SCANNING_WAIT, taking).await {
+        Ok(Ok(permit)) => Some(permit),
+        _ => None,
+    }
+}
+
+// The map of the rows of the old store, which the shape tests compare with the bodies of the
+// log of segments.
+#[cfg(all(test, debug_assertions))]
 /// The answer of `GET /api/queries` for `page`, read in `order`.
 pub(super) fn queries_of(page: query_log::Page, order: query_log::Order) -> Queries {
     Queries {
@@ -525,6 +539,11 @@ pub struct Redacted {
     /// What is left that carries the value, which is zero unless something was
     /// written while this ran.
     pub still_carried: u64,
+    /// Where true, what is known is a lower bound: a file of the log was not counted in full, the
+    /// count after the job did not read, or the record of the job in the query log could not be
+    /// written, so no row of the log says that it ran. Absent where false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
 }
 
 /// Clear a column in the rows already written.
@@ -534,9 +553,14 @@ pub struct Redacted {
 /// down in the query log's own record, because clearing a column is a thing somebody
 /// did.
 ///
-/// First it measures what it can write, about the size of the rows of the log and of the index of
-/// the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
-/// cleared, and the detail names both figures.
+/// First it checks that the log has room for the job, and refuses with 507 `no-room` where it
+/// has not: nothing is cleared.
+///
+/// The request, its job and its answer share one bound of 20 seconds. A job that does not end
+/// within it, or a request that the writer still writes into its job at the bound, answers 503
+/// `still-clearing` with the job in its detail: the outcome is not known, and a read of
+/// `/api/queries` says whether the column is clear. Where the record of the job in the query log
+/// could not be written, the 200 says `at_least`, as no row of the log says that the job ran.
 ///
 /// A redaction of `client` keeps the counts of each hour first, by the privacy settings. Before
 /// the query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.
@@ -557,10 +581,10 @@ pub struct Redacted {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A column this build does not know"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
-        (status = 507, body = Problem, content_type = "application/problem+json", description = "Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "The query log has no room for the job of a redaction (`no-room`). Nothing was cleared"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "The writer of the query log did not take the request within 20 seconds, as a backup holds the log (`busy`), with `Retry-After: 1`. Nothing was cleared. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 pub(super) async fn redact(
@@ -588,43 +612,32 @@ pub(super) async fn redact(
         ))
         .into_response();
     };
-    let (Some(log), Some(store)) = (state.query_log.clone(), state.queries.clone()) else {
+    let Some(store) = state.queries.clone() else {
         return Problem::unavailable(NOTHING_TO_CLEAR).into_response();
+    };
+    let flow = match store.flow() {
+        Ok(flow) => flow,
+        Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_CLEAR),
     };
 
     let who = caller.name.clone();
     let purge = asked.purge;
-    let at = UnixMillis::new(now_seconds().saturating_mul(1000));
-    // On a blocking thread: this waits for the writer thread to reach the request,
-    // and the writer is finishing whatever batch it holds.
+    let at = now_seconds().saturating_mul(1000);
+    // One absolute deadline for the whole request: its turn of the writer, the write of its job
+    // file, and its job. A request that the writer took within it gets an answer that says so,
+    // never the bare 503 of the outer layer.
+    let deadline = std::time::Instant::now() + WRITE_TIMEOUT;
     let clearing = tokio::task::spawn_blocking(move || {
-        let rows = log.redact(column, purge, &who, at)?;
-        let still_carried = store.carrying(column)?;
-        Ok::<(usize, u64), state::StoreError>((rows, still_carried))
-    });
+        let left = || deadline.saturating_duration_since(std::time::Instant::now());
+        let ticket = flow.redact(column, purge, &who, at, left())?;
+        let done = flow.wait_redaction_done(ticket, left());
+        let carried = done.is_ok().then(|| flow.carrying(column));
+        Ok::<_, query_log::flow::RedactError>((ticket, done, carried))
+    })
+    .await;
 
-    // The same honest answer a slow configuration change gets. Giving up on the
-    // wait does not cancel the clearing, so this says the outcome is unknown rather
-    // than that it failed. Found by review.
-    let done = match tokio::time::timeout(WRITE_TIMEOUT, clearing).await {
-        Ok(done) => done,
-        Err(_) => {
-            return Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "still-clearing",
-                "The column may still be being cleared",
-                format!(
-                    "the query log's writer has held this for {} seconds. Read \
-                     /api/queries to see whether the column is clear",
-                    WRITE_TIMEOUT.as_secs()
-                ),
-            )
-            .into_response();
-        }
-    };
-
-    match done {
-        Ok(Ok((rows, still_carried))) => {
+    match clearing {
+        Ok(Ok((_, Ok((cleared, rows)), Some(carried)))) => {
             tracing::warn!(
                 target: "api::routes",
                 by = %caller.name,
@@ -633,17 +646,65 @@ pub(super) async fn redact(
                 purge,
                 "cleared a column in the query log"
             );
-            Json(Redacted {
-                column: QueryColumn::from(column),
-                rows,
-                still_carried,
-            })
-            .into_response()
+            Json(redacted(column, cleared, rows, carried)).into_response()
         }
-        // The fold of a redaction of `client` needs the privacy switches, which the first reload
-        // of the configuration gives. It refused before it wrote anything. The
-        // server serves the API only after that reload, so this answer is a guard.
-        Ok(Err(state::StoreError::PrivacyNotRead)) => Problem::new(
+        Ok(Ok((ticket, Err(query_log::flow::Outcome::Unknown), _))) => Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "still-clearing",
+            "The column may still be being cleared",
+            format!(
+                "the query log no longer knows the job {} of this request. Ask again: a new \
+                 request waits for its own job",
+                ticket.job()
+            ),
+        )
+        .into_response(),
+        Ok(Ok((ticket, _, _))) => timed_out(ticket),
+        Ok(Err(error)) => redact_refused(&error),
+        Err(error) => Problem::storage(
+            "The column could not be cleared",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
+    }
+}
+
+/// The body of the 200 of a redaction whose job ended, with `rows` that the job cleared in the
+/// column, as its result or its record holds them, and `carried`, the count of the log after it.
+/// `at_least` says that `still_carried` is a lower bound: a count that is one, a count that did
+/// not read, or a record of the job that is lost, as then no row of the part says that it ran.
+pub(super) fn redacted(
+    column: query_log::Column,
+    cleared: query_log::flow::Cleared,
+    rows: u64,
+    carried: Result<query_log::Carried, query_log::ReadError>,
+) -> Redacted {
+    if cleared.record_lost {
+        tracing::warn!(
+            target: "api::routes",
+            column = column.label(),
+            rows,
+            "a redaction cleared the column, and its record in the query log could not be written"
+        );
+    }
+    let (still_carried, at_least) = match carried {
+        Ok(query_log::Carried::Exact(rows)) => (rows, false),
+        Ok(query_log::Carried::AtLeast { rows, .. }) => (rows, true),
+        // The job ended, so the count comes again with the next read of the log.
+        Err(_) => (0, true),
+    };
+    Redacted {
+        column: QueryColumn::from(column),
+        rows: usize::try_from(rows).unwrap_or(usize::MAX),
+        still_carried,
+        at_least: at_least || cleared.record_lost,
+    }
+}
+
+/// The answer of a redaction that the log refused, with nothing cleared.
+pub(super) fn redact_refused(error: &query_log::flow::RedactError) -> axum::response::Response {
+    match error {
+        query_log::flow::RedactError::PrivacyNotRead => Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "privacy-not-read",
             "The privacy settings are not read yet",
@@ -653,57 +714,75 @@ pub(super) async fn redact(
              server log",
         )
         .into_response(),
-        Ok(Err(error)) => match no_room(&error) {
-            Some(problem) => problem.into_response(),
-            None => Problem::query_log("The column could not be cleared", NOTHING_TO_CLEAR, &error)
-                .into_response(),
-        },
-        Err(error) => Problem::storage(
-            "The column could not be cleared",
-            crate::problem::ended(&error),
+        query_log::flow::RedactError::NoRoom => Problem::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "no-room",
+            "There is not room to clear the column",
+            "the query log has no room for the job of a redaction. Nothing was cleared. Free some \
+             space on the disk of the query log, or raise its room, and ask again",
         )
         .into_response(),
+        query_log::flow::RedactError::BadWho => {
+            // The name of the caller stays out of the log line.
+            tracing::error!(target: "api::routes", "a redaction was refused for the name of its caller");
+            Problem::storage("The column could not be cleared", "the request was refused")
+                .into_response()
+        }
+        query_log::flow::RedactError::TooMany => super::log_answers::still_clearing(),
+        query_log::flow::RedactError::Busy => super::log_answers::busy(
+            "the writer of the query log did not take the request within the bound of a write, \
+             as a backup holds the log or the writer is busy. Nothing was cleared",
+        ),
+        query_log::flow::RedactError::Unsettled(ticket) => unsettled(*ticket),
+        query_log::flow::RedactError::Stopped => Problem::unavailable(
+            "the query log writes nothing more until a restart, so nothing was cleared",
+        )
+        .into_response(),
+        error @ query_log::flow::RedactError::Failed(_) => {
+            Problem::storage("The column could not be cleared", error).into_response()
+        }
     }
 }
 
-/// The 507 of a redaction that found too little room for what it can write, with both figures
-/// and without the path of the file. `None` for any other error.
-fn no_room(error: &state::StoreError) -> Option<Problem> {
-    let detail = match error {
-        state::StoreError::NoRoomToRedact {
-            column,
-            needed,
-            free,
-            ..
-        } => format!(
-            "a redaction of {column} can write up to {needed} bytes on the disk of the query \
-             log, where {free} are free. Nothing was cleared. Free some space on that disk, and \
-             ask again"
+/// The 503 of a request whose job did not end within the bound of a write, with the text of
+/// before and its ticket for a later read of the log. Giving up on the wait does not cancel the
+/// job, so this says the outcome is unknown rather than that it failed.
+fn timed_out(ticket: query_log::flow::Ticket) -> axum::response::Response {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "still-clearing",
+        "The column may still be being cleared",
+        format!(
+            "the query log's writer has held this for {} seconds, in the job {} of a redaction. \
+             Do not ask again: read /api/queries to see whether the column is clear",
+            WRITE_TIMEOUT.as_secs(),
+            ticket.job()
         ),
-        state::StoreError::NoTempRoomToRedact {
-            column,
-            needed,
-            free,
-            ..
-        } => format!(
-            "a redaction of {column} can write up to {needed} bytes of temporary files in the \
-             temporary directory of the query log, where {free} are free. Nothing was cleared. \
-             Free some space there, or start the server with SQLITE_TMPDIR set to a directory \
-             with room, and ask again"
+    )
+    .into_response()
+}
+
+/// The 503 of a request that the writer took, and whose job file was still being written at the
+/// end of the bound of a write: the job can hold it or not.
+fn unsettled(ticket: query_log::flow::Ticket) -> axum::response::Response {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "still-clearing",
+        "The column may still be being cleared",
+        format!(
+            "the query log's writer took this request, and was still writing it into the job {} \
+             of a redaction after {} seconds. Whether that job holds it is not known. Do not ask \
+             again at once: read /api/queries to see whether the column is clear",
+            ticket.job(),
+            WRITE_TIMEOUT.as_secs(),
         ),
-        _ => return None,
-    };
-    Some(Problem::new(
-        StatusCode::INSUFFICIENT_STORAGE,
-        "no-room",
-        "There is not room to clear the column",
-        detail,
-    ))
+    )
+    .into_response()
 }
 
 /// The 429 of a read that `Filter::scans` names and that got no place within
 /// [`crate::SCANNING_WAIT`]. It promises nothing of the next try: others can wait before it.
-fn scanning_busy() -> axum::response::Response {
+pub(super) fn scanning_busy() -> axum::response::Response {
     let mut response = Problem::new(
         StatusCode::TOO_MANY_REQUESTS,
         "busy",
@@ -724,13 +803,21 @@ fn scanning_busy() -> axum::response::Response {
 
 /// What the query log routes say when the log is not running: there is no log in this build, or
 /// its database did not open.
-const NOTHING_TO_READ: &str = "the query log is not running, so there is nothing to read. Its \
-                               database could not be opened, and the log says why";
+const NOTHING_TO_READ: &str = "the query log is not running, so there is nothing to read. The log \
+                               of the query log could not open, and the server log says why";
 const NOTHING_TO_CLEAR: &str = "the query log is not running, so there is nothing to clear";
 pub(super) const NOTHING_TO_AGGREGATE: &str = "the query log is not running, so there is \
-                                               nothing to aggregate. Its database could not \
-                                               be opened, and the log says why";
+                                               nothing to aggregate. The log of the query log \
+                                               could not open, and the server log says why";
 
 #[cfg(test)]
 #[path = "queries_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "redact_tests.rs"]
+mod redact_tests;
+
+#[cfg(test)]
+#[path = "admission_tests.rs"]
+mod admission_tests;

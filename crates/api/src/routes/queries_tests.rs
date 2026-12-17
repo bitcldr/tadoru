@@ -9,7 +9,8 @@ use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use crate::routes::tests::{
-    LOG_OUTER, call, get, patch, served, settled, signed, wait_for_rows, with_started_log,
+    LOG_OUTER, call, get, patch, place_log, served, settled, signed, wait_for_rows,
+    with_unplaced_log,
 };
 
 /// The query log answers a range, filters by client, and pages. Every role
@@ -133,46 +134,62 @@ fn names_of(page: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// Each parameter of the cursor, on the two rows of the test server: ids 1 and 2, at 1000
-/// and 2000. Break: a route that drops the ceiling of
-/// `before`, or reads `limit` past the reader's bound, fails here.
+/// Each parameter of the cursor, on the two rows of the test server, at 1000 and 2000, whose ids
+/// the log gives. Break: a route that drops the ceiling of `before`, or reads `limit` past the
+/// reader's bound, fails here.
 #[tokio::test]
 async fn the_query_log_answers_each_cursor_parameter() {
     let (_dir, router, _) = served();
 
     let first = page_of(&router, "/api/queries?limit=1").await;
-    assert_eq!(first["rows"][0]["id"], 2, "{first}");
-    assert_eq!(first["before"], "v1.2000.2.2", "{first}");
-    assert_eq!(first["after"], "v1.2", "{first}");
+    let two = first["rows"][0]["id"].as_i64().expect("an id");
+    assert_eq!(names_of(&first), ["two.example."], "{first}");
+    assert_eq!(first["before"], format!("v1.2000.{two}.{two}"), "{first}");
+    assert_eq!(first["after"], format!("v1.{two}"), "{first}");
     assert_eq!(first["caught_up"], true, "{first}");
     assert_eq!(first["limit"], 1, "{first}");
     assert_eq!(first["unreadable"], 0, "{first}");
 
     // The next older page is the last, so it has no `before`.
-    let older = page_of(&router, "/api/queries?limit=1&before=v1.2000.2.2").await;
+    let older = page_of(
+        &router,
+        &format!("/api/queries?limit=1&before=v1.2000.{two}.{two}"),
+    )
+    .await;
     assert_eq!(names_of(&older), ["one.example."], "{older}");
-    assert_eq!(older["rows"][0]["id"], 1, "{older}");
+    let one = older["rows"][0]["id"].as_i64().expect("an id");
+    assert!(one < two, "{older}");
     assert!(older.get("before").is_none(), "{older}");
     // A full last page leaves `before` out too: the reader takes one row past `limit`.
     let whole = page_of(&router, "/api/queries?limit=2").await;
     assert_eq!(names_of(&whole), ["two.example.", "one.example."]);
     assert!(whole.get("before").is_none(), "{whole}");
 
-    // Nothing is newer than the first read, and from the start both rows are.
-    let newer = page_of(&router, "/api/queries?after=v1.2").await;
+    // Nothing is newer than the first read, and from before the first row both rows are.
+    let newer = page_of(&router, &format!("/api/queries?after=v1.{two}")).await;
     assert!(names_of(&newer).is_empty(), "{newer}");
     assert!(newer.get("before").is_none(), "{newer}");
-    assert_eq!(newer["after"], "v1.2");
+    assert_eq!(newer["after"], format!("v1.{two}"));
     assert_eq!(newer["caught_up"], true);
-    let all = page_of(&router, "/api/queries?after=v1.0&limit=1").await;
+    let all = page_of(
+        &router,
+        &format!("/api/queries?after=v1.{}&limit=1", one - 1),
+    )
+    .await;
     assert_eq!(names_of(&all), ["one.example."], "{all}");
-    assert_eq!(all["after"], "v1.1");
+    assert_eq!(all["after"], format!("v1.{one}"));
     assert_eq!(all["caught_up"], false);
 
-    // A cursor past every id of this log is from another log, so the read starts again.
-    let other = page_of(&router, "/api/queries?before=v1.9000.77.77").await;
+    // A cursor past every id that this log gave or holds in reserve is from another log, so the
+    // read starts again.
+    let past = (1_i64 << 53) - 1;
+    let other = page_of(
+        &router,
+        &format!("/api/queries?before=v1.9000.{past}.{past}"),
+    )
+    .await;
     assert_eq!(names_of(&other), ["two.example.", "one.example."]);
-    let other = page_of(&router, "/api/queries?after=v1.77").await;
+    let other = page_of(&router, &format!("/api/queries?after=v1.{past}")).await;
     // The rows of a newer read are newest first by `at` too.
     assert_eq!(names_of(&other), ["two.example.", "one.example."]);
 
@@ -729,7 +746,7 @@ async fn no_query_log_is_not_an_empty_log() {
 }
 
 /// A redaction of the names, as the console sends it.
-fn redaction() -> Request<Body> {
+pub(super) fn redaction() -> Request<Body> {
     signed()
         .method("POST")
         .uri("/api/queries/redact")
@@ -739,13 +756,14 @@ fn redaction() -> Request<Body> {
 }
 
 /// The status and the `type` of what each route of the query log answers.
-async fn log_answers(router: &Router) -> Vec<(StatusCode, String)> {
+pub(super) async fn log_answers(router: &Router) -> Vec<(StatusCode, String)> {
     let mut answers = Vec::new();
     for request in [
         get("/api/queries"),
         redaction(),
         get("/api/stats/hourly"),
         get("/api/stats/top?kind=domains"),
+        get("/api/stats/top-blocked"),
         get("/api/stats/latency"),
     ] {
         let (status, body) = call(router, request).await;
@@ -758,19 +776,13 @@ async fn log_answers(router: &Router) -> Vec<(StatusCode, String)> {
     answers
 }
 
-/// While the query log opens its database, each of its routes answers 503
-/// `query-log-starting` and does not wait for the open: the gate still holds it when they
-/// answer. Break: a route that answers the error of the
-/// store as `storage`, and 500.
-#[cfg(debug_assertions)]
+/// While the query log has no place yet, each of its routes answers 503 `query-log-starting`
+/// and does not wait for the start. Break: a route that answers the error of the store as
+/// `storage`, and 500.
 #[tokio::test]
 async fn the_query_log_routes_answer_starting_while_the_log_opens() {
     let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let root = tempfile::tempdir().unwrap();
-    let gate =
-        query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert!(gate.reached(LOG_OUTER));
+    let telemetry = with_unplaced_log(&mut state);
     let router = crate::testing::router(state, crate::Door::Socket);
 
     for (status, kind) in log_answers(&router).await {
@@ -778,7 +790,6 @@ async fn the_query_log_routes_answer_starting_while_the_log_opens() {
         assert_eq!(kind, "/problems/query-log-starting");
     }
     assert_eq!(telemetry.store.lifecycle(), query_log::Lifecycle::Opening);
-    gate.release();
     drop((telemetry, writer));
 }
 
@@ -825,14 +836,10 @@ async fn name_contains_is_refused_in_its_place() {
     let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(refused["type"], "/problems/unavailable", "{body}");
 
-    // A log that still opens: the filter is read first, so its 400 comes, and a good
-    // filter gets the 503 of the open.
+    // A log that still starts: the filter is read first, so its 400 comes, and a good
+    // filter gets the 503 of the start.
     let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let root = tempfile::tempdir().unwrap();
-    let gate =
-        query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert!(gate.reached(LOG_OUTER));
+    let telemetry = with_unplaced_log(&mut state);
     let scanning = std::sync::Arc::clone(&state.scanning);
     let router = crate::testing::router(state, crate::Door::Socket);
     for (query, status, kind) in [
@@ -899,7 +906,6 @@ async fn name_contains_is_refused_in_its_place() {
         assert_eq!(refused["type"], kind, "{query}: {body}");
     }
     drop(held);
-    gate.release();
     drop((telemetry, writer));
 }
 
@@ -1123,23 +1129,19 @@ async fn a_read_waits_its_turn_for_a_place() {
     assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE);
 }
 
-/// Two reads that scan hold both places while they read, on real readers that wait at the gate
-/// of the reader: one with a filter that once took no place, and one with `name_contains`. A
+/// Two reads that scan hold both places while they read, on real jobs of the reads that wait at
+/// their start: one with a filter that once took no place, and one with `name_contains`. A
 /// third waits and is refused. A caller that goes away keeps its place until its read ends: the
-/// blocking read is not stopped. Breaks: drop the place before the read, and a place is free
-/// while the gate holds; give `qtype` no place, and the third read answers.
+/// job of the read is not stopped. Breaks: drop the place before the read, and a place is free
+/// while the jobs hold; give `qtype` no place, and the third read answers.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn reads_hold_their_places_while_they_read() {
-    let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let root = tempfile::tempdir().unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
+    let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+    let store = state.queries.clone().expect("a query log");
     let scanning = std::sync::Arc::clone(&state.scanning);
     let router = crate::testing::router(state, crate::Door::Socket);
-    let gate = std::sync::Arc::new(
-        query_log::gate::Gate::hold(root.path(), query_log::gate::Point::Reader).unwrap(),
-    );
+    let gate = std::sync::Arc::new(query_log::testing::hold_reads(&store));
 
     let read = |path: &'static str| {
         let router = router.clone();
@@ -1147,12 +1149,15 @@ async fn reads_hold_their_places_while_they_read() {
     };
     let typed = read("/api/queries?qtype=AAAA");
     let named = read("/api/queries?name_contains=ads");
-    // The wait of the gate blocks, so it runs off the thread that runs the handlers.
+    // The wait of the hold blocks, so it runs off the thread that runs the handlers.
     let reached = tokio::task::spawn_blocking({
         let gate = std::sync::Arc::clone(&gate);
-        move || gate.reached(LOG_OUTER)
+        move || gate.until_held(2, LOG_OUTER)
     });
-    assert!(reached.await.unwrap(), "no read reached the gate");
+    assert!(
+        reached.await.unwrap(),
+        "the two reads did not reach their hold"
+    );
     let deadline = tokio::time::Instant::now() + LOG_OUTER;
     while scanning.available_permits() > 0 {
         assert!(
@@ -1171,7 +1176,7 @@ async fn reads_hold_their_places_while_they_read() {
     assert!(typed.await.unwrap_err().is_cancelled());
     assert_eq!(scanning.available_permits(), 0);
 
-    // The last holder of the gate lets both reads go on.
+    // The last holder of the hold lets both reads go on.
     drop(gate);
     let (status, body) = tokio::time::timeout(LOG_OUTER, named)
         .await
@@ -1186,21 +1191,17 @@ async fn reads_hold_their_places_while_they_read() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    drop((telemetry, writer));
+    drop(writer);
 }
 
-/// A redaction asked while the log opens clears nothing: the rows of the start keep their
-/// names once it is open. Break: a route that waits on the queue, which answers after the
-/// open and clears the names.
-#[cfg(debug_assertions)]
+/// A redaction asked while the log has no place yet clears nothing: the rows that waited for the
+/// start keep their names once it runs. Break: a route that waits for the start, which answers
+/// after it and clears the names.
 #[tokio::test]
 async fn a_redaction_while_the_log_opens_clears_nothing() {
     let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let root = tempfile::tempdir().unwrap();
-    let gate =
-        query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert!(gate.reached(LOG_OUTER));
+    let mut telemetry = with_unplaced_log(&mut state);
     for at in [1_000, 2_000] {
         telemetry
             .log
@@ -1215,7 +1216,7 @@ async fn a_redaction_while_the_log_opens_clears_nothing() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(refused["type"], "/problems/query-log-starting", "{body}");
-    gate.release();
+    place_log(&mut telemetry, root.path());
     assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
     wait_for_rows(&router, 2).await;
     let (_, body) = call(&router, get("/api/queries")).await;
@@ -1228,83 +1229,70 @@ async fn a_redaction_while_the_log_opens_clears_nothing() {
     drop((telemetry, writer));
 }
 
-/// A redaction with too little room for what it can write answers 507 `no-room`, with both
-/// figures in its detail and no path of a file, and clears nothing. With room, the
-/// same redaction clears. Break: answer the refusal through `Problem::query_log`, and the
-/// status is 500.
-#[cfg(debug_assertions)]
+/// A redaction that the log of segments refuses for its room answers 507 `no-room`, says that
+/// nothing was cleared, and names no path of a file. Break: answer the refusal through
+/// `Problem::storage`, and the status is 500.
 #[tokio::test]
 async fn a_redaction_without_room_answers_no_room() {
-    let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let root = tempfile::tempdir().unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
-    telemetry
-        .log
-        .record(query_log::testing::row(query_log::QueryFacts {
-            name: Some(query_log::testing::name("www.example.com.")),
-            ..query_log::testing::facts(1_000, 1, 0, query_log::Source::Forwarded)
-        }));
-    let router = crate::testing::router(state, crate::Door::Socket);
-    wait_for_rows(&router, 1).await;
-    {
-        let _room =
-            query_log::gate::Room::report(root.path(), query_log::gate::Reported::Free(1)).unwrap();
-        let (status, body) = call(&router, redaction()).await;
-        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
-        let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(refused["type"], "/problems/no-room", "{body}");
-        let detail = refused["detail"].as_str().unwrap();
-        assert!(detail.contains("where 1 are free"), "{detail}");
-        assert!(detail.contains("Nothing was cleared"), "{detail}");
-        assert!(
-            !detail.contains(&root.path().display().to_string()),
-            "{detail}"
-        );
-        assert_eq!(
-            telemetry.store.carrying(query_log::Column::Name).unwrap(),
-            1
-        );
-    }
-    let (status, body) = call(&router, redaction()).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    drop((telemetry, writer));
+    let answer = super::redact_refused(&query_log::flow::RedactError::NoRoom);
+    assert_eq!(answer.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let refused: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(refused["type"], "/problems/no-room", "{refused}");
+    let detail = refused["detail"].as_str().unwrap();
+    assert!(detail.contains("Nothing was cleared"), "{detail}");
+    assert!(!detail.contains('/'), "{detail}");
 }
 
-/// A redaction of `client` before the log has read the privacy settings answers 503
-/// `privacy-not-read`, and the row of an earlier run keeps its client; after the first reload
-/// the same redaction clears that row. The document declares the type on the 503 of the
-/// route. Breaks: answer the refusal through `Problem::query_log`, and the status is 500.
-/// Leave out both checks of the store, and the first redaction clears the row. Leave the type
-/// out of the declaration, and the document does not name it.
+/// A redaction of `client` before the switches of privacy are read answers 503
+/// `privacy-not-read`, which says that nothing was cleared. The store sets the switches before
+/// its start, so a route meets it only on a fault. The document declares the type on the 503 of
+/// the route. Breaks: answer the refusal through `Problem::storage`, and the status is 500.
+/// Leave the type out of the declaration, and the document does not name it.
 #[tokio::test]
 async fn a_redaction_of_clients_before_the_privacy_settings_answers_privacy_not_read() {
+    let answer = super::redact_refused(&query_log::flow::RedactError::PrivacyNotRead);
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let refused: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(refused["type"], "/problems/privacy-not-read", "{refused}");
+    let detail = refused["detail"].as_str().unwrap();
+    assert!(detail.contains("Nothing was cleared"), "{detail}");
+    assert!(detail.contains("report this"), "{detail}");
+
+    let (_dir, router, _) = served();
+    let (_, body) = call(&router, get("/api/openapi.json")).await;
+    let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let declared =
+        document["paths"]["/api/queries/redact"]["post"]["responses"]["503"]["description"]
+            .as_str()
+            .unwrap_or_default();
+    assert!(declared.contains("`privacy-not-read`"), "{declared}");
+}
+
+/// A redaction of `client` through the route, on a log whose switches of privacy are unread, as
+/// a fault would leave them: 503 `privacy-not-read`, from the refusal of the flow. Once a reload
+/// sets the privacy, the same redaction clears the column and answers 200. Break: answer the
+/// refusal of the flow through `Problem::storage`, and the status is 500.
+// The place with no privacy is test support of a debug build alone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_redaction_of_clients_on_a_log_with_unread_privacy_answers_privacy_not_read() {
     let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let root = tempfile::tempdir().unwrap();
-    // A row with a client from an earlier run, which the next run finds waiting.
-    {
-        let earlier =
-            query_log::TelemetryStore::open(root.path(), query_log::Retention::default()).unwrap();
-        earlier.store.reload(
-            query_log::Retention::default(),
-            query_log::Privacy::STORE_ALL,
-        );
-        earlier
-            .log
-            .record(query_log::testing::row(query_log::QueryFacts {
-                client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-                ..query_log::testing::facts(1_000, 1, 0, query_log::Source::Forwarded)
-            }));
-        let began = std::time::Instant::now();
-        while earlier.store.carrying(query_log::Column::Client).unwrap() < 1 {
-            assert!(began.elapsed() < LOG_OUTER, "the row was never written");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    }
-    let telemetry = query_log::TelemetryStore::start(root.path(), query_log::Retention::default());
-    state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
-    state.query_log = Some(telemetry.log.clone());
-    assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
+    let mut running = with_unplaced_log(&mut state);
+    query_log::testing::make_part(root.path());
+    running.placer.place_with_privacy_unread(
+        query_log::Asked::disk(root.path(), query_log::Retention::default()),
+        false,
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as query_log::Hold))),
+    );
+    assert_eq!(settled(&running.store).await, query_log::Lifecycle::Ready);
+    query_log::testing::until_ready(&running.store);
     let router = crate::testing::router(state, crate::Door::Socket);
     let clients = || {
         signed()
@@ -1314,39 +1302,17 @@ async fn a_redaction_of_clients_before_the_privacy_settings_answers_privacy_not_
             .body(Body::from(r#"{"column":"client"}"#))
             .unwrap()
     };
-
     let (status, body) = call(&router, clients()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(refused["type"], "/problems/privacy-not-read", "{body}");
-    let detail = refused["detail"].as_str().unwrap();
-    assert!(detail.contains("Nothing was cleared"), "{detail}");
-    assert!(detail.contains("report this"), "{detail}");
-    assert_eq!(
-        telemetry.store.carrying(query_log::Column::Client).unwrap(),
-        1
-    );
-
-    telemetry.store.reload(
-        query_log::Retention::default(),
-        query_log::Privacy::STORE_ALL,
-    );
+    running.store.set_privacy(query_log::Privacy::STORE_ALL);
     let (status, body) = call(&router, clients()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(cleared["rows"], 1, "{body}");
-
-    let (_, body) = call(&router, get("/api/openapi.json")).await;
-    let document: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let declared =
-        document["paths"]["/api/queries/redact"]["post"]["responses"]["503"]["description"]
-            .as_str()
-            .unwrap_or_default();
-    assert!(declared.contains("`privacy-not-read`"), "{declared}");
-    drop((telemetry, writer));
+    drop((running, writer));
 }
 
-/// After an open that failed, each route of the query log answers the 503 of a log that is
+/// After a start that failed, each route of the query log answers the 503 of a log that is
 /// not running, and not a 500. The control is the same routes on a log that opened. Break:
 /// `Off` answered as `storage`, and 500.
 #[tokio::test]
@@ -1357,13 +1323,11 @@ async fn the_query_log_routes_answer_unavailable_after_a_failed_open() {
         assert_eq!(status, StatusCode::OK);
     }
 
+    // A state root whose `telemetry` is a file, where the tree of the log belongs.
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join(query_log::FILE),
-        b"not a database, not at all",
-    )
-    .unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
+    std::fs::write(root.path().join("telemetry"), b"not a tree, not at all").unwrap();
+    let mut telemetry = with_unplaced_log(&mut state);
+    place_log(&mut telemetry, root.path());
     assert_eq!(
         settled(&telemetry.store).await,
         query_log::Lifecycle::Failed
@@ -1479,6 +1443,9 @@ async fn the_upstream_comes_back_and_the_name_covers_it() {
         }));
     let router = crate::testing::router(state, crate::Door::Socket);
     wait_for_rows(&router, 3).await;
+    // A flush puts the third row in a frame on the disk, so it counts in what the log carries.
+    #[cfg(debug_assertions)]
+    writer.step(query_log::flow::FLUSH_EVERY);
 
     let (_, body) = call(&router, get("/api/queries")).await;
     let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1544,34 +1511,25 @@ async fn keeping_is_what_happens_without_a_redaction() {
 /// An hour counted with `store_names` off holds blocks and no names, so the list of the most
 /// blocked says `exact: false` and puts those blocks in `other`. The hour comes after
 /// `names_since`, so `names_missing` says it too.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn top_blocked_is_not_exact_after_an_hour_counted_with_names_off() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     wait_for_rows(&router, 2).await;
-    // The hour of the fixture is folded with its names, as the writer's own pass does.
-    {
-        let (store, log) = (store.clone(), log.clone());
-        tokio::task::spawn_blocking(move || store.fold_now(&log))
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    // The hour of the fixture closes with its names, as the writer closes it at its end.
+    writer.close_hour();
 
     call(&router, patch(r#"{"store_names":false}"#)).await;
     // A new hour, after the hour of the fixture.
     log.record(query_log::testing::row(query_log::testing::facts(
-        3_600_000 + 1,
+        3_600_000 + 1_500,
         1,
         0,
         query_log::Source::Blocked,
     )));
-    tokio::task::spawn_blocking(move || store.fold_now(&log))
-        .await
-        .unwrap()
-        .unwrap();
+    writer.close_hour();
 
     let (status, body) = call(&router, get("/api/stats/top-blocked")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1616,5 +1574,170 @@ async fn a_redaction_is_checked_and_needs_a_role_that_writes() {
         .unwrap();
     let (status, body) = call(&router, request).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    drop(writer);
+}
+
+/// A body of `GET /api/queries` that its client holds keeps the lease of its read, chunk by
+/// chunk, so a redaction waits for it: the lease is out while the client holds the body and its
+/// first chunk, and goes once it drops them. Break: copy the chunks of the page into one buffer
+/// in the handler, and the lease goes before the client has the bytes.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_page_that_its_client_holds_keeps_the_lease_of_its_read() {
+    use http_body_util::BodyExt as _;
+    let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+    let store = state.queries.clone().expect("a query log");
+    let router = crate::testing::router(state, crate::Door::Socket);
+    wait_for_rows(&router, 2).await;
+    assert_eq!(query_log::testing::leases(&store), Some(0));
+    let answer = router.clone().oneshot(get("/api/queries")).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let mut body = answer.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(first.starts_with(b"{"), "{first:?}");
+    assert!(
+        query_log::testing::leases(&store).unwrap() > 0,
+        "the body that the client holds holds no lease"
+    );
+    drop((first, body));
+    assert!(
+        crate::testing::within(LOG_OUTER, || query_log::testing::leases(&store) == Some(0)).await,
+        "the lease stayed after the client dropped the body"
+    );
+    drop(writer);
+}
+
+/// Each refusal of a read of the log or of its stats gives its status, its word and its
+/// `Retry-After`: a table over the variants, and the answers of a log that cannot read now.
+/// Break: answer a read while a redaction runs as `storage`, and its status is 500.
+// The fault of a test is test support of a debug build alone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn each_refusal_of_the_log_has_its_status_its_word_and_its_retry() {
+    use super::super::log_answers::{read_error, stats_error, unready};
+    use query_log::{Busy, ReadError, StatsError, Unready};
+    let cases = [
+        (
+            read_error(&ReadError::Clearing),
+            503,
+            "still-clearing",
+            true,
+        ),
+        (
+            read_error(&ReadError::Busy(Busy::Threads)),
+            429,
+            "busy",
+            true,
+        ),
+        (read_error(&ReadError::Busy(Busy::Cache)), 429, "busy", true),
+        (
+            read_error(&ReadError::Busy(Busy::NoProgress)),
+            429,
+            "busy",
+            true,
+        ),
+        (
+            read_error(&ReadError::Refused(String::from("x"))),
+            400,
+            "bad-cursor",
+            false,
+        ),
+        (
+            read_error(&ReadError::Fault(query_log::testing::fault_ended())),
+            503,
+            "unavailable",
+            false,
+        ),
+        (
+            stats_error(&StatsError::Clearing),
+            503,
+            "still-clearing",
+            true,
+        ),
+        (stats_error(&StatsError::Busy), 429, "busy", true),
+        (
+            stats_error(&StatsError::Range),
+            400,
+            "range-too-long",
+            false,
+        ),
+        (
+            stats_error(&StatsError::Refused(String::from("x"))),
+            400,
+            "bad-request",
+            false,
+        ),
+        (
+            unready(Unready::Starting, "x"),
+            503,
+            "query-log-starting",
+            false,
+        ),
+        (unready(Unready::Off(None), "x"), 503, "unavailable", false),
+    ];
+    for (answer, status, word, retry) in cases {
+        assert_eq!(answer.status().as_u16(), status, "{word}");
+        assert_eq!(
+            answer
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .is_some(),
+            retry,
+            "{word}"
+        );
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["type"], format!("/problems/{word}"), "{problem}");
+    }
+}
+
+/// A redaction while a client holds a page: the job waits for the lease of that read, so the
+/// redaction answers 503 `still-clearing` at the bound of a write, with the job in its detail,
+/// and a page meanwhile answers 503 `still-clearing` with `Retry-After`. Once the client drops
+/// the body, the job ends, and a page answers 200 with no name. Break: copy the chunks of the
+/// page into one buffer in the handler, and the redaction ends at once with 200.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_redaction_waits_for_a_page_that_its_client_holds() {
+    use http_body_util::BodyExt as _;
+    let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    wait_for_rows(&router, 2).await;
+    let answer = router.clone().oneshot(get("/api/queries")).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let mut body = answer.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+
+    let (status, refused) = call(&router, redaction()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    let refused: serde_json::Value = serde_json::from_str(&refused).unwrap();
+    assert_eq!(refused["type"], "/problems/still-clearing", "{refused}");
+    assert!(
+        refused["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("in the job"),
+        "{refused}"
+    );
+    let page = router.clone().oneshot(get("/api/queries")).await.unwrap();
+    assert_eq!(page.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(page.headers()[axum::http::header::RETRY_AFTER], "1");
+
+    drop((first, body));
+    let began = std::time::Instant::now();
+    loop {
+        let (status, page) = call(&router, get("/api/queries")).await;
+        if status == StatusCode::OK {
+            let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+            let rows = page["rows"].as_array().unwrap();
+            assert!(rows.iter().all(|row| row.get("name").is_none()), "{page}");
+            break;
+        }
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{page}");
+        assert!(began.elapsed() < LOG_OUTER, "the job did not end: {page}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     drop(writer);
 }

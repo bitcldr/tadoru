@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -136,20 +135,13 @@ pub struct Hour {
     /// counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rcodes: Option<BTreeMap<String, u64>>,
-    /// Whether the hour is still being counted. It is `true` for the hour that holds now, and for
-    /// the hour before it where rows of it wait for a fold. Such an hour comes from the query log,
-    /// up to 10 seconds behind it, or from what was folded of it where the hour holds more than
-    /// 30 000 rows or the read waited a second for another count. `behind` tells the two apart.
-    /// An hour that reads `false` can still change: a later fold, or a row written late into it,
-    /// can move its counts.
+    /// Whether the hour is still being counted: the hour of the clock, the open hour of the query
+    /// log, or the hour after it. Its counts come from what the log counted so far, which a read
+    /// sees within a second of a question. An hour that reads `false` can still change: a late
+    /// question of it counts as a correction.
     pub counting: bool,
-    /// Whether the hour answers what was folded of it, though rows of it wait that the answer did
-    /// not count: the hour holds more than 30 000 rows, or the read waited a second for another
-    /// count. Such an hour can be minutes behind the query log, and `counting` is true too. It is
-    /// `false` for an hour counted from the query log, which is 10 seconds behind it at most, and
-    /// for every hour that the folding has reached. One exception: after a restart, until the
-    /// first fold reaches the rows that the server wrote since, the read cannot tell which rows of
-    /// an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded.
+    /// Always `false`: each hour answers every question that the log counted. A client of an
+    /// earlier build read `true` as an hour that answered only what was folded of it.
     pub behind: bool,
     /// What the rows that `devices`, `p50_us`, `p95_us` and `p99_us` of the hour rest on were
     /// kept as. The counts of the hour count every question, and this says nothing of them.
@@ -159,6 +151,12 @@ pub struct Hour {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, minimum = 2, maximum = 1000, example = 10)]
     pub one_in: Option<u32>,
+    /// Whether `devices` or a percentile of the hour is an estimate, not an exact figure: past
+    /// the bounds of its counts, over more than one part of the hour, or after a correction, a
+    /// purge or a part that went. Absent where false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub estimated: bool,
 }
 
 /// The key of the counts of `qtypes` and `rcodes` that the hour leaves out.
@@ -249,6 +247,7 @@ impl From<query_log::Hourly> for Hour {
             behind: hour.behind,
             kept: kept_of(hour.kept).0,
             one_in: kept_of(hour.kept).1,
+            estimated: false,
         }
     }
 }
@@ -379,6 +378,11 @@ pub struct TopList {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, minimum = 2, maximum = 1000, example = 10)]
     pub one_in: Option<u32>,
+    /// Whether a day of the range took its daily lists, so the hours of that day outside the
+    /// range count too. Absent where false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub rounded_to_days: bool,
 }
 
 /// The most a top list answers with.
@@ -386,13 +390,10 @@ pub const MAX_RANKED: usize = 1000;
 
 /// What happened, hour by hour.
 ///
-/// From the buckets, which are kept for five years (1826 days) after the hour they count, so they
-/// outlive the rows they were folded from. The hour that holds now, and the hour before it in
-/// the minutes after it ended, are counted from the query log where the buckets do not hold all of
-/// it yet, and `counting` marks them. One count of them answers every read of the statistics for
-/// 10 seconds, so they can be that far behind the log. Such an hour that the read did not count
-/// answers what was folded of it, and `behind` marks it. An older hour answers what was folded of
-/// it, or is absent, until the folding reaches it.
+/// From the counts of the hours, which the query log keeps for `stats_retention_days` after the
+/// hour they count, so they outlive the rows. The hour of the clock, the open hour of the log and
+/// the hour after it come from what the log counted so far, which a read sees within a second of
+/// a question, and `counting` marks them. `behind` is always `false`.
 ///
 /// One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 /// range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -408,15 +409,17 @@ pub const MAX_RANKED: usize = 1000;
         (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 48, "quic": 0, "h3": 12}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false, "behind": false, "kept": "all"}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "The disk of the query log has no room for this read (`no-room`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 pub(super) async fn hourly(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<Hours>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
@@ -436,17 +439,15 @@ pub(super) async fn hourly(
         Err(problem) => return problem.into_response(),
     };
 
-    let read = tokio::task::spawn_blocking(move || store.reader()?.hourly(from, to)).await;
+    let flow = match store.flow() {
+        Ok(flow) => flow,
+        Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_AGGREGATE),
+    };
+    // On a blocking thread: the read takes a place of the stats, which can wait up to a second.
+    let read = tokio::task::spawn_blocking(move || flow.hourly(from, to)).await;
     match read {
-        Ok(Ok(hours)) => {
-            Json(hours.into_iter().map(Hour::from).collect::<Vec<_>>()).into_response()
-        }
-        Ok(Err(error)) => Problem::query_log(
-            "The buckets could not be read",
-            NOTHING_TO_AGGREGATE,
-            &error,
-        )
-        .into_response(),
+        Ok(Ok(mut body)) => super::log_answers::leased(watch, move || body.next_chunk()),
+        Ok(Err(error)) => super::log_answers::stats_error(&error),
         Err(error) => Problem::storage(
             "The buckets could not be read",
             crate::problem::ended(&error),
@@ -457,10 +458,9 @@ pub(super) async fn hourly(
 
 /// The busiest names or clients across a range.
 ///
-/// From the lists of the hours. The hour that holds now, and the hour before it in the minutes
-/// after it ended, come from the query log where the lists do not hold all of it yet, up to 10
-/// seconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or
-/// `store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
+/// From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come
+/// from what the log counted so far, which a read sees within a second of a question. With
+/// `store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its
 /// new questions.
 ///
 /// `names_since` says how far back the lists name anything. The oldest hours lose their lists
@@ -477,15 +477,17 @@ pub(super) async fn hourly(
         (status = 200, body = TopList, description = "The busiest first, and how far back the list names them", example = json!({"ranks": [{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}], "names_since": 1789134000000_i64, "names_missing": false, "kept": "one_in", "one_in": 10})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A kind or a range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "The disk of the query log has no room for this read (`no-room`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 pub(super) async fn top(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<TopOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
@@ -517,16 +519,21 @@ pub(super) async fn top(
     };
     let limit = asked.limit.unwrap_or(100).min(MAX_RANKED);
 
+    let flow = match store.flow() {
+        Ok(flow) => flow,
+        Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_AGGREGATE),
+    };
+    // A place among the reads that scan the log first, then the thread of the reads. The place
+    // goes into the job, so it ends with the read, also past the wait of this route.
+    let Some(permit) = super::queries::scanning_place(&state).await else {
+        return super::queries::scanning_busy();
+    };
     let read =
-        tokio::task::spawn_blocking(move || store.reader()?.top(which, from, to, limit)).await;
+        tokio::task::spawn_blocking(move || flow.top_holding(which, (from, to), limit, permit))
+            .await;
     match read {
-        Ok(Ok(found)) => Json(top_list_of(found)).into_response(),
-        Ok(Err(error)) => Problem::query_log(
-            "The top list could not be read",
-            NOTHING_TO_AGGREGATE,
-            &error,
-        )
-        .into_response(),
+        Ok(Ok(mut body)) => super::log_answers::leased(watch, move || body.next_chunk()),
+        Ok(Err(error)) => super::log_answers::stats_error(&error),
         Err(error) => Problem::storage(
             "The top list could not be read",
             crate::problem::ended(&error),
@@ -535,6 +542,9 @@ pub(super) async fn top(
     }
 }
 
+// The map of the rows of the old store, which the shape tests compare with the bodies of the
+// log of segments.
+#[cfg(all(test, debug_assertions))]
 /// The answer of `GET /api/stats/top` for the list `found`.
 pub(super) fn top_list_of(found: query_log::RankedTop) -> TopList {
     TopList {
@@ -551,6 +561,7 @@ pub(super) fn top_list_of(found: query_log::RankedTop) -> TopList {
         names_missing: found.names_missing,
         kept: kept_of(found.kept).0,
         one_in: kept_of(found.kept).1,
+        rounded_to_days: false,
     }
 }
 
@@ -592,10 +603,12 @@ pub struct TopBlocked {
     /// be missing. It is `false` where any hour of the range holds a partial list or none: more
     /// than 1000 blocked names in an hour, an hour that an older build counted, an hour counted
     /// with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
-    /// too for a current hour that the answer took from what was folded of it while rows of it
-    /// wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
-    /// And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in`
-    /// above 1): its list stands for questions that no row holds.
+    /// too for an hour whose count is missing or lost a part, an hour with a correction of a late
+    /// question, a day of the range that is not exact, and a range whose names pass the bound of
+    /// the merge of one read, where the rest goes to `other`. The hour that holds now answers from
+    /// what the log counted so far, and is exact by the same rules. And it is `false` for an hour
+    /// of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for
+    /// questions that no row holds.
     pub exact: bool,
     /// The start of the oldest hour of the range whose list names a blocked name, in milliseconds
     /// since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names
@@ -627,6 +640,11 @@ pub struct TopBlocked {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, minimum = 2, maximum = 1000, example = 10)]
     pub one_in: Option<u32>,
+    /// Whether a day of the range took its daily lists, so the hours of that day outside the
+    /// range count too. Absent where false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub rounded_to_days: bool,
 }
 
 /// The names with the most blocked questions across a range.
@@ -648,15 +666,17 @@ pub struct TopBlocked {
         (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": false, "names_since": 1789134000000_i64, "names_missing": false, "kept": "one_in", "one_in": 10})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a limit this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "The disk of the query log has no room for this read (`no-room`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 pub(super) async fn top_blocked(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<TopBlockedOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
@@ -680,16 +700,19 @@ pub(super) async fn top_blocked(
     };
     let limit = asked.limit.unwrap_or(100).min(MAX_RANKED);
 
+    let flow = match store.flow() {
+        Ok(flow) => flow,
+        Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_AGGREGATE),
+    };
+    let Some(permit) = super::queries::scanning_place(&state).await else {
+        return super::queries::scanning_busy();
+    };
     let read =
-        tokio::task::spawn_blocking(move || store.reader()?.top_blocked(from, to, limit)).await;
+        tokio::task::spawn_blocking(move || flow.top_blocked_holding((from, to), limit, permit))
+            .await;
     match read {
-        Ok(Ok(found)) => Json(top_blocked_of(found)).into_response(),
-        Ok(Err(error)) => Problem::query_log(
-            "The blocked names could not be read",
-            NOTHING_TO_AGGREGATE,
-            &error,
-        )
-        .into_response(),
+        Ok(Ok(mut body)) => super::log_answers::leased(watch, move || body.next_chunk()),
+        Ok(Err(error)) => super::log_answers::stats_error(&error),
         Err(error) => Problem::storage(
             "The blocked names could not be read",
             crate::problem::ended(&error),
@@ -698,6 +721,9 @@ pub(super) async fn top_blocked(
     }
 }
 
+// The map of the rows of the old store, which the shape tests compare with the bodies of the
+// log of segments.
+#[cfg(all(test, debug_assertions))]
 /// The answer of `GET /api/stats/top-blocked` for the list `found`.
 pub(super) fn top_blocked_of(found: query_log::BlockedTop) -> TopBlocked {
     TopBlocked {
@@ -714,6 +740,7 @@ pub(super) fn top_blocked_of(found: query_log::BlockedTop) -> TopBlocked {
         names_missing: found.names_missing,
         kept: kept_of(found.kept).0,
         one_in: kept_of(found.kept).1,
+        rounded_to_days: false,
     }
 }
 
@@ -771,16 +798,12 @@ pub struct Latency {
     #[schema(value_type = Option<i64>, example = 1789134000000_i64)]
     pub since: Option<UnixMillis>,
     /// Whether an hour of the range is still being counted, as `counting` of
-    /// `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding
-    /// has not reached all of its rows. Such an hour is counted from the query log, up to 10
-    /// seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for
-    /// longer than 1 second, it answers what was folded of it, which can be minutes behind, and
-    /// none of its questions before its first fold. It is true then too, and `behind` says so.
+    /// `GET /api/stats/hourly`: the hour of the clock, the open hour of the query log, or the hour
+    /// after it. Its figures come from what the log counted so far, which a read sees within a
+    /// second of a question.
     pub counting: bool,
-    /// Whether an hour of the range answers what was folded of it, though rows of it wait that the
-    /// figures do not count: the hour holds more than 30,000 rows, or another read counted it for
-    /// longer than 1 second. The figures can then be minutes behind the query log, and they hold
-    /// none of the questions of such an hour before its first fold. `counting` is true too.
+    /// Always `false`: each hour of the range answers every question that the log counted. A
+    /// client of an earlier build read `true` as figures that held only what was folded.
     pub behind: bool,
     /// The band of time that holds the median: at least half of the answers took less than its
     /// `to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0.
@@ -831,15 +854,17 @@ impl From<query_log::Latency> for Latency {
         (status = 200, body = Latency, description = "The band of each percentile, and the answers that they count", example = json!({"answers": 51234, "queries": 51300, "since": 1789134000000_i64, "counting": true, "behind": false, "p50": {"from_us": 0, "to_us": 100}, "p95": {"from_us": 31600, "to_us": 42200}, "p99": {"from_us": 10000000}})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds"),
+        (status = 507, body = Problem, content_type = "application/problem+json", description = "The disk of the query log has no room for this read (`no-room`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 pub(super) async fn latency(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<LatencyOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
@@ -858,15 +883,14 @@ pub(super) async fn latency(
         Err(problem) => return problem.into_response(),
     };
 
-    let read = tokio::task::spawn_blocking(move || store.reader()?.latency(from, to)).await;
+    let flow = match store.flow() {
+        Ok(flow) => flow,
+        Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_AGGREGATE),
+    };
+    let read = tokio::task::spawn_blocking(move || flow.latency(from, to)).await;
     match read {
-        Ok(Ok(found)) => Json(Latency::from(found)).into_response(),
-        Ok(Err(error)) => Problem::query_log(
-            "The bands of time could not be read",
-            NOTHING_TO_AGGREGATE,
-            &error,
-        )
-        .into_response(),
+        Ok(Ok(mut body)) => super::log_answers::leased(watch, move || body.next_chunk()),
+        Ok(Err(error)) => super::log_answers::stats_error(&error),
         Err(error) => Problem::storage(
             "The bands of time could not be read",
             crate::problem::ended(&error),

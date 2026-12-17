@@ -38,7 +38,9 @@ pub use page::{
 };
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot};
 pub use route::Served;
-pub(crate) use watch::Watch;
+#[cfg(all(test, debug_assertions))]
+pub(crate) use watch::LEASED_DELIVERY;
+pub(crate) use watch::{Delivery, Leased, Watch};
 
 /// The end of a line that the ring cut, after its first octets.
 const MARK: &[u8] = b" [cut at 64 KiB]\n";

@@ -274,25 +274,111 @@ fn a_caller_that_gives_up_after_the_hold_gets_busy_and_nothing_is_written() {
     assert!(shared.lock().redaction.pending.job.is_none());
 }
 
-/// A request whose limit ends after it is "written" and before its write: the caller waits for
-/// the write, and gets its ticket. Break: a written request gives up at its limit.
+/// A request whose limit ends after it is "written" and before its write: the caller does not wait
+/// for the write past its limit, and gets `Unsettled` with the ticket that the write gives. The
+/// write still ends, and the job file holds that ticket. Break: let a written request wait for its
+/// write with no bound, and the caller gets its ticket only after the write.
 #[test]
-fn a_written_request_gets_its_ticket_past_its_limit() {
+fn a_written_request_past_its_limit_is_unsettled_with_its_ticket() {
     let run = Run::started();
     let shared = Arc::clone(run.flow().shared());
     let clock = Arc::clone(&run.clock);
+    let (wrote, written) = std::sync::mpsc::channel::<()>();
     shared.redaction_hooks.before_write.set(move || {
         clock.step(Duration::from_secs(2));
-        std::thread::sleep(Duration::from_millis(200));
+        // The write goes on only once the caller has its answer, or after a bound of the test.
+        let _ = written.recv_timeout(PATIENCE);
     });
-    let ticket = super::ask(
+    let asked = super::ask(
         &shared,
         (Column::Name, false),
         ("admin", NOW),
         Duration::from_secs(1),
-    )
-    .unwrap();
-    assert_eq!(job_file(&run).unwrap().id, ticket.job());
+    );
+    let Err(RedactError::Unsettled(ticket)) = asked else {
+        panic!("{asked:?}");
+    };
+    drop(wrote);
+    let deadline = Instant::now() + PATIENCE;
+    while job_file(&run).is_none_or(|job| job.id != ticket.job()) {
+        assert!(Instant::now() < deadline, "the write did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A stop of the writes while the writer writes a request that it took: the job file can hold
+/// it, so its caller gets `Unsettled` with its ticket, not a refusal that says that nothing was
+/// written. Break: answer a written request that a stop leaves as `Stopped`.
+#[test]
+fn a_stop_while_a_request_is_written_leaves_it_unsettled_with_its_ticket() {
+    let run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    let stopping = Arc::clone(&shared);
+    shared.redaction_hooks.before_write.set(move || {
+        let _ = stopping
+            .stopped
+            .set(String::from("the writes stop, as a test asked"));
+        stopping.turned.notify_all();
+        // The write goes on once the caller has its answer, or after a bound of the test.
+        let deadline = Instant::now() + PATIENCE;
+        while !stopping.lock().redaction.asks.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let asked = super::ask(
+        &shared,
+        (Column::Name, false),
+        ("admin", NOW),
+        Duration::from_secs(60),
+    );
+    assert!(matches!(asked, Err(RedactError::Unsettled(_))), "{asked:?}");
+}
+
+/// A request whose deadline passed while its caller did not look yet, as after a backup that lets
+/// go of the tree just past it: the writer reads the deadline under the lock that would set it
+/// written, gives it up, and writes nothing for it. Break: let the writer take a request past its
+/// deadline while it still waits, and the job file holds it.
+#[test]
+fn the_writer_writes_nothing_for_a_request_past_its_deadline() {
+    let run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    // A request with no caller that looks: its deadline is now.
+    let token = {
+        let mut state = shared.lock();
+        let token = state.redaction.next_token;
+        state.redaction.next_token = token.wrapping_add(1);
+        state.redaction.asks.push(super::Ask {
+            token,
+            who: String::from("admin"),
+            at: NOW,
+            column: Column::Name,
+            purge: false,
+            state: super::Asked::Waiting,
+            deadline: run.clock.mono(),
+        });
+        token
+    };
+    shared.turned.notify_all();
+    until("the writer looks at the request", || {
+        shared
+            .lock()
+            .redaction
+            .asks
+            .iter()
+            .any(|ask| ask.token == token && ask.state != super::Asked::Waiting)
+    });
+    let state = shared
+        .lock()
+        .redaction
+        .asks
+        .iter()
+        .find(|ask| ask.token == token)
+        .map(|ask| ask.state.clone());
+    assert_eq!(state, Some(super::Asked::GaveUp));
+    assert!(
+        job_file(&run).is_none(),
+        "a request past its deadline was written"
+    );
 }
 
 /// A change that a job waits for comes between the look of the writer and its wait: the old

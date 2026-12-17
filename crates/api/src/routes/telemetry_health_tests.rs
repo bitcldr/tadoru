@@ -66,7 +66,7 @@ async fn the_full_report_alone_names_both_places() {
         let directory = state
             .queries
             .as_ref()
-            .and_then(|store| store.effective())
+            .and_then(|store| store.reports().0.effective)
             .map(|effective| effective.directory().display().to_string())
             .expect("the store of the test is ready on the disk");
 

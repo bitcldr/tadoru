@@ -81,6 +81,8 @@ pub(crate) fn run(shared: Arc<Shared>, items: &Receiver<Item>) {
     };
     let intake = &mut end.intake;
     loop {
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        crate::testing::intake_holds(Arc::as_ptr(&intake.shared) as usize);
         intake.tick_when_due();
         intake.pause_when_asked();
         // While a seal waits, each item drops, which needs no room.
@@ -345,6 +347,8 @@ impl Intake {
         publish(&mut self.open, &shared, &mut state);
         let oldest = state.oldest();
         drop(state);
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        self.shared.clock.intake_published(now);
         let age = oldest.map(|oldest| now.saturating_sub(oldest));
         let behind = age.filter(|age| *age > 2 * FLUSH_EVERY);
         let was = self

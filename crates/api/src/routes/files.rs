@@ -611,53 +611,64 @@ pub(super) async fn still_carried(
             .map(|column| StillStored {
                 column: QueryColumn::from(column),
                 rows: None,
+                at_least: false,
                 clear_with: clear_with.clone(),
             })
             .collect();
     };
 
-    // Counting is a read of the database, so it goes to a blocking thread.
-    let counted = tokio::task::spawn_blocking(move || {
+    // The count reads the catalog of the log and the snapshot of its writer.
+    let counted = store.flow().map(|flow| {
         columns
-            .into_iter()
-            .map(|column| (column, store.carrying(column)))
+            .iter()
+            .map(|column| (*column, flow.carrying(*column)))
             .collect::<Vec<_>>()
-    })
-    .await;
-
-    match counted {
-        Ok(counted) => counted
-            .into_iter()
-            .filter_map(|(column, rows)| match rows {
-                // Nothing carries it, so there is nothing to tell anybody about.
-                Ok(0) => None,
-                Ok(rows) => Some(StillStored {
+    });
+    let counted = match counted {
+        Ok(counted) => counted,
+        Err(unready) => {
+            // A log that starts, or that is off, has a count nobody knows yet. That is not a fault
+            // of the count, and the start logs its own failure, so no warning here.
+            tracing::debug!(target: "api::routes", ?unready, "the query log cannot count what it carries now");
+            return columns
+                .into_iter()
+                .map(|column| StillStored {
                     column: QueryColumn::from(column),
-                    rows: Some(rows),
+                    rows: None,
+                    at_least: false,
                     clear_with: clear_with.clone(),
-                }),
-                Err(error) => {
-                    // A log that opens, or that is off, has a count nobody knows yet. That is not
-                    // a fault of the count, and the open logs its own failure, so no warning
-                    // here.
-                    if matches!(error, state::StoreError::Starting | state::StoreError::Off) {
-                        tracing::debug!(target: "api::routes", %error, "the query log cannot count what it carries now");
-                    } else {
-                        tracing::warn!(target: "api::routes", %error, "could not count what the query log still carries");
-                    }
-                    Some(StillStored {
-                        column: QueryColumn::from(column),
-                        rows: None,
-                        clear_with: clear_with.clone(),
-                    })
-                }
-            })
-            .collect(),
-        Err(error) => {
-            tracing::warn!(target: "api::routes", error = %crate::problem::ended(&error), "the count of what the query log carries did not finish");
-            Vec::new()
+                })
+                .collect();
         }
-    }
+    };
+    counted
+        .into_iter()
+        .filter_map(|(column, rows)| match rows {
+            // Nothing carries it, so there is nothing to tell anybody about.
+            Ok(query_log::Carried::Exact(0)) => None,
+            Ok(query_log::Carried::Exact(rows)) => Some(StillStored {
+                column: QueryColumn::from(column),
+                rows: Some(rows),
+                at_least: false,
+                clear_with: clear_with.clone(),
+            }),
+            Ok(query_log::Carried::AtLeast { rows, .. }) => Some(StillStored {
+                column: QueryColumn::from(column),
+                rows: Some(rows),
+                at_least: true,
+                clear_with: clear_with.clone(),
+            }),
+            Err(error) => {
+                tracing::debug!(target: "api::routes", %error, "the query log cannot count what it carries now");
+                Some(StillStored {
+                    column: QueryColumn::from(column),
+                    rows: None,
+                    at_least: false,
+                    clear_with: clear_with.clone(),
+                })
+            }
+        })
+        .collect()
 }
 
 /// Change what this machine does, one setting at a time.

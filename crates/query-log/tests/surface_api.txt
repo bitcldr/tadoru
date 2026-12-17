@@ -75,6 +75,7 @@ flow.rs impl std fmt Debug for Feed
 flow.rs impl std fmt Debug for What
 flow/begin.rs - const START_AGAIN
 flow/clock.rs Manual at
+flow/clock.rs Manual intake_published
 flow/clock.rs Manual mono
 flow/clock.rs Manual step
 flow/clock.rs Manual step_wall
@@ -109,6 +110,7 @@ flow/running.rs Flow top_blocked
 flow/running.rs Flow top_blocked_holding
 flow/running.rs Flow top_holding
 flow/running.rs Flow wait_redaction
+flow/running.rs Flow wait_redaction_done
 flow/running.rs PartAt new
 flow/running.rs PartAt remade
 flow/running.rs PartAt state_root
@@ -311,9 +313,12 @@ reads.rs impl From CacheFull for ReadError
 reads.rs impl From SegmentError for ReadError
 reads.rs impl std fmt Debug for Published C
 reads/body.rs BodyChunk bytes
+reads/body.rs BodyChunk hold
 reads/body.rs PageBody next_chunk
 reads/body.rs impl AsRef u8 for BodyChunk
+reads/body.rs impl Drop for BodyChunk
 reads/body.rs impl std fmt Debug for BodyChunk
+reads/body.rs impl std fmt Debug for BodyHold
 reads/body.rs impl std fmt Debug for PageBody
 reads/fault.rs Fault kind
 reads/fault.rs impl From DurableError for Fault
@@ -433,6 +438,7 @@ store.rs LogStore set_privacy
 store.rs LogStore start_unplaced
 store.rs LogStore start_unplaced_on
 store.rs Placer place
+store.rs Placer place_with_privacy_unread
 store.rs impl Drop for Ended
 store.rs impl Drop for Placer
 store.rs impl std fmt Debug for LogStore

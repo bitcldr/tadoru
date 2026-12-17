@@ -1029,10 +1029,22 @@ impl Writer {
             if entry.state != Asked::Waiting {
                 return;
             }
-            entry.state = Asked::Written;
+            // Its deadline passed, though its caller has not looked yet: it gives up now, under
+            // the same lock, so nothing is written for it.
+            if self.shared.clock.mono() >= entry.deadline {
+                entry.state = Asked::GaveUp;
+                drop(state);
+                self.shared.turned.notify_all();
+                return;
+            }
+            entry.state = Asked::Written(ticket);
         }
         #[cfg(test)]
         self.shared.redaction_hooks.before_write.run();
+        crate::gate::reach(
+            crate::gate::Point::RedactionWrite,
+            &self.part.state_root().join(crate::FILE),
+        );
         let Some(out) = own.or(self.redaction.held.as_ref()) else {
             return self.answer(ask.token, Asked::Refused(RedactError::Busy));
         };

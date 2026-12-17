@@ -1473,6 +1473,7 @@ const EXPORTS: &[(&str, &str, &str)] = &[
     ("lib.rs", "index::Carried", "Carried"),
     ("lib.rs", "reads::Ask", "Ask"),
     ("lib.rs", "reads::BodyChunk", "BodyChunk"),
+    ("lib.rs", "reads::BodyHold", "BodyHold"),
     ("lib.rs", "reads::Busy", "Busy"),
     ("lib.rs", "reads::CHUNK_BYTES", "CHUNK_BYTES"),
     ("lib.rs", "reads::Fault", "Fault"),

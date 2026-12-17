@@ -1181,3 +1181,231 @@ async fn a_small_list_reads_at_the_door_while_the_place_is_taken() {
     assert_eq!(body.to_bytes().len(), 100 * "n0000000.example.com\n".len());
     drop(taken);
 }
+
+/// A leased page of the query log that a stream of HTTP/2 does not take within its deadline
+/// gives the lease of its read back by the deadline and the shutdown bound of the door: the
+/// client keeps its stream window at 64 KiB and reads no byte of a page of 1,000 long rows. The
+/// lease is out before the deadline. At the deadline the watch drops the source and the
+/// connection closes, and the chunks that the transport holds go with the drop of the connection
+/// at the shutdown bound, so the whole lease goes by the deadline and that bound. Break: hold a
+/// leased body out of the watch of its connection, and the lease stays.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_page_not_taken_in_time_gives_its_lease_back_on_http2() {
+    const DEADLINE: Duration = Duration::from_secs(2);
+    const AT_MOST: Duration = Duration::from_secs(30);
+    let (_dir, running) = crate::testing::filled_log().await;
+    let app = crate::testing::leased_router(running.store.clone(), DEADLINE);
+    let (tls, root) = certificate();
+    let limits = Limits {
+        idle: Duration::from_secs(120),
+        shutdown: Duration::from_secs(4),
+        ..Limits::default()
+    };
+    let (address, _stop, _task) = door_of(app, tls, limits);
+    let leases = || query_log::testing::leases(&running.store).unwrap();
+
+    let (mut stalled, connection) = stream_window(address, &root).await;
+    let sent = Instant::now();
+    let answer = stalled.send_request(asked("/leased")).await.unwrap();
+    assert_eq!(answer.status(), hyper::StatusCode::OK);
+    tokio::time::sleep(DEADLINE / 4).await;
+    assert!(
+        leases() > 0,
+        "the page went out before its deadline, so the test holds nothing back"
+    );
+    assert!(
+        crate::testing::within(AT_MOST, || leases() == 0).await,
+        "the lease is out past its bound"
+    );
+    let given = sent.elapsed();
+    assert!(given >= DEADLINE, "the lease went after {given:?}");
+    // The source goes at the deadline, and the chunks that the transport holds with the drop of
+    // the connection, which the shutdown bound of the door ends: the bound of a lease.
+    assert!(
+        given < DEADLINE + limits.shutdown + Duration::from_secs(2),
+        "the lease went past the deadline and the shutdown bound: {given:?}"
+    );
+    drop(answer);
+    let _ = tokio::time::timeout(AT_MOST, connection).await;
+}
+
+/// The client end of a pipe whose reads wait while `shut` is set, as a client that reads nothing.
+#[cfg(debug_assertions)]
+struct ShutReads {
+    io: tokio::io::DuplexStream,
+    shut: Arc<std::sync::atomic::AtomicBool>,
+    waker: Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+}
+
+#[cfg(debug_assertions)]
+impl tokio::io::AsyncRead for ShutReads {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        if self.shut.load(Ordering::SeqCst) {
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            return std::task::Poll::Pending;
+        }
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+#[cfg(debug_assertions)]
+impl tokio::io::AsyncWrite for ShutReads {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A leased page of three rows, one chunk, over TLS on a pipe of 64 octets, served as a door
+/// serves it: through the watch of the connection, which counts the flushes of the transport.
+/// The client reads nothing once its request is out, so TLS takes the whole chunk and its flush
+/// waits. The lease stays out after the body dropped, and the watch still names the body. Once
+/// the client reads, the flush ends, the client has the page, and the lease goes back. On HTTP/1.1
+/// and on HTTP/2, where a task of the stream drops the body. Break: give the lease back as the
+/// body drops, with no wait for a flush.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_page_keeps_its_lease_until_tls_flushed_it() {
+    use http_body_util::BodyExt as _;
+    const AT_MOST: Duration = Duration::from_secs(30);
+    let dir = tempfile::tempdir().unwrap();
+    let running = query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
+    for n in 0..3_i64 {
+        let mut facts = query_log::testing::facts(1_000 + n, 1, 0, query_log::Source::Cache);
+        facts.name = Some(query_log::testing::name(&format!("host-{n}.example.")));
+        running.log.record(query_log::testing::row(facts));
+    }
+    let store = running.store.clone();
+    tokio::task::spawn_blocking(move || query_log::testing::until_rows(&store, 3))
+        .await
+        .unwrap();
+    let leases = || query_log::testing::leases(&running.store).unwrap();
+    for alpn in [&b"http/1.1"[..], &b"h2"[..]] {
+        let app = crate::testing::leased_router(running.store.clone(), Duration::from_secs(20));
+        let (tls, root) = certificate();
+        let config = tls.load_full().expect("a configuration of TLS");
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let watch = crate::logs::Watch::new();
+        let server = tokio::spawn({
+            let watch = watch.clone();
+            async move {
+                let stream = tokio_rustls::TlsAcceptor::from(config)
+                    .accept(server_io)
+                    .await
+                    .unwrap();
+                let watched = watch.clone();
+                let service = hyper::service::service_fn(move |mut request| {
+                    request.extensions_mut().insert(watched.clone());
+                    tower::ServiceExt::oneshot(app.clone(), request)
+                });
+                let _ = auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(watch.io(stream)), service)
+                    .await;
+            }
+        });
+        let shut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waker = Arc::new(std::sync::Mutex::new(None::<std::task::Waker>));
+        let client_io = ShutReads {
+            io: client_io,
+            shut: Arc::clone(&shut),
+            waker: Arc::clone(&waker),
+        };
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(root.clone()).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        client.alpn_protocols = vec![alpn.to_vec()];
+        let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(
+                ServerName::try_from("console.example.test").unwrap(),
+                client_io,
+            )
+            .await
+            .unwrap();
+        let answer = if alpn == b"h2" {
+            let (mut sender, connection) =
+                hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            // A first answer, read whole, so the client took what TLS sent after its handshake.
+            let first = sender.send_request(asked("/first")).await.unwrap();
+            drop(first.into_body().collect().await.unwrap());
+            sender.ready().await.unwrap();
+            shut.store(true, Ordering::SeqCst);
+            tokio::spawn(async move { sender.send_request(asked("/leased")).await })
+        } else {
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            // A first answer, read whole, so the client took what TLS sent after its handshake.
+            let first = sender.send_request(asked("/first")).await.unwrap();
+            drop(first.into_body().collect().await.unwrap());
+            sender.ready().await.unwrap();
+            shut.store(true, Ordering::SeqCst);
+            tokio::spawn(async move { sender.send_request(asked("/leased")).await })
+        };
+        assert!(
+            crate::testing::within(AT_MOST, || leases() > 0).await,
+            "the page took no lease"
+        );
+        // The chunk is in TLS, which waits to flush it, once the source ended.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(leases() > 0, "the lease went before a flush, on {alpn:?}");
+        assert!(
+            watch.due().is_some(),
+            "the watch forgot the body, on {alpn:?}"
+        );
+        shut.store(false, Ordering::SeqCst);
+        if let Some(waker) = waker.lock().unwrap().take() {
+            waker.wake();
+        }
+        let answer = tokio::time::timeout(AT_MOST, answer)
+            .await
+            .expect("an answer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        let page = tokio::time::timeout(AT_MOST, answer.into_body().collect())
+            .await
+            .expect("the page")
+            .unwrap()
+            .to_bytes();
+        let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
+        assert_eq!(page["rows"].as_array().map(Vec::len), Some(3), "{page}");
+        assert!(
+            crate::testing::within(AT_MOST, || leases() == 0).await,
+            "the lease stayed after the flush, on {alpn:?}"
+        );
+        server.abort();
+    }
+}

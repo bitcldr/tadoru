@@ -75,6 +75,9 @@ pub enum QueryStepPurpose {
     Probe,
 }
 
+// The map of the rows of the old store, which the shape tests compare with the bodies of the
+// log of segments.
+#[cfg(test)]
 /// The path that the column holds, or `None` where the text does not read: a word that this build
 /// does not know, from a newer build, or text that nothing this server writes produces. A row with
 /// no path beats a row that nobody can read, as for `chain`.

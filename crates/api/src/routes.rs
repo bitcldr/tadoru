@@ -42,6 +42,8 @@ mod files;
 mod first_admin;
 #[path = "routes/health.rs"]
 mod health;
+#[path = "routes/log_answers.rs"]
+mod log_answers;
 #[path = "routes/login.rs"]
 mod login;
 #[path = "routes/queries.rs"]
@@ -468,6 +470,10 @@ pub struct StillStored {
     // one answer nobody can act on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
+    /// Where true, `rows` is a lower bound: a file of the log was not counted in full. Absent
+    /// where false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
     /// What to call to clear them. Keeping them is the default, and this is the
     /// other choice.
     pub clear_with: String,

@@ -34,8 +34,20 @@ pub(crate) trait Write: Send + 'static {
     fn tail(&self, out: &mut Vec<u8>);
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// The most chunks of one body alive at once that a cut on this thread saw, by the count of
+    /// its chunks that are alive, for a test that shows that no answer is whole in memory.
+    pub(crate) static MOST_LIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The one share of the lease of a body, which each of its chunks clones.
-struct Share(#[expect(dead_code, reason = "held for its drop alone")] Lease);
+struct Share {
+    _lease: Lease,
+    /// The chunks of the body that are alive, for a test: a hold of the share is no chunk.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    live: std::sync::atomic::AtomicUsize,
+}
 
 /// What a body writes next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +102,11 @@ impl<W: Write> Body<W> {
                 step: Step::Head,
                 buffer: Vec::new(),
                 at: 0,
-                share: Arc::new(Share(lease)),
+                share: Arc::new(Share {
+                    _lease: lease,
+                    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+                    live: std::sync::atomic::AtomicUsize::new(0),
+                }),
             }),
             panicked: false,
             parts,
@@ -172,6 +188,12 @@ impl<W: Write> Body<W> {
         let share = share?;
         self.given += bytes.len();
         self.chunks += 1;
+        // The chunks of the body that are alive now, this one included.
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        {
+            let live = share.live.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            MOST_LIVE.with(|most| most.set(most.get().max(live)));
+        }
         Some(BodyChunk {
             bytes,
             _share: share,
@@ -212,6 +234,33 @@ impl BodyChunk {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// A hold of the share of the lease of the chunk, apart from its bytes: a transport that
+    /// copies the bytes keeps it until the peer has them, or until it gives up on the peer.
+    #[must_use]
+    pub fn hold(&self) -> BodyHold {
+        BodyHold(Arc::clone(&self._share))
+    }
+}
+
+/// A chunk that drops is no longer alive, for the count of a test.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl Drop for BodyChunk {
+    fn drop(&mut self) {
+        self._share
+            .live
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A share of the lease of a body with no bytes: a job of a redaction waits until it drops.
+pub struct BodyHold(#[expect(dead_code, reason = "held for its drop alone")] Arc<Share>);
+
+/// The `Debug` of a hold gives nothing of the read.
+impl std::fmt::Debug for BodyHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BodyHold").finish_non_exhaustive()
     }
 }
 
@@ -263,4 +312,5 @@ const _: () = {
     const fn sent<T: Send + 'static>() {}
     sent::<PageBody>();
     sent::<BodyChunk>();
+    sent::<BodyHold>();
 };

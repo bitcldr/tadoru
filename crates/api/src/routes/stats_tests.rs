@@ -4,36 +4,36 @@
 //! in N.
 
 use std::collections::BTreeMap;
+#[cfg(debug_assertions)]
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+// The tests of a debug build alone, which step the manual clock of the log, name these.
+#[cfg(debug_assertions)]
 use dns_proto::{Name, Rcode, RecordType};
+#[cfg(debug_assertions)]
 use query_log::{OneIn, Privacy, QueryCount, QueryFacts, QueryRow, Source};
 use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use super::super::ApiDoc;
-use super::super::tests::{call, get, served, wait_for_rows};
+#[cfg(debug_assertions)]
+use super::super::tests::wait_for_rows;
+use super::super::tests::{call, get, served};
 use super::*;
 
 /// The stats endpoints answer from the buckets, and a range that holds nothing
 /// or a list nobody keeps is refused.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_stats_answer_from_the_buckets() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
-    let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     wait_for_rows(&router, 2).await;
 
-    // The folding is on a five-minute timer, and a test asks for it now. A pass
-    // that finds nothing is not a failure: the writer's own first pass may have
-    // folded these rows already.
-    tokio::task::spawn_blocking(move || store.fold_now(&log))
-        .await
-        .unwrap()
-        .unwrap();
+    // The clock of the log moves past the hour of the fixture, so the writer closes it.
+    writer.close_hour();
 
     // The rows of the fixture are of the first hour of 1970, so the range names it.
     let (status, body) = call(&router, get("/api/stats/hourly?from=0&to=3600000")).await;
@@ -184,18 +184,20 @@ fn the_top_lists_say_always_whether_names_are_missing() {
     }
 }
 
-/// The hour that holds now is in the answer from the rows, before any fold, and `counting`
-/// says so, in `GET /api/stats/hourly` and in `GET /api/stats/latency`. The writer folds at its
-/// first pass and then every five minutes, so the rows come after its first pass, and no fold
-/// reaches them during the test. Break: answer no live hour, and the hour is absent.
+/// The hour that holds now is in the answer from the view of the open hour, before it closes,
+/// and `counting` says so, in `GET /api/stats/hourly` and in `GET /api/stats/latency`. The
+/// clock of the log moves only at a step of the test, so the hour stays open. Break: answer no
+/// open hour, and the hour is absent.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_hour_that_holds_now_is_counting() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     wait_for_rows(&router, 2).await;
-    tokio::time::sleep(query_log::BATCH_WAIT * 2).await;
-    let now = now_seconds().saturating_mul(1000);
+    // An hour of its own, after the hour of the fixture.
+    writer.close_hour();
+    let now = writer.now_ms();
     for _ in 0..3 {
         log.record(query_log::testing::row(query_log::testing::facts(
             now,
@@ -205,14 +207,11 @@ async fn the_hour_that_holds_now_is_counting() {
         )));
     }
     wait_for_rows(&router, 5).await;
+    // A flush puts the rows in the counts of the open hour, and the writer builds its view.
+    writer.step(query_log::flow::FLUSH_EVERY);
 
-    let (status, body) = call(&router, get("/api/stats/hourly")).await;
+    let (status, body) = call(&router, get(&format!("/api/stats/hourly?from=0&to={now}"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // An hour that ended between the rows and the read is no longer the hour of now, and a fold
-    // of it reads as a bucket. That proves nothing either way.
-    if now_seconds().saturating_mul(1000) / HOUR_MS != now / HOUR_MS {
-        return;
-    }
     let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
     let hour = now / HOUR_MS * HOUR_MS;
     let held = hours
@@ -242,22 +241,22 @@ async fn the_hour_that_holds_now_is_counting() {
     drop(writer);
 }
 
-/// A purge reaches the count that the statistics share at once, over HTTP. The test waits until
-/// the writer's first fold took the two rows of the fixture, an hour of 1970, so the next fold
-/// is five minutes away. Then a blocked row of `secret.example.` from 192.0.2.7 in the hour of
-/// now. `top?kind=domains`, `top-blocked` and `top?kind=clients` list it, and the count in
-/// memory lists it from the rows. After a purge of `name`, the name reads are asked at once and
-/// list no name. After a purge of `client`, the clients list no address. Each read after a
-/// purge comes within `LIVE_EVERY` of the read that filled the count. Break: void the count
-/// neither in the writer nor in `QueryLog::redact`, and the name comes back from memory.
+/// A purge reaches the counts of the statistics at once, over HTTP. A blocked row of
+/// `secret.example.` from 192.0.2.7 in an open hour of its own: `top?kind=domains`, `top-blocked`
+/// and `top?kind=clients` list it from the view of that hour, with its count, and `hourly`
+/// counts it. After a purge of `name`, the name reads are asked at once and list no name, while
+/// the clients still list the address. After a purge of `client`, the clients list no address.
+/// The question still counts in its hour, and once the hour closes, its sealed counts list
+/// neither the name nor the address. Breaks: leave the view of the open hour as it was at the
+/// purge, and the name comes back; purge the counts of the questions too, and the hour counts
+/// nothing.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_purge_reaches_the_shared_count_of_the_statistics() {
-    // Only this test, of a debug build alone, names these two.
-    use super::super::tests::{LOG_OUTER, signed};
+    // Only this test, of a debug build alone, names this one.
+    use super::super::tests::signed;
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let log = state.query_log.clone().expect("a writer");
-    let store = state.queries.clone().expect("a query log");
     let router = crate::testing::router(state, crate::Door::Socket);
     wait_for_rows(&router, 2).await;
     let read = |path: &'static str| {
@@ -268,25 +267,45 @@ async fn a_purge_reaches_the_shared_count_of_the_statistics() {
             body
         }
     };
-    let began = std::time::Instant::now();
-    while read("/api/stats/hourly?from=0&to=0").await == "[]" {
-        assert!(
-            began.elapsed() < LOG_OUTER,
-            "the first fold never took the rows of the fixture"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    // An hour of its own, after the hour of the fixture.
+    writer.close_hour();
+    let now = writer.now_ms();
+    let hour = now / HOUR_MS * HOUR_MS;
     log.record(query_log::testing::row(query_log::QueryFacts {
         name: Some(query_log::testing::name("secret.example.")),
         client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
-        ..query_log::testing::facts(
-            now_seconds().saturating_mul(1000),
-            1,
-            0,
-            query_log::Source::Blocked,
-        )
+        ..query_log::testing::facts(now, 1, 0, query_log::Source::Blocked)
     }));
     wait_for_rows(&router, 3).await;
+    writer.step(query_log::flow::FLUSH_EVERY);
+    // The questions of the hour of the row, from `hourly`.
+    let questions = |body: &str| -> u64 {
+        let hours: serde_json::Value = serde_json::from_str(body).unwrap();
+        hours
+            .as_array()
+            .expect("hours")
+            .iter()
+            .find(|held| held["hour"] == hour)
+            .and_then(|held| held["queries"].as_u64())
+            .unwrap_or(0)
+    };
+    // The count of `wanted` in a top list, or none where the list does not hold it.
+    let count_of = |body: &str, wanted: &str| -> Option<u64> {
+        let list: serde_json::Value = serde_json::from_str(body).unwrap();
+        let entries = list["ranks"]
+            .as_array()
+            .or_else(|| list["names"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        entries
+            .iter()
+            .find(|entry| entry.to_string().contains(wanted))
+            .and_then(|entry| {
+                entry["queries"]
+                    .as_u64()
+                    .or_else(|| entry["blocked"].as_u64())
+            })
+    };
     let purge = |column: &str| {
         signed()
             .method("POST")
@@ -301,15 +320,22 @@ async fn a_purge_reaches_the_shared_count_of_the_statistics() {
         read("/api/stats/top?kind=domains").await,
         read("/api/stats/top-blocked").await,
     ] {
-        assert!(body.contains("secret.example."), "control: {body}");
+        assert_eq!(
+            count_of(&body, "secret.example."),
+            Some(1),
+            "control: {body}"
+        );
     }
     let clients = read("/api/stats/top?kind=clients").await;
-    assert!(clients.contains("192.0.2.7"), "control: {clients}");
-    let warmed = std::time::Instant::now();
-    assert!(
-        store.counted_lists("secret.example.") && store.counted_lists("192.0.2.7"),
-        "control: the count in memory lists the row"
+    // The two rows of the fixture come from the same address, in the hour before.
+    assert_eq!(
+        count_of(&clients, "192.0.2.7"),
+        Some(3),
+        "control: {clients}"
     );
+    let hourly = format!("/api/stats/hourly?from={hour}&to={now}");
+    let (_, body) = call(&router, get(&hourly)).await;
+    assert_eq!(questions(&body), 1, "control: {body}");
 
     let (status, body) = call(&router, purge("name")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -317,26 +343,37 @@ async fn a_purge_reaches_the_shared_count_of_the_statistics() {
         read("/api/stats/top?kind=domains"),
         read("/api/stats/top-blocked")
     );
-    assert!(
-        warmed.elapsed() < query_log::LIVE_EVERY,
-        "control: within the count"
-    );
     assert!(!domains.contains("secret"), "{domains}");
     assert!(!blocked.contains("secret"), "{blocked}");
 
-    let warmed = std::time::Instant::now();
-    assert!(
-        store.counted_lists("192.0.2.7"),
-        "control: the count of the reads after the purge lists the client"
-    );
+    let clients = read("/api/stats/top?kind=clients").await;
+    assert!(clients.contains("192.0.2.7"), "control: {clients}");
     let (status, body) = call(&router, purge("client")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let clients = read("/api/stats/top?kind=clients").await;
-    assert!(
-        warmed.elapsed() < query_log::LIVE_EVERY,
-        "control: within the count"
-    );
     assert!(!clients.contains("192.0.2.7"), "{clients}");
+    let (_, body) = call(&router, get(&hourly)).await;
+    assert_eq!(questions(&body), 1, "the question still counts: {body}");
+
+    // The sealed counts of the hour, once it closed, hold neither the name nor the address.
+    writer.close_hour();
+    let range = format!("from={hour}&to={}", hour + HOUR_MS - 1);
+    for path in [
+        format!("/api/stats/top?kind=domains&{range}"),
+        format!("/api/stats/top-blocked?{range}"),
+        format!("/api/stats/top?kind=clients&{range}"),
+    ] {
+        let (status, body) = call(&router, get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert!(!body.contains("secret"), "{path}: {body}");
+        assert!(!body.contains("192.0.2.7"), "{path}: {body}");
+    }
+    let (_, body) = call(&router, get(&hourly)).await;
+    assert_eq!(
+        questions(&body),
+        1,
+        "the sealed hour counts the question: {body}"
+    );
     drop(writer);
 }
 
@@ -435,18 +472,19 @@ fn every_parameter_of_a_path_is_a_placeholder_of_it() {
 /// folded hour. No two counts of the hour are the same number, the transports and the old
 /// counts included, so an answer that swaps two fields, or reads one column for another,
 /// fails.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_hour_answers_its_devices_sources_failures_and_transports() {
     use query_log::Source;
     use tadoru_core::Transport;
 
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
 
-    // An hour of its own, away from the two rows of the fixture.
+    // An hour of its own, away from the two rows of the fixture, which the clock of the log is in.
     let hour = 5 * 3_600_000_i64;
+    writer.step_to(hour);
     // (source, AA bit, code, how many). A REFUSED that the server wrote is `local` without
     // the AA bit and a failure. Seven SERVFAILs fail, so the failures are those and the one
     // REFUSED. A blocked REFUSED is not a failure, and an NXDOMAIN is not either.
@@ -497,10 +535,7 @@ async fn an_hour_answers_its_devices_sources_failures_and_transports() {
         written += 1;
     }
     assert_eq!(written, 85);
-    tokio::task::spawn_blocking(move || store.fold_now(&log))
-        .await
-        .unwrap()
-        .unwrap();
+    writer.close_hour();
 
     let (status, body) = call(
         &router,
@@ -719,13 +754,14 @@ fn the_types_and_codes_of_an_hour_are_named() {
 /// maps are the same number, so a map that reads the other list fails. 40 types in another
 /// hour give 32 names and `other`, which sum to the questions. Breaks: read the codes into
 /// `qtypes`; `LIMIT 33` in the state, and 34 keys come.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_hour_answers_its_types_and_codes_by_name() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     let hour = 7 * 3_600_000_i64;
+    writer.step_to(hour);
     let types = [(1_u16, 8), (28, 4), (65_280, 3)];
     let codes = [(0_u16, 9), (2, 5), (23, 1)];
     let rows = types
@@ -755,10 +791,8 @@ async fn an_hour_answers_its_types_and_codes_by_name() {
             )));
         }
     }
-    tokio::task::spawn_blocking(move || store.fold_now(&log))
-        .await
-        .unwrap()
-        .unwrap();
+    writer.close_hour();
+    writer.close_hour();
 
     let (status, body) = call(
         &router,
@@ -803,15 +837,17 @@ async fn an_hour_answers_its_types_and_codes_by_name() {
 /// the hour holds 744 starts up to 744 hours later, and is read. Breaks: bound the time
 /// between the ends, as the first version did, and 745 buckets come; leave out the `+ 1` of
 /// the count, and the same.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_hourly_range_holds_744_hours_at_most() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     let hour = 3_600_000_i64;
-    // Hours of the future, which no prune of the rows reaches, one row in each of 745.
-    let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
+    // Hours after the hour of the fixture, one row in each of 745, each in the past of the clock
+    // of the log, so each counts as a correction that the close of the open hour seals.
+    let start = 2 * hour;
+    writer.step_to(start + 746 * hour);
     for at in 0..=744 {
         log.record(query_log::testing::row(query_log::testing::facts(
             start + at * hour,
@@ -820,9 +856,7 @@ async fn an_hourly_range_holds_744_hours_at_most() {
             query_log::Source::Forwarded,
         )));
     }
-    tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
-        .await
-        .unwrap();
+    writer.close_hour();
 
     let read = |from: i64, to: i64| {
         let router = router.clone();
@@ -860,15 +894,17 @@ async fn an_hourly_range_holds_744_hours_at_most() {
 /// omitted, none twice. Breaks: a next part named an hour and a half after the start of hour 743
 /// (one hour after the `to`) leaves out hour 744; a next part named at the start of hour 743
 /// repeats it. Both fail.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_parts_of_a_long_hourly_range_meet_without_a_gap_or_a_repeat() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     let hour = 3_600_000_i64;
     let half = hour / 2;
-    let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
+    // As above: hours in the past of the clock of the log, sealed by one close.
+    let start = 2 * hour;
+    writer.step_to(start + 802 * hour);
     for at in 0..=800 {
         log.record(query_log::testing::row(query_log::testing::facts(
             start + at * hour,
@@ -877,9 +913,7 @@ async fn the_parts_of_a_long_hourly_range_meet_without_a_gap_or_a_repeat() {
             query_log::Source::Forwarded,
         )));
     }
-    tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
-        .await
-        .unwrap();
+    writer.close_hour();
     let starts = |body: &str| -> Vec<i64> {
         let hours: serde_json::Value = serde_json::from_str(body).unwrap();
         hours
@@ -933,23 +967,17 @@ async fn the_parts_of_a_long_hourly_range_meet_without_a_gap_or_a_repeat() {
 /// it are not, though their buckets are there. The test gives a fixed `to` that is not on the
 /// hour, so the clock crossing an hour cannot change the answer. Break: `from` 0 where it is
 /// left out, as before, and the read is refused for its length.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_hourly_read_with_no_start_answers_the_last_31_days() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
-    // Rows older than the 30 days that rows are kept by default, so the prune keeps them.
-    store.reload(
-        query_log::Retention {
-            max_age: std::time::Duration::from_secs(400 * 24 * 60 * 60),
-            ..query_log::Retention::default()
-        },
-        query_log::Privacy::STORE_ALL,
-    );
     let hour = 3_600_000_i64;
-    // A fixed `to` half an hour into an hour in the past, so the clock cannot move it.
-    let now = now_seconds().saturating_mul(1000);
+    // The rows are in the past of the clock of the log, within the five years of its counts. A
+    // fixed `to` half an hour into an hour in the past, so the clock cannot move it.
+    writer.step_to(760 * hour);
+    let now = writer.now_ms();
     let to = now - now.rem_euclid(hour) - 10 * hour + hour / 2;
     for (back, qtype) in [(1, 1), (743, 28), (744, 2), (746, 15)] {
         log.record(query_log::testing::row(query_log::testing::facts(
@@ -959,10 +987,7 @@ async fn an_hourly_read_with_no_start_answers_the_last_31_days() {
             query_log::Source::Forwarded,
         )));
     }
-    tokio::task::spawn_blocking(move || store.fold_now(&log))
-        .await
-        .unwrap()
-        .unwrap();
+    writer.close_hour();
 
     let floor = |at: i64| at - at.rem_euclid(hour);
     let (status, body) = call(&router, get(&format!("/api/stats/hourly?to={to}"))).await;
@@ -1026,10 +1051,14 @@ async fn the_stats_need_credentials_and_a_log() {
 }
 
 /// Hours of the first day of 1970, past the hour of the two rows of the fixture.
+#[cfg(debug_assertions)]
 const H10: i64 = 10 * HOUR_MS;
+#[cfg(debug_assertions)]
 const H11: i64 = 11 * HOUR_MS;
+#[cfg(debug_assertions)]
 const H12: i64 = 12 * HOUR_MS;
 
+#[cfg(debug_assertions)]
 async fn read(router: &axum::Router, path: &str) -> serde_json::Value {
     let request = Request::builder()
         .uri(path)
@@ -1050,6 +1079,7 @@ async fn read(router: &axum::Router, path: &str) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+#[cfg(debug_assertions)]
 fn facts(at: i64) -> QueryFacts<'static> {
     QueryFacts {
         name: Some(Name::from_text("host.example.").unwrap()),
@@ -1064,6 +1094,7 @@ fn facts(at: i64) -> QueryFacts<'static> {
 }
 
 /// `kept` and `one_in` of a top list, `one_in` as `None` where the answer leaves it out.
+#[cfg(debug_assertions)]
 fn state_of(answer: &serde_json::Value) -> (String, Option<u64>) {
     let kept = answer["kept"]
         .as_str()
@@ -1081,11 +1112,13 @@ fn state_of(answer: &serde_json::Value) -> (String, Option<u64>) {
 /// alone: each top list and each hour says so, and `one_in` is there only beside `kept: one_in`.
 /// The bands of the time taken carry no field. Break: answer `one_in` for every state, and the
 /// state `all` holds one.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_stats_answers_say_how_their_rows_were_kept() {
-    let (_dir, state, _manager, _, _writer) = crate::testing::served_with_writer(Role::Admin);
-    let store = state.queries.clone().expect("a query log");
+    let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let log = state.query_log.clone().expect("a writer");
+    // The three hours are in the past of the clock of the log, sealed by one close.
+    writer.step_to(H12 + 2 * HOUR_MS);
     for at in [H10 + 1, H10 + 11] {
         log.record(QueryRow::new(facts(at), Privacy::STORE_ALL).kept_one_in(OneIn::of(10)));
         for step in 1..10 {
@@ -1096,10 +1129,7 @@ async fn the_stats_answers_say_how_their_rows_were_kept() {
     for step in 1..4 {
         log.count(QueryCount::new(&facts(H12 + step), Privacy::STORE_ALL));
     }
-    let folding = log.clone();
-    tokio::task::spawn_blocking(move || while store.fold_now(&folding).unwrap().more {})
-        .await
-        .unwrap();
+    writer.close_hour();
     let router = crate::testing::router(state, crate::Door::Socket);
 
     for (from, to, expected) in [

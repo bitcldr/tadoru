@@ -1,5 +1,5 @@
-//! A damaged query log through the built binary: the server checks the file before the upgrade
-//! copies it, moves it aside under the lock that keeps a backup out, and starts a new log, which the
+//! A damaged query log of an older build through the built binary: the server never opens the
+//! file, leaves it as it was, names it in one warning, and starts the log of segments, which the
 //! health calls ready.
 
 // The fixture of the damaged file is in a build with debug assertions only.
@@ -8,7 +8,7 @@
 // says which step of the setup failed.
 #![allow(clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -73,11 +73,13 @@ impl Roots {
     }
 }
 
-/// A state root made by a command of the binary, with a damaged query log at version 19 in it,
-/// started once: the server moves the file aside, the health says that the log is ready, and the
-/// line names the kept file. Break: give the writer no lock at the start, and the log is off.
+/// A state root made by a command of the binary, with a damaged query log of the store of before
+/// at version 19 in it, started once: the health says that the log is ready, the tree
+/// `telemetry/` is made, the old file keeps each byte and its name, nothing is moved aside, and
+/// one warning names the file. Break: leave the warning of the files of the store of before out of
+/// the start, and the log names no file.
 #[test]
-fn the_server_moves_a_damaged_query_log_aside_and_starts_a_new_one() {
+fn the_server_leaves_a_damaged_query_log_of_before_as_it_was() {
     let dir = std::env::temp_dir().join(format!("tadoru-damaged-log-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let roots = Roots { dir };
@@ -104,6 +106,8 @@ fn the_server_moves_a_damaged_query_log_aside_and_starts_a_new_one() {
         .expect("the command runs");
     assert!(added.status.success(), "{added:?}");
     query_log::testing::damaged_at_nineteen(&roots.state(), query_log::testing::Damage::LeafTwice);
+    let old = roots.state().join("telemetry.sqlite");
+    let bytes = std::fs::read(&old).expect("the old file reads");
 
     let listen = format!("127.0.0.1:{}", port());
     std::fs::write(
@@ -142,7 +146,8 @@ fn the_server_moves_a_damaged_query_log_aside_and_starts_a_new_one() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert_eq!(state.as_deref(), Some("ready"), "{}", roots.log());
-    let kept: Vec<String> = std::fs::read_dir(roots.state())
+    assert!(roots.state().join("telemetry").is_dir(), "{}", roots.log());
+    let aside: Vec<String> = std::fs::read_dir(roots.state())
         .expect("the state root reads")
         .map(|entry| {
             entry
@@ -153,9 +158,13 @@ fn the_server_moves_a_damaged_query_log_aside_and_starts_a_new_one() {
         })
         .filter(|name| name.starts_with("telemetry.sqlite.damaged-"))
         .collect();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    let line = roots.log();
-    assert!(line.contains("the query log was damaged"), "{line}");
-    assert!(line.contains(&kept[0]), "{line}");
-    assert!(Path::new(&roots.state().join("telemetry.sqlite")).exists());
+    assert!(aside.is_empty(), "{aside:?}");
+    assert_eq!(std::fs::read(&old).expect("the old file reads"), bytes);
+    let log = roots.log();
+    let named: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("an older build") && line.contains(&old.display().to_string()))
+        .collect();
+    assert_eq!(named.len(), 1, "{log}");
+    assert!(!log.contains("the query log was damaged"), "{log}");
 }

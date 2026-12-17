@@ -143,8 +143,8 @@ impl Drop for Server {
 const QUERY_LOG_OPEN: &str = "query log open";
 
 /// A server on `dir` that listens on `port` alone, and the steps of its start as it logs them,
-/// with [`QUERY_LOG_OPEN`] among them. Where `gate` names a file, the writer of the query log waits
-/// inside the step of its last migration while the file is there.
+/// with [`QUERY_LOG_OPEN`] among them. Where `gate` names a file, the start of the query log waits
+/// with its tree made, before its flow runs, while the file is there.
 // The gate across processes is built only with debug assertions.
 #[cfg(debug_assertions)]
 fn started(dir: &Path, port: u16, gate: Option<&Path>) -> (Server, Receiver<String>) {
@@ -173,7 +173,7 @@ fn started(dir: &Path, port: u16, gate: Option<&Path>) -> (Server, Receiver<Stri
         .stderr(Stdio::null());
     if let Some(gate) = gate {
         let mut asked =
-            std::ffi::OsString::from(format!("{}:", query_log::gate::Point::CopyCopied.label()));
+            std::ffi::OsString::from(format!("{}:", query_log::gate::Point::BeforeReady.label()));
         asked.push(gate);
         command
             .env(query_log::gate::VARIABLE, asked)
@@ -190,14 +190,15 @@ fn started(dir: &Path, port: u16, gate: Option<&Path>) -> (Server, Receiver<Stri
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
-            // Of the query log, only the line that says it is open counts: no other line of it is
+            // Of the query log, only the line that says it is ready counts: no other line of it is
             // a step or a deleted copy.
             if value["target"]
                 .as_str()
                 .is_some_and(|target| target.starts_with("state::telemetry"))
             {
-                if value["target"] == "state::telemetry"
-                    && value["message"] == "the query log is open"
+                let ready = "the query log is ready";
+                if value["target"] == "state::telemetry::store"
+                    && (value["message"] == ready || value["fields"]["message"] == ready)
                     && sent.send(String::from(QUERY_LOG_OPEN)).is_err()
                 {
                     return;
@@ -256,13 +257,12 @@ fn held_at(gate: &Path, server: &mut Server) {
 }
 
 /// A root that a start made: a rewrite beside the running server is refused and changes no store;
-/// once it is stopped, the rewrite rewrites each store, and the next start deletes the copies that
-/// a rewrite left and serves. The writer of the query log opens its store on its own thread, and
-/// the start does not wait for it, so a gate holds it inside its last migration until the refused
-/// rewrite is done, and the server is stopped only once the query log said it is open: a rewrite
-/// refuses a store below the newest version. Breaks: no claim (the rewrite runs beside the
-/// server); no sweep at the start (the copies stay); a stop right after the timer, with no wait for
-/// the open of the query log (the rewrite refuses `telemetry.sqlite` at the version before).
+/// once it is stopped, the rewrite rewrites the state file, and the next start deletes the copies
+/// that a rewrite left and serves. The query log starts on its own thread, and the start of the
+/// server does not wait for it, so a gate holds it before its flow runs until the refused rewrite
+/// is done, and the server is stopped only once the query log said it is ready. The log of
+/// segments makes no `telemetry.sqlite`, so the rewrite has none to rewrite. Breaks: no claim (the
+/// rewrite runs beside the server); no sweep at the start (the copies stay).
 #[cfg(debug_assertions)]
 #[test]
 fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
@@ -303,9 +303,9 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
         assert!(!out.contains(older), "{older}: {out}");
         assert!(!state.join(older).exists(), "{older}");
     }
-    for file in ["state.sqlite", "telemetry.sqlite"] {
-        assert!(out.contains(&format!("rewrote {file}: ")), "{out}");
-    }
+    assert!(out.contains("rewrote state.sqlite: "), "{out}");
+    assert!(!out.contains("rewrote telemetry.sqlite"), "{out}");
+    assert!(!state.join("telemetry.sqlite").exists());
     assert!(out.contains("Start the server"), "{out}");
     for (file, inode) in inodes(&state) {
         let was = before.iter().find(|(name, _)| *name == file).unwrap().1;

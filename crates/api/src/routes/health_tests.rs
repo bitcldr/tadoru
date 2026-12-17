@@ -11,7 +11,7 @@ use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use crate::routes::tests::{
-    LOG_OUTER, call, get, patch, served, settled, signed, with_started_log,
+    call, get, patch, place_log, served, settled, signed, with_unplaced_log,
 };
 
 /// The DNSSEC part of the health answer names each route once, and it says nothing where every
@@ -1068,7 +1068,7 @@ async fn health_on_a_tcp_door_reads_the_credential() {
 }
 
 /// The health report names the state of the query log, in each of its three states: `opening`
-/// behind a gate, `ready` once it is open, `off` after an open that failed and with no log
+/// before its place, `ready` once it runs, `off` after an open that failed and with no log
 /// at all. Break: `Failed` mapped to `ready`, or `Opening` to `off`.
 #[cfg(debug_assertions)]
 #[tokio::test]
@@ -1085,23 +1085,18 @@ async fn the_health_report_says_the_state_of_the_query_log() {
     assert_eq!(said(&state).await, "ready");
 
     let root = tempfile::tempdir().unwrap();
-    let gate =
-        query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert!(gate.reached(LOG_OUTER));
+    let mut telemetry = with_unplaced_log(&mut state);
     assert_eq!(said(&state).await, "opening");
-    gate.release();
+    place_log(&mut telemetry, root.path());
     assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
     assert_eq!(said(&state).await, "ready");
     drop(telemetry);
 
+    // A state root whose `telemetry` is a file, where the tree of the log belongs.
     let broken = tempfile::tempdir().unwrap();
-    std::fs::write(
-        broken.path().join(query_log::FILE),
-        b"not a database, not at all",
-    )
-    .unwrap();
-    let failed = with_started_log(&mut state, broken.path());
+    std::fs::write(broken.path().join("telemetry"), b"not a tree, not at all").unwrap();
+    let mut failed = with_unplaced_log(&mut state);
+    place_log(&mut failed, broken.path());
     assert_eq!(settled(&failed.store).await, query_log::Lifecycle::Failed);
     assert_eq!(said(&state).await, "off");
 

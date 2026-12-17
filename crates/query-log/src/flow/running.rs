@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 #[cfg(doc)]
 use super::FLUSH_EVERY;
 use super::clock::Clock;
-use super::redact::{Outcome, RedactError, Ticket};
+use super::redact::{Cleared, Outcome, RedactError, Ticket};
 use super::shared::{Chunk, Shared, Snapshot};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
@@ -538,6 +538,24 @@ impl Flow {
     /// Whether the writes of the run stopped, or its writer ended.
     pub(crate) fn has_ended(&self) -> bool {
         ended(&self.shared)
+    }
+
+    /// Why the log is off, where the run ended before its ids: its writes stopped, or its writer
+    /// ended, in its start. None while the run has its ids, and while its start runs.
+    pub(crate) fn off_before_ids(&self) -> Option<crate::mount::Off> {
+        // The ids come before any end, so a run that ended and has no ids after it never had them.
+        if !self.has_ended() || self.has_ids() {
+            return None;
+        }
+        Some(match self.shared.stopped.get().map(String::as_str) {
+            Some(super::panicked::WRITER | super::panicked::INTAKE) => crate::mount::Off::Panicked,
+            Some(why) => crate::mount::Off::Unopenable {
+                problem: why.to_owned(),
+            },
+            None => crate::mount::Off::Unopenable {
+                problem: String::from("the writer of the query log ended before the log opened"),
+            },
+        })
     }
 
     /// The handle of the query path.
@@ -1068,7 +1086,8 @@ impl Flow {
     ///
     /// # Errors
     ///
-    /// [`RedactError`]: nothing was written for the request.
+    /// [`RedactError`]: nothing was written for the request, except for
+    /// [`RedactError::Unsettled`], whose outcome is not known.
     pub fn redact(
         &self,
         column: Column,
@@ -1092,6 +1111,21 @@ impl Flow {
     #[must_use]
     pub fn wait_redaction(&self, ticket: Ticket, limit: Duration) -> Outcome {
         super::redact::wait(&self.shared, ticket, limit)
+    }
+
+    /// Wait up to `limit` for the job of `ticket` to end, and give its result with the rows that
+    /// it cleared in the column of its request, read with that end: from the result that the flow
+    /// keeps, or the record that says that the job ended.
+    ///
+    /// # Errors
+    ///
+    /// The outcome where the job did not end: pending past `limit`, or not known.
+    pub fn wait_redaction_done(
+        &self,
+        ticket: Ticket,
+        limit: Duration,
+    ) -> Result<(Cleared, u64), Outcome> {
+        super::redact::wait_done(&self.shared, ticket, limit)
     }
 
     /// The state that the threads share, for the tests.

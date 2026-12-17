@@ -87,17 +87,20 @@ impl query_log::KeepBackupsOut for BackupsOut {
     }
 }
 
-/// Give `asked` to the writer of the log, with the hold of [`BackupsOut`] for the state root of
-/// `roots`.
+/// Give `asked` to the start of the log, with `privacy` of the same revision, whether the step of
+/// the start made the part of the log again from a loss, and the hold of [`BackupsOut`] for the
+/// state root of `roots`.
 pub(crate) fn place(
-    writer: &mut query_log::Writer,
+    placer: &mut query_log::Placer,
     asked: query_log::Asked,
+    privacy: query_log::Privacy,
+    remade: bool,
     roots: &config::Roots,
 ) {
     let keep_out = BackupsOut {
         state_root: roots.state.path.clone(),
     };
-    writer.place_keeping(asked, Arc::new(keep_out));
+    placer.place(asked, privacy, remade, Arc::new(keep_out));
 }
 
 #[cfg(test)]

@@ -1891,24 +1891,27 @@ async fn an_unknown_path_and_a_wrong_method_are_problem_documents() {
 /// How long a test of the query log routes waits for a signal. Only a hung test meets it.
 pub(super) const LOG_OUTER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A query log started the way the server starts it, in a state root of its own, put in
-/// place of the one the test server holds. The writer is the caller's to keep.
-pub(super) fn with_started_log(
-    state: &mut ApiState,
-    state_root: &std::path::Path,
-) -> query_log::Telemetry {
-    let telemetry = query_log::TelemetryStore::start(state_root, query_log::Retention::default());
-    telemetry.store.reload(
-        query_log::Retention::default(),
+/// A query log made the way the server makes it before its place is known, put in place of the
+/// one the test server holds. Its routes answer 503 `query-log-starting` until the caller places
+/// it with [`place_log`]. The placer is the caller's to keep: its drop stops the log.
+pub(super) fn with_unplaced_log(state: &mut ApiState) -> query_log::Running {
+    let running = query_log::LogStore::start_unplaced();
+    state.queries = Some(running.store.clone());
+    state.query_log = Some(running.log.clone());
+    running
+}
+
+/// Place the log of [`with_unplaced_log`] on the disk of `state_root`, with every column stored.
+pub(super) fn place_log(running: &mut query_log::Running, state_root: &std::path::Path) {
+    query_log::testing::place_on_disk(
+        &mut running.placer,
+        state_root,
         query_log::Privacy::STORE_ALL,
     );
-    state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
-    state.query_log = Some(telemetry.log.clone());
-    telemetry
 }
 
 /// Wait until the log has left `Opening`, and say where it is.
-pub(super) async fn settled(store: &query_log::TelemetryStore) -> query_log::Lifecycle {
+pub(super) async fn settled(store: &query_log::LogStore) -> query_log::Lifecycle {
     let began = std::time::Instant::now();
     while store.lifecycle() == query_log::Lifecycle::Opening && began.elapsed() < LOG_OUTER {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;

@@ -37,10 +37,10 @@ use crate::segment::{self, AppendError, Known, OpenSegment, Start};
 const TARGET: &str = "state::telemetry::flow::panicked";
 
 /// Why the writes stopped after a panic of the writer.
-pub(super) const WRITER: &str = "the writer thread of the query log panicked";
+pub(crate) const WRITER: &str = "the writer thread of the query log panicked";
 
 /// Why the writes stopped after a panic of the intake.
-pub(super) const INTAKE: &str = "the intake thread of the query log panicked";
+pub(crate) const INTAKE: &str = "the intake thread of the query log panicked";
 
 /// Note a panic of a thread of the flow: its time, the first panic alone, and the stop of the
 /// writes for `why`.

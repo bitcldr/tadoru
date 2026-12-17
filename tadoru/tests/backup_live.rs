@@ -1,7 +1,8 @@
 //! `tadoru backup --include-telemetry` beside a running server, through the built binary. The
-//! backup reads where the query log is from `telemetry.place` alone, and copies the store through
-//! SQLite, so a running store gives its rows to the archive. Where the file names the runtime root,
-//! or does not read, the archive carries no query log and the backup says why.
+//! backup reads where the query log is from `telemetry.place` alone, and copies the tree
+//! `telemetry/` of the log of segments, so a running store gives the rows that it synced to the
+//! archive. Where the file names the runtime root, or does not read, the archive carries no query
+//! log and the backup says why.
 //!
 //! No `node.toml` asks for memory here, so no server here runs its store in memory. The test of the
 //! runtime root writes the record of a store in memory beside a server on the disk, as
@@ -304,8 +305,8 @@ fn ask(listen: &str, name: &str) -> u8 {
     panic!("no answer to {name} from {listen} in {LIMIT:?}");
 }
 
-/// The names of the rows of the query log in `archive`, read back from it, or `None` where the
-/// archive holds no query log.
+/// The names of the rows of the query log in `archive`, read back from the frames of its tree,
+/// sorted and each once, or `None` where the archive holds no query log.
 fn archived_names(archive: &Path) -> Option<Vec<String>> {
     let staged =
         state::backup::stage(archive, env!("CARGO_PKG_VERSION"), None).expect("the archive stages");
@@ -313,58 +314,35 @@ fn archived_names(archive: &Path) -> Option<Vec<String>> {
         .manifest
         .entries
         .iter()
-        .any(|entry| entry.path == Path::new(query_log::FILE));
-    let file = staged.directory.path().join("state").join(query_log::FILE);
-    assert_eq!(file.exists(), carries, "the manifest names what is staged");
+        .any(|entry| entry.path.starts_with(query_log::backup::TREE));
+    let tree = staged
+        .directory
+        .path()
+        .join("state")
+        .join(query_log::backup::TREE);
+    assert_eq!(tree.exists(), carries, "the manifest names what is staged");
     if !carries {
         return None;
     }
-    let store = rusqlite::Connection::open_with_flags(
-        &file,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .expect("the query log of the archive opens");
-    let mut names: Vec<String> = store
-        .prepare("SELECT name FROM queries WHERE name IS NOT NULL ORDER BY name")
-        .expect("the rows")
-        .query_map([], |row| row.get(0))
-        .expect("the rows read")
-        .collect::<Result<_, _>>()
-        .expect("each name reads");
+    let mut names: Vec<String> = query_log::testing::names_in_tree(&tree)
+        .into_iter()
+        .flatten()
+        .collect();
+    names.sort();
     names.dedup();
     Some(names)
 }
 
-/// How many frames of the write-ahead log of the running query log in `roots` no checkpoint has
-/// copied into the main file `telemetry.sqlite`, read through SQLite: a passive checkpoint of the
-/// store reports the frames of the log and the frames that it copied. The file itself is never
-/// copied here, because the server writes it at its checkpoints and a copy with no lock can be
-/// torn. A passive checkpoint waits for no reader and copies no frame past the oldest snapshot, so
-/// it moves nothing that a held read keeps. A checkpoint lock that another connection holds is no
-/// error and no busy timeout applies: the call answers with its busy column set and no counts, so
-/// it asks again every 50 ms, up to [`LIMIT`].
-fn frames_not_in_main_file(roots: &Roots) -> i64 {
-    let store = rusqlite::Connection::open_with_flags(
-        roots.state().join(query_log::FILE),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .expect("the running store opens for a checkpoint");
-    let began = Instant::now();
-    loop {
-        let counts = store.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        });
-        match counts.expect("the checkpoint runs") {
-            (0, log, copied) if log >= 0 && copied >= 0 => return log - copied,
-            (0, ..) => panic!("the store is not in WAL mode"),
-            _ if began.elapsed() < LIMIT => std::thread::sleep(Duration::from_millis(50)),
-            _ => panic!("the checkpoint lock stayed busy for {LIMIT:?}"),
-        }
-    }
+/// Wait until the tree of the running server in `roots` holds a row of `name` in a synced frame.
+/// A row waits for the next flush of the log, which comes within `FLUSH_EVERY`, a minute, so
+/// this wait takes up to a minute.
+fn until_synced(roots: &Roots, name: &str) {
+    let tree = roots.state().join(query_log::backup::TREE);
+    roots.wait(&format!("{name} on the disk"), || {
+        query_log::testing::names_in_tree(&tree)
+            .iter()
+            .any(|each| each.as_deref() == Some(name))
+    });
 }
 
 /// The id of a text of `telemetry.place`.
@@ -377,18 +355,16 @@ fn id_of(text: &str) -> String {
 }
 
 /// The state root, with `telemetry.place` naming it: a backup beside the running server carries the
-/// rows that this server recorded, read back from the archive, and says nothing of the query log.
-/// A second backup, after a second row, carries both, so each copies the store as it runs. The
-/// server answers DNS after both. Break: copy `telemetry.sqlite` as a file rather than through
-/// SQLite, and the second row, still in the write-ahead log of the running store, is not in the
-/// second archive. A read of the store holds its snapshot from before the second row until that
-/// backup ends, so no checkpoint moves the row into the main file, and the test checks through
-/// SQLite that frames of the log are still not in the main file, so the break shows in every run.
+/// rows that this server recorded and synced, read back from the frames of the tree in the
+/// archive, and says nothing of the query log. A second backup, after a second row, carries both,
+/// so each copies the tree as it runs. The server answers DNS after both. Break: leave the tree
+/// out of the archive, and the archive carries no query log.
 #[test]
 fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
     let roots = Roots::new("backup-live-state");
     let (server, listen) = roots.start();
     roots.record(&listen, "first.test.");
+    until_synced(&roots, "first.test.");
     let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
     assert!(text.contains("root = \"state\"\n"), "{text}");
 
@@ -401,29 +377,10 @@ fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
         Some(vec![String::from("first.test.")])
     );
 
-    // A read of the running store whose snapshot is from before the second row. A checkpoint
-    // copies no frame past the snapshot of a reader, so the fold of the server, which checkpoints,
-    // cannot move that row into the main file until this read ends, after the second backup.
-    let held = rusqlite::Connection::open_with_flags(
-        roots.state().join(query_log::FILE),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .expect("the running store opens for a read");
-    held.execute_batch("BEGIN").expect("a read begins");
-    let before: i64 = held
-        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
-        .expect("the read takes its snapshot");
-    assert!(before >= 1, "the snapshot holds the first row");
     roots.record(&listen, "second.test.");
-    assert!(
-        frames_not_in_main_file(&roots) > 0,
-        "the server moved second.test. into the main file of the query log before the backup, so \
-         this run cannot tell a copy of the file alone from a copy through SQLite"
-    );
+    until_synced(&roots, "second.test.");
     let archive = roots.dir.join("second.tar.gz");
     let said = roots.backup(&archive);
-    held.execute_batch("COMMIT").expect("the read ends");
-    drop(held);
     assert!(said.contains(BESIDE), "{said}");
     assert_eq!(
         archived_names(&archive),
@@ -468,7 +425,7 @@ fn a_backup_beside_a_server_leaves_out_a_query_log_in_memory_and_says_why() {
         },
     )
     .expect("the record of a store in memory");
-    assert!(roots.state().join(query_log::FILE).exists());
+    assert!(roots.state().join(query_log::backup::TREE).is_dir());
 
     let archive = roots.dir.join("memory.tar.gz");
     let said = roots.backup(&archive);
@@ -498,7 +455,7 @@ fn a_backup_beside_a_server_leaves_out_the_log_where_the_place_does_not_read() {
     let (server, listen) = roots.start();
     roots.record(&listen, "first.test.");
     assert!(
-        roots.state().join(query_log::FILE).exists(),
+        roots.state().join(query_log::backup::TREE).is_dir(),
         "the log runs in the state root"
     );
 

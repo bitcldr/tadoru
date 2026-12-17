@@ -302,6 +302,8 @@ struct SendState {
     closed: bool,
     /// It finished: the answer is whole.
     finished: bool,
+    /// It reset: after a finish too, where quinn still held bytes of it.
+    reset: bool,
     /// Some octet of an answer went out.
     wrote: bool,
     /// The code of a breach of the receive side, which every later act of the send side keeps.
@@ -325,13 +327,16 @@ impl Request {
         }
     }
 
-    /// Reset the send side with `wanted`, or with the code of a breach, unless it closed.
+    /// Reset the send side with `wanted`, or with the code of a breach, unless it reset or closed
+    /// otherwise. A send side that finished still resets: quinn then drops the bytes of it that
+    /// the peer did not acknowledge, and refuses where none is left.
     fn reset(&self, wanted: u64) {
         let mut send = self.send();
-        if !send.closed {
+        if !send.reset && (!send.closed || send.finished) {
             let reset = send.breach.unwrap_or(wanted);
             let _ = send.stream.reset(code(reset));
             send.closed = true;
+            send.reset = true;
         }
     }
 
@@ -344,6 +349,7 @@ impl Request {
             if !send.closed {
                 let _ = send.stream.reset(code(breach));
                 send.closed = true;
+                send.reset = true;
             }
             send.writer.take()
         };
@@ -1013,6 +1019,7 @@ impl<B: Buf> BidiStream<B> {
                 stream: send,
                 closed: false,
                 finished: false,
+                reset: false,
                 wrote: false,
                 breach: None,
                 writer: None,

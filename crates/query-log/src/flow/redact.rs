@@ -120,7 +120,7 @@ pub enum Outcome {
     Unknown,
 }
 
-/// Why a request got no ticket. Nothing was written for it.
+/// Why a request got no ticket. Nothing was written for it, except for [`Self::Unsettled`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RedactError {
     /// `who` is empty or longer than 1,024 bytes.
@@ -144,6 +144,11 @@ pub enum RedactError {
     /// A write of the job file failed.
     #[error("the job file of a redaction was not written: {0}")]
     Failed(String),
+    /// The writer took the request before the limit, and its write of the job file did not end
+    /// within it: the job file can hold the request under this ticket, or not. Unlike every other
+    /// error, it does not say that nothing was written.
+    #[error("the job file of a redaction was still being written at the limit")]
+    Unsettled(Ticket),
 }
 
 /// The state of one request, behind the lock of the state.
@@ -153,8 +158,8 @@ pub(crate) enum Asked {
     Waiting,
     /// Its caller passed its limit first: the writer writes nothing for it.
     GaveUp,
-    /// The writer set it written, and writes it now.
-    Written,
+    /// The writer set it written, and writes it now, with this ticket where the write ends.
+    Written(Ticket),
     /// The job file holds it.
     Ticket(Ticket),
     /// The writer refused it, or its write failed. Memory did not change.
@@ -170,6 +175,9 @@ pub(crate) struct Ask {
     pub(crate) column: Column,
     pub(crate) purge: bool,
     pub(crate) state: Asked,
+    /// The moment of the monotonic clock of the flow past which the writer writes nothing for it:
+    /// the writer reads it under the lock that sets it written.
+    pub(crate) deadline: Duration,
 }
 
 /// The `Debug` of a request holds no identity: only the size of `who`.
@@ -277,8 +285,9 @@ fn writer_gone(shared: &Shared) -> bool {
 
 /// Hand a request of `column` with `purge`, by `who` at `at`, to the writer, and wait up to
 /// `limit` for its ticket. A request that waits for its turn past `limit` gives up first, so the
-/// writer writes nothing for it. A request that the writer set written waits for its write, as a
-/// written request always gets its ticket, unless the writer stops first.
+/// writer writes nothing for it. A request that the writer set written waits for its write up to
+/// `limit` too, and past it gets [`RedactError::Unsettled`] with the ticket that the write gives
+/// where it ends, unless the writer stops first.
 pub(crate) fn ask(
     shared: &Shared,
     (column, purge): (Column, bool),
@@ -302,6 +311,7 @@ pub(crate) fn ask(
         column,
         purge,
         state: Asked::Waiting,
+        deadline,
     });
     shared.turned.notify_all();
     loop {
@@ -323,15 +333,24 @@ pub(crate) fn ask(
                 state.redaction.asks[at].state = Asked::GaveUp;
                 Some(Err(RedactError::Busy))
             }
-            Asked::Written if writer_gone(shared) => Some(Err(RedactError::Stopped)),
-            Asked::Waiting | Asked::Written => None,
+            // The job file can hold a request that the writer took, so a stop leaves its outcome
+            // not known, with its ticket.
+            Asked::Written(ticket) if writer_gone(shared) => {
+                Some(Err(RedactError::Unsettled(*ticket)))
+            }
+            // The writer took it: past the limit, the caller learns that its outcome is unknown,
+            // with the ticket that a write that ends gives it.
+            Asked::Written(ticket) if now >= deadline => Some(Err(RedactError::Unsettled(*ticket))),
+            Asked::Waiting | Asked::Written(_) => None,
         };
         if let Some(answer) = answer {
             state.redaction.asks.remove(at);
             return answer;
         }
         let wait = match state.redaction.asks[at].state {
-            Asked::Written => shared.clock.wait_for(now + super::writer::TICK),
+            Asked::Written(_) => shared
+                .clock
+                .wait_for((now + super::writer::TICK).min(deadline)),
             _ => shared.clock.wait_for(deadline),
         };
         state = shared.wait(state, wait);
@@ -342,21 +361,38 @@ pub(crate) fn ask(
 /// the tickets that the job file holds. A ticket that neither holds is looked for among the
 /// records of the part, with the lock of the state let go.
 pub(crate) fn wait(shared: &Shared, ticket: Ticket, limit: Duration) -> Outcome {
+    match wait_done(shared, ticket, limit) {
+        Ok((cleared, _)) => Outcome::Done(cleared),
+        Err(outcome) => outcome,
+    }
+}
+
+/// [`wait`], with the rows that the job of `ticket` cleared in the column of its request, read
+/// with its end: from the result that the flow keeps, in the same lock, else from the records of
+/// the part that say that it ended. `Err` with the outcome where the job did not end.
+pub(crate) fn wait_done(
+    shared: &Shared,
+    ticket: Ticket,
+    limit: Duration,
+) -> Result<(Cleared, u64), Outcome> {
     let deadline = shared.clock.mono().saturating_add(limit);
     let mut state = shared.lock();
     loop {
-        match state.redaction.outcome(ticket) {
-            Some(Outcome::Pending) => {}
-            Some(outcome) => return outcome,
-            None => {
+        let outcome = state.redaction.outcome(ticket);
+        let rows = state.redaction.rows_of(ticket);
+        match (outcome, rows) {
+            (Some(Outcome::Pending), _) => {}
+            (Some(Outcome::Done(cleared)), Some(rows)) => return Ok((cleared, rows)),
+            (Some(Outcome::Done(_)) | None, _) => {
                 let part = state.redaction.part.clone();
                 drop(state);
                 return recorded(part.as_deref(), ticket);
             }
+            (Some(outcome), _) => return Err(outcome),
         }
         let now = shared.clock.mono();
         if now >= deadline || writer_gone(shared) {
-            return Outcome::TimedOut;
+            return Err(Outcome::TimedOut);
         }
         #[cfg(test)]
         shared.redaction_hooks.waits.fetch_add(1, Ordering::AcqRel);
@@ -382,19 +418,22 @@ pub(crate) fn cleared_rows(shared: &Shared, ticket: Ticket) -> Option<u64> {
 }
 
 /// Where a ticket that the flow no longer holds stands, by the records of the part in the state
-/// file of the state root `part`: a
-/// record of its job and request is `Done`, as it is written only once the store is clean. No
-/// record, or a read that fails, is `Unknown`: a missing record never means cleared.
-fn recorded(part: Option<&Path>, ticket: Ticket) -> Outcome {
+/// file of the state root `part`, with the rows that they hold: a record of its job and request
+/// is `Done`, as it is written only once the store is clean. No record, or a read that fails, is
+/// `Unknown`: a missing record never means cleared.
+fn recorded(part: Option<&Path>, ticket: Ticket) -> Result<(Cleared, u64), Outcome> {
     let Some(part) = part else {
-        return Outcome::Unknown;
+        return Err(Outcome::Unknown);
     };
     match crate::part::read_redactions(part, Some((ticket.job, ticket.request))) {
-        Ok(records) if !records.is_empty() => Outcome::Done(Cleared { record_lost: false }),
-        Ok(_) => Outcome::Unknown,
+        Ok(records) if !records.is_empty() => Ok((
+            Cleared { record_lost: false },
+            records.iter().map(|record| record.rows).sum(),
+        )),
+        Ok(_) => Err(Outcome::Unknown),
         Err(error) => {
             tracing::warn!(target: TARGET, %error, "the records of the redactions did not read for a ticket");
-            Outcome::Unknown
+            Err(Outcome::Unknown)
         }
     }
 }

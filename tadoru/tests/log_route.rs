@@ -320,11 +320,11 @@ fn ring_holds(roots: &Roots, operator: &str, wanted: &[(&str, &str)]) -> Vec<(St
 /// `telemetry.place.new` behind.
 const LEFTOVER: &str = "removed telemetry.place.new, which a stop left half written";
 
-/// The lines of the query log and of the open of a store reach the ring with the targets that
+/// The lines of the start of the query log reach the ring with the targets that
 /// `manual/server/observability.md` names under `state`: the line of the place of the store, from the
-/// writer thread, as `state::telemetry::placing`, and the line of a migration, from the open of each
-/// store, as `state::open`. Break: give either event a target under `query_log` or `sqlite_base`,
-/// and the ring has no such line.
+/// thread of the start, as `state::telemetry::placing`, and the line of the log that is ready, as
+/// `state::telemetry::store`. Break: give either event a target under `query_log`, and the ring
+/// has no such line.
 #[test]
 fn the_lines_of_the_query_log_reach_the_ring_under_state() {
     let roots = Roots::new("targets");
@@ -337,7 +337,7 @@ fn the_lines_of_the_query_log_reach_the_ring_under_state() {
         &operator,
         &[
             ("state::telemetry::placing", LEFTOVER),
-            ("state::open", "migrating"),
+            ("state::telemetry::store", "the query log is ready"),
         ],
     );
 }
@@ -358,7 +358,7 @@ fn the_filter_of_state_covers_the_lines_of_the_query_log() {
         &operator,
         &[
             ("state::telemetry::placing", LEFTOVER),
-            ("state::open", "migrating"),
+            ("state::telemetry::store", "the query log is ready"),
         ],
     );
     let others: Vec<_> = lines

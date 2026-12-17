@@ -18,7 +18,7 @@
 //! cursor that never passes a row that it did not see.
 
 mod barrier;
-mod body;
+pub(crate) mod body;
 mod fault;
 mod hooks;
 mod merge;
@@ -68,7 +68,7 @@ use std::time::Duration;
 pub(crate) use barrier::Point as BarrierPoint;
 pub(crate) use barrier::{Barrier, Lease};
 pub(crate) use body::{Body, Write};
-pub use body::{BodyChunk, CHUNK_BYTES, PageBody};
+pub use body::{BodyChunk, BodyHold, CHUNK_BYTES, PageBody};
 pub use fault::{Fault, FaultKind};
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use page_json::page_json;

@@ -93,6 +93,9 @@ fn unknown_word(parameter: &str, text: &str, takes: &str) -> Problem {
     ))
 }
 
+// The map of the rows of the old store, which the shape tests compare with the bodies of the
+// log of segments.
+#[cfg(test)]
 /// The text of a `before` cursor.
 pub(super) fn before_text(position: Position) -> String {
     let Position {
@@ -117,6 +120,9 @@ pub(super) fn before_text(position: Position) -> String {
     )
 }
 
+// The map of the rows of the old store, which the shape tests compare with the bodies of the
+// log of segments.
+#[cfg(test)]
 /// The text of an `after` cursor.
 pub(super) fn after_text(id: i64) -> String {
     format!("{FIRST}.{id}")

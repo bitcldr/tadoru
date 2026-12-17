@@ -7,9 +7,7 @@ use crate::routes::*;
 use axum::body::Body;
 use tadoru_core::Role;
 
-use crate::routes::tests::{
-    LOG_OUTER, call, get, patch, served, signed, wait_for_rows, with_started_log,
-};
+use crate::routes::tests::{call, get, patch, served, signed, wait_for_rows, with_unplaced_log};
 
 /// One setting changed, and the rest of the file left alone. The comments are
 /// what a program writing the whole file back would lose.
@@ -144,18 +142,13 @@ async fn the_name_of_the_node_reads_null_until_a_write_names_it() {
     assert_eq!(read["node"], "dns1", "{body}");
 }
 
-/// Turning the names off while the log opens still says that the log may carry them, with
-/// no count: the count is not known, which is not zero. Break: `Starting` counted as zero,
+/// Turning the names off while the log has no place yet still says that the log may carry them,
+/// with no count: the count is not known, which is not zero. Break: `Starting` counted as zero,
 /// and the row is missing.
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn turning_names_off_while_the_log_opens_reports_an_unknown_count() {
     let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-    let root = tempfile::tempdir().unwrap();
-    let gate =
-        query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
-    let telemetry = with_started_log(&mut state, root.path());
-    assert!(gate.reached(LOG_OUTER));
+    let telemetry = with_unplaced_log(&mut state);
     let router = crate::testing::router(state, crate::Door::Socket);
 
     let (status, body) = call(&router, patch(r#"{"store_names":false}"#)).await;
@@ -165,7 +158,6 @@ async fn turning_names_off_while_the_log_opens_reports_an_unknown_count() {
     assert_eq!(still.len(), 1, "{body}");
     assert_eq!(still[0]["column"], "name");
     assert!(still[0].get("rows").is_none(), "{body}");
-    gate.release();
     drop((telemetry, writer));
 }
 

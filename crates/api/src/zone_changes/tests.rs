@@ -233,7 +233,7 @@ fn holding() -> (
     std::sync::Arc<tokio::sync::Semaphore>,
     std::sync::Arc<Hold>,
     usize,
-    query_log::Writer,
+    crate::testing::LogHold,
 ) {
     let hold = std::sync::Arc::new(Hold::default());
     let (dir, state, manager, _token, writer) =

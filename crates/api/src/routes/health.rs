@@ -1045,10 +1045,7 @@ pub(super) async fn health(
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     // The state of the query log and its reports in one read, so `query_log` and `telemetry`
     // never disagree.
-    let reports = state
-        .queries
-        .as_deref()
-        .map(query_log::TelemetryStore::reports);
+    let reports = state.queries.as_ref().map(|store| store.reports().0);
     Json(Health {
         live: true,
         revision: Revision::new(snapshot.revision),

@@ -29,6 +29,7 @@ pub(crate) enum Point {
     ReadFirst,
     SetAside,
     AfterSetAside,
+    RedactionWrite,
 }
 
 pub(crate) fn reach(_: Point, _: &std::path::Path) {}

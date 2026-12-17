@@ -236,8 +236,9 @@ impl LogStore {
             .clone();
         match flow {
             Some(flow) if flow.has_ids() => Ok(flow),
-            Some(flow) if flow.has_ended() => Err(Unready::Off(None)),
-            Some(_) => Err(Unready::Starting),
+            Some(flow) => Err(flow
+                .off_before_ids()
+                .map_or(Unready::Starting, |off| Unready::Off(Some(off)))),
             None => match self.inner.stage.glimpse() {
                 Lifecycle::Failed => Err(Unready::Off(self.inner.stage.off.get().cloned())),
                 _ => Err(Unready::Starting),
@@ -246,7 +247,8 @@ impl LogStore {
     }
 
     /// The lifecycle and every report of the place, as one value, with the health of the flow
-    /// where one runs. `Opening` until the run has its ids, and `Failed` from the start of the
+    /// where one runs. `Opening` until the run has its ids, `Failed` with the reason in `off`
+    /// where the run ended before them, as [`Self::flow`] says, and `Failed` from the start of the
     /// stop of the store.
     #[must_use]
     pub fn reports(&self) -> (Reports, Option<Health>) {
@@ -268,9 +270,17 @@ impl LogStore {
         if self.inner.stop.asked() {
             reports.lifecycle = Lifecycle::Failed;
         } else if reports.lifecycle == Lifecycle::Ready
-            && flow.as_ref().is_some_and(|flow| !flow.has_ids())
+            && let Some(flow) = flow.as_ref().filter(|flow| !flow.has_ids())
         {
-            reports.lifecycle = Lifecycle::Opening;
+            // The same answer as [`Self::flow`]: a run that ended before its ids is off, with
+            // its reason, and one whose start runs opens.
+            match flow.off_before_ids() {
+                Some(off) => {
+                    reports.lifecycle = Lifecycle::Failed;
+                    reports.off = Some(off);
+                }
+                None => reports.lifecycle = Lifecycle::Opening,
+            }
         }
         (reports, health)
     }
@@ -375,9 +385,14 @@ impl LogStore {
         if self.inner.stop.asked() {
             return self.refuse(None);
         }
-        // Step 2: the checks of the place, and the budget of the tree.
+        // Step 2: the checks of the place, and the budget of the tree. A gate of the tests can
+        // hold the start here, found by the state root.
         #[cfg(test)]
         hooks::run(hooks::Step::Settle, &asked.state_root);
+        crate::gate::reach(
+            crate::gate::Point::Settle,
+            &asked.state_root.join(crate::FILE),
+        );
         let placed = match mount::settle_tree(&prepared.asked) {
             Ok(placed) => placed,
             Err(TreeOff::BelowLeast { room }) => {
@@ -410,6 +425,10 @@ impl LogStore {
             let recorded = placing::record(keeping, placed.at());
             match (recorded.watch, recorded.off) {
                 (Some(watch), off) => {
+                    crate::gate::reach(
+                        crate::gate::Point::AfterRecord,
+                        &asked.state_root.join(crate::FILE),
+                    );
                     stage.look_at_old_copy(watch);
                     if let Some(off) = off {
                         return self.refuse(Some(off));
@@ -422,7 +441,15 @@ impl LogStore {
         if self.inner.stop.asked() {
             return self.refuse(None);
         }
-        // Step 5: the second phase of the flow.
+        // Step 5: the second phase of the flow. A gate of the tests can hold the start here,
+        // with the tree made and the place recorded.
+        crate::gate::reach(
+            crate::gate::Point::BeforeReady,
+            &asked.state_root.join(crate::FILE),
+        );
+        if self.inner.stop.asked() {
+            return self.refuse(None);
+        }
         let budget = placed.budget;
         let settings = Settings {
             // The switches of the flow hold the privacy that the place set, and each reload since.
@@ -489,7 +516,14 @@ impl LogStore {
             return;
         }
         stage.reach_ready(placed.effective());
-        tracing::info!(target: TARGET, tree = %placed.path().display(), "the query log is ready");
+        // The policy that runs until the next start, which a change of the settings waits for.
+        tracing::info!(target: TARGET,
+            tree = %placed.path().display(),
+            retention_days = days_of(asked.retention.max_age),
+            stats_days = days_of(asked.retention.stats_max_age),
+            log_mib = placed.budget.log_bytes >> 20,
+            "the query log is ready"
+        );
     }
 }
 
@@ -506,6 +540,26 @@ impl Placer {
     ) {
         if let Some(places) = self.places.take() {
             self.store.set_privacy(privacy);
+            let _ = places.send(Place {
+                asked,
+                remade,
+                keep_out,
+            });
+        }
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+impl Placer {
+    /// [`Self::place`] with no privacy set, so the switches stay unread, as a fault would leave
+    /// them. For the tests of the answers of a redaction that the log refuses for that.
+    pub fn place_with_privacy_unread(
+        &mut self,
+        asked: Asked,
+        remade: bool,
+        keep_out: Arc<dyn KeepBackupsOut>,
+    ) {
+        if let Some(places) = self.places.take() {
             let _ = places.send(Place {
                 asked,
                 remade,

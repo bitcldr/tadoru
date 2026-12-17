@@ -193,7 +193,6 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         scanning: Arc::new(tokio::sync::Semaphore::new(api::SCANNING_AT_ONCE)),
         bodies: Arc::default(),
         queries: None,
-        query_log: None,
         blocking: None,
         switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
         cache: None,

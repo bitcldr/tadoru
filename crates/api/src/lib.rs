@@ -134,15 +134,20 @@ pub struct ApiState {
     pub scanning: Arc<tokio::sync::Semaphore>,
     /// The two budgets of request bodies in flight (`guard::Budgets`).
     pub bodies: Arc<guard::Budgets>,
-    /// The query log's reader, when there is one. `None` is a build with no query log, such as
-    /// a test. A log that still opens, or whose database did not open, is `Some`, and the
-    /// endpoints that read it answer 503 `query-log-starting` or `unavailable` rather than
-    /// failing as though the server were broken.
-    pub queries: Option<Arc<query_log::TelemetryStore>>,
-    /// The query log's writer, for a redaction. Two handles for one database
-    /// because they are two different rights: this one changes rows, and it goes
-    /// through the writer thread so that thread stays the only writer.
-    pub query_log: Option<query_log::QueryLog>,
+    /// The store of the query log, when there is one. `None` is a build with no query log, such
+    /// as a test. A log that still starts, or that is off, is `Some`, and the endpoints that read
+    /// it answer 503 `query-log-starting` or `unavailable` rather than failing as though the
+    /// server were broken. A redaction goes through its flow too, whose writer is the one writer
+    /// of the log.
+    pub queries: Option<query_log::LogStore>,
+    /// The start of the query log of a test, whose drop stops the log: held as long as the state
+    /// of the routes lives.
+    #[cfg(test)]
+    #[expect(dead_code, reason = "held for its drop alone")]
+    pub(crate) log_hold: Option<testing::LogHold>,
+    /// The handle of the query path of that log, which a test feeds rows through.
+    #[cfg(test)]
+    pub(crate) query_log: Option<query_log::QueryLog>,
     /// What the blocking half of the server is serving, for the health line.
     ///
     /// `None` where nothing keeps the lists current, which is a build of the API without the
@@ -699,9 +704,11 @@ async fn serve_app_on(
         });
         let service = app.clone();
         tokio::spawn(async move {
-            let io = hyper_util::rt::TokioIo::new(stream);
-            // The deadline of each page of the log that this connection serves.
+            // The deadline of each page of the log that this connection serves. The transport
+            // counts its flushes for it, so a leased page keeps its lease until its last bytes
+            // left the buffer of HTTP, or until the connection drops.
             let watch = logs::Watch::new();
+            let io = hyper_util::rt::TokioIo::new(watch.io(stream));
             let watched = watch.clone();
             // One connection, one task. `hyper` serves the router directly rather
             // than through a TCP-shaped helper, because this listener has no
@@ -747,13 +754,16 @@ async fn serve_app_on(
                     // never lengthens it.
                     () = watch.expired() => {
                         let now = tokio::time::Instant::now();
+                        // The bound counts from the deadline of the body, not from the moment
+                        // that the task saw it pass.
+                        let due = watch.overdue_since(now).unwrap_or(now);
                         let dropped = watch.drop_overdue(now);
                         tracing::debug!(
                             dropped,
                             "a body was not taken within its deadline, so its API connection \
                              closes"
                         );
-                        let bound = now + tcp::SHUTDOWN_BOUND;
+                        let bound = due + tcp::SHUTDOWN_BOUND;
                         match ends {
                             None => {
                                 ends = Some(bound);
@@ -941,6 +951,90 @@ pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
 pub(crate) mod testing {
     use tadoru_core::UnixSeconds;
 
+    /// The start of the query log of a test, whose drop stops the log, and the manual clock of
+    /// that log, which only the test steps.
+    pub(crate) type LogHold = Arc<HeldLog>;
+
+    /// The wall clock of the query log of the fixture at its start, in milliseconds: just after
+    /// its two rows, which are of the first hour of 1970.
+    #[cfg(debug_assertions)]
+    pub(crate) const LOG_NOW: i64 = 3_000;
+
+    /// The query log of the fixture: its placer, whose drop stops the log, and its clock. A
+    /// ticker steps the clock a second each 50 ms, so the intake shows a row within a moment, a
+    /// flush comes each 3 seconds, and an hour takes 3 minutes. A test steps it further at once.
+    pub(crate) struct HeldLog {
+        _placer: std::sync::Mutex<query_log::Placer>,
+        /// The store, for the waits of the steps.
+        #[cfg(debug_assertions)]
+        store: query_log::LogStore,
+        /// The clock of the log. The flushes, the close of an hour and the prune wait for its
+        /// steps. A build with no debug assertions has no manual clock, and runs no test.
+        #[cfg(debug_assertions)]
+        clock: Arc<query_log::flow::Manual>,
+        /// The steps of a second of the clock each 50 ms, so the rows that a test sends show.
+        #[cfg(debug_assertions)]
+        _ticking: query_log::testing::Ticking,
+    }
+
+    impl HeldLog {
+        /// Step the clock of the log by `by`, and wait until its writer ended every turn that the
+        /// step asked for.
+        #[cfg(debug_assertions)]
+        pub(crate) fn step(&self, by: std::time::Duration) {
+            query_log::testing::step_store(&self.clock, by);
+        }
+
+        /// The wall clock of the log, in milliseconds.
+        #[cfg(debug_assertions)]
+        pub(crate) fn now_ms(&self) -> i64 {
+            self.clock.wall_ms()
+        }
+
+        /// Step the clock of the log to `wall_ms`, where that is later, and wait for its writer.
+        #[cfg(debug_assertions)]
+        pub(crate) fn step_to(&self, wall_ms: i64) {
+            let by = u64::try_from(wall_ms.saturating_sub(self.now_ms())).unwrap_or(0);
+            self.step(std::time::Duration::from_millis(by));
+        }
+
+        /// Step the clock of the log to a second past the end of the hour that it is in, so the
+        /// writer closes that hour, and wait for the writer: the counts of the hour are then in
+        /// the buckets, as a sealed hour.
+        #[cfg(debug_assertions)]
+        pub(crate) fn close_hour(&self) {
+            const HOUR_MS: i64 = 3_600_000;
+            // Every row that the test sent is in the hour that closes: the intake took it and
+            // published it. A row that shows after the close counts in the next seal, which no
+            // read of the test sees.
+            query_log::testing::until_published(&self.store, &self.clock);
+            let into = self.clock.wall_ms().rem_euclid(HOUR_MS);
+            let by = u64::try_from(HOUR_MS - into + 1_000).unwrap_or(0);
+            self.step(std::time::Duration::from_millis(by));
+        }
+    }
+
+    /// The store of the query log of the fixture, on the disk of `state_root`, with every column
+    /// stored.
+    #[cfg(debug_assertions)]
+    fn log_of_the_fixture(state_root: &std::path::Path) -> (query_log::Running, LogHeld) {
+        let clock = query_log::flow::Manual::at(LOG_NOW);
+        let running =
+            query_log::testing::store_on_disk_at(state_root, query_log::Privacy::STORE_ALL, &clock);
+        (running, clock)
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn log_of_the_fixture(state_root: &std::path::Path) -> (query_log::Running, LogHeld) {
+        let running = query_log::testing::store_on_disk(state_root, query_log::Privacy::STORE_ALL);
+        (running, ())
+    }
+
+    #[cfg(debug_assertions)]
+    type LogHeld = Arc<query_log::flow::Manual>;
+    #[cfg(not(debug_assertions))]
+    type LogHeld = ();
+
     /// A router of a test for the deadline of a delivery: `GET /page` gives 8 MiB to the
     /// [`crate::logs::Watch`] of its connection with the deadline `deadline` from now, and answers
     /// the body that the watch hands back. `GET /page?ms=N` takes a deadline of `N` milliseconds.
@@ -1040,6 +1134,89 @@ pub(crate) mod testing {
                 )
                 .route("/ok", get(|| async { "ok" }))
         }
+    }
+
+    /// A store of the query log on the disk of a temporary directory with 1,000 rows of long
+    /// names: a page of every row is far past the windows of a stream of HTTP/2 and of QUIC.
+    #[cfg(debug_assertions)]
+    pub(crate) async fn filled_log() -> (tempfile::TempDir, query_log::Running) {
+        let dir = tempfile::tempdir().unwrap();
+        let running = query_log::testing::store_on_disk(dir.path(), query_log::Privacy::STORE_ALL);
+        let long = "x".repeat(200);
+        for n in 0..1000_i64 {
+            let mut facts = query_log::testing::facts(1_000 + n, 1, 0, query_log::Source::Cache);
+            facts.name = Some(query_log::testing::name(&format!(
+                "host-{n}-{long}.example."
+            )));
+            running.log.record(query_log::testing::row(facts));
+        }
+        let store = running.store.clone();
+        tokio::task::spawn_blocking(move || query_log::testing::until_rows(&store, 1000))
+            .await
+            .unwrap();
+        (dir, running)
+    }
+
+    /// A router of a test whose `GET /leased` answers a page of every row of `store` as a leased
+    /// body, held by the watch of its connection with the deadline `deadline` from now.
+    #[cfg(debug_assertions)]
+    pub(crate) fn leased_router(
+        store: query_log::LogStore,
+        deadline: std::time::Duration,
+    ) -> axum::Router {
+        leased_router_by(store, Some(deadline))
+    }
+
+    /// [`leased_router`] with the deadline that the routes of the log give a leased body,
+    /// through the same registration.
+    #[cfg(debug_assertions)]
+    pub(crate) fn leased_router_as_served(store: query_log::LogStore) -> axum::Router {
+        leased_router_by(store, None)
+    }
+
+    #[cfg(debug_assertions)]
+    fn leased_router_by(
+        store: query_log::LogStore,
+        deadline: Option<std::time::Duration>,
+    ) -> axum::Router {
+        use axum::response::IntoResponse as _;
+        axum::Router::new().route(
+            "/leased",
+            axum::routing::get(
+                move |axum::Extension(watch): axum::Extension<crate::logs::Watch>| {
+                    let store = store.clone();
+                    async move {
+                        let flow = store.flow().unwrap();
+                        let mut body = tokio::task::spawn_blocking(move || {
+                            let filter = query_log::Filter::default();
+                            flow.page(&query_log::Ask {
+                                from: i64::MIN,
+                                to: i64::MAX,
+                                order: query_log::Order {
+                                    sort: query_log::Sort::Time,
+                                    direction: query_log::Direction::Descending,
+                                },
+                                cursor: query_log::Cursor::Newest,
+                                limit: 1000,
+                                filter: &filter,
+                            })
+                            .unwrap()
+                        })
+                        .await
+                        .unwrap();
+                        let next = move || body.next_chunk();
+                        let delivery = match deadline {
+                            Some(deadline) => watch
+                                .register_leased_by(next, tokio::time::Instant::now() + deadline),
+                            None => watch.register_leased(next),
+                        };
+                        let mut answer = axum::body::Body::new(delivery).into_response();
+                        answer.extensions_mut().insert(crate::logs::Leased);
+                        answer
+                    }
+                },
+            ),
+        )
     }
 
     /// Wait, within `at_most`, until `done` holds, and say whether it did.
@@ -1212,6 +1389,7 @@ pub(crate) mod testing {
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
             queries: None,
+            log_hold: None,
             query_log: None,
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
@@ -1270,7 +1448,7 @@ pub(crate) mod testing {
         ApiState,
         Arc<ConfigManager>,
         String,
-        query_log::Writer,
+        LogHold,
     ) {
         served_holding(role, Arc::default())
     }
@@ -1328,7 +1506,7 @@ pub(crate) mod testing {
         ApiState,
         Arc<ConfigManager>,
         String,
-        query_log::Writer,
+        LogHold,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
@@ -1436,15 +1614,8 @@ pub(crate) mod testing {
         // A query log with two rows in it, so the range endpoint has something to
         // answer. The writer is kept alive by the returned directory's lifetime
         // through the store handle, and the rows are written before it is dropped.
-        let telemetry =
-            query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
-                .expect("a query log");
-        // What may be written, the way a running server's first commit says it. The
-        // store opens knowing nothing.
-        telemetry.store.reload(
-            query_log::Retention::default(),
-            query_log::Privacy::STORE_ALL,
-        );
+        // What may be written, the way a running server's first commit says it.
+        let (telemetry, clock) = log_of_the_fixture(&roots.state.path);
         // The older row is a blocked one, so the answer's blocking columns have a value to
         // carry. A row with every blocking column empty passes a test that drops one of them.
         // Found by review.
@@ -1496,7 +1667,25 @@ pub(crate) mod testing {
                 authoritative: (!blocked).then_some(false), ..query_log::testing::facts(at, 1, 0, source)
             }));
         }
-        let writer = telemetry.writer;
+        // A flush puts the two rows in a frame on the disk, so they count in what the log carries.
+        #[cfg(debug_assertions)]
+        let ticking = query_log::testing::tick(&clock);
+        #[cfg(debug_assertions)]
+        {
+            query_log::testing::until_rows(&telemetry.store, 2);
+            query_log::testing::step_store(&clock, query_log::flow::FLUSH_EVERY);
+        }
+        let writer: LogHold = Arc::new(HeldLog {
+            _placer: std::sync::Mutex::new(telemetry.placer),
+            #[cfg(debug_assertions)]
+            store: telemetry.store.clone(),
+            #[cfg(debug_assertions)]
+            clock,
+            #[cfg(debug_assertions)]
+            _ticking: ticking,
+        });
+        #[cfg(not(debug_assertions))]
+        let () = clock;
 
         let state = ApiState {
             config: Arc::clone(&manager),
@@ -1511,9 +1700,10 @@ pub(crate) mod testing {
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
+            log_hold: Some(Arc::clone(&writer)),
             query_log: Some(telemetry.log.clone()),
             blocking: None,
-            queries: Some(Arc::new(telemetry.store)),
+            queries: Some(telemetry.store),
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
             search: None,
@@ -2272,6 +2462,67 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ok.status(), hyper::StatusCode::OK);
+        task.abort();
+    }
+
+    /// A leased page of the log on the socket, through the registration that the routes of the
+    /// log use, for three clients at once: one reads nothing, one reads a part, and one goes away.
+    /// A page of 1,000 long rows does not fit the buffers of the socket, so hyper and the socket
+    /// hold its last bytes. The lease of the client that went away comes back at once. The two
+    /// others hold theirs up to the leased deadline, and give it back by the shutdown bound from
+    /// it, with one second of slack. Breaks: register a leased body with the 30 seconds of a whole
+    /// body, and the leases come back late. No wait on the watch in the task of a socket
+    /// connection, and they never come back.
+    #[cfg(all(unix, debug_assertions))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_leased_page_on_the_socket_gives_its_lease_back_by_its_bound() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
+        let slack = std::time::Duration::from_secs(1);
+        let (_log, running) = testing::filled_log().await;
+        let leases = || query_log::testing::leases(&running.store).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("leased.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let app = testing::leased_router_as_served(running.store.clone());
+        let task = tokio::spawn(serve_app_on(listener, app, None));
+        let ask: &[u8] = b"GET /leased HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let mut silent = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut partial = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut leaving = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let sent = tokio::time::Instant::now();
+        for stream in [&mut silent, &mut partial, &mut leaving] {
+            stream.write_all(ask).await.unwrap();
+        }
+        let mut part = vec![0; 4096];
+        partial.read_exact(&mut part).await.unwrap();
+        leaving.read_exact(&mut part).await.unwrap();
+        assert!(
+            testing::within(AT_MOST, || leases() == 3).await,
+            "each page holds the lease of its read: {}",
+            leases()
+        );
+        drop(leaving);
+        assert!(
+            testing::within(AT_MOST, || leases() == 2).await,
+            "the page of the client that went away kept its lease"
+        );
+        tokio::time::sleep_until(sent + logs::LEASED_DELIVERY - slack).await;
+        assert_eq!(leases(), 2, "a lease went before the deadline");
+        assert!(
+            testing::within(tcp::SHUTDOWN_BOUND + 3 * slack, || leases() == 0).await,
+            "a lease is out past its bound"
+        );
+        let given = sent.elapsed();
+        assert!(
+            given >= logs::LEASED_DELIVERY,
+            "the leases went after {given:?}"
+        );
+        assert!(
+            given <= logs::LEASED_DELIVERY + tcp::SHUTDOWN_BOUND + slack,
+            "the leases went past their bound: {given:?}"
+        );
+        drop((silent, partial));
         task.abort();
     }
 

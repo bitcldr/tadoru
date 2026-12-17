@@ -3540,7 +3540,8 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has any filter, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | The disk of the query log has no room for this read (`no-room`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3584,9 +3585,14 @@ This clears the rows that are already there. It is written
 down in the query log's own record, because clearing a column is a thing somebody
 did.
 
-First it measures what it can write, about the size of the rows of the log and of the index of
-the column, and refuses with 507 `no-room` where the disk does not hold that: nothing is
-cleared, and the detail names both figures.
+First it checks that the log has room for the job, and refuses with 507 `no-room` where it
+has not: nothing is cleared.
+
+The request, its job and its answer share one bound of 20 seconds. A job that does not end
+within it, or a request that the writer still writes into its job at the bound, answers 503
+`still-clearing` with the job in its detail: the outcome is not known, and a read of
+`/api/queries` says whether the column is clear. Where the record of the job in the query log
+could not be written, the 200 says `at_least`, as no row of the log says that the job ran.
 
 A redaction of `client` keeps the counts of each hour first, by the privacy settings. Before
 the query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.
@@ -3609,10 +3615,10 @@ Role: `operator` or `admin`.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | The writer of the query log did not take the request within 20 seconds, as a backup holds the log (`busy`), with `Retry-After: 1`. Nothing was cleared. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still opening its database (`query-log-starting`), or it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`). That last one cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
-| 507 | [`Problem`](#schema-problem) as `application/problem+json` | Too little free space for what the redaction can write, on the disk of the query log or of its temporary files (`no-room`). Nothing was cleared, and the detail names both figures |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | The query log has no room for the job of a redaction (`no-room`). Nothing was cleared |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -3635,13 +3641,10 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 What happened, hour by hour.
 
-From the buckets, which are kept for five years (1826 days) after the hour they count, so they
-outlive the rows they were folded from. The hour that holds now, and the hour before it in
-the minutes after it ended, are counted from the query log where the buckets do not hold all of
-it yet, and `counting` marks them. One count of them answers every read of the statistics for
-10 seconds, so they can be that far behind the log. Such an hour that the read did not count
-answers what was folded of it, and `behind` marks it. An older hour answers what was folded of
-it, or is absent, until the folding reaches it.
+From the counts of the hours, which the query log keeps for `stats_retention_days` after the
+hour they count, so they outlive the rows. The hour of the clock, the open hour of the log and
+the hour after it come from what the log counted so far, which a read sees within a second of
+a question, and `counting` marks them. `behind` is always `false`.
 
 One answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer
 range in parts, and start each part at the start of the hour after the hour of the `to` of
@@ -3659,9 +3662,10 @@ Role: any role.
 | 200 | array of [`Hour`](#schema-hour) as `application/json` | The hours, oldest first |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range this cannot read, or one that holds more than 744 hours (`range-too-long`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | The disk of the query log has no room for this read (`no-room`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3741,9 +3745,10 @@ Role: any role.
 | 200 | [`Latency`](#schema-latency) as `application/json` | The band of each percentile, and the answers that they count |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | The disk of the query log has no room for this read (`no-room`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3775,10 +3780,9 @@ curl -s --unix-socket $S -H "$A" \
 
 The busiest names or clients across a range.
 
-From the lists of the hours. The hour that holds now, and the hour before it in the minutes
-after it ended, come from the query log where the lists do not hold all of it yet, up to 10
-seconds behind it, as `GET /api/stats/hourly` counts them. With `store_names` or
-`store_clients` off, such an hour keeps the list that the last fold left, and `other` takes its
+From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come
+from what the log counted so far, which a read sees within a second of a question. With
+`store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its
 new questions.
 
 `names_since` says how far back the lists name anything. The oldest hours lose their lists
@@ -3799,9 +3803,10 @@ Role: any role.
 | 200 | [`TopList`](#schema-toplist) as `application/json` | The busiest first, and how far back the list names them |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A kind or a range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | The disk of the query log has no room for this read (`no-room`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3853,9 +3858,10 @@ Role: any role.
 | 200 | [`TopBlocked`](#schema-topblocked) as `application/json` | The most blocked first, and whether the list is exact |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a limit this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), it is still starting (`query-log-starting`), or a redaction runs (`still-clearing`, with `Retry-After: 1`). A redaction waits for each read that holds a page, so a stalled client can make it last up to its 30 seconds. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 507 | [`Problem`](#schema-problem) as `application/problem+json` | The disk of the query log has no room for this read (`no-room`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -6370,11 +6376,12 @@ One hour of the aggregates.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `authoritative` | integer | no | How many this server answered from a zone that it holds: a `local` answer with the AA bit. At most `local`. An alias of a zone that an upstream finished counts in `forwarded` or `recursed` alone. A question of an older build has no AA bit, so the count can be short in the hour of an upgrade. Absent for an hour that an older build counted. |
-| `behind` | boolean | yes | Whether the hour answers what was folded of it, though rows of it wait that the answer did not count: the hour holds more than 30 000 rows, or the read waited a second for another count. Such an hour can be minutes behind the query log, and `counting` is true too. It is `false` for an hour counted from the query log, which is 10 seconds behind it at most, and for every hour that the folding has reached. One exception: after a restart, until the first fold reaches the rows that the server wrote since, the read cannot tell which rows of an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded. |
+| `behind` | boolean | yes | Always `false`: each hour answers every question that the log counted. A client of an earlier build read `true` as an hour that answered only what was folded of it. |
 | `blocked` | integer | yes | How many of them a blocklist answered. |
 | `cached` | integer | yes | How many the cache answered without asking anybody. |
-| `counting` | boolean | yes | Whether the hour is still being counted. It is `true` for the hour that holds now, and for the hour before it where rows of it wait for a fold. Such an hour comes from the query log, up to 10 seconds behind it, or from what was folded of it where the hour holds more than 30 000 rows or the read waited a second for another count. `behind` tells the two apart. An hour that reads `false` can still change: a later fold, or a row written late into it, can move its counts. |
+| `counting` | boolean | yes | Whether the hour is still being counted: the hour of the clock, the open hour of the query log, or the hour after it. Its counts come from what the log counted so far, which a read sees within a second of a question. An hour that reads `false` can still change: a late question of it counts as a correction. |
 | `devices` | integer | no | How many distinct devices asked. A client that `clients.toml` names counts once, whatever addresses it used. A client with no name counts once for each address, so a phone with temporary IPv6 addresses can count more than once. Absent for an hour where no question names a client, for an hour first counted with `store_clients` off, and for an hour that an older build counted. |
+| `estimated` | boolean | no | Whether `devices` or a percentile of the hour is an estimate, not an exact figure: past the bounds of its counts, over more than one part of the hour, or after a correction, a purge or a part that went. Absent where false. |
 | `failed` | integer | yes | How many were answered with SERVFAIL, such as after a timeout or where no upstream answered. `failures` counts every code of a failure. |
 | `failures` | integer | no | How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the rows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone. Absent for an hour that an older build counted. |
 | `forwarded` | integer | no | How many were asked upstream. Absent for an hour that an older build counted. |
@@ -6529,8 +6536,8 @@ How long the answers of a range of hours took, at the middle and at the tail.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `answers` | integer | yes | How many answers the figures count: the questions of the hours of the range that keep their bands of time. |
-| `behind` | boolean | yes | Whether an hour of the range answers what was folded of it, though rows of it wait that the figures do not count: the hour holds more than 30,000 rows, or another read counted it for longer than 1 second. The figures can then be minutes behind the query log, and they hold none of the questions of such an hour before its first fold. `counting` is true too. |
-| `counting` | boolean | yes | Whether an hour of the range is still being counted, as `counting` of `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding has not reached all of its rows. Such an hour is counted from the query log, up to 10 seconds behind it. Where the hour has more than 30,000 rows, or another read counts it for longer than 1 second, it answers what was folded of it, which can be minutes behind, and none of its questions before its first fold. It is true then too, and `behind` says so. |
+| `behind` | boolean | yes | Always `false`: each hour of the range answers every question that the log counted. A client of an earlier build read `true` as figures that held only what was folded. |
+| `counting` | boolean | yes | Whether an hour of the range is still being counted, as `counting` of `GET /api/stats/hourly`: the hour of the clock, the open hour of the query log, or the hour after it. Its figures come from what the log counted so far, which a read sees within a second of a question. |
 | `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median: at least half of the answers took less than its `to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0. |
 | `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
 | `p99` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 99th percentile, the same way. |
@@ -7715,6 +7722,7 @@ What a redaction did.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `at_least` | boolean | no | Where true, what is known is a lower bound: a file of the log was not counted in full, the count after the job did not read, or the record of the job in the query log could not be written, so no row of the log says that it ran. Absent where false. |
 | `column` | [`QueryColumn`](#schema-querycolumn) | yes | Which column was cleared: `name` or `client`. |
 | `rows` | integer | yes | How many rows changed. |
 | `still_carried` | integer | yes | What is left that carries the value, which is zero unless something was written while this ran. |
@@ -8389,6 +8397,7 @@ A value the log still holds after the setting that writes it was turned off.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `at_least` | boolean | no | Where true, `rows` is a lower bound: a file of the log was not counted in full. Absent where false. |
 | `clear_with` | string | yes | What to call to clear them. Keeping them is the default, and this is the other choice. |
 | `column` | [`QueryColumn`](#schema-querycolumn) | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, the upstream that answered, and the path of the answer. `client` covers the address, the client's name, the relay and the group. |
 | `rows` | integer | no | How many rows still carry it. Absent where the count is not known: the query log is still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with something in it. |
@@ -8598,12 +8607,13 @@ The names with the most blocked questions across a range.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too for a current hour that the answer took from what was folded of it while rows of it wait: an hour of more than 30 000 rows, or a read that waited a second for another count. And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for questions that no row holds. |
+| `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too for an hour whose count is missing or lost a part, an hour with a correction of a late question, a day of the range that is not exact, and a range whose names pass the bound of the merge of one read, where the rest goes to `other`. The hour that holds now answers from what the log counted so far, and is exact by the same rules. And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for questions that no row holds. |
 | `kept` | [`Kept`](#schema-kept) | yes | What the rows that the list rests on were kept as, over the range: `all` where every question is a row, `one_in` where each row was kept as one question in `one_in` and weighs that many, so the list is an estimate, `mixed` where the rows of the range were kept under more than one N, and `counts_alone` where no row of the range holds an N, so its questions are in `other` alone. The totals of the list stay exact. A change between two N above 1 can leave a few questions counted in an hour whose rows show the other N, or in an hour of counts alone, so a range can read `one_in` with one N, as `Kept` says. |
 | `names` | array of [`BlockedRank`](#schema-blockedrank) | yes | The most blocked first, then one `other` row for what the answer left out. |
 | `names_missing` | boolean | yes | Whether an hour of the range after `names_since` had blocked questions and its list names no blocked name: it holds no list, because `store_names` was off then, a purge cleared it or an older build counted it, or `other` alone, because its questions named nothing, or because the log keeps one question in N (`keep_one_row_in` above 1) and kept no blocked row of the hour. Its blocked questions are in `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is absent: then no hour names a blocked name. It is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before `names_since` that had blocked questions, and a current hour that the answer did not count from the query log. |
 | `names_since` | integer | no | The start of the oldest hour of the range whose list names a blocked name, in milliseconds since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names one. |
 | `one_in` | integer | no | The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`. |
+| `rounded_to_days` | boolean | no | Whether a day of the range took its daily lists, so the hours of that day outside the range count too. Absent where false. |
 
 <a id="schema-topkind"></a>
 
@@ -8630,6 +8640,7 @@ The busiest names or clients across a range, and how far back the list names the
 | `names_since` | integer | no | The start of the oldest hour of the range whose list names a key, in milliseconds since the Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list, so its questions are in `other` alone. An hour after it can hold none either. A list goes for its share of `retention_mib`, oldest hour first, and an hour counted with `store_names` or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names a key. The hour that holds now counts where the answer counted it from the query log. A quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows an hour with questions before it, or where `names_missing` is true. |
 | `one_in` | integer | no | The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`. |
 | `ranks` | array of [`Rank`](#schema-rank) | yes | The busiest first, then one `other` row for what the answer left out. |
+| `rounded_to_days` | boolean | no | Whether a day of the range took its daily lists, so the hours of that day outside the range count too. Absent where false. |
 
 <a id="schema-transferallow"></a>
 

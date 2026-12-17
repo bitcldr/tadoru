@@ -40,6 +40,27 @@ impl Drop for Server {
     }
 }
 
+impl Server {
+    /// Stop the server as at SIGTERM, so the query log syncs what waits, and wait for its end up
+    /// to [`LIMIT`].
+    fn stop(mut self) {
+        let sent = Command::new("kill")
+            .arg("-TERM")
+            .arg(self.process.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(sent.success(), "SIGTERM was not sent");
+        let began = Instant::now();
+        while self.process.try_wait().expect("a status").is_none() {
+            assert!(
+                began.elapsed() < LIMIT,
+                "the server did not stop in {LIMIT:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// The roots of one test.
 struct Roots {
     dir: PathBuf,
@@ -314,15 +335,15 @@ fn a_first_start_records_the_state_root_and_a_restart_keeps_it() {
 }
 
 /// An upgrade: a state root with a query log and no place file. The rows stay, and the file is
-/// written for the state root. A `.new` that a crash left goes. Break: read a missing file as a
-/// place that is not known.
+/// written for the state root. A `.new` that a crash left goes. The first server stops as at
+/// SIGTERM, so its row is on the disk. Break: read a missing file as a place that is not known.
 #[test]
 fn an_upgrade_keeps_the_rows_and_writes_the_place() {
     let roots = Roots::new("place-upgrade");
     let (server, listen) = roots.start();
     assert_eq!(ask(&listen), 3);
     roots.wait_for_the_row();
-    drop(server);
+    server.stop();
     std::fs::remove_file(roots.place()).expect("the file goes, as before this build");
     std::fs::write(roots.state().join("telemetry.place.new"), b"half a wri")
         .expect("a .new that a crash left");
@@ -357,7 +378,7 @@ fn a_damaged_place_deletes_nothing_and_the_log_runs_on_the_disk() {
         std::fs::read(old.join("telemetry.sqlite")).expect("the old store"),
         b"old rows"
     );
-    assert!(roots.state().join("telemetry.sqlite").exists());
+    assert!(roots.state().join("telemetry").is_dir());
     let log = roots.log();
     assert!(
         log.contains("telemetry.place does not read")
@@ -467,8 +488,8 @@ fn a_change_to_the_disk_reports_the_old_copy_and_keeps_it() {
     drop(server);
 }
 
-/// A real crash right after step 5: the gate across processes holds the writer after the
-/// record of the change, and the test kills the server. The record holds the pending record, the
+/// A real crash right after the record of the place: the gate across processes holds the start
+/// of the query log after the record of the change, and the test kills the server. The record holds the pending record, the
 /// old copy is whole, and the next start reports it. Break: look before the record.
 #[cfg(debug_assertions)]
 #[test]
@@ -486,7 +507,7 @@ fn a_crash_after_the_record_of_a_change_reports_the_copy_at_the_next_start() {
         (gate::VARIABLE, asked),
         (gate::ROOT, roots.state().into_os_string()),
     ]);
-    roots.wait("the writer at the gate", || {
+    roots.wait("the start at the gate", || {
         gate::reached_marker(&held).exists()
     });
     drop(server);
@@ -535,9 +556,9 @@ fn a_relative_root_reports_an_absolute_directory() {
 
 /// A start that takes the state root again as the place of the query log while `telemetry.place`
 /// names the runtime root left its asides alone in the sweep, so an aside of a rewrite of the query
-/// log there stops the start before the query log opens, and the line names it. With the aside
-/// gone, the same start runs and takes the store again (the control). Break: no look for the
-/// asides, and the server starts beside one.
+/// log there stops the start before the query log opens, and the line names it. The tree of the
+/// first start stays as it was. With the aside gone, the same start runs (the control). Break: no
+/// look for the asides, and the server starts beside one.
 #[test]
 fn an_aside_in_the_state_root_that_a_start_takes_again_stops_it() {
     let roots = Roots::new("aside-taken-back");
@@ -547,14 +568,20 @@ fn an_aside_in_the_state_root_that_a_start_takes_again_stops_it() {
         .join("telemetry.sqlite.rewrite-aside-1-2-3-0000");
     std::fs::write(&aside, b"a file that a rewrite held aside").expect("an aside");
     let store_files = |state: &Path| -> Vec<(String, Vec<u8>)> {
-        let mut files: Vec<(String, Vec<u8>)> = ["telemetry.sqlite", "telemetry.sqlite-wal"]
-            .iter()
-            .filter_map(|name| {
-                std::fs::read(state.join(name))
-                    .ok()
-                    .map(|bytes| ((*name).to_owned(), bytes))
-            })
-            .collect();
+        let mut files = Vec::new();
+        let mut walk = vec![state.join("telemetry")];
+        while let Some(folder) = walk.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                match path.is_dir() {
+                    true => walk.push(path),
+                    false => files.push((
+                        path.display().to_string(),
+                        std::fs::read(&path).expect("a file of the tree"),
+                    )),
+                }
+            }
+        }
         files.sort();
         files
     };
@@ -660,12 +687,13 @@ fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::pro
 
 /// A restore of an archive with a query log, over a state root whose query log runs in memory,
 /// ended by `abort` at each new step: before and after the write of `telemetry.place`, and right
-/// after `telemetry.sqlite` is in place. The run of the same archive after it finishes,
-/// `telemetry.place` names the state root with the store in memory as the pending record, the
-/// restored query log holds the row of the archive, and the server starts on it and reports the
-/// store in memory as the old copy. The control is the same restore with no abort. Only a build
-/// with debug assertions has the gates. Break: write `telemetry.place` after the files, and the run
-/// after the abort at `telemetry.sqlite:after` meets the refusal of an old copy.
+/// after the last file of the tree `telemetry/` is in place. The run of the same archive after it
+/// finishes, `telemetry.place` names the state root with the store in memory as the pending
+/// record, the restored tree holds the files of the archive, and the server starts on it and
+/// reports the store in memory as the old copy. The control is the same restore with no abort.
+/// Only a build with debug assertions has the gates. Break: write `telemetry.place` after the
+/// files, and the run after the abort at the last file of the tree meets the refusal of an old
+/// copy.
 // The gates that end the restore are built only with debug assertions and the feature
 // `test-support`, which the tests of this crate turn on.
 #[cfg(debug_assertions)]
@@ -675,13 +703,13 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
         None,
         Some("before the place"),
         Some("after the place"),
-        Some("telemetry.sqlite:after"),
+        Some("the tree"),
     ] {
         let roots = Roots::new("restore-query-log");
         let (server, listen) = roots.start();
         assert_eq!(ask(&listen), 3);
         roots.wait_for_the_row();
-        drop(server);
+        server.stop();
         let archive = roots.dir.join("backup.tar.gz");
         let backed = command(
             &roots,
@@ -694,15 +722,21 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
             &[],
         );
         assert!(backed.status.success(), "{backed:?}");
-        // The query log runs in memory here now: the store of the state root is removed by hand,
+        // The files of the tree in the archive, in the order of the restore.
+        let staged = state::backup::stage(&archive, env!("CARGO_PKG_VERSION"), None)
+            .expect("the archive stages");
+        let tree: Vec<PathBuf> = staged
+            .manifest
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .filter(|path| path.starts_with("telemetry"))
+            .collect();
+        drop(staged);
+        let last = tree.last().expect("the archive carries the tree").clone();
+        // The query log runs in memory here now: the tree of the state root is removed by hand,
         // as after the report of an old copy, and the place names a store in memory.
-        for name in [
-            "telemetry.sqlite",
-            "telemetry.sqlite-wal",
-            "telemetry.sqlite-shm",
-        ] {
-            let _ = std::fs::remove_file(roots.state().join(name));
-        }
+        std::fs::remove_dir_all(roots.state().join("telemetry")).expect("the tree goes");
         let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
         let id: query_log::StoreId = id_of(&text).parse().expect("an id");
         let memory = roots.runtime.join(id.directory_name());
@@ -724,31 +758,35 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
 
         let restore = ["restore", "--yes", archive.to_str().expect("a path")];
         if let Some(step) = step {
-            let ended = command(&roots, &restore, &[("TADORU_TEST_RESTORE_ABORT", step)]);
+            let named = match step {
+                "the tree" => format!("{}:after", last.display()),
+                other => other.to_owned(),
+            };
+            let ended = command(
+                &roots,
+                &restore,
+                &[("TADORU_TEST_RESTORE_ABORT", named.as_str())],
+            );
             use std::os::unix::process::ExitStatusExt as _;
             assert_eq!(ended.status.signal(), Some(6), "{step}: {ended:?}");
             assert!(
-                String::from_utf8_lossy(&ended.stderr).contains(&format!("reached {step}")),
+                String::from_utf8_lossy(&ended.stderr).contains(&format!("reached {named}")),
                 "{step}: {ended:?}"
             );
             assert!(state::backup::unfinished(&roots.state()), "{step}");
-            // What the run left: the place written or not, and the store of the archive in
-            // place or not.
+            // What the run left: the place written or not, and the tree of the archive in place
+            // or not.
             let root_now = match query_log::place_file::read(&roots.state()) {
                 query_log::place_file::PlaceFile::Read(recorded) => recorded.place.root(),
                 other => panic!("{step}: {other:?}"),
             };
-            let (root_then, store_then) = match step {
+            let (root_then, tree_then) = match step {
                 "before the place" => (query_log::Root::Runtime, false),
                 "after the place" => (query_log::Root::State, false),
                 _ => (query_log::Root::State, true),
             };
             assert_eq!(root_now, root_then, "{step}");
-            assert_eq!(
-                roots.state().join("telemetry.sqlite").exists(),
-                store_then,
-                "{step}"
-            );
+            assert_eq!(roots.state().join(&last).exists(), tree_then, "{step}");
         }
         let done = command(&roots, &restore, &[]);
         assert!(done.status.success(), "{step:?}: {done:?}");
@@ -767,13 +805,13 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
             Some(query_log::Place::new(query_log::Root::Runtime, id)),
             "{step:?}"
         );
-        let restored = rusqlite::Connection::open(roots.state().join("telemetry.sqlite"))
-            .expect("the restored query log opens");
-        let rows: i64 = restored
-            .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
-            .expect("its rows read");
-        assert!(rows >= 1, "{step:?}: {rows}");
-        drop(restored);
+        for path in &tree {
+            assert!(
+                roots.state().join(path).exists(),
+                "{step:?}: {}",
+                path.display()
+            );
+        }
         assert_eq!(
             std::fs::read(memory.join("telemetry.sqlite")).expect("the store in memory"),
             b"rows of memory",

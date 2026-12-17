@@ -43,14 +43,16 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Point {
     /// On the writer thread, with the place of the store asked, before it settles: before any
-    /// check of a mount. The gate is found by the state root, whatever the place.
+    /// check of a mount. The gate is found by the state root, whatever the place. The start of the
+    /// log of segments waits here too, before the checks of its place.
     Settle,
     /// Before the database is opened. On the disk no file is made until the gate is released. In
     /// memory, the empty file is made through the held directory before it, and its directory
     /// checked.
     BeforeOpen,
     /// After the open and its migrations, before the last check of a held directory and the move
-    /// to `Ready`.
+    /// to `Ready`. The start of the log of segments waits here with its tree made and its place
+    /// recorded, before the second phase of its flow.
     BeforeReady,
     /// Inside the transaction of a migration step, after its statements and its row in
     /// `schema_version`, and before its `COMMIT`.
@@ -83,7 +85,7 @@ pub enum Point {
     AfterRemovals,
     /// Right after the record of the place, at a start whose record holds the cleanup of an old
     /// place, before the start looks at the old copy. The gate is found by the state
-    /// root, whatever the place.
+    /// root, whatever the place. The start of the log of segments waits here too.
     AfterRecord,
     /// In memory, at the end of a pass of the writer, right after it read the bounds of the pass
     /// and before it judges them: a reload here comes after the read.
@@ -109,6 +111,9 @@ pub enum Point {
     SetAside,
     /// In the move aside of a damaged file, after the rename and before the new log opens.
     AfterSetAside,
+    /// On the writer of the log of segments, with a request of a redaction set written and before
+    /// its job file is written: its caller can no longer give up for it.
+    RedactionWrite,
 }
 
 impl Point {
@@ -139,6 +144,7 @@ impl Point {
             Self::ReadFirst => "read-first",
             Self::SetAside => "set-aside",
             Self::AfterSetAside => "after-set-aside",
+            Self::RedactionWrite => "redaction-write",
         }
     }
 
@@ -170,6 +176,7 @@ impl Point {
             "read-first" => Some(Self::ReadFirst),
             "set-aside" => Some(Self::SetAside),
             "after-set-aside" => Some(Self::AfterSetAside),
+            "redaction-write" => Some(Self::RedactionWrite),
             _ => None,
         }
     }

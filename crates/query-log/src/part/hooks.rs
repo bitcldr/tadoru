@@ -66,8 +66,6 @@ type Around = Box<dyn FnMut() + Send>;
 /// records on its own thread, so a fault of the thread of the test does not reach them.
 #[derive(Default)]
 struct Records {
-    /// The commits of records that fail next, by the path of the part.
-    fails: Vec<(PathBuf, u32)>,
     /// The steps before and after the commit of each record, by the path of the part.
     around: Vec<(PathBuf, Around, Around)>,
     /// The rows that the last read of the records decoded, by the path of the part.
@@ -91,13 +89,9 @@ fn records<T>(each: impl FnOnce(&mut Records) -> T) -> T {
     each(records.get_or_insert_with(Records::default))
 }
 
-/// Make the commits of the next `count` records of the part at `path` fail.
+/// Make the next `count` records of the part at `path` fail.
 pub(crate) fn fail_records(path: &Path, count: u32) {
-    let path = &key(path);
-    records(|records| {
-        records.fails.retain(|(at, _)| at != path);
-        records.fails.push((path.to_path_buf(), count));
-    });
+    super::record_faults::fail(path, count);
 }
 
 /// Run `before` just before and `after` just after the commit of each record of the part at
@@ -126,20 +120,6 @@ pub(crate) fn decoded_rows(path: &Path) -> Option<usize> {
             .find(|(at, _)| at == path)
             .map(|(_, rows)| *rows)
     })
-}
-
-/// Whether the commit of this record of the part at `path` fails, as a test asked.
-pub(super) fn record_fails(path: &Path) -> bool {
-    let path = &key(path);
-    records(
-        |records| match records.fails.iter_mut().find(|(at, _)| at == path) {
-            Some((_, count)) if *count > 0 => {
-                *count -= 1;
-                true
-            }
-            _ => false,
-        },
-    )
 }
 
 /// Run the step before the commit of a record of the part at `path`, where a test gave one.

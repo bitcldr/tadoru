@@ -370,7 +370,9 @@ async fn connection(
         .max_header_list_size(u32::try_from(HEAD).unwrap_or(u32::MAX))
         .initial_connection_window_size(CONNECTION_WINDOW)
         .initial_stream_window_size(STREAM_WINDOW);
-    let served = builder.serve_connection(TokioIo::new(stream), handler);
+    // The transport counts its flushes for the watch, so a leased page keeps its lease until its
+    // last bytes left the buffers of HTTP and of TLS, or until the connection drops.
+    let served = builder.serve_connection(TokioIo::new(watch.io(stream)), handler);
     tokio::pin!(served);
     // Set once the connection starts to close. At this instant it is dropped, whatever the peer
     // does, so a peer that never acknowledges the PING of HTTP/2 holds nothing past it.
@@ -400,13 +402,16 @@ async fn connection(
             // lengthens it.
             () = watch.expired() => {
                 let now = Instant::now();
+                // The bound counts from the deadline of the body, not from the moment that the
+                // task saw it pass.
+                let due = watch.overdue_since(now).unwrap_or(now);
                 let dropped = watch.drop_overdue(now);
                 tracing::debug!(
                     %peer,
                     dropped,
                     "a body was not taken within its deadline, so its connection closes"
                 );
-                let bound = now + limits.shutdown;
+                let bound = due + limits.shutdown;
                 match ends {
                     None => {
                         ends = Some(bound);

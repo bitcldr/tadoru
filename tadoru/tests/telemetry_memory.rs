@@ -503,20 +503,23 @@ fn a_runtime_root_on_a_disk_turns_telemetry_off_and_dns_answers() {
     drop(server);
 }
 
-/// The default 1826 days of counts at the default room of 64 MiB: the start turns telemetry off
-/// with `unfit` and its figures, before any check of the mount, and DNS answers. Break: let the
-/// counts stop the start.
+/// The default room of 64 MiB is under the least of 128 MiB that the log of segments takes in
+/// memory: the start turns telemetry off with `below_least` and the figures of its text, before
+/// any check of the mount, and DNS answers. The counts of the statistics no longer judge the room
+/// of the tree. Break: refuse the room as counts that do not fit.
 #[test]
 fn counts_that_do_not_fit_turn_telemetry_off_and_dns_answers() {
     let roots = Roots::under("memory-unfit", &std::env::temp_dir());
     let (server, listen) = roots.start("telemetry_storage = \"memory\"\n", "");
     assert_eq!(ask(&listen), 3);
     let telemetry = roots.wait_for_log("off");
-    assert_eq!(telemetry["off"]["reason"], "unfit", "{telemetry}");
-    assert_eq!(
-        telemetry["off"]["unfit"],
-        serde_json::json!({"days": 1826, "days_that_fit": 204, "room_needed_mib": 571})
+    assert_eq!(telemetry["off"]["reason"], "below_least", "{telemetry}");
+    let problem = telemetry["off"]["problem"].as_str().unwrap_or_default();
+    assert!(
+        problem.contains("128 MiB or more, and it has 64 MiB"),
+        "{telemetry}"
     );
+    assert!(telemetry["off"].get("unfit").is_none(), "{telemetry}");
     assert_eq!(ask(&listen), 3, "DNS still answers");
     drop(server);
 }
@@ -560,7 +563,7 @@ fn a_runtime_root_on_ramfs_turns_telemetry_off_and_dns_answers() {
 
 /// A tmpfs with less room than 571 MiB: telemetry is off with `no_room`, and DNS answers.
 #[test]
-#[ignore = "needs TADORU_TEST_SMALL_TMPFS, a writable directory on a tmpfs of 64 to 128 MiB"]
+#[ignore = "needs TADORU_TEST_SMALL_TMPFS, a writable directory on a tmpfs of 128 to 192 MiB"]
 fn a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers() {
     let small = mount_of("TADORU_TEST_SMALL_TMPFS");
     assert_eq!(file_system(&small), "tmpfs", "{}", small.display());
@@ -573,23 +576,23 @@ fn a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers() {
     drop(server);
 }
 
-/// A store in memory at `ready` on a small tmpfs of its own, which a file of the test then fills:
-/// the store is `full` with a reason of a full mount, and DNS answers. Once the file goes, the store
-/// writes again.
+/// A log in memory at `ready`, with the least room of 128 MiB, on a small tmpfs of its own, which a
+/// file of the test then fills: the log is `full` with the reason `log_room`, and DNS answers. Once
+/// the file goes, the log writes again.
 #[test]
-#[ignore = "needs TADORU_TEST_SMALL_TMPFS, a writable directory on a tmpfs of 64 to 128 MiB"]
+#[ignore = "needs TADORU_TEST_SMALL_TMPFS, a writable directory on a tmpfs of 128 to 192 MiB"]
 fn dns_answers_while_the_store_in_memory_is_full() {
     let small = mount_of("TADORU_TEST_SMALL_TMPFS");
     assert_eq!(file_system(&small), "tmpfs", "{}", small.display());
     let roots = Roots::under("memory-full", &small);
     let (server, listen) = roots.start(
-        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 32\n",
+        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n",
         "stats_retention_days = 30\n",
     );
     assert_eq!(ask(&listen), 3);
     let telemetry = roots.wait_for_log("ready");
     assert_eq!(telemetry["effective"]["storage"], "memory", "{telemetry}");
-    assert_eq!(telemetry["effective"]["memory_mib"], 32, "{telemetry}");
+    assert_eq!(telemetry["effective"]["memory_mib"], 128, "{telemetry}");
 
     // Fill the tmpfs to its end, beside the store, in blocks of 1 MiB.
     let filler = roots.runtime.join("filler");
@@ -604,12 +607,8 @@ fn dns_answers_while_the_store_in_memory_is_full() {
         full = roots.telemetry()["full"].clone();
         !full.is_null()
     });
-    // The writer finds the mount without room first. Its checkpoint then fails on the same full
-    // mount, and that reason replaces the first one. SQLite can also find the mount full first.
-    assert!(
-        ["mount", "checkpoint", "sqlite"].contains(&full["reason"].as_str().unwrap_or_default()),
-        "{full}"
-    );
+    // A write of the log that finds no room on the mount refuses its input for room.
+    assert_eq!(full["reason"], "log_room", "{full}");
     assert_eq!(ask(&listen), 3, "DNS answers while the store is full");
 
     std::fs::remove_file(&filler).expect("the filler goes");
@@ -657,7 +656,7 @@ fn dns_answers_while_the_largest_read_runs_on_a_store_in_memory() {
     let roots = Roots::under("memory-read", &tmpfs);
     // No rate limit for the client of the test, which asks many names quickly.
     let (server, listen) = roots.start(
-        "telemetry_storage = \"memory\"\nrate_bypass = [\"127.0.0.1/32\"]\n",
+        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\nrate_bypass = [\"127.0.0.1/32\"]\n",
         "stats_retention_days = 30\n",
     );
     roots.wait_for_log("ready");
@@ -730,20 +729,26 @@ fn dns_answers_while_the_largest_read_runs_on_a_store_in_memory() {
     drop(server);
 }
 
-/// Through the binary: a store in memory at `ready`, and a `PATCH /api/server` of
-/// `stats_retention_days` whose counts outgrow its room is taken, and the store turns off at its
-/// next pass with `unfit`, while DNS answers.
+/// Through the binary: a log in memory at `ready`, and a `PATCH /api/server` of
+/// `stats_retention_days` to 1,826 days. The change is taken, and the log stays `ready` with DNS
+/// answering: the days of the counts no longer judge the room of a log in memory, and a change of
+/// them applies at the next start, as the line of each start names the days that run. A restart
+/// then runs the log in memory with the new days. Breaks: judge the counts against the room
+/// again, and the log turns off with `unfit`; start with the days of before, and the restart
+/// names 30 days.
 #[test]
 #[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs with 256 MiB free"]
-fn a_change_of_the_days_that_outgrows_the_room_turns_the_store_off() {
+fn a_change_of_the_days_in_memory_applies_at_the_next_start() {
     let tmpfs = mount_of("TADORU_TEST_TMPFS");
     assert_eq!(file_system(&tmpfs), "tmpfs", "{}", tmpfs.display());
-    let roots = Roots::under("memory-prune-unfit", &tmpfs);
-    let (server, listen) = roots.start(
-        "telemetry_storage = \"memory\"\n",
-        "stats_retention_days = 30\n",
-    );
+    let roots = Roots::under("memory-days", &tmpfs);
+    let memory = "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n";
+    let (server, listen) = roots.start(memory, "stats_retention_days = 30\n");
     roots.wait_for_log("ready");
+    // The line of the start names the policy that runs.
+    roots.wait("the policy of the start", || {
+        roots.log().contains("stats_days=30")
+    });
     let (cookie, csrf) = roots.log_in();
     let (status, body) = roots.request_with(
         "PATCH /api/server",
@@ -752,15 +757,26 @@ fn a_change_of_the_days_that_outgrows_the_room_turns_the_store_off() {
         r#"{"stats_retention_days": 1826}"#,
     );
     assert_eq!(status, 200, "{body}");
-    let telemetry = roots.wait_for_log("off");
-    assert_eq!(telemetry["off"]["reason"], "unfit", "{telemetry}");
+    // A few passes of the writer, which judged the room of a store in memory at each one.
+    std::thread::sleep(Duration::from_secs(5));
+    let telemetry = roots.telemetry();
+    assert!(telemetry.get("off").is_none(), "{telemetry}");
     assert_eq!(telemetry["effective"]["storage"], "memory", "{telemetry}");
-    // The line comes after the move, through the thread of the log.
-    roots.wait("the line of the move off", || {
-        roots
-            .log()
-            .contains("telemetry is off from this pass until a restart")
+    assert_eq!(ask(&listen), 3);
+    drop(server);
+
+    assert!(
+        !roots.log().contains("stats_days=1826"),
+        "the change applied before a restart:\n{}",
+        roots.log()
+    );
+    // The `server.toml` that the change wrote.
+    let (server, listen) = roots.start(memory, "");
+    let telemetry = roots.wait_for_log("ready");
+    roots.wait("the policy of the restart", || {
+        roots.log().contains("stats_days=1826")
     });
+    assert_eq!(telemetry["effective"]["storage"], "memory", "{telemetry}");
     assert_eq!(ask(&listen), 3);
     drop(server);
 }
@@ -773,9 +789,9 @@ fn a_backup_beside_a_server_in_memory_leaves_the_query_log_out() {
     let tmpfs = mount_of("TADORU_TEST_TMPFS");
     assert_eq!(file_system(&tmpfs), "tmpfs", "{}", tmpfs.display());
     let roots = Roots::under("memory-backup", &tmpfs);
-    // The default room, with days of counts that fit it.
+    // The least room of a log in memory.
     let (server, listen) = roots.start(
-        "telemetry_storage = \"memory\"\n",
+        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n",
         "stats_retention_days = 30\n",
     );
     assert_eq!(ask(&listen), 3);

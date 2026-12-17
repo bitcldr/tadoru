@@ -60,6 +60,18 @@ impl Clock {
         }
     }
 
+    /// The intake published its open rows at its tick at `now` of the monotonic clock. A manual
+    /// clock keeps it for its caller.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn intake_published(&self, now: Duration) {
+        if let Self::Manual(manual) = self {
+            let micros = u64::try_from(now.as_micros()).unwrap_or(u64::MAX);
+            manual
+                .intake_published
+                .fetch_max(micros, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+
     /// The writer waits at `now` of the monotonic clock with no turn due: it ended every turn
     /// that the clock up to `now` asked for. A manual clock keeps it for its caller.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -89,6 +101,9 @@ pub struct Manual {
     /// The latest moment of the monotonic clock, in microseconds, at which the writer of a flow
     /// on this clock waited with no turn due.
     writer_waits: std::sync::atomic::AtomicU64,
+    /// The latest moment of the monotonic clock, in microseconds, at which the intake of a flow
+    /// on this clock published its open rows at its tick.
+    intake_published: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -101,6 +116,7 @@ impl Manual {
             offset: std::sync::atomic::AtomicI64::new(0),
             elapsed: std::sync::atomic::AtomicU64::new(0),
             writer_waits: std::sync::atomic::AtomicU64::new(0),
+            intake_published: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -139,6 +155,17 @@ impl Manual {
     #[must_use]
     pub fn writer_waits(&self) -> Duration {
         Duration::from_micros(self.writer_waits.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// The latest moment of the monotonic clock at which the intake of a flow on this clock
+    /// published its open rows at its tick: each row that the intake took before the clock read
+    /// that moment is in the snapshot of the flow.
+    #[must_use]
+    pub fn intake_published(&self) -> Duration {
+        Duration::from_micros(
+            self.intake_published
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
     }
 }
 

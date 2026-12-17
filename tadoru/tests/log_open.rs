@@ -1,8 +1,8 @@
-//! The query log opens beside the start, through the built binary.
+//! The query log starts beside the start of the server, through the built binary.
 //!
-//! A gate of `query_log::gate` holds the writer of the query log inside the first step of
-//! its upgrade, for as long as the test keeps a file. A server that opened the log before it
-//! served would not answer at all while the gate holds.
+//! A gate of `query_log::gate` holds the thread of the start of the query log at one of its
+//! steps, for as long as the test keeps a file. A server that started the log before it served
+//! would not answer at all while the gate holds.
 
 // The gate across processes reads its variables in a build with `debug_assertions` only, and is
 // a no-op in a release build (`query_log::gate`). There these tests could not hold the open.
@@ -264,15 +264,16 @@ fn ask(listen: &str) -> u8 {
     panic!("no answer to test. from {listen} in {LIMIT:?}");
 }
 
-/// The server answers DNS and its API while the gate holds the upgrade of the query log, and the
-/// routes of the log answer `query-log-starting` until the gate lets go.
+/// The server answers DNS and its API while the gate holds the start of the query log with its
+/// tree made and before its flow runs, and the routes of the log answer `query-log-starting`
+/// until the gate lets go. The query asked meanwhile reaches the log.
 ///
-/// Breaks with the open on the start path, as before: the gate then holds the start itself, and
-/// the socket never answers.
+/// Breaks with the start on the start path of the server: the gate then holds the start itself,
+/// and the socket never answers.
 #[test]
 fn the_server_answers_while_the_query_log_opens() {
     let roots = Roots::new("log-open-answers");
-    let (server, listen) = roots.start(Some("in-step"));
+    let (server, listen) = roots.start(Some("before-ready"));
     roots.reached();
 
     assert_eq!(ask(&listen), 3, "the server answers while the log opens");
@@ -293,15 +294,49 @@ fn the_server_answers_while_the_query_log_opens() {
     drop(server);
 }
 
-/// A stop while the gate holds the first step of the upgrade ends the process after its wait,
-/// with that step not committed. The next start runs the upgrade again.
+/// A change of the privacy settings while the gate holds the start of the query log, through the
+/// API: the question that waited in the queue before the change, and one after the open, are
+/// both written with the switches of the change, so neither row keeps its name. Break: leave the
+/// call to `set_privacy` out of the commit of a revision, and both rows keep `test.`.
+#[test]
+fn a_change_of_privacy_while_the_log_opens_holds_for_the_rows_that_wait() {
+    let roots = Roots::new("log-open-privacy");
+    let (server, listen) = roots.start(Some("before-ready"));
+    roots.reached();
+    assert_eq!(ask(&listen), 3, "the server answers while the log opens");
+
+    // The kernel's word over the socket of the API is that of its owner, so the change needs no
+    // session.
+    let (status, _, body) = roots.request("PATCH /api/server", "", r#"{"store_names": false}"#);
+    assert_eq!(status, 200, "{body}");
+    std::fs::remove_file(&roots.gate).expect("the gate lets go");
+    let cookie = roots.log_in();
+    roots.wait("open query log", || roots.queries(&cookie).0 == 200);
+    assert_eq!(ask(&listen), 3);
+    let mut page = serde_json::Value::Null;
+    roots.wait("the two rows", || {
+        let (status, body) = roots.queries(&cookie);
+        page = serde_json::from_str(&body).unwrap_or_default();
+        status == 200 && page["rows"].as_array().is_some_and(|rows| rows.len() >= 2)
+    });
+    let rows = page["rows"].as_array().cloned().unwrap_or_default();
+    assert!(
+        rows.iter().all(|row| row.get("name").is_none()),
+        "a row kept its name: {page}"
+    );
+    drop(server);
+}
+
+/// A stop while the gate holds the start of the query log before its flow runs ends the process
+/// after the wait of the stop, and the log takes no row. The next start opens the log on the same
+/// tree.
 ///
-/// Breaks with a stop that joins the writer always, which does not end while the gate holds, and
-/// with a step that commits without its transaction.
+/// Break: a stop that joins the thread of the start always, which does not end while the gate
+/// holds.
 #[test]
 fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
     let roots = Roots::new("log-open-stop");
-    let (mut server, _) = roots.start(Some("in-step"));
+    let (mut server, _) = roots.start(Some("before-ready"));
     roots.reached();
 
     // The clock starts before the signal, so the measured stop holds the whole wait.
@@ -331,13 +366,14 @@ fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
     );
     let log = roots.log();
     assert!(
-        log.contains("the query log was still opening at the stop"),
+        log.contains("the start of the query log did not end within the stop"),
         "{log}"
     );
-    assert_eq!(
-        gate::version(&roots.dir.join("state")).expect("the version reads"),
-        0,
-        "the step held at the stop committed"
+    let tree = roots.dir.join("state").join("telemetry");
+    assert!(tree.is_dir(), "the start made its tree before the gate");
+    assert!(
+        !log.contains("the query log is ready"),
+        "the log started through the gate: {log}"
     );
 
     std::fs::remove_file(&roots.gate).expect("the gate goes");
@@ -345,14 +381,14 @@ fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
     let cookie = roots.log_in();
     roots.wait("open query log", || roots.queries(&cookie).0 == 200);
     assert!(
-        roots.log().contains("the query log is open"),
+        roots.log().contains("the query log is ready"),
         "{}",
         roots.log()
     );
     drop(server);
 }
 
-/// The server answers DNS and its API while the gate holds the writer of the query log before its
+/// The server answers DNS and its API while the gate holds the start of the query log before its
 /// place settles, and the log opens once the gate lets go.
 ///
 /// Breaks with the place settled on the start path: the gate then holds the start itself, and the

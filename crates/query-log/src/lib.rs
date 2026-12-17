@@ -196,8 +196,8 @@ pub mod reads;
 pub(crate) mod reads;
 pub use index::Carried;
 pub use reads::{
-    Ask, BodyChunk, Busy, CHUNK_BYTES, Fault, FaultKind, PageBody, READ_THREADS, READ_TIME,
-    ReadError,
+    Ask, BodyChunk, BodyHold, Busy, CHUNK_BYTES, Fault, FaultKind, PageBody, READ_THREADS,
+    READ_TIME, ReadError,
 };
 // The fixtures of the shape of a page, for the tests of the route in `api`. A debug build alone
 // holds them, as it holds every hook of `test-support`.

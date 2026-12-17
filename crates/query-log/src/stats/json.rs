@@ -3,9 +3,8 @@
 //!
 //! The names, the order of the fields, the words and the rules of the fields that are left out
 //! are those of the routes. A test of the API crate holds the two together: the bytes of each
-//! writer and those of the types of its route, for the same answer. Each writer adds the one
-//! field that the new store gives and the routes do not have yet: `estimated` last in an hour,
-//! and `rounded_to_days` last in a top list. Each is left out where it is false.
+//! writer and those of the types of its route, for the same answer, `estimated` last in an hour
+//! and `rounded_to_days` last in a top list too. Each of those two is left out where it is false.
 
 use std::collections::BTreeMap;
 
@@ -79,7 +78,7 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// One hour, in the fields of `Hour` of the route, and `estimated`.
+/// One hour, in the fields of `Hour` of the route.
 #[derive(Serialize)]
 pub(super) struct HourOut {
     hour: i64,

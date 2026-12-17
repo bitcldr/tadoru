@@ -626,6 +626,44 @@ fn a_store_in_memory_takes_its_id_from_the_place_file() {
     assert!(!roots.state.join("telemetry").exists());
 }
 
+/// The wait of the tests for the publish of the intake returns once each row that the intake
+/// took is in the snapshot of the flow, on a clock that no ticker steps, so nothing else
+/// publishes the rows. Break: return once the intake took them.
+#[test]
+fn the_wait_for_the_publish_holds_each_row_that_the_intake_took() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = Manual::at(NOW);
+    let running = crate::testing::store_on_disk_at(root.path(), Privacy::STORE_ALL, &clock);
+    running.log.record(row(NOW, 1));
+    running.log.record(row(NOW, 2));
+    crate::testing::until_published(&running.store, &clock);
+    let flow = running.store.flow().unwrap();
+    assert_eq!(flow.published_snapshot().waiting().count(), 2);
+}
+
+/// A hold of the intake of the tests keeps each item in the queue, which the count of the queue
+/// shows, and its drop lets the intake take them. Break: look at no hold in the intake, and the
+/// queue empties while the hold lives.
+#[test]
+fn a_hold_of_the_intake_keeps_the_items_in_the_queue() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = Manual::at(NOW);
+    let running = crate::testing::store_on_disk_at(root.path(), Privacy::STORE_ALL, &clock);
+    let held = crate::testing::hold_intake(&running.store);
+    assert!(
+        held.until_held(PATIENCE),
+        "the intake never reached the hold"
+    );
+    for n in 0..5 {
+        running.log.record(row(NOW, n));
+    }
+    assert_eq!(crate::testing::queued(&running.store), Some(5));
+    drop(held);
+    until("the intake takes the queue", || {
+        crate::testing::queued(&running.store) == Some(0)
+    });
+}
+
 /// Place `asked` with every column stored, and the part of the log made first.
 fn place(running: &mut Running, asked: crate::mount::Asked) {
     crate::testing::make_part(&asked.state_root);
@@ -865,6 +903,40 @@ fn a_move_to_memory_records_the_old_copy_and_a_look_ends_it() {
     ));
     assert_eq!(recorded(&roots).cleanup, None);
     assert_eq!(running.store.old_copy(), None);
+}
+
+/// A start whose writes stop after the publish of its flow and before its ids, as a hold of the
+/// backups that fails: the reads and the health both say that the log is off, with the same
+/// reason. Break: let the health say `opening` for a flow with no ids.
+#[test]
+fn a_start_that_stops_before_its_ids_is_off_in_the_reads_and_the_health() {
+    let roots = crate::mount_tests::roots();
+    let (mut running, _clock, _ticking) = unplaced();
+    let asked = on_the_disk(&roots);
+    crate::testing::make_part(&asked.state_root);
+    let keep_out: Arc<dyn crate::KeepBackupsOut> = Arc::new(|| {
+        Err(crate::StoreError::Unopenable {
+            path: std::path::PathBuf::from("prune.lock"),
+            problem: String::from("the hold of the test fails"),
+        })
+    });
+    running
+        .placer
+        .place(asked, Privacy::STORE_ALL, false, keep_out);
+    until("the publish of a flow whose writes stopped", || {
+        let (reports, health) = running.store.reports();
+        reports.effective.is_some() && health.is_some_and(|health| health.writes_stopped.is_some())
+    });
+    let (reports, _) = running.store.reports();
+    assert_eq!(reports.lifecycle, Lifecycle::Failed, "{reports:?}");
+    let Some(Off::Unopenable { problem }) = &reports.off else {
+        panic!("{reports:?}");
+    };
+    assert!(problem.contains("the hold of the backups"), "{problem}");
+    assert_eq!(
+        running.store.flow().err(),
+        Some(Unready::Off(reports.off.clone()))
+    );
 }
 
 /// A stop that comes right before the record of a move to memory records nothing: the place
