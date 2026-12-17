@@ -25,18 +25,26 @@ impl Drop for Server {
     }
 }
 
-/// The names of the old query log that an older build could leave in the state root.
+/// The names of the old query log that an older build could leave in the state root, written out,
+/// so a change of a constant of the code cannot change what this test plants: the store and its
+/// side files, the copy of a rewrite with its side files, a file that a publication held aside,
+/// and a damaged log set aside with its numbered sibling.
 fn old_log_names() -> Vec<String> {
-    let file = query_log::FILE;
-    let copy = format!("{file}{}", state::rewrite::COPY_SUFFIX);
-    let mut names = Vec::new();
-    for base in [file, copy.as_str()] {
-        for side in ["", "-wal", "-shm", "-journal"] {
-            names.push(format!("{base}{side}"));
-        }
-    }
-    names.push(format!("{copy}-aside-1-2-3-{}", "0".repeat(64)));
-    names
+    [
+        "telemetry.sqlite",
+        "telemetry.sqlite-wal",
+        "telemetry.sqlite-shm",
+        "telemetry.sqlite-journal",
+        "telemetry.sqlite.rewrite",
+        "telemetry.sqlite.rewrite-wal",
+        "telemetry.sqlite.rewrite-shm",
+        "telemetry.sqlite.rewrite-journal",
+        "telemetry.sqlite.rewrite-aside-1-2-3-0000000000000000000000000000000000000000000000000000000000000000",
+        "telemetry.sqlite.damaged-20261201T000000Z",
+        "telemetry.sqlite.damaged-20261201T000000Z.1",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// The bytes, the mode and the inode of a file.
@@ -86,8 +94,9 @@ fn answers(listen: &str) -> bool {
 }
 
 /// The steps of the start of a server on `dir` that listens on `port` alone, until `timer`, the
-/// last one, within a minute, and the server, still running.
-fn started_until_the_timer(dir: &Path, port: u16) -> (Server, Vec<String>) {
+/// last one, within a minute, the server, still running, and the field `files` of each warning of
+/// the files of the store of before.
+fn started_until_the_timer(dir: &Path, port: u16) -> (Server, Vec<String>, Vec<String>) {
     let config = dir.join("config");
     let runtime = dir.join("run");
     std::fs::create_dir_all(&config).unwrap();
@@ -124,19 +133,28 @@ fn started_until_the_timer(dir: &Path, port: u16) -> (Server, Vec<String>) {
             let said = value["step"]
                 .as_str()
                 .or_else(|| value["fields"]["step"].as_str())
-                .map(str::to_owned);
-            if let Some(said) = said
-                && sent.send(said).is_err()
-            {
-                return;
+                .map(|step| format!("step:{step}"));
+            let warned = value["fields"]["files"]
+                .as_str()
+                .or_else(|| value["files"].as_str())
+                .map(|files| format!("files:{files}"));
+            for said in said.into_iter().chain(warned) {
+                if sent.send(said).is_err() {
+                    return;
+                }
             }
         }
     });
     let deadline = Instant::now() + Duration::from_secs(60);
-    let mut seen = Vec::new();
+    let (mut seen, mut warned) = (Vec::new(), Vec::new());
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         match received.recv_timeout(left) {
-            Ok(step) => {
+            Ok(said) => {
+                if let Some(files) = said.strip_prefix("files:") {
+                    warned.push(files.to_owned());
+                    continue;
+                }
+                let step = said.strip_prefix("step:").unwrap_or(&said).to_owned();
                 let done = step == "timer";
                 seen.push(step);
                 if done {
@@ -146,14 +164,15 @@ fn started_until_the_timer(dir: &Path, port: u16) -> (Server, Vec<String>) {
             Err(_) => break,
         }
     }
-    (server, seen)
+    (server, seen, warned)
 }
 
 /// A real start beside every name of the old query log, each with bytes and a mode of its own,
 /// among them a rewrite of the old store that stopped and left its copy, the side files of the copy
 /// and a file aside that no sweep can sort out, gets to its last step and answers DNS. Each name
 /// keeps its bytes, its mode and its inode while the server runs and after it stops: the start
-/// sweeps the copies of the state file alone. Break: `Store::ALL` in the sweep of the start, which
+/// sweeps the copies of the state file alone. The one warning of the start names exactly those
+/// files. Break: `Store::ALL` in the sweep of the start, which
 /// deletes the copy of a rewrite of the old store and its side files, and stops the start at the
 /// file aside.
 #[test]
@@ -171,9 +190,19 @@ fn a_start_leaves_every_file_of_the_old_query_log() {
     assert!(before.iter().all(|(_, found)| found.is_some()));
 
     let port = common::port();
-    let (server, seen) = started_until_the_timer(dir.path(), port);
+    let (server, seen, warned) = started_until_the_timer(dir.path(), port);
     assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
     assert!(answers(&format!("127.0.0.1:{port}")), "DNS answers");
+    // One warning, whose entries are exactly the names planted, each once.
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let mut entries: Vec<String> = warned[0].split(", ").map(str::to_owned).collect();
+    entries.sort();
+    let mut planted: Vec<String> = old_log_names()
+        .iter()
+        .map(|name| state.join(name).display().to_string())
+        .collect();
+    planted.sort();
+    assert_eq!(entries, planted, "the entries of the warning");
     assert_eq!(old_log_in(&state), before, "while the server runs");
     drop(server);
     assert_eq!(old_log_in(&state), before, "after the server stopped");
@@ -208,7 +237,7 @@ fn an_aside_of_the_old_store_does_not_refuse_a_start_after_memory() {
     )
     .unwrap();
     let port = common::port();
-    let (server, seen) = started_until_the_timer(dir.path(), port);
+    let (server, seen, _) = started_until_the_timer(dir.path(), port);
     assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
     assert!(answers(&format!("127.0.0.1:{port}")), "DNS answers");
     drop(server);

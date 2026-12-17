@@ -424,10 +424,14 @@ fn restore(roots: &crate::mount_tests::Roots) {
     std::fs::set_permissions(&roots.runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The room credits the files of `log/YYYY/MM/DD/`, `set-aside/` and `rollups/`, and the files of
-/// the store of before at the top. The other files at the top, a file at another depth of `log/`
-/// and a folder that the tree does not have are not credited. A file with two names in one half counts once. A file with a name outside the tree,
-/// and a link, refuse. Breaks: credit no file of `set-aside/`, or credit each name.
+/// The room credits the files of `log/YYYY/MM/DD/`, `set-aside/` and `rollups/`, and each regular
+/// file of the store of before at the top: each of its eleven names, the main file and its three
+/// side files, the copy of a rewrite and its three side files, a file that a rewrite held aside,
+/// and a damaged file with its numbered sibling, each of a size of its own. The other files at the
+/// top, the markers of a reset among them, a file at another depth of `log/` and a folder that the
+/// tree does not have are not credited. A file with two names in one half counts once. A file with
+/// a name outside the tree, and a link, refuse. Breaks: credit no file of `set-aside/`, or credit
+/// each name; leave a side file of the store of before out, such as `telemetry.sqlite-shm`.
 #[test]
 fn the_room_credits_log_and_rollups_once_and_no_link() {
     let roots = roots();
@@ -441,16 +445,38 @@ fn the_room_credits_log_and_rollups_once_and_no_link() {
     let aside = tree.join("set-aside/log-2026-12-07-001.seg.damaged-20261207T101500Z");
     write(&aside, 200 << 10);
     write(&tree.join("state.sqlite"), 100 << 10);
-    write(&tree.join("telemetry.sqlite"), 100 << 10);
+    // The files of the store of before at the top, each of its eleven names, written out. Each
+    // takes room of the tmpfs, so each counts, and none refuses. Each has a size of its own, so a
+    // count that leaves one out, or counts one twice, misses the sum. The two markers of a reset
+    // take a few bytes, and count nothing.
+    let old = [
+        "telemetry.sqlite",
+        "telemetry.sqlite-wal",
+        "telemetry.sqlite-shm",
+        "telemetry.sqlite-journal",
+        "telemetry.sqlite.rewrite",
+        "telemetry.sqlite.rewrite-wal",
+        "telemetry.sqlite.rewrite-shm",
+        "telemetry.sqlite.rewrite-journal",
+        "telemetry.sqlite.rewrite-aside-1-2-3-x",
+        "telemetry.sqlite.damaged-20261201T000000Z",
+        "telemetry.sqlite.damaged-20261201T000000Z.1",
+    ];
+    for (at, name) in old.iter().enumerate() {
+        write(&tree.join(name), (100 + 8 * at) << 10);
+    }
+    write(&tree.join("telemetry.reset"), 4 << 10);
+    write(&tree.join("telemetry.reset.new"), 4 << 10);
     write(&tree.join("redaction.pending"), 4 << 10);
     write(&tree.join("log/2026/stray"), 50 << 10);
     write(&tree.join("other/file"), 30 << 10);
-    // The file of the store of before at the top counts in the room, as it takes room of the
-    // tmpfs, and refuses nothing.
     let credited = blocks_of(&segment)
         + blocks_of(&month)
         + blocks_of(&aside)
-        + blocks_of(&tree.join("telemetry.sqlite"));
+        + old
+            .iter()
+            .map(|name| blocks_of(&tree.join(name)))
+            .sum::<u64>();
     let _fake = tmpfs(&roots.runtime, 0);
     let asked = memory(&roots, 128, ID);
     assert_eq!(held(&asked), credited);

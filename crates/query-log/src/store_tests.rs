@@ -528,10 +528,33 @@ fn captured() -> (tracing::subscriber::DefaultGuard, Arc<Mutex<Vec<u8>>>) {
     (tracing::subscriber::set_default(subscriber), kept.0)
 }
 
-/// The files of the store of before in the state root, and in the directory of a store in
-/// memory that `telemetry.place` names, get one warning that names each, and stay as they were,
-/// with the same bytes: also a file that nobody can read, as the look lists folders and opens no
-/// file. Break: look at the state root alone.
+/// The names of the store of before that an older build could leave in a folder, each written
+/// out here apart from the code that knows them: the main file and its side files, the copy of a
+/// rewrite with its side files and a file that a rewrite held aside, and two damaged files of one
+/// second.
+fn names_of_the_store_of_before() -> Vec<&'static str> {
+    vec![
+        "telemetry.sqlite",
+        "telemetry.sqlite-wal",
+        "telemetry.sqlite-shm",
+        "telemetry.sqlite-journal",
+        "telemetry.sqlite.rewrite",
+        "telemetry.sqlite.rewrite-wal",
+        "telemetry.sqlite.rewrite-shm",
+        "telemetry.sqlite.rewrite-journal",
+        "telemetry.sqlite.rewrite-aside-1-2-3-x",
+        "telemetry.sqlite.damaged-20261201T000000Z",
+        "telemetry.sqlite.damaged-20261201T000000Z.1",
+    ]
+}
+
+/// Every name of the store of before, in the state root, in the directory in memory that
+/// `telemetry.place` names as its place, and in the one that it names as the place of a cleanup
+/// that waits, gets one warning. The warning names exactly those files, each once, and no other:
+/// not the two markers of a reset of an older build, and no neighbour with a longer name. Each
+/// file stays as it was, with the same bytes, also a file that nobody can read, as the look lists
+/// folders and opens no file. Breaks: look at the state root alone; lose the arm of the copy of a
+/// rewrite; lose the suffix of a damaged file.
 #[test]
 fn the_files_of_the_store_of_before_are_named_and_left_as_they_are() {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -544,7 +567,11 @@ fn the_files_of_the_store_of_before_are_named_and_left_as_they_are() {
     let id = crate::StoreId::from_bytes([5; 16]);
     let memory = runtime.join(id.directory_name());
     std::fs::create_dir(&memory).unwrap();
+    let cleanup_id = crate::StoreId::from_bytes([6; 16]);
+    let cleanup = runtime.join(cleanup_id.directory_name());
+    std::fs::create_dir(&cleanup).unwrap();
     let held = memory.metadata().unwrap();
+    let cleaned = cleanup.metadata().unwrap();
     crate::place_file::write(
         &state,
         &crate::place_file::Recorded {
@@ -553,18 +580,30 @@ fn the_files_of_the_store_of_before_are_named_and_left_as_they_are() {
             boot: crate::place_file::BootId::current(),
             runtime_root: None,
             state_root: None,
-            cleanup: None,
+            cleanup: Some(crate::place_file::Cleanup {
+                place: crate::Place::new(crate::Root::Runtime, cleanup_id),
+                identity: (cleaned.dev(), cleaned.ino()),
+                boot: crate::place_file::BootId::current(),
+                runtime_root: None,
+            }),
         },
     )
     .unwrap();
-    let old = [
-        state.join("telemetry.sqlite"),
-        state.join("telemetry.sqlite-wal"),
-        state.join("telemetry.sqlite-shm"),
-        state.join("telemetry.sqlite.damaged-x"),
-        memory.join("telemetry.sqlite"),
+    let mut old = Vec::new();
+    for folder in [&state, &memory, &cleanup] {
+        for name in names_of_the_store_of_before() {
+            old.push(folder.join(name));
+        }
+    }
+    // Beside them, the markers of a reset and neighbours that no warning names.
+    let left_out = [
+        memory.join("telemetry.reset"),
+        memory.join("telemetry.reset.new"),
+        state.join("telemetry.sqlite.bak"),
+        state.join("telemetry.sqlite-other"),
+        state.join("telemetry.sqlite.rewrites"),
     ];
-    for (n, path) in old.iter().enumerate() {
+    for (n, path) in old.iter().chain(&left_out).enumerate() {
         std::fs::write(path, format!("old bytes {n}")).unwrap();
     }
     std::fs::set_permissions(&old[0], std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -581,15 +620,25 @@ fn the_files_of_the_store_of_before_are_named_and_left_as_they_are() {
         .filter(|line| line.contains("an older build"))
         .collect();
     assert_eq!(warnings.len(), 1, "{lines}");
-    for path in &old {
-        assert!(
-            warnings[0].contains(&path.display().to_string()),
-            "{} is not named: {lines}",
-            path.display()
-        );
-    }
+    // The exact list of the look, and the exact entries of the line, against the names above.
+    let mut want = old.clone();
+    want.sort();
+    let named = hooks::warnings(&state);
+    let mut looked = named.last().cloned().unwrap();
+    looked.sort();
+    assert_eq!(looked, want, "the files of the look");
+    let files = warnings[0]
+        .split("files=")
+        .nth(1)
+        .and_then(|rest| rest.split(" these files").next())
+        .unwrap();
+    let mut entries: Vec<String> = files.split(", ").map(str::to_owned).collect();
+    entries.sort();
+    let mut expected: Vec<String> = want.iter().map(|path| path.display().to_string()).collect();
+    expected.sort();
+    assert_eq!(entries, expected, "the entries of the line: {lines}");
     std::fs::set_permissions(&old[0], std::fs::Permissions::from_mode(0o600)).unwrap();
-    for (n, path) in old.iter().enumerate() {
+    for (n, path) in old.iter().chain(&left_out).enumerate() {
         assert_eq!(
             std::fs::read(path).unwrap(),
             format!("old bytes {n}").as_bytes()

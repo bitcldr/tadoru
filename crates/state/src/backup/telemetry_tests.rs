@@ -6,16 +6,27 @@ use super::*;
 use ::query_log::place_file::{self, Recorded};
 use ::query_log::{Place, Root, StoreId};
 
-/// A state root of [`a_server`] beside `telemetry.sqlite` of an older build, with its `-wal`,
-/// and the archive asks for the query log.
+/// The names that the store of an older build could leave in the state root.
+const OLD_NAMES: [&str; 11] = [
+    "telemetry.sqlite",
+    "telemetry.sqlite-wal",
+    "telemetry.sqlite-shm",
+    "telemetry.sqlite-journal",
+    "telemetry.sqlite.rewrite",
+    "telemetry.sqlite.rewrite-wal",
+    "telemetry.sqlite.rewrite-shm",
+    "telemetry.sqlite.rewrite-journal",
+    "telemetry.sqlite.rewrite-aside-1-2-3-x",
+    "telemetry.sqlite.damaged-20261201T000000Z",
+    "telemetry.sqlite.damaged-20261201T000000Z.1",
+];
+
+/// A state root of [`a_server`] beside every file of the query log of an older build, and the
+/// archive asks for the query log.
 fn with_an_old_log() -> (tempfile::TempDir, What) {
     let (dir, mut what) = a_server();
-    for side in ["", "-wal"] {
-        std::fs::write(
-            what.state_root.join(format!("{}{side}", ::query_log::FILE)),
-            b"rows of an older build",
-        )
-        .unwrap();
+    for name in OLD_NAMES {
+        std::fs::write(what.state_root.join(name), b"rows of an older build").unwrap();
     }
     what.telemetry = true;
     (dir, what)
@@ -213,13 +224,42 @@ fn a_restore_holds_back_the_old_query_log_of_an_archive() {
     // An archive as this build writes it holds none.
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     assert!(!staged.holds_old_log());
+
+    // The stage checks the bytes of the file against its manifest before it holds the file back:
+    // a file whose bytes differ from the hash that the manifest lists is refused.
+    let mut manifest = manifest_of(&archive).unwrap();
+    manifest.entries.push(Entry {
+        path: PathBuf::from(::query_log::FILE),
+        bytes: 19,
+        blake3: blake3::hash(b"rows of the archive").to_hex().to_string(),
+        encrypted: false,
+    });
+    let listed = dir.path().join("listed.tar.gz");
+    rewrite_with(&archive, &listed, &manifest);
+    let tampered = dir.path().join("tampered.tar.gz");
+    with_unlisted(&listed, &tampered, |writing: &mut tar::Builder<Vec<u8>>| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(19);
+        header.set_mode(0o640);
+        header.set_cksum();
+        writing
+            .append_data(
+                &mut header,
+                Path::new("state").join(::query_log::FILE),
+                &b"rows of the ARCHIVE"[..],
+            )
+            .unwrap();
+    });
+    assert!(stage(&tampered, "0.1.0", what.passphrase.as_ref()).is_err());
 }
 
-/// An archive that names a file of the old query log other than `telemetry.sqlite`, the copy of a
-/// rewrite, a file aside of one or a damaged log set aside, in its manifest or among the entries
-/// that it unpacks, in any case, is refused at the stage, and the file of the node at that name
-/// keeps its bytes, its mode and its inode. Break: drop the names of the old query log from the
-/// reserved names, and the archive stages, so a restore puts the file of the archive in place.
+/// An archive that names a file of the old query log other than `telemetry.sqlite`, its side files,
+/// the copy of a rewrite with its side files, a file aside of one or a damaged log set aside, in its
+/// manifest or among the entries that it unpacks, in any case, is refused at the stage, a side file
+/// of `telemetry.sqlite` as a side file and each other name as one of the old query log, and the
+/// file of the node at that name keeps its bytes, its mode and its inode. Break: drop the names of
+/// the old query log from the reserved names, and the archive stages, so a restore puts the file of
+/// the archive in place.
 #[test]
 fn an_archive_that_names_another_file_of_the_old_query_log_is_refused() {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -236,23 +276,32 @@ fn an_archive_that_names_another_file_of_the_old_query_log_is_refused() {
             metadata.ino(),
         )
     };
-    for name in [
-        "telemetry.sqlite.rewrite",
-        "telemetry.sqlite.rewrite-aside-1-2-3-0000",
-        "telemetry.sqlite.damaged-20261124T101530Z",
-        "Telemetry.Sqlite.Rewrite",
-    ] {
+    // Every name of the old store but the main file, which stages and is held back, and one in
+    // another case.
+    for name in OLD_NAMES[1..]
+        .iter()
+        .copied()
+        .chain(["Telemetry.Sqlite.Rewrite"])
+    {
         let node = what.state_root.join(name.to_ascii_lowercase());
         std::fs::write(&node, b"rows of this node").unwrap();
         std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o640)).unwrap();
         let before = found(&node);
+        // A side file of a database (a name that ends `.sqlite` before `-wal`, `-shm` or
+        // `-journal`) is refused as one, before its name is judged as one of the old store. Each
+        // other name, the side files of the copy of a rewrite too, is refused as a name of the old
+        // query log.
+        let side = [".sqlite-wal", ".sqlite-shm", ".sqlite-journal"]
+            .iter()
+            .any(|end| name.to_ascii_lowercase().ends_with(end));
+        let refusal = match side {
+            true => SIDE_FILE_REFUSAL,
+            false => OLD_LOG_REFUSAL,
+        };
 
         with_listed(&archive, &crafted, name, b"rows of the archive");
         let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
-        assert!(
-            error.to_string().contains(OLD_LOG_REFUSAL),
-            "{name}: {error}"
-        );
+        assert!(error.to_string().contains(refusal), "{name}: {error}");
 
         with_unlisted(&archive, &crafted, |writing: &mut tar::Builder<Vec<u8>>| {
             let mut header = tar::Header::new_gnu();
@@ -265,7 +314,7 @@ fn an_archive_that_names_another_file_of_the_old_query_log_is_refused() {
         });
         let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
         assert!(
-            error.to_string().contains(OLD_LOG_REFUSAL),
+            error.to_string().contains(refusal),
             "{name}, unlisted: {error}"
         );
         assert_eq!(found(&node), before, "{name}");
