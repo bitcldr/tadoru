@@ -57,7 +57,7 @@ fn with_runtime(roots: &Roots, runtime: &Path) -> Asked {
 /// The problem of the report, where the old place does not read because the runtime root is not
 /// the one that held the copy. Such a report names no directory: the path under the root of now is
 /// known not to be the copy.
-fn unread(telemetry: &Telemetry) -> String {
+fn unread(telemetry: &crate::Running) -> String {
     match telemetry.store.old_copy() {
         Some(OldCopy::Unread {
             problem,
@@ -68,7 +68,7 @@ fn unread(telemetry: &Telemetry) -> String {
     }
 }
 
-fn is_left(telemetry: &Telemetry) -> bool {
+fn is_left(telemetry: &crate::Running) -> bool {
     matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_)))
 }
 
@@ -345,7 +345,7 @@ fn an_upgrade_that_fails_runs_the_store_only_where_the_file_names_it() {
             Step::SyncDirectory => found,
         };
         assert_eq!(recorded(&roots), expected, "{step:?}");
-        assert!(copy.join(FILE).exists());
+        assert!(copy.join("log").exists());
 
         for changed in [
             Recorded {
@@ -361,9 +361,12 @@ fn an_upgrade_that_fails_runs_the_store_only_where_the_file_names_it() {
             hook::arm(&roots.state, step, hook::Outcome::Fail);
             let telemetry = started(asked(&roots, Storage::Memory));
             assert!(
-                matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. })),
+                matches!(
+                    super::place_file_start_tests::off_of(&telemetry.store),
+                    Some(Off::PlaceUnrecorded { .. })
+                ),
                 "{step:?} {changed:?}: {:?}",
-                telemetry.store.off()
+                super::place_file_start_tests::off_of(&telemetry.store)
             );
             drop(telemetry);
         }

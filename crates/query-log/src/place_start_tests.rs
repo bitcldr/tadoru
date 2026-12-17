@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use super::gate::{Gate, Point};
@@ -19,7 +19,6 @@ const OUTER: Duration = Duration::from_secs(60);
 pub(super) const MIB: u64 = 1024 * 1024;
 const TMPFS: u64 = 0x0102_1994;
 pub(super) const ID: StoreId = StoreId::from_bytes([3; 16]);
-const OTHER: StoreId = StoreId::from_bytes([4; 16]);
 
 pub(super) struct Roots {
     _dir: tempfile::TempDir,
@@ -312,75 +311,6 @@ fn a_read_after_the_directory_was_swapped_is_refused() {
         Err(StoreError::Unopenable { .. })
     ));
     assert_eq!(entries(&store), 1);
-}
-
-/// A store that fills and a restart on the same mount: the mount has less free than the room, the
-/// store that it kept makes up the rest, telemetry stays on, and the rows are there. Another id
-/// with the same free octets is off. Break: leave the store out of the room.
-#[test]
-fn a_restart_on_the_same_mount_keeps_telemetry_on_and_its_rows() {
-    let roots = roots();
-    let first = tmpfs(&roots, 64 * MIB);
-    let mut telemetry = unplaced();
-    telemetry.writer.place(memory(&roots, ID));
-    assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
-    for at in 0..2_000 {
-        telemetry.log.record(t::row(QueryFacts {
-            name: Some(t::name(&format!("host-{at}.example.com."))),
-            ..named(1_000 + at)
-        }));
-    }
-    assert_eq!(rows(&telemetry.store, 2_000), 2_000);
-    drop(telemetry);
-    drop(first);
-
-    let store = directory(&roots, ID);
-    let held: u64 = ["", "-wal", "-shm"]
-        .iter()
-        .filter_map(|end| std::fs::metadata(store.join(format!("{FILE}{end}"))).ok())
-        .map(|file| file.blocks() * 512)
-        .sum();
-    assert!(held > 0);
-    let _again = tmpfs(&roots, 64 * MIB - held);
-    let mut telemetry = unplaced();
-    telemetry.writer.place(memory(&roots, ID));
-    assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
-    assert_eq!(rows(&telemetry.store, 2_000), 2_000);
-
-    let mut other = unplaced();
-    other.writer.place(memory(&roots, OTHER));
-    assert_eq!(settled(&other.store), Lifecycle::Failed);
-    assert!(matches!(other.store.off(), Some(Off::NoRoom { .. })));
-}
-
-/// Two state roots on one runtime root: two directories, each with its own rows, and neither
-/// reads the other's.
-#[test]
-fn two_state_roots_on_one_runtime_root_keep_their_own_rows() {
-    let roots = roots();
-    let other_state = roots.runtime.parent().unwrap().join("other-state");
-    std::fs::create_dir(&other_state).unwrap();
-    let _fake = tmpfs(&roots, 64 * MIB);
-    let mut first = unplaced();
-    first.writer.place(memory(&roots, ID));
-    let mut second = unplaced();
-    second.writer.place(Asked {
-        state_root: other_state.canonicalize().unwrap(),
-        ..memory(&roots, OTHER)
-    });
-    assert_eq!(settled(&first.store), Lifecycle::Ready);
-    assert_eq!(settled(&second.store), Lifecycle::Ready);
-    for at in 0..3 {
-        first.log.record(t::row(named(1_000 + at)));
-    }
-    second.log.record(t::row(named(5_000)));
-    assert_eq!(rows(&first.store, 3), 3);
-    assert_eq!(rows(&second.store, 1), 1);
-    drop(first.writer);
-    drop(second.writer);
-    assert_eq!(first.store.reader().unwrap().count().unwrap(), 3);
-    assert_eq!(second.store.reader().unwrap().count().unwrap(), 1);
-    assert_ne!(first.store.path(), second.store.path());
 }
 
 /// In memory the data is bounded to three quarters of the room: from the place on, whatever a

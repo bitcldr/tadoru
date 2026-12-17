@@ -297,6 +297,12 @@ impl LogStore {
         self.reports().0.old_copy
     }
 
+    /// Whether the start still owes a look at an old copy, for the tests of the look.
+    #[cfg(test)]
+    pub(crate) fn watches_old_copy(&self) -> bool {
+        self.inner.stage.watches()
+    }
+
     /// Write what `privacy` lets a row hold, from the next item that the intake takes: in every
     /// phase of the start too, as the switches are the flow's own from its first phase.
     pub fn set_privacy(&self, privacy: Privacy) {

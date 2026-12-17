@@ -82,8 +82,8 @@ fn in_memory_with_a_row(roots: &Roots) -> (Recorded, PathBuf) {
 }
 
 /// Whether the writer owes no look at an old copy, so no later look can end or report one.
-fn watches_nothing(telemetry: &Telemetry) -> bool {
-    telemetry.store.stage.watching.lock().unwrap().is_none()
+fn watches_nothing(telemetry: &crate::Running) -> bool {
+    !telemetry.store.watches_old_copy()
 }
 
 /// A copy that starts in memory beside its original, which runs: the copy gets an id and a
@@ -104,14 +104,14 @@ fn a_copy_in_memory_beside_its_original_gets_a_store_of_its_own() {
         copy.store.lifecycle(),
         Lifecycle::Ready,
         "{:?}",
-        copy.store.off()
+        super::place_file_start_tests::off_of(&copy.store)
     );
     let b_record = recorded(&b);
     assert_ne!(b_record.place.id(), a_record.place.id());
     assert_eq!(b_record.place.root(), Root::Runtime);
     assert_eq!(b_record.state_root, Some(identity(&b.state)));
     assert!(b_record.to_text().contains("version = 3\n"));
-    assert_eq!(copy.store.reader().unwrap().count().unwrap(), 0);
+    assert_eq!(super::place_file_start_tests::rows(&copy.store, 0), 0);
     assert_eq!(rows(&original.store, 1), 1);
     assert_eq!(recorded(&a), a_record);
     assert_eq!(stores_in(&a.runtime), {
@@ -211,7 +211,7 @@ fn a_copy_on_the_disk_then_in_memory_never_takes_the_directory_of_its_original()
     let copy = started(asked(&b, Storage::Memory));
     assert_eq!(copy.store.lifecycle(), Lifecycle::Ready);
     assert_ne!(recorded(&b).place.id(), a_record.place.id());
-    assert_eq!(copy.store.reader().unwrap().count().unwrap(), 0);
+    assert_eq!(super::place_file_start_tests::rows(&copy.store, 0), 0);
     drop(copy);
     assert_eq!(bytes_under(&a_directory), before);
 }
@@ -263,7 +263,7 @@ fn a_record_in_memory_of_version_one_or_two_gets_a_new_id() {
         assert_ne!(upgraded.place.id(), a_record.place.id(), "{version}");
         assert_eq!(upgraded.state_root, Some(identity(&a.state)), "{version}");
         assert_eq!(
-            original.store.reader().unwrap().count().unwrap(),
+            super::place_file_start_tests::rows(&original.store, 0),
             0,
             "{version}"
         );
@@ -296,9 +296,12 @@ fn a_new_id_whose_write_fails_before_its_rename_keeps_the_log_off() {
         hook::arm(&b.state, Step::BeforeRename, hook::Outcome::Fail);
         let copy = started(asked(&b, storage));
         assert!(
-            matches!(copy.store.off(), Some(Off::PlaceUnwritten { .. })),
+            matches!(
+                super::place_file_start_tests::off_of(&copy.store),
+                Some(Off::PlaceUnwritten { .. })
+            ),
             "{storage:?}: {:?}",
-            copy.store.off()
+            super::place_file_start_tests::off_of(&copy.store)
         );
         assert_eq!(copy.store.old_copy(), None, "{storage:?}");
         assert!(watches_nothing(&copy), "{storage:?}");
@@ -339,9 +342,12 @@ fn a_new_id_whose_sync_fails_keeps_the_log_off_and_runs_at_the_next_start() {
         hook::arm(&b.state, Step::SyncDirectory, hook::Outcome::Fail);
         let copy = started(asked(&b, storage));
         assert!(
-            matches!(copy.store.off(), Some(Off::PlaceUnrecorded { .. })),
+            matches!(
+                super::place_file_start_tests::off_of(&copy.store),
+                Some(Off::PlaceUnrecorded { .. })
+            ),
             "{storage:?}: {:?}",
-            copy.store.off()
+            super::place_file_start_tests::off_of(&copy.store)
         );
         assert_eq!(copy.store.old_copy(), None, "{storage:?}");
         let written = recorded(&b);
@@ -376,7 +382,7 @@ fn a_record_of_the_state_root_of_another_identity_runs_on_the_disk_when_its_writ
             telemetry.store.lifecycle(),
             Lifecycle::Ready,
             "{step:?}: {:?}",
-            telemetry.store.off()
+            super::place_file_start_tests::off_of(&telemetry.store)
         );
         telemetry.log.record(named(1_000));
         assert_eq!(rows(&telemetry.store, 1), 1, "{step:?}");
@@ -399,7 +405,7 @@ fn a_state_root_whose_identity_does_not_read_writes_nothing() {
         let telemetry = started(asked(&a, storage));
         let words = match storage {
             Storage::Memory => {
-                let off = telemetry.store.off();
+                let off = super::place_file_start_tests::off_of(&telemetry.store);
                 assert!(matches!(off, Some(Off::PlaceUnrecorded { .. })), "{off:?}");
                 off.unwrap().to_string()
             }

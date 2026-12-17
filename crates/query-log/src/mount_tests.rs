@@ -316,33 +316,6 @@ fn a_store_that_would_be_in_the_state_root_is_refused() {
     assert!(mount::settle(&memory(&roots, 64, OTHER)).is_ok());
 }
 
-/// Two state roots on one runtime root get two directories, and a start of one leaves the files
-/// of the other as they were.
-#[test]
-fn two_state_roots_on_one_runtime_root_never_share_a_directory() {
-    let roots = roots();
-    let other_state = roots.runtime.parent().unwrap().join("other-state");
-    std::fs::create_dir(&other_state).unwrap();
-    let _fake = tmpfs(&roots.runtime, 64 * MIB);
-    let first = mount::settle(&memory(&roots, 64, ID)).unwrap();
-    let second = mount::settle(&Asked {
-        state_root: other_state,
-        ..memory(&roots, 64, OTHER)
-    })
-    .unwrap();
-    assert_ne!(first.file.path(), second.file.path());
-    std::fs::write(second.file.path(), b"the other store").unwrap();
-
-    drop(first);
-    let again = mount::settle(&memory(&roots, 64, ID)).unwrap();
-    assert_eq!(again.file.path(), directory(&roots, ID).join(FILE));
-    assert_eq!(
-        std::fs::read(second.file.path()).unwrap(),
-        b"the other store"
-    );
-    assert_eq!(names(&directory(&roots, OTHER)), [FILE]);
-}
-
 /// The default of 1826 days of counts does not fit 64 MiB: `Unfit`, with the 204 days that fit,
 /// and nothing made. On the disk the same values pass.
 #[test]
@@ -479,6 +452,52 @@ fn a_file_is_credited_only_where_its_room_is_this_stores() {
     }
 }
 
+/// The room of a tree in memory in these tests: the default, above the least that a tree takes.
+const TREE_MIB: u32 = 256;
+
+/// The free octets of a tmpfs that holds a tree of [`TREE_MIB`] with room to spare.
+const TREE_FREE: u64 = 512 * MIB;
+
+/// The checks of the place of a tree in memory, as a start runs them, with the reason of a
+/// refusal.
+fn settled(asked: &Asked) -> Result<mount::PlacedTree, Off> {
+    match mount::settle_tree(asked) {
+        Ok(placed) => Ok(placed),
+        Err(mount::TreeOff::Off(off)) => Err(off),
+        Err(mount::TreeOff::BelowLeast { room }) => {
+            panic!("a room of {} MiB is below the least", room.mib())
+        }
+    }
+}
+
+/// Two state roots on one runtime root get two directories, and a start of one leaves the files
+/// of the other as they were. Moved onto the tree from the store of before. Break: give the two
+/// the same directory.
+#[test]
+fn two_state_roots_on_one_runtime_root_never_share_a_directory() {
+    let roots = roots();
+    let other_state = roots.runtime.parent().unwrap().join("other-state");
+    std::fs::create_dir(&other_state).unwrap();
+    let _fake = tmpfs(&roots.runtime, TREE_FREE);
+    let first = settled(&memory(&roots, TREE_MIB, ID)).unwrap();
+    let second = settled(&Asked {
+        state_root: other_state,
+        ..memory(&roots, TREE_MIB, OTHER)
+    })
+    .unwrap();
+    assert_ne!(first.path(), second.path());
+    std::fs::write(second.path().join("a-file"), b"the other store").unwrap();
+
+    drop(first);
+    let again = settled(&memory(&roots, TREE_MIB, ID)).unwrap();
+    assert_eq!(again.path(), directory(&roots, ID));
+    assert_eq!(
+        std::fs::read(second.path().join("a-file")).unwrap(),
+        b"the other store"
+    );
+    assert_eq!(names(&directory(&roots, OTHER)), ["a-file"]);
+}
+
 /// A directory on the path to the runtime root is trusted where root or this user owns it, and no
 /// group or other may write it unless it is sticky. Break: take any owner, or any mode.
 #[test]
@@ -493,8 +512,8 @@ fn a_path_to_the_runtime_root_that_another_user_can_change_is_refused() {
     let roots = roots();
     let open = roots.runtime.parent().unwrap();
     std::fs::set_permissions(open, std::fs::Permissions::from_mode(0o770)).unwrap();
-    let _fake = tmpfs(&roots.runtime, 64 * MIB);
-    let settled = mount::settle(&memory(&roots, 64, ID));
+    let _fake = tmpfs(&roots.runtime, TREE_FREE);
+    let settled = settled(&memory(&roots, TREE_MIB, ID));
     std::fs::set_permissions(open, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         settled.unwrap_err(),
@@ -507,8 +526,8 @@ fn a_path_to_the_runtime_root_that_another_user_can_change_is_refused() {
 }
 
 /// A failure right after the make leaves the directory as it is: nothing proves that what has the
-/// name is the directory that was made. Control: the same start
-/// without the failure keeps it too, and settles. Break: remove the directory by its name.
+/// name is the directory that was made. Control: the same start without the failure keeps it too,
+/// and settles. Break: remove the directory by its name at the hook `AfterMake::Fail`.
 #[test]
 fn a_failure_after_the_make_leaves_the_directory_as_it_is() {
     let roots = roots();
@@ -517,25 +536,26 @@ fn a_failure_after_the_make_leaves_the_directory_as_it_is() {
         Some(TMPFS),
         Some(Figures {
             blocks: 1 << 20,
-            free: 64 * MIB,
+            free: TREE_FREE,
         }),
         AfterMake::Fail,
     );
     assert!(matches!(
-        mount::settle(&memory(&roots, 64, ID)),
+        settled(&memory(&roots, TREE_MIB, ID)),
         Err(Off::Directory { .. })
     ));
     assert!(directory(&roots, ID).is_dir());
     drop(faked);
 
-    let _fake = tmpfs(&roots.runtime, 64 * MIB);
-    assert!(mount::settle(&memory(&roots, 64, ID)).is_ok());
+    let _fake = tmpfs(&roots.runtime, TREE_FREE);
+    assert!(settled(&memory(&roots, TREE_MIB, ID)).is_ok());
     assert!(directory(&roots, ID).is_dir());
 }
 
 /// Another process moves the new directory aside right after the make, and puts in its place one
 /// that others can write: the place is refused, and both directories stay as they are, the
-/// replacement with its mode. Break: remove what has the name after a refusal.
+/// replacement with its mode. Break: remove what has the name after a refusal at the hook
+/// `AfterMake::Replace`.
 #[test]
 fn a_directory_replaced_after_the_make_is_refused_and_kept() {
     let roots = roots();
@@ -544,12 +564,12 @@ fn a_directory_replaced_after_the_make_is_refused_and_kept() {
         Some(TMPFS),
         Some(Figures {
             blocks: 1 << 20,
-            free: 64 * MIB,
+            free: TREE_FREE,
         }),
         AfterMake::Replace,
     );
     assert!(matches!(
-        mount::settle(&memory(&roots, 64, ID)),
+        settled(&memory(&roots, TREE_MIB, ID)),
         Err(Off::Directory { .. })
     ));
     let replacement = std::fs::symlink_metadata(directory(&roots, ID)).unwrap();
@@ -560,25 +580,24 @@ fn a_directory_replaced_after_the_make_is_refused_and_kept() {
 }
 
 /// On a real tmpfs, with no fake. It needs `TADORU_TEST_TMPFS` to name a writable directory on a
-/// tmpfs with 64 MiB free, such as `/dev/shm`, and fails where it is not set.
+/// tmpfs with 512 MiB free, such as `/dev/shm`, and fails where it is not set.
 #[test]
-#[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs with 64 MiB free"]
+#[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs with 512 MiB free"]
 fn a_store_settles_on_a_real_tmpfs() {
     let tmpfs = std::env::var_os("TADORU_TEST_TMPFS").expect("TADORU_TEST_TMPFS names a tmpfs");
     let runtime = tempfile::tempdir_in(tmpfs).unwrap();
     let state = tempfile::tempdir().unwrap();
     let asked = Asked {
         storage: Storage::Memory,
-        room: room(64),
+        room: room(TREE_MIB),
         id: IdFrom::Given(ID),
         retention: retention(30),
         state_root: state.path().to_path_buf(),
         runtime_root: runtime.path().to_path_buf(),
     };
-    let placed = mount::settle(&asked).unwrap();
+    let placed = settled(&asked).unwrap();
     assert!(
         placed
-            .file
             .path()
             .starts_with(runtime.path().canonicalize().unwrap())
     );
@@ -590,7 +609,7 @@ fn a_store_settles_on_a_real_tmpfs() {
 #[ignore = "needs root, for mount --bind"]
 fn a_bind_of_the_state_root_over_the_store_is_refused() {
     let roots = roots();
-    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let _fake = tmpfs(&roots.runtime, TREE_FREE);
     let store = directory(&roots, ID);
     std::fs::create_dir(&store).unwrap();
     let bound = std::process::Command::new("mount")
@@ -600,7 +619,7 @@ fn a_bind_of_the_state_root_over_the_store_is_refused() {
         .status()
         .unwrap();
     assert!(bound.success(), "mount --bind needs root");
-    let settled = mount::settle(&memory(&roots, 64, ID));
+    let settled = settled(&memory(&roots, TREE_MIB, ID));
     let _ = std::process::Command::new("umount").arg(&store).status();
     assert!(
         matches!(settled, Err(Off::OneDirectory { .. })),

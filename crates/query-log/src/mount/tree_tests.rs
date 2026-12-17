@@ -282,27 +282,25 @@ fn a_room_below_the_least_refuses_before_any_call_and_makes_nothing() {
     assert!(settle(&memory(&roots, 128, ID)).is_ok());
 }
 
-/// The counts rule of the store of before does not bind the tree: a retention of the counts that
-/// does not fit the room refuses `telemetry.sqlite` in memory, and the tree settles on the same
-/// mount. Break: keep the counts rule for the tree.
+/// A retention of the counts that the rule of the store of before refused in memory, 600 days in
+/// a room of 128 MiB, does not refuse a tree: the counts of the tree keep to their own half of the
+/// room. Break: refuse the tree by the counts rule.
 #[test]
-fn the_counts_rule_refuses_the_store_and_not_the_tree() {
+fn the_counts_of_a_long_retention_do_not_refuse_a_tree() {
     let roots = roots();
     let asked = Asked {
         retention: retention_of(600),
         ..memory(&roots, 128, ID)
     };
     let _fake = tmpfs(&roots.runtime, 256 * MIB);
-    assert!(matches!(super::settle(&asked), Err(Off::Unfit(_))));
-    restore(&roots);
     assert!(settle(&asked).is_ok());
     restore(&roots);
 }
 
-/// Each refusal of the settle of `telemetry.sqlite` in memory refuses the tree the same way,
-/// in the same order, with the refusal that its case means, and leaves the runtime root as it was
-/// where it refuses before the make. The counts rule is apart: it binds the store alone. Break:
-/// remove any one check from the settle of the tree.
+/// Each check of the settle of a tree in memory refuses with the refusal that its case means, and
+/// leaves the runtime root as it was where it refuses before the make. The store of before ran the
+/// same checks, and the comparison with it went with that store. Break: remove any one check from
+/// the settle of the tree.
 #[test]
 fn each_refusal_of_the_memory_settle_refuses_the_tree() {
     type Setup = fn(&crate::mount_tests::Roots) -> (Asked, Vec<fake::Given>);
@@ -391,13 +389,6 @@ fn each_refusal_of_the_memory_settle_refuses_the_tree() {
         }),
     ];
     for (case, setup) in cases {
-        let of_store = {
-            let roots = roots();
-            let (asked, _fakes) = setup(&roots);
-            let refused = super::settle(&asked).unwrap_err();
-            restore(&roots);
-            refused
-        };
         let roots = roots();
         let (asked, _fakes) = setup(&roots);
         let before = names(&roots.runtime);
@@ -419,11 +410,6 @@ fn each_refusal_of_the_memory_settle_refuses_the_tree() {
             _ => false,
         };
         assert!(meant, "{case}: {of_tree:?}");
-        assert_eq!(
-            std::mem::discriminant(&of_tree),
-            std::mem::discriminant(&of_store),
-            "{case}: {of_tree:?} and {of_store:?}"
-        );
         if case != "after the make" {
             assert_eq!(
                 after, before,

@@ -5,11 +5,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::Path;
-
 use super::place_file::{self, BootId, Cleanup, Step, hook};
 use super::place_file_start_tests::{
-    Roots, asked, directory, named, recorded, roots, rows, started, tmpfs,
+    asked, directory, named, recorded, roots, rows, started, tmpfs,
 };
 use super::placing::{boot_for_tests, sync_fails_for_tests};
 use super::*;
@@ -17,25 +15,11 @@ use super::*;
 const BOOT: BootId = BootId::from_bytes([7; 16]);
 const OTHER_BOOT: BootId = BootId::from_bytes([8; 16]);
 
-/// The rows of the query log in the file of the store at `file`, read by a connection of its own,
-/// or 0 where the file holds no table of rows yet.
-fn rows_in(file: &Path) -> i64 {
-    let connection = rusqlite::Connection::open(file).unwrap();
-    connection
-        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
-        .unwrap_or(0)
-}
-
-/// The file of the store at the place of `storage`.
-fn store_at(roots: &Roots, storage: Storage) -> std::path::PathBuf {
-    match storage {
-        Storage::Disk => roots.state.join(FILE),
-        Storage::Memory => directory(roots, recorded(roots).place.id()).join(FILE),
-    }
-}
-
-fn unrecorded(telemetry: &Telemetry) -> bool {
-    matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. }))
+fn unrecorded(telemetry: &crate::Running) -> bool {
+    matches!(
+        super::place_file_start_tests::off_of(&telemetry.store),
+        Some(Off::PlaceUnrecorded { .. })
+    )
 }
 
 /// A change each way whose record fails before its rename, or after it at the sync of the state
@@ -61,7 +45,7 @@ fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
             assert!(
                 unrecorded(&telemetry),
                 "{from:?} {step:?}: {:?}",
-                telemetry.store.off()
+                super::place_file_start_tests::off_of(&telemetry.store)
             );
             assert_ne!(telemetry.store.lifecycle(), Lifecycle::Ready);
             telemetry.log.record(named(2_000));
@@ -74,17 +58,15 @@ fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
                     "{from:?} {step:?}"
                 ),
             }
-            let new = match to {
-                Storage::Disk => roots.state.join(FILE),
-                Storage::Memory => directory(&roots, before.place.id()).join(FILE),
-            };
-            assert_eq!(rows_in(&new), 0, "{from:?} {step:?}");
+            // The next start at the new place runs, and its log holds no row: the row that came
+            // while the log was off went nowhere.
             let telemetry = started(asked(&roots, to));
             assert_eq!(
                 telemetry.store.lifecycle(),
                 Lifecycle::Ready,
                 "{from:?} {step:?}"
             );
+            assert_eq!(rows(&telemetry.store, 0), 0, "{from:?} {step:?}");
             assert_eq!(recorded(&roots).place.root(), Root::of(to));
         }
     }
@@ -110,13 +92,18 @@ fn a_new_identity_after_a_reboot_that_is_not_durable_keeps_the_log_off() {
     boot_for_tests::set(&roots.state, Some(OTHER_BOOT));
     hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Fail);
     let telemetry = started(asked(&roots, Storage::Memory));
-    assert!(unrecorded(&telemetry), "{:?}", telemetry.store.off());
+    assert!(
+        unrecorded(&telemetry),
+        "{:?}",
+        super::place_file_start_tests::off_of(&telemetry.store)
+    );
     telemetry.log.record(named(2_000));
     drop(telemetry);
     assert_eq!(recorded(&roots), before);
-    assert_eq!(rows_in(&store_at(&roots, Storage::Memory)), 0);
     let telemetry = started(asked(&roots, Storage::Memory));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    // The reboot emptied the directory, and the row that came while the log was off went nowhere.
+    assert_eq!(rows(&telemetry.store, 0), 0);
     assert_eq!(recorded(&roots).boot, Some(OTHER_BOOT));
 }
 
@@ -130,12 +117,14 @@ fn a_change_of_the_pending_record_alone_that_fails_keeps_the_log_ready() {
     boot_for_tests::set(&roots.state, Some(BOOT));
     drop(started(asked(&roots, Storage::Memory)));
     let mut with_record = recorded(&roots);
-    // A pending record of the root that runs, which the start drops.
+    // A pending record of the store that runs, its place under the runtime root that holds it,
+    // which the start drops: so the start writes the file, and that write alone changes the
+    // pending record.
     with_record.cleanup = Some(Cleanup {
-        place: Place::new(Root::Runtime, StoreId::from_bytes([0x33; 16])),
+        place: with_record.place,
         identity: (1, 1),
         boot: Some(BOOT),
-        runtime_root: None,
+        runtime_root: with_record.runtime_root,
     });
     place_file::write(&roots.state, &with_record).unwrap();
     hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Fail);
@@ -144,9 +133,15 @@ fn a_change_of_the_pending_record_alone_that_fails_keeps_the_log_ready() {
         telemetry.store.lifecycle(),
         Lifecycle::Ready,
         "{:?}",
-        telemetry.store.off()
+        super::place_file_start_tests::off_of(&telemetry.store)
     );
     assert_eq!(recorded(&roots), with_record);
+    drop(telemetry);
+    // The control: the next start, with the write working, drops the pending record. So the
+    // start above did write, and its write failed.
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    assert_eq!(recorded(&roots).cleanup, None);
 }
 
 /// The sync of the state root after the read of `telemetry.place` is a gate: where it fails, the
@@ -158,7 +153,11 @@ fn a_sync_after_the_read_that_fails_keeps_the_log_off() {
     drop(started(asked(&roots, Storage::Disk)));
     sync_fails_for_tests::set(&roots.state, true);
     let telemetry = started(asked(&roots, Storage::Disk));
-    assert!(unrecorded(&telemetry), "{:?}", telemetry.store.off());
+    assert!(
+        unrecorded(&telemetry),
+        "{:?}",
+        super::place_file_start_tests::off_of(&telemetry.store)
+    );
     drop(telemetry);
     sync_fails_for_tests::set(&roots.state, false);
     let telemetry = started(asked(&roots, Storage::Disk));
@@ -179,14 +178,17 @@ fn a_missing_file_whose_sync_fails_keeps_memory_off_and_runs_the_disk() {
             telemetry.store.lifecycle() == Lifecycle::Ready,
             ready,
             "{storage:?}: {:?}",
-            telemetry.store.off()
+            super::place_file_start_tests::off_of(&telemetry.store)
         );
         if !ready {
             // The rename took, so the file holds the new id, which is not durable yet.
             assert!(
-                matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. })),
+                matches!(
+                    super::place_file_start_tests::off_of(&telemetry.store),
+                    Some(Off::PlaceUnrecorded { .. })
+                ),
                 "{:?}",
-                telemetry.store.off()
+                super::place_file_start_tests::off_of(&telemetry.store)
             );
         }
         assert_eq!(recorded(&roots).place.root(), Root::State, "{storage:?}");
@@ -212,7 +214,7 @@ fn on_the_disk_another_identity_of_the_state_root_keeps_the_log_ready() {
             telemetry.store.lifecycle(),
             Lifecycle::Ready,
             "{step:?}: {:?}",
-            telemetry.store.off()
+            super::place_file_start_tests::off_of(&telemetry.store)
         );
         telemetry.log.record(named(1_000));
         assert_eq!(rows(&telemetry.store, 1), 1, "{step:?}");
@@ -225,7 +227,11 @@ fn on_the_disk_another_identity_of_the_state_root_keeps_the_log_ready() {
     place_file::write(&roots.state, &other).unwrap();
     hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Fail);
     let telemetry = started(asked(&roots, Storage::Memory));
-    assert!(unrecorded(&telemetry), "{:?}", telemetry.store.off());
+    assert!(
+        unrecorded(&telemetry),
+        "{:?}",
+        super::place_file_start_tests::off_of(&telemetry.store)
+    );
 }
 
 /// A new boot alone, with the same identity of the directory in memory, as a new tmpfs can give it:
@@ -241,7 +247,11 @@ fn a_new_boot_alone_that_is_not_durable_keeps_the_log_off() {
     boot_for_tests::set(&roots.state, Some(OTHER_BOOT));
     hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Fail);
     let telemetry = started(asked(&roots, Storage::Memory));
-    assert!(unrecorded(&telemetry), "{:?}", telemetry.store.off());
+    assert!(
+        unrecorded(&telemetry),
+        "{:?}",
+        super::place_file_start_tests::off_of(&telemetry.store)
+    );
     drop(telemetry);
     assert_eq!(recorded(&roots), before);
 }

@@ -125,10 +125,18 @@ impl Told {
     }
 }
 
+/// The record of the place for `asked` as the start of a log of segments makes it: the prepare,
+/// the settle of the tree, and the record of its place (`LogStore`, step 4).
 fn record_of(asked: &Asked) -> Told {
     let (guard, log) = captured();
     let prepared = placing::prepare(asked).unwrap();
-    let placed = mount::settle(&prepared.asked).unwrap();
+    let placed = match mount::settle_tree(&prepared.asked) {
+        Ok(placed) => placed,
+        Err(mount::TreeOff::Off(off)) => panic!("the tree did not settle: {off:?}"),
+        Err(mount::TreeOff::BelowLeast { room }) => {
+            panic!("a room of {} MiB is below the least", room.mib())
+        }
+    };
     let record = placing::record(prepared.keeping.as_ref().unwrap(), placed.at());
     drop(guard);
     let lines = String::from_utf8(log.lock().unwrap().clone())
@@ -144,7 +152,7 @@ fn record_of(asked: &Asked) -> Told {
 }
 
 /// The report of a start, where the old place does not read and no directory is named.
-fn unread(telemetry: &Telemetry) -> String {
+fn unread(telemetry: &crate::Running) -> String {
     match telemetry.store.old_copy() {
         Some(OldCopy::Unread {
             problem,
@@ -452,7 +460,7 @@ fn a_read_that_fails_never_names_the_store_that_runs() {
     replace_the_runtime_root(&roots, &store, "run-aside");
     drop(record_of(&asked(&roots, Storage::Memory)));
     let replaced = recorded(&roots);
-    let file = store.join(super::FILE);
+    let file = store.join("log");
 
     for (path, read) in [
         (&store, Read::Open),
@@ -793,7 +801,7 @@ fn a_copy_of_another_boot_is_gone_before_any_read() {
     let changed = recorded(&roots);
     assert_eq!(changed.cleanup.unwrap().identity, identity(&store));
     boot_for_tests::set(&roots.state, Some(OTHER_BOOT));
-    let file = store.join(super::FILE);
+    let file = store.join("log");
     read_hook::fail_read_at(&file, Read::Entry);
     let looked = placing::old_copy_of(&roots.state, &roots.runtime, changed, None);
     let telemetry = started(asked(&roots, Storage::Disk));
