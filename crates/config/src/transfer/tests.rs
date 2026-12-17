@@ -103,7 +103,7 @@ fn each_refusal_of_a_rule_names_its_place() {
             let refused = check(file, &text(head, table, &[from(&[entry])])).unwrap_err();
             assert_eq!(
                 refused.setting.as_deref(),
-                Some(format!("{table}[0].from").as_str()),
+                Some(format!("{table}[0].from[0]").as_str()),
                 "{file}: {entry}"
             );
             assert!(refused.problem.contains(words), "{entry}: {refused}");

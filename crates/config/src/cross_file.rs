@@ -2040,7 +2040,7 @@ mod tests {
             let raw: crate::raw::Node = toml::from_str(&text).expect("valid TOML");
             let error = crate::node::Node::validate(raw, Path::new(crate::node::FILE))
                 .expect_err("that matches no client");
-            assert_eq!(error.setting.as_deref(), Some("allow_recursion"), "{entry}");
+            assert_eq!(error.setting.as_deref(), Some("allow_recursion[0]"));
             assert!(error.to_string().contains(entry), "{error}");
             assert_eq!(
                 error.problem.contains(range),

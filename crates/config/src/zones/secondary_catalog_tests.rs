@@ -211,10 +211,10 @@ fn max_members_holds_one_to_200() {
 /// place that the refusal names.
 const BAD_SETTINGS: [(&str, &str); 9] = [
     ("primaries = [\"https://p.example\"]", "primaries[0]"),
-    ("query_from = [\"not a net\"]", "query_from"),
+    ("query_from = [\"not a net\"]", "query_from[0]"),
     ("notify = [\"not an address\"]", "notify[0]"),
     ("transfer.allow = [{ from = [] }]", "transfer.allow[0].from"),
-    ("notify_from = [\"not a net\"]", "notify_from"),
+    ("notify_from = [\"not a net\"]", "notify_from[0]"),
     ("min_refresh = 59", "min_refresh"),
     ("max_refresh = 59", "max_refresh"),
     ("min_retry = 9", "min_retry"),

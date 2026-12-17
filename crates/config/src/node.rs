@@ -2194,21 +2194,25 @@ pub(crate) fn client_ranges(
 ) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
     within_the_limit(file, setting, entries)?;
     let mut ranges: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for (at, entry) in entries.iter().enumerate() {
+        // The place of this entry, such as `rate_bypass[1]`. The count above is a refusal of the
+        // list, so it keeps `setting` alone.
+        let place = format!("{setting}[{at}]");
         let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
             ConfigError::invalid(
                 file,
-                setting,
+                &place,
                 format!("{entry} is not an address or a subnet"),
             )
         })?;
-        check::not_a_mapped_range(file, setting, entry, range)?;
+        check::not_a_mapped_range(file, &place, entry, range)?;
         // The same rule `listen` follows. A range named twice is read twice and means once, so
-        // it is a typo in one of the two rather than a list an operator meant to write.
+        // it is a typo in one of the two rather than a list an operator meant to write. It names
+        // the second of the two.
         if ranges.contains(&range) {
             return Err(ConfigError::invalid(
                 file,
-                setting,
+                &place,
                 format!("{range} is named twice, and one range holds a client once"),
             ));
         }
@@ -2286,19 +2290,27 @@ fn access_list(
     entries: &[String],
 ) -> Result<tadoru_core::AccessList, ConfigError> {
     let mut read = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for (at, entry) in entries.iter().enumerate() {
+        let place = format!("{setting}[{at}]");
         let parsed = tadoru_core::AccessEntry::parse(entry).ok_or_else(|| {
             ConfigError::invalid(
                 file,
-                setting,
+                &place,
                 format!("{entry} is not an address or a subnet"),
             )
         })?;
-        check::not_a_mapped_range(file, setting, entry, parsed.net)?;
+        check::not_a_mapped_range(file, &place, entry, parsed.net)?;
         read.push(parsed);
     }
-    tadoru_core::AccessList::new(read)
-        .map_err(|problem| ConfigError::invalid(file, setting, problem.to_string()))
+    // The place of the entry that the list refuses, and the list alone for a refusal of the whole
+    // list, which is a list of deny entries alone.
+    tadoru_core::AccessList::read(read).map_err(|refusal| {
+        let place = match refusal.at {
+            Some(at) => format!("{setting}[{at}]"),
+            None => setting.to_owned(),
+        };
+        ConfigError::invalid(file, &place, refusal.problem.to_string())
+    })
 }
 
 impl From<&Node> for raw::Node {
@@ -2497,6 +2509,10 @@ mod telemetry_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod door_port_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod place_tests;
 
 mod held;
 
@@ -4225,26 +4241,6 @@ mod tests {
         }
     }
 
-    /// The other lists of client rules take no deny entry: `rate_bypass`,
-    /// `ecs_trust` and `query_from` of `[zones]` refuse an entry that starts with `!`.
-    #[test]
-    fn the_other_lists_of_client_rules_take_no_deny_entry() {
-        for setting in ["rate_bypass", "ecs_trust"] {
-            let error = parse(&format!(r#"{setting} = ["10.0.0.0/8", "!10.1.0.0/16"]"#))
-                .expect_err(setting)
-                .to_string();
-            assert!(
-                error.contains("!10.1.0.0/16 is not an address or a subnet"),
-                "{setting}: {error}"
-            );
-        }
-        let entries = ["10.0.0.0/8".to_owned(), "!10.1.0.0/16".to_owned()];
-        let error = client_ranges(Path::new("server.toml"), "zones.query_from", &entries)
-            .expect_err("a deny entry")
-            .to_string();
-        assert!(error.contains("is not an address or a subnet"), "{error}");
-    }
-
     /// The limit of 64 entries counts both kinds, and a list over it is refused with the error of
     /// the count before [`tadoru_core::AccessList::new`] runs. The list of 65
     /// here is 65 deny entries alone, which that call refuses for another reason, so the error of
@@ -4694,12 +4690,12 @@ mod tests {
         );
         refused(
             r#"api_trust = ["::ffff:0:0/96"]"#,
-            "api_trust",
+            "api_trust[0]",
             "IPv4 address as an IPv6",
         );
         refused(
             r#"api_trust = ["proxy.home.lan"]"#,
-            "api_trust",
+            "api_trust[0]",
             "not an address",
         );
         refused(
@@ -4823,17 +4819,22 @@ mod tests {
             let mut oversized = vec![String::from(r#""0.0.0.0/0""#)];
             oversized.extend((0..limit).map(|n| format!("\"!10.0.{n}.0/24\"")));
             let count = format!("holds {} entries", limit + 1);
-            for (entries, said) in [
+            for (entries, said, place) in [
                 (
                     String::from(r#""0.0.0.0/0", "!0.0.0.0/0""#),
                     "both allowed and denied",
+                    format!("{setting}[1]"),
                 ),
-                (String::from(r#""::/0", "::/0""#), "named twice"),
-                (oversized.join(", "), count.as_str()),
+                (
+                    String::from(r#""::/0", "::/0""#),
+                    "named twice",
+                    format!("{setting}[1]"),
+                ),
+                (oversized.join(", "), count.as_str(), setting.to_owned()),
             ] {
                 let text = format!("{setting} = [{entries}]");
                 let error = parse(&text).expect_err(&text);
-                assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+                assert_eq!(error.setting.as_deref(), Some(place.as_str()), "{text}");
                 assert!(error.problem.contains(said), "{text}: {}", error.problem);
             }
         }

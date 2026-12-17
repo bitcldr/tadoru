@@ -779,3 +779,32 @@ fn a_catalog_moves_to_the_row_plus_one_where_the_seconds_pass_the_bound() {
     let rows = row_with((first, witness), other, version, zone::RowState::Served);
     assert_eq!(serial_over(&rows), (witness.wrapping_add(1), true));
 }
+
+/// A bad entry of `query_from` and of the `from` of a transfer rule in `zone.toml` names its index,
+/// as the lists of `node.toml` do, on a primary and on a catalog. The rows of `notify` are
+/// controls: that list has a reader of its own, which names its index already. Break: the index left
+/// off by `client_ranges`. The link-local check of `notify_from` is held by a test of the secondary
+/// zones.
+#[test]
+fn a_bad_entry_of_a_list_of_a_zone_names_its_index() {
+    for kind in ["primary", "catalog"] {
+        for (lines, setting) in [
+            (
+                "query_from = [\"192.0.2.0/24\", \"nonsense\"]\n",
+                "query_from[1]",
+            ),
+            (
+                "notify = [\"192.0.2.53\", \"192.0.2.54\", \"nonsense\"]\n",
+                "notify[2]",
+            ),
+            ("notify = [\"192.0.2.53\", \"fe80::1\"]\n", "notify[1]"),
+            (
+                "[[transfer.allow]]\nfrom = [\"192.0.2.53\", \"nonsense\"]\n",
+                "transfer.allow[0].from[1]",
+            ),
+        ] {
+            let (found, said) = judged(kind, lines).expect_err(lines);
+            assert_eq!(found.as_deref(), Some(setting), "{kind}: {lines}: {said}");
+        }
+    }
+}

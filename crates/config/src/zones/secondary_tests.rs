@@ -695,7 +695,12 @@ fn notify_from_refuses_a_bad_entry() {
         ),
     ] {
         let refused = secondary(&format!("notify_from = [{entry}]\n")).expect_err(entry);
-        assert_eq!(refused.setting.as_deref(), Some("notify_from"), "{entry}");
+        // The entry that is written twice is the second one.
+        let place = match entry.contains(", ") {
+            true => "notify_from[1]",
+            false => "notify_from[0]",
+        };
+        assert_eq!(refused.setting.as_deref(), Some(place), "{entry}");
         assert!(refused.to_string().contains(words), "{entry}: {refused}");
     }
 }

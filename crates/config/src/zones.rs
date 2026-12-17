@@ -4166,7 +4166,7 @@ pub(crate) mod tests {
             ),
             (
                 "query_from = [\"10.0.0.0/33\"]\n",
-                "query_from",
+                "query_from[0]",
                 "10.0.0.0/33",
             ),
             (
@@ -4203,7 +4203,7 @@ pub(crate) mod tests {
             ),
             (
                 "[[transfer.allow]]\nfrom = [\"10.0.0.0/33\"]\n",
-                "transfer.allow[0].from",
+                "transfer.allow[0].from[0]",
                 "10.0.0.0/33",
             ),
             // A stub has no serial to notify of, with `[]` too. The control is the same key on a

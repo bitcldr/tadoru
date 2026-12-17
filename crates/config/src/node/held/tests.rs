@@ -397,7 +397,7 @@ const FAULTS: &[Fault] = &[
     Fault {
         keys: &["api_trust"],
         toml: "api_trust = [\"not a range\"]",
-        setting: "api_trust",
+        setting: "api_trust[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {
@@ -604,7 +604,7 @@ const FAULTS: &[Fault] = &[
     Fault {
         keys: &["http_trust"],
         toml: "http_trust = [\"not a range\"]",
-        setting: "http_trust",
+        setting: "http_trust[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {
@@ -960,31 +960,31 @@ const FAULTS: &[Fault] = &[
     Fault {
         keys: &["allow_recursion"],
         toml: "allow_recursion = [\"not a range\"]",
-        setting: "allow_recursion",
+        setting: "allow_recursion[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {
         keys: &["encrypted_allow_recursion"],
         toml: "encrypted_allow_recursion = [\"not a range\"]",
-        setting: "encrypted_allow_recursion",
+        setting: "encrypted_allow_recursion[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {
         keys: &["rate_bypass"],
         toml: "rate_bypass = [\"not a range\"]",
-        setting: "rate_bypass",
+        setting: "rate_bypass[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {
         keys: &["ecs_trust"],
         toml: "ecs_trust = [\"not a range\"]",
-        setting: "ecs_trust",
+        setting: "ecs_trust[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {
         keys: &["proxy_protocol_from"],
         toml: "proxy_protocol_from = [\"not a range\"]",
-        setting: "proxy_protocol_from",
+        setting: "proxy_protocol_from[0]",
         problem: "not a range is not an address or a subnet",
     },
     Fault {

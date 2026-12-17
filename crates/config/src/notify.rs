@@ -183,12 +183,13 @@ pub(crate) fn networks_of(
     // The bound of `client_ranges` is the bound of `notify_from`.
     const _: () = assert!(zone::Notifiers::MAX_FROM == crate::node::MAX_ALLOW_RECURSION);
     let networks = crate::node::client_ranges(file, setting, entries)?;
-    for (written, net) in entries.iter().zip(&networks) {
-        crate::check::refuse_a_link_local(net.address(), written, file, setting)?;
+    for (at, (written, net)) in entries.iter().zip(&networks).enumerate() {
+        let place = format!("{setting}[{at}]");
+        crate::check::refuse_a_link_local(net.address(), written, file, &place)?;
         if net.contains(IpAddr::V6(crate::check::LINK_LOCAL)) {
             return Err(ConfigError::invalid(
                 file,
-                setting,
+                &place,
                 format!(
                     "{written} holds the whole of fe80::/10. A link-local address names a \
                      different machine on every link. To take every global IPv6 sender, write \

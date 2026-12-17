@@ -980,7 +980,7 @@ checked when the file is read and by `tadoru config validate`. A refusal names t
 last good configuration keeps serving:
 
 ```
-tadoru: ./data/config/zones/corp-example/zone.toml, setting notify_from: 10.0.0.0/24 is named twice, and one range holds a client once
+tadoru: ./data/config/zones/corp-example/zone.toml, setting notify_from[1]: 10.0.0.0/24 is named twice, and one range holds a client once
 ```
 
 | The refusal says                                     | What to change                                                                     |
@@ -5747,12 +5747,14 @@ leaves the last good configuration serving.
 ## A recursion list the server will not take
 
 `allow_recursion` and `encrypted_allow_recursion` in `node.toml` are checked when the file is read,
-by `tadoru config validate`, and by a `PATCH` of `/api/node`. A refusal names the setting. A change
-that the running server refuses leaves the last good configuration serving. At the start, a refused
-`node.toml` stops the start, and the server does not run until you fix the list:
+by `tadoru config validate`, and by a `PATCH` of `/api/node`. A refusal names the setting, and the
+entry that it is about by its index from 0, such as `allow_recursion[1]`. A refusal of the whole
+list, such as a list of deny entries alone, names the list. A change that the running server
+refuses leaves the last good configuration serving. At the start, a refused `node.toml` stops the
+start, and the server does not run until you fix the list:
 
 ```
-tadoru: ./data/config/node.toml, setting allow_recursion: !192.168.0.0/16 lies inside no allow entry, so it denies nothing that the list allows. A deny entry takes a range away from a wider allow entry
+tadoru: ./data/config/node.toml, setting allow_recursion[1]: !192.168.0.0/16 lies inside no allow entry, so it denies nothing that the list allows. A deny entry takes a range away from a wider allow entry
 ```
 
 An entry that starts with `!` is a deny entry ([Configuration](configuration.md#who-gets-recursion)).

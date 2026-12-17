@@ -130,6 +130,20 @@ pub enum AccessProblem {
     DenyGivenBack(IpNet),
 }
 
+/// A refusal of [`AccessList::read`]: what is wrong, and which entry it is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{problem}")]
+pub struct AccessRefusal {
+    /// What is wrong with the list.
+    pub problem: AccessProblem,
+    /// The index of the entry that the refusal is about, from 0, in the order that `read` took
+    /// the entries. `None` for a refusal of the list as a whole, which is a list of deny entries
+    /// alone. For a range written twice it is the later of the two entries, and for an allow and
+    /// a deny of one range it is the later of the two. For a deny entry that decides nothing it
+    /// is that deny entry.
+    pub at: Option<usize>,
+}
+
 /// A list of addresses and subnets that a server trusts, where an entry can deny a range inside
 /// another one.
 ///
@@ -179,21 +193,46 @@ impl AccessList {
     /// Each check compares every pair of entries, which is cheap for the 64 entries that a file
     /// takes at most, and runs once at the read of the file.
     pub fn new(entries: Vec<AccessEntry>) -> Result<Self, AccessProblem> {
-        if let Some(entry) = entries.iter().find(|entry| in_mapped_space(entry.net)) {
-            return Err(AccessProblem::MappedRange(*entry));
+        Self::read(entries).map_err(|refusal| refusal.problem)
+    }
+
+    /// [`AccessList::new`], with the place of the entry that the refusal is about.
+    ///
+    /// The checks and their order are those of `new`. The caller of a file puts the place in the
+    /// setting of its refusal, such as `allow_recursion[2]`, so that a console shows the refusal
+    /// under the entry.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `new`, as an [`AccessRefusal`].
+    pub fn read(entries: Vec<AccessEntry>) -> Result<Self, AccessRefusal> {
+        let refuse = |problem, at| Err(AccessRefusal { problem, at });
+        if let Some((at, entry)) = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| in_mapped_space(entry.net))
+        {
+            return refuse(AccessProblem::MappedRange(*entry), Some(at));
         }
         for (at, entry) in entries.iter().enumerate() {
             if let Some(earlier) = entries[..at].iter().find(|other| other.net == entry.net) {
-                return Err(match earlier.sign == entry.sign {
-                    true => AccessProblem::NamedTwice(*entry),
-                    false => AccessProblem::AllowedAndDenied(entry.net),
-                });
+                return refuse(
+                    match earlier.sign == entry.sign {
+                        true => AccessProblem::NamedTwice(*entry),
+                        false => AccessProblem::AllowedAndDenied(entry.net),
+                    },
+                    Some(at),
+                );
             }
         }
         if !entries.is_empty() && entries.iter().all(|entry| entry.sign == Sign::Deny) {
-            return Err(AccessProblem::DenyAlone);
+            return refuse(AccessProblem::DenyAlone, None);
         }
-        for deny in entries.iter().filter(|entry| entry.sign == Sign::Deny) {
+        for (at, deny) in entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.sign == Sign::Deny)
+        {
             let deny = deny.net;
             let closest = entries
                 .iter()
@@ -202,12 +241,15 @@ impl AccessList {
                 })
                 .max_by_key(|outer| outer.net.prefix());
             match closest {
-                None => return Err(AccessProblem::DenyOutside(deny)),
+                None => return refuse(AccessProblem::DenyOutside(deny), Some(at)),
                 Some(outer) if outer.sign == Sign::Deny => {
-                    return Err(AccessProblem::DenyInsideDeny {
-                        deny,
-                        outer: outer.net,
-                    });
+                    return refuse(
+                        AccessProblem::DenyInsideDeny {
+                            deny,
+                            outer: outer.net,
+                        },
+                        Some(at),
+                    );
                 }
                 Some(_) => {}
             }
@@ -220,7 +262,7 @@ impl AccessList {
                 .filter(|inner| inner.prefix() > deny.prefix() && deny.contains(inner.address()))
                 .collect();
             if IpNet::union_covers(&longer, &[deny]) {
-                return Err(AccessProblem::DenyGivenBack(deny));
+                return refuse(AccessProblem::DenyGivenBack(deny), Some(at));
             }
         }
         let allow_entries = entries
@@ -1261,5 +1303,65 @@ mod tests {
             removed > 1_000 && controls.iter().all(|count| *count > 100),
             "{removed} removed, controls {controls:?}"
         );
+    }
+
+    /// The index that `read` gives with each refusal, one case at a time, in a list where the
+    /// entry that the refusal is about is not the first one. Breaks: the first entry of a pair
+    /// named in place of the second (`NamedTwice`, `AllowedAndDenied`); a deny entry counted among
+    /// the denies alone (`DenyOutside`, `DenyInsideDeny`, `DenyGivenBack`); the position in the
+    /// allow entries; `DenyAlone` given an index.
+    #[test]
+    fn each_refusal_names_the_entry_that_it_is_about() {
+        let at = |texts: &[&str]| -> (AccessProblem, Option<usize>) {
+            let refused = AccessList::read(entries(texts)).expect_err("the list is refused");
+            (refused.problem, refused.at)
+        };
+        // An entry in the mapped form, whatever its sign.
+        let (problem, place) = at(&["10.0.0.0/8", "!::ffff:10.1.0.0/112", "::/0"]);
+        assert!(
+            matches!(problem, AccessProblem::MappedRange(_)),
+            "{problem}"
+        );
+        assert_eq!(place, Some(1));
+        // A range written twice with one sign: the second of the two.
+        let (problem, place) = at(&["10.0.0.0/8", "192.168.0.0/16", "10.0.0.0/8"]);
+        assert!(matches!(problem, AccessProblem::NamedTwice(_)), "{problem}");
+        assert_eq!(place, Some(2));
+        // The same range allowed and denied: the later of the two, in either order.
+        let (problem, place) = at(&["10.0.0.0/8", "192.168.0.0/16", "!10.0.0.0/8"]);
+        assert!(
+            matches!(problem, AccessProblem::AllowedAndDenied(_)),
+            "{problem}"
+        );
+        assert_eq!(place, Some(2));
+        let (_, place) = at(&["!10.0.0.0/8", "192.168.0.0/16", "10.0.0.0/8"]);
+        assert_eq!(place, Some(2));
+        // A list of deny entries alone is a refusal of the list: no index.
+        let (problem, place) = at(&["!10.0.0.0/8", "!192.168.0.0/16"]);
+        assert_eq!(problem, AccessProblem::DenyAlone);
+        assert_eq!(place, None);
+        // A deny entry inside no allow entry, after an allow entry that holds another range.
+        let (problem, place) = at(&["10.0.0.0/8", "192.168.0.0/16", "!172.16.0.0/12"]);
+        assert!(
+            matches!(problem, AccessProblem::DenyOutside(_)),
+            "{problem}"
+        );
+        assert_eq!(place, Some(2));
+        // A deny entry inside a deny entry: the inner one, whichever is written first.
+        let (problem, place) = at(&["10.0.0.0/8", "!10.1.2.0/24", "!10.1.0.0/16"]);
+        assert!(
+            matches!(problem, AccessProblem::DenyInsideDeny { .. }),
+            "{problem}"
+        );
+        assert_eq!(place, Some(1));
+        // A deny entry that the longer allow entries give back.
+        let (problem, place) = at(&["10.0.0.0/8", "10.1.0.0/17", "!10.1.0.0/16", "10.1.128.0/17"]);
+        assert!(
+            matches!(problem, AccessProblem::DenyGivenBack(_)),
+            "{problem}"
+        );
+        assert_eq!(place, Some(2));
+        // `new` gives the same problem with no place.
+        assert_eq!(refusal(&["!10.0.0.0/8"]), AccessProblem::DenyAlone);
     }
 }

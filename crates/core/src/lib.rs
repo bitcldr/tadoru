@@ -53,7 +53,7 @@ pub mod verifier;
 pub mod wall_time;
 pub mod zone_folder;
 
-pub use access::{AccessEntry, AccessList, AccessProblem, Sign};
+pub use access::{AccessEntry, AccessList, AccessProblem, AccessRefusal, Sign};
 pub use account::{Role, check_display, check_name};
 pub use aname::{AnameOwnerReport, AnameReport, AnameSetState};
 pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};
