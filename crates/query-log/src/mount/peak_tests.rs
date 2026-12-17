@@ -2,6 +2,8 @@
 //! log and of the rollups, the flow with the rows that wait beside a counting of an open hour and a
 //! next hour filled past their bounds, the reads with their copies, their heaps and two merges, and
 //! the read of the frames of a segment of the largest frames, a frame at a time.
+//! The whole store runs too, in two children: in its steady state, and with the queue full at the
+//! start of its second phase, each under the worst rows with four reads and two merges.
 //! Each phase sets up first, then resets the peak of the resident memory and reads its baseline,
 //! runs, and reads the peak again. The parent checks the rise of each phase against its ceiling:
 //! the sum of the rows of the table of memory that the phase presses, the pages of code that it
@@ -83,6 +85,30 @@ const CEILINGS: [(&str, u64); 4] = [
     ("frames", bound() as u64 + MIB + MIB + STACKS),
 ];
 
+/// The ceiling of the rise of the whole store: the sum of the bounds of the table of memory,
+/// about 663 MiB under the worst rows with the default five years of seals.
+const WHOLE_CEILING: u64 = 663 * MIB;
+
+/// The segments of 64 MiB of the log of the whole store: two sealed and one open.
+const WHOLE_SEGMENTS: u64 = 3;
+
+/// The shape of the frames of the whole store, as the largest frames of the read of frames:
+/// 4,096 rows whose paths of 1,200 bytes do not compress, so each frame unpacks near its bound.
+const WORST_FRAME: (usize, usize) = (crate::frame::MAX_ROWS, 1_200);
+
+/// The shape of the frames of the store of the start: 256 rows of paths of 4 KiB.
+const START_FRAME: (usize, usize) = (256, 4_096);
+
+/// The ceiling of the rise of the reads of the whole store alone, from just before its four pages
+/// start: the reads, 144 MiB, the copies of the index that they hold, 25 MiB, the two merges, 32
+/// MiB, and the snapshots of the rows that wait, 32 MiB, with the pages of code and
+/// [`STACKS`].
+const READS_CEILING: u64 = (144 + 25 + 32 + 32) * MIB + MIB + STACKS;
+
+/// The highest peak of a phase before a measure inside it reset the peak, so the peak of the
+/// phase is the larger of the two.
+static EARLIER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One field of `/proc/self/status`, in bytes, or why it cannot be read.
 fn status_field(field: &str) -> Result<u64, String> {
     let status = std::fs::read_to_string("/proc/self/status")
@@ -121,7 +147,9 @@ fn measure<S>(name: &str, setup: impl FnOnce() -> S, phase: impl FnOnce(S)) {
     );
     let began = Instant::now();
     let ((), heap) = crate::stats::peak_tests::most_of_all(|| phase(held));
-    let peak = status_field("VmHWM:").unwrap();
+    let peak = status_field("VmHWM:")
+        .unwrap()
+        .max(EARLIER.load(Ordering::Acquire));
     let (anon_after, file_after) = (
         status_field("RssAnon:").unwrap(),
         status_field("RssFile:").unwrap(),
@@ -177,6 +205,293 @@ fn peak_child_flow() {
 #[ignore = "a child of the_peak_of_memory_stays_within_the_rows"]
 fn peak_child_reads() {
     measure("reads", reads_setup, reads);
+}
+
+/// The child of the whole store in its steady state: the store placed on the state root that the
+/// parent made, ready, then under the worst rows with four reads and two merges. It runs only
+/// from the parent.
+#[test]
+#[ignore = "a child of the_peak_of_the_whole_store_stays_within_the_table"]
+fn peak_child_store() {
+    let Some(root) = std::env::var_os(STORE) else {
+        eprintln!("skipped: the parent names the state root of the whole store");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let setup = || {
+        let mut running = unplaced();
+        place(&mut running, &root);
+        crate::testing::until_ready(&running.store);
+        running
+    };
+    measure("store", setup, |running| {
+        under_the_worst_rows("store", &running, &root);
+    });
+}
+
+/// The child of the whole store with the queue full at the start of its second phase: the queue
+/// fills to its bytes before the place, then the start reads the month files and the open
+/// segment, and the store runs under the worst rows with four reads and two merges. It runs only
+/// from the parent.
+#[test]
+#[ignore = "a child of the_peak_of_the_whole_store_stays_within_the_table"]
+fn peak_child_store_full() {
+    let Some(root) = std::env::var_os(STORE) else {
+        eprintln!("skipped: the parent names the state root of the whole store");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    measure("store_full", unplaced, |mut running| {
+        let n = crate::flow::QUEUE_DEPTH as u64;
+        for at in 0..n {
+            running.log.record(long_row(NOW + 1, 2_000_000 + at, 8_000));
+        }
+        place(&mut running, &root);
+        crate::testing::until_ready(&running.store);
+        let flow = running.store.flow().unwrap();
+        let dropped = flow.shared().dropped.total();
+        assert!(dropped > 0, "the queue was full at the start: {n} sent");
+        drop(flow);
+        under_the_worst_rows("store_full", &running, &root);
+    });
+}
+
+/// A store on a manual clock at [`NOW`], not placed yet.
+fn unplaced() -> crate::Running {
+    crate::LogStore::start_unplaced_on(crate::flow::Manual::at(NOW))
+}
+
+/// Place `running` on the disk of `root`, with the most retention, so segments of 64 MiB stay.
+fn place(running: &mut crate::Running, root: &std::path::Path) {
+    let retention = crate::Retention {
+        max_bytes: 4_096 * MIB,
+        max_age: Duration::from_secs(400 * 86_400),
+        ..crate::Retention::default()
+    };
+    running.placer.place(
+        crate::Asked::disk(root, retention),
+        Privacy::STORE_ALL,
+        false,
+        free(),
+    );
+}
+
+/// The whole store at its bounds at once: the writer waits in a sync while the rows that wait
+/// reach their bound and the queue fills to its bytes with long rows, four pages over the whole
+/// log run at once from a common start, each with its snapshot, and two merges of the top lists
+/// take names of 1,024 bytes past their bound.
+fn under_the_worst_rows(name: &str, running: &crate::Running, root: &std::path::Path) {
+    let flow = running.store.flow().unwrap();
+    let shared = Arc::clone(flow.shared());
+    let syncs = crate::durable::counts::hold_syncs_for_tests(&root.join(super::TREE)).unwrap();
+    let before = shared.dropped.total();
+    for n in 0..4 * crate::flow::QUEUE_DEPTH as u64 {
+        if shared.dropped.total() > before {
+            break;
+        }
+        running.log.record(long_row(NOW + 2, 3_000_000 + n, 8_000));
+    }
+    assert!(
+        shared.dropped.total() > before,
+        "the queue drops by its bytes"
+    );
+    // The flush of the rows that wait meets the hold at its sync.
+    if let crate::flow::Clock::Manual(clock) = &shared.clock {
+        clock.step(crate::flow::FLUSH_EVERY);
+    }
+    assert!(
+        syncs.until_waiting(1, PATIENCE),
+        "the writer waits inside a sync"
+    );
+    // Each page waits at its start until all four have their thread, then they read at once.
+    let gate = Arc::new((Mutex::new((0_usize, 0_usize)), std::sync::Condvar::new()));
+    {
+        let gate = Arc::clone(&gate);
+        flow.flow_reads().thread_hooks().set(move |point| {
+            let (state, moved) = &*gate;
+            let mut state = state.lock().unwrap();
+            match point {
+                crate::reads::ThreadPoint::Start => {
+                    state.0 += 1;
+                    moved.notify_all();
+                    let deadline = Instant::now() + PATIENCE;
+                    while state.0 < crate::reads::READ_THREADS && Instant::now() < deadline {
+                        state = moved.wait_timeout(state, PATIENCE).unwrap().0;
+                    }
+                }
+                crate::reads::ThreadPoint::BeforeFree => {
+                    state.1 += 1;
+                    moved.notify_all();
+                }
+                crate::reads::ThreadPoint::BeforeAnswer => {}
+            }
+        });
+    }
+    // The reads alone: their peak and their baseline, from just before the four pages start.
+    EARLIER.fetch_max(status_field("VmHWM:").unwrap(), Ordering::AcqRel);
+    let (reads_base, _) = reset();
+    let pages: Vec<_> = (0..crate::reads::READ_THREADS)
+        .map(|_| {
+            let flow = Arc::clone(&flow);
+            std::thread::spawn(move || {
+                // No row answers REFUSED, and no index of a frame knows the codes, so the page
+                // decodes each frame up to the rows that it may examine.
+                let filter = crate::Filter {
+                    rcode: crate::Values::new(vec![5]),
+                    ..crate::Filter::default()
+                };
+                let ask = crate::reads::Ask {
+                    from: i64::MIN,
+                    to: i64::MAX,
+                    order: crate::page::Order {
+                        sort: crate::page::Sort::Time,
+                        direction: crate::page::Direction::Descending,
+                    },
+                    cursor: crate::page::Cursor::Newest,
+                    limit: 100,
+                    filter: &filter,
+                };
+                drop(flow.page(&ask));
+            })
+        })
+        .collect();
+    let merges = crate::stats::peak_tests::two_merges_past_their_bound();
+    assert!(merges.over(), "the merges reach their bound");
+    for page in pages {
+        page.join().unwrap();
+    }
+    {
+        let (state, moved) = &*gate;
+        let deadline = Instant::now() + PATIENCE;
+        let mut state = state.lock().unwrap();
+        while state.1 < crate::reads::READ_THREADS {
+            assert!(Instant::now() < deadline, "the four reads end");
+            state = moved.wait_timeout(state, PATIENCE).unwrap().0;
+        }
+        assert_eq!(
+            state.0,
+            crate::reads::READ_THREADS,
+            "four reads ran at once"
+        );
+    }
+    let reads_peak = status_field("VmHWM:").unwrap();
+    println!(
+        "READS {name} {reads_peak} {reads_base} {} END",
+        reads_peak.saturating_sub(reads_base)
+    );
+    flow.flow_reads().thread_hooks().clear();
+    drop(merges);
+    drop(syncs);
+}
+
+/// Make the whole store in the state root `root`: the part of the log, two sealed segments and an
+/// open one of 64 MiB each of rows whose paths do not compress, and the month files of the worst
+/// five years of seals that cover the last frame of the open segment.
+fn make_the_whole_store(root: &std::path::Path) {
+    crate::testing::make_part(root);
+    let tree = Tree::make(root, super::TREE, free()).unwrap();
+    let at = NOW - 90 * 60_000;
+    let mut id = 1;
+    let mut last = None;
+    for number in 1..=WHOLE_SEGMENTS {
+        let (open, position) = segment_of_64_mib(&tree, at, (number, WORST_FRAME), &mut id);
+        last = Some(position);
+        if number < WHOLE_SEGMENTS {
+            open.seal(crate::segment::Rule::Size).unwrap();
+        }
+    }
+    let last = last.unwrap();
+    let (written, _) = worst_days(
+        &tree,
+        NOW - HOUR_MS,
+        1_856,
+        crate::rollup::EARLY_SEALS_A_DAY,
+        |_| Some(last),
+    );
+    eprintln!("the whole store holds {written} seals");
+}
+
+/// Copy each file and folder under `from` into `to`, which does not stand yet.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_tree(&entry.path(), &target),
+            false => drop(std::fs::copy(entry.path(), &target).unwrap()),
+        }
+    }
+}
+
+/// The parent of the whole store: it makes the state root once, and runs each child of the whole
+/// store on a copy of its own, then checks the rise of each against the sum of the bounds of the
+/// table of memory, 663 MiB, and the rise of its reads alone against the rows of the table that
+/// the reads press, [`READS_CEILING`]. Each child prints its peak, the whole `VmHWM` of the child,
+/// and its rise over its setup apart. It skips where `/proc/self/status` cannot be read. Break:
+/// a read that holds the whole segment that it reads, and lets it go at the end of the segment.
+#[test]
+fn the_peak_of_the_whole_store_stays_within_the_table() {
+    if let Err(why) = status_field("VmHWM:") {
+        eprintln!("skipped, because {why}");
+        return;
+    }
+    let made = tempfile::tempdir().unwrap();
+    let original = made.path().join("made");
+    std::fs::create_dir(&original).unwrap();
+    make_the_whole_store(&original);
+    let mut failed = Vec::new();
+    for name in ["store", "store_full"] {
+        let root = made.path().join(name);
+        copy_tree(&original, &root);
+        let stores = Stores {
+            start: &root,
+            frames: made.path(),
+            count: 0,
+        };
+        let (success, stdout, stderr) = run_child(name, &stores, true);
+        assert!(success, "the child of {name} failed: {stdout}{stderr}");
+        let mark = format!("PEAK {name} ");
+        let (_, after) = stdout
+            .split_once(&mark)
+            .unwrap_or_else(|| panic!("no peak of {name}: {stdout}"));
+        let (numbers, _) = after.split_once(" END").unwrap();
+        let [peak, base, rise]: [u64; 3] = numbers
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        for line in stdout.lines().filter(|line| line.contains("PARTS")) {
+            eprintln!("{line}");
+        }
+        eprintln!(
+            "{name}: the whole VmHWM {peak}, the baseline {base}, the rise {rise} of {WHOLE_CEILING}"
+        );
+        if rise > WHOLE_CEILING {
+            failed.push(format!("{name} rose {rise} bytes past {WHOLE_CEILING}"));
+        }
+        let mark = format!("READS {name} ");
+        let (_, after) = stdout
+            .split_once(&mark)
+            .unwrap_or_else(|| panic!("no peak of the reads of {name}: {stdout}"));
+        let (numbers, _) = after.split_once(" END").unwrap();
+        let [peak, base, rise]: [u64; 3] = numbers
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        eprintln!(
+            "{name}: the reads alone, VmHWM {peak}, the baseline {base}, the rise {rise} of {READS_CEILING}"
+        );
+        if rise > READS_CEILING {
+            failed.push(format!(
+                "the reads of {name} rose {rise} bytes past {READS_CEILING}"
+            ));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 /// The variable of the environment that names the folder of the segments of the read of frames,
@@ -398,21 +713,33 @@ impl Noise {
 /// it seals by its size of 64 MiB, and leave it open: its trailer is not written, so a start reads
 /// its frames whole. The position of its last frame.
 fn open_segment_of_64_mib(tree: &Tree, at: i64) -> Position {
+    segment_of_64_mib(tree, at, (1, START_FRAME), &mut 1).1
+}
+
+/// Write the segment `number` of `tree` open at `at`, of frames of rows from the id `id` on
+/// whose paths do not compress, each frame of `rows` rows with paths of `path` bytes, until it
+/// seals by its size of 64 MiB, and leave it open. The segment, the position of its last frame,
+/// and `id` past its last row.
+fn segment_of_64_mib(
+    tree: &Tree,
+    at: i64,
+    (number, (rows, path)): (u64, (usize, usize)),
+    id: &mut u64,
+) -> (OpenSegment, Position) {
     let size_bound = segment_bytes(4_096);
     assert_eq!(size_bound, 64 * MIB, "a segment of the most retention");
-    let place = Place::of_day(at, 1).unwrap();
-    let mut open = OpenSegment::open(tree, place, 1, [7; 16], at, size_bound).unwrap();
-    let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
-    let mut id = 1;
+    let place = Place::of_day(at, u32::try_from(number).unwrap()).unwrap();
+    let mut open = OpenSegment::open(tree, place, number, [7; 16], at, size_bound).unwrap();
+    let mut noise = Noise(0x9e37_79b9_7f4a_7c15 ^ (number - 1));
     let mut last = None;
     loop {
-        let paths: Vec<String> = (0..256).map(|_| noise.text(4_096)).collect();
+        let paths: Vec<String> = (0..rows).map(|_| noise.text(path)).collect();
         let rows: Vec<Row<'_>> = paths
             .iter()
             .map(|path| {
-                let mut row = crate::reads::testing::row(id, at + i64::try_from(id).unwrap(), 1);
+                let mut row = crate::reads::testing::row(*id, at + i64::try_from(*id).unwrap(), 1);
                 row.path = Some(path);
-                id += 1;
+                *id += 1;
                 row
             })
             .collect();
@@ -423,7 +750,7 @@ fn open_segment_of_64_mib(tree: &Tree, at: i64) -> Position {
         }
         open.sync().unwrap();
     }
-    last.expect("the segment holds frames")
+    (open, last.expect("the segment holds frames"))
 }
 
 /// Make the store of the start in `parent`: an open segment of 64 MiB whose trailer is not

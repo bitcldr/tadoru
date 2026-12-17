@@ -74,7 +74,12 @@ struct Records {
     resumes: Vec<(PathBuf, Around)>,
     /// The steps at each ask of a write of the part in the write queue, by the path of the part.
     asks: Vec<(PathBuf, Around)>,
+    /// The steps after each write of the part that committed, by the path of the part.
+    commits: Vec<(PathBuf, Committed)>,
 }
+
+/// A step that runs after a write of the part committed, with the name of the write.
+type Committed = Box<dyn FnMut(&str) + Send>;
 
 static RECORDS: Mutex<Option<Records>> = Mutex::new(None);
 
@@ -200,5 +205,28 @@ pub(super) fn asked(path: &Path) {
     if let Some((at, mut step)) = taken {
         step();
         records(|records| records.asks.push((at, step)));
+    }
+}
+
+/// Run `step` after each write of the part at `path` that committed, with the name of the write:
+/// `begin`, `reserve` or `record`. It runs on the thread of the write, with no lock held.
+pub(crate) fn at_each_commit(path: &Path, step: impl FnMut(&str) + Send + 'static) {
+    let path = &key(path);
+    records(|records| {
+        records.commits.retain(|(at, _)| at != path);
+        records.commits.push((path.to_path_buf(), Box::new(step)));
+    });
+}
+
+/// Run the step of a commit of the write `label` of the part at `path`, where a test gave one.
+pub(super) fn committed(path: &Path, label: &str) {
+    let path = &key(path);
+    let taken = records(|records| {
+        let at = records.commits.iter().position(|(at, _)| at == path)?;
+        Some(records.commits.swap_remove(at))
+    });
+    if let Some((at, mut step)) = taken {
+        step(label);
+        records(|records| records.commits.push((at, step)));
     }
 }

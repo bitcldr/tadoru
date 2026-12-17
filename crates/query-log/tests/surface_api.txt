@@ -53,7 +53,9 @@ durable.rs impl fmt Display for Step
 durable.rs impl fmt Display for Untrusted
 durable/counts.rs Counts of
 durable/counts.rs Counts since
+durable/counts.rs SyncHold until_waiting
 durable/counts.rs impl Drop for Counted
+durable/counts.rs impl Drop for SyncHold
 filter.rs - const MAX_VALUES
 filter.rs NameFilter exact
 filter.rs NameFilter subtree
@@ -179,6 +181,7 @@ lib.rs - const OLD_COPY_EVERY
 lib.rs - const PRUNE_EVERY
 lib.rs - const QUEUE_DEPTH
 lib.rs - hold_read
+lib.rs - lost_to_a_full_queue_for_tests
 lib.rs - settle
 lib.rs - write_old_log
 lib.rs BlockOrigin from_label

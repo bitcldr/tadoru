@@ -16,6 +16,9 @@ pub(super) use counting::Counted;
     any(test, all(debug_assertions, feature = "test-support"))
 ))]
 pub use counting::{AtMost, BUCKETS, Counts, Of, SyncDelay, counts, delay_syncs_for_tests};
+// The tests of other crates hold the syncs of a folder through the crate root.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use counting::{SyncHold, hold_syncs_for_tests};
 
 /// The guard of an op in a build that does not count: it holds nothing and does nothing.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
@@ -38,6 +41,10 @@ fn counts() {}
 #[allow(dead_code)]
 fn delay_syncs_for_tests() {}
 
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn hold_syncs_for_tests() {}
+
 // A build of `test-support` without the door counts each op, and only the benches read the counts.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[cfg_attr(
@@ -48,7 +55,7 @@ mod counting {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use crate::durable::Op;
@@ -212,6 +219,13 @@ mod counting {
     static DELAYS: Mutex<Vec<Delay>> = Mutex::new(Vec::new());
     static DELAYED: AtomicUsize = AtomicUsize::new(0);
     static NEXT_DELAY: AtomicU64 = ZERO;
+    /// The folders whose syncs wait until their hold drops, and their count, read first as the
+    /// count of the delays is.
+    static HOLDS: Mutex<Vec<Held>> = Mutex::new(Vec::new());
+    static HOLDING: AtomicUsize = AtomicUsize::new(0);
+
+    /// The longest that a sync waits at a hold, so a test that forgets its hold cannot hang.
+    const HOLD_LIMIT: Duration = Duration::from_secs(60);
 
     thread_local! {
         /// The ops of this thread alone, so a test can count its own ops exactly.
@@ -293,6 +307,130 @@ mod counting {
         Ok(SyncDelay { id, held })
     }
 
+    /// The syncs of the files under one folder that wait at a hold.
+    struct Held {
+        id: u64,
+        folder: PathBuf,
+        gate: Arc<Gate>,
+    }
+
+    /// The gate of a hold: the syncs that wait at it, whether it opened, and its wake.
+    #[derive(Debug, Default)]
+    struct Gate {
+        state: Mutex<(usize, bool)>,
+        moved: Condvar,
+    }
+
+    impl Gate {
+        /// Wait until the gate opens, for [`HOLD_LIMIT`] at most.
+        fn pass(&self) {
+            let deadline = Instant::now() + HOLD_LIMIT;
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.0 += 1;
+            self.moved.notify_all();
+            while !state.1 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                state = self
+                    .moved
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            state.0 -= 1;
+            self.moved.notify_all();
+        }
+    }
+
+    /// While it lives, each sync of a file or a folder under its folder waits before it runs,
+    /// for a minute at most. Its drop lets each sync go.
+    #[derive(Debug)]
+    pub struct SyncHold {
+        id: u64,
+        gate: Arc<Gate>,
+    }
+
+    impl SyncHold {
+        /// Wait up to `within` until `syncs` syncs wait at the hold. Whether they do.
+        #[must_use]
+        pub fn until_waiting(&self, syncs: usize, within: Duration) -> bool {
+            let deadline = Instant::now() + within;
+            let mut state = self
+                .gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            while state.0 < syncs {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                state = self
+                    .gate
+                    .moved
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            true
+        }
+    }
+
+    impl Drop for SyncHold {
+        fn drop(&mut self) {
+            {
+                let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+                holds.retain(|held| held.id != self.id);
+                HOLDING.store(holds.len(), Ordering::Release);
+            }
+            self.gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .1 = true;
+            self.gate.moved.notify_all();
+        }
+    }
+
+    /// Make each sync of a file or a folder under `folder` wait before it runs, as a disk that
+    /// stalls holds the writer inside its sync, until the guard drops or a minute passed. The
+    /// syncs of every other folder run as before. Only Linux names the file of a descriptor, so
+    /// elsewhere no sync waits.
+    ///
+    /// # Errors
+    ///
+    /// The folder does not resolve to a path.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn hold_syncs_for_tests(folder: &Path) -> std::io::Result<SyncHold> {
+        let folder = folder.canonicalize()?;
+        let id = NEXT_DELAY.fetch_add(1, Ordering::AcqRel);
+        let gate = Arc::new(Gate::default());
+        let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.push(Held {
+            id,
+            folder,
+            gate: Arc::clone(&gate),
+        });
+        HOLDING.store(holds.len(), Ordering::Release);
+        Ok(SyncHold { id, gate })
+    }
+
+    /// The gate of a sync of `file`, where a hold holds its folder.
+    fn hold_of(file: std::os::fd::BorrowedFd<'_>) -> Option<Arc<Gate>> {
+        use std::os::fd::AsRawFd;
+        if HOLDING.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        holds
+            .iter()
+            .find(|held| path.starts_with(&held.folder))
+            .map(|held| Arc::clone(&held.gate))
+    }
+
     /// The delay of a sync of `file`, where a delay holds its folder.
     fn delay_of(file: std::os::fd::BorrowedFd<'_>) -> Option<Duration> {
         use std::os::fd::AsRawFd;
@@ -334,12 +472,15 @@ mod counting {
                 _ => 0,
             };
             let step = op.step();
-            if let Op::SyncData(file) | Op::Sync(file) | Op::SyncAll(file) = op
-                && let Some(delay) = delay_of(*file)
-            {
-                let held = Instant::now();
-                while held.elapsed() < delay {
-                    std::hint::spin_loop();
+            if let Op::SyncData(file) | Op::Sync(file) | Op::SyncAll(file) = op {
+                if let Some(gate) = hold_of(*file) {
+                    gate.pass();
+                }
+                if let Some(delay) = delay_of(*file) {
+                    let held = Instant::now();
+                    while held.elapsed() < delay {
+                        std::hint::spin_loop();
+                    }
                 }
             }
             Self {
@@ -391,6 +532,38 @@ mod counting {
             for (at, step) in STEPS.iter().enumerate() {
                 assert_eq!(index(*step), at, "{step}");
             }
+        }
+
+        /// A hold of the syncs of a folder keeps a sync of a file under it waiting, and lets it go
+        /// as it drops, while a sync of another folder runs. The test ends far within the limit
+        /// of a hold, so no sync passes by the limit alone. Breaks: find no hold for a sync; make
+        /// the file under the hold, whose create syncs its folder and waits for the limit.
+        #[test]
+        fn a_hold_keeps_the_syncs_of_its_folder_until_it_drops() {
+            let began = std::time::Instant::now();
+            let (held, free_root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let tree = Tree::make(held.path(), "telemetry", free()).unwrap();
+            let other = Tree::make(free_root.path(), "telemetry", free()).unwrap();
+            // The create syncs the folder of the file, so it comes before the hold.
+            let file = tree.create("one").unwrap();
+            let hold: crate::durable::counts::SyncHold =
+                super::hold_syncs_for_tests(held.path()).unwrap();
+            other.create("free").unwrap().sync_data().unwrap();
+            let (done, synced) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                file.sync_data().unwrap();
+                done.send(()).unwrap();
+            });
+            assert!(hold.until_waiting(1, Duration::from_secs(10)));
+            assert!(synced.recv_timeout(Duration::from_millis(200)).is_err());
+            drop(hold);
+            synced.recv_timeout(Duration::from_secs(10)).unwrap();
+            thread.join().unwrap();
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the test took {:?}: a sync passed by the limit of the hold",
+                began.elapsed()
+            );
         }
 
         #[test]

@@ -1471,6 +1471,12 @@ const EXPORTS: &[(&str, &str, &str)] = &[
     ("flow.rs", "segment::More", "More"),
     ("flow.rs", "segment::Stayed", "Stayed"),
     ("flow.rs", "segment::Uncounted", "Uncounted"),
+    ("lib.rs", "durable::counts::SyncHold", "SyncHold"),
+    (
+        "lib.rs",
+        "durable::counts::hold_syncs_for_tests",
+        "hold_syncs_for_tests",
+    ),
     ("lib.rs", "index::Carried", "Carried"),
     ("lib.rs", "reads::Ask", "Ask"),
     ("lib.rs", "reads::BodyChunk", "BodyChunk"),

@@ -497,6 +497,8 @@ impl Part {
                 |row| row.get(0),
             )
         })?;
+        #[cfg(test)]
+        hooks::committed(&self.path, "reserve");
         Ok(Reserved::committed(
             u64::try_from(reserved).unwrap_or(next).max(next),
         ))
@@ -561,6 +563,8 @@ impl Part {
             transaction.execute(TRIM, [MAX_REDACTIONS]).map(|_| ())
         })?;
         #[cfg(test)]
+        hooks::committed(&self.path, "record");
+        #[cfg(test)]
         hooks::after_record(&self.path);
         Ok(())
     }
@@ -595,7 +599,7 @@ impl Part {
     /// that a flush ends. The time and the loss of the make stay where the row stands.
     fn begin(&mut self, store: StoreId, end: u64, made: Made) -> Result<Made, PartError> {
         let path = self.path.clone();
-        self.write_checked(|transaction| {
+        let begun = self.write_checked(|transaction| {
             transaction
                 .execute(
                     "INSERT INTO query_log_store (one, store, made_at, lost) VALUES (1, ?1, ?2, ?3)
@@ -631,7 +635,10 @@ impl Part {
                     )
                 })
                 .map_err(|error| store_failed(&path, "starting the ids", &error))
-        })
+        })?;
+        #[cfg(test)]
+        hooks::committed(&path, "begin");
+        Ok(begun)
     }
 
     /// One write of the part, whose statements fail as `operation`: see [`Part::write_checked`].

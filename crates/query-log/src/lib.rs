@@ -119,6 +119,24 @@ mod dropped_tests;
 pub mod durable;
 #[cfg(not(feature = "bench-internals"))]
 pub(crate) mod durable;
+/// A hold of the syncs of the files under a folder, for the tests of the crates that use the log.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use durable::counts::{SyncHold, hold_syncs_for_tests};
+
+/// Every row that a full queue of the flow of `store` lost since its start, which only goes up,
+/// for the tests of the crates that use the log. None where no flow runs.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[must_use]
+pub fn lost_to_a_full_queue_for_tests(store: &LogStore) -> Option<u64> {
+    let flow = store.flow().ok()?;
+    Some(flow.shared_of_tests().dropped.lost_to_a_full_queue())
+}
+
+/// A build without debug assertions has no count for the tests. The twin makes such a build fail
+/// to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn lost_to_a_full_queue_for_tests() {}
 mod filter;
 mod fold;
 #[cfg(all(test, target_os = "linux"))]
@@ -256,6 +274,9 @@ mod state_root_binding_tests;
 pub mod stats;
 #[cfg(not(feature = "bench-internals"))]
 pub(crate) mod stats;
+#[cfg(test)]
+#[path = "store/image_tests.rs"]
+mod store_image_tests;
 pub use stats::{
     BlockedBody, HourStats, HourlyBody, LatencyBody, Rounded, STATS_AT_ONCE, StatsError, TopBody,
     VIEW_EVERY,
