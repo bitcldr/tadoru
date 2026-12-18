@@ -696,7 +696,8 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:3e5a91c07bd24f68a1c9e0d2",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -737,7 +738,8 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:9d04e7b3c15a28f6e0b1c4a7",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -804,7 +806,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
   "results_owed": false,
   "revision": 41,
   "unchanged": false,
-  "waits_for_restart": []
+  "waits_for_restart": [],
+  "warnings": []
 }
 ```
 
@@ -848,7 +851,8 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:5c7e02a9d14b3f68e1a0b7c4",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -889,7 +893,8 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:4b8e1f06c27d93a5e0c1b7d2",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -935,7 +940,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
   "results_owed": false,
   "revision": 41,
   "unchanged": false,
-  "waits_for_restart": []
+  "waits_for_restart": [],
+  "warnings": []
 }
 ```
 
@@ -1167,7 +1173,8 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:9f31c0a7de54b18e2b7ac641",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -1208,7 +1215,8 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:c8a4f61b0d97e532ab146d80",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -1321,7 +1329,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
   "unchanged": false,
   "waits_for_restart": [
     "udp_workers"
-  ]
+  ],
+  "warnings": []
 }
 ```
 
@@ -1616,7 +1625,8 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:2644e6b680cedf4d73fba923",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -1657,7 +1667,8 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:57bd2e94af10c8d63e0b95f2",
-  "revision": 2
+  "revision": 2,
+  "warnings": []
 }
 ```
 
@@ -1781,7 +1792,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
   "results_owed": false,
   "revision": 41,
   "unchanged": false,
-  "waits_for_restart": []
+  "waits_for_restart": [],
+  "warnings": []
 }
 ```
 
@@ -2157,7 +2169,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:9f31c0a7de54b18e2b7ac641",
-  "revision": 7
+  "revision": 7,
+  "warnings": []
 }
 ```
 
@@ -2203,7 +2216,8 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:9f31c0a7de54b18e2b7ac641",
-  "revision": 7
+  "revision": 7,
+  "warnings": []
 }
 ```
 
@@ -2304,7 +2318,8 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:9f31c0a7de54b18e2b7ac641",
-  "revision": 7
+  "revision": 7,
+  "warnings": []
 }
 ```
 
@@ -2652,7 +2667,8 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:9f31c0a7de54b18e2b7ac641",
-  "revision": 7
+  "revision": 7,
+  "warnings": []
 }
 ```
 
@@ -3143,7 +3159,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:6c11a254b8879d46b4680d06",
-  "revision": 5
+  "revision": 5,
+  "warnings": []
 }
 ```
 
@@ -4435,7 +4452,8 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 ```json
 {
   "command": "api:6c2f80d1a94e37b5f0e2c8a1",
-  "revision": 14
+  "revision": 14,
+  "warnings": []
 }
 ```
 
@@ -4829,6 +4847,7 @@ What a change answers with.
 | `revision` | integer | yes | The revision the change became. |
 | `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
 | `waits_for_restart` | array of string | no | The settings whose change waits for a restart, as they stand when the answer is made: those of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and `stats_retention_days` where the value differs from the one that the start handed the query log, also where the log did not open. Absent while none waits. Another change can land between this one and the answer, so the list is of the revision that runs then, and not of this change alone. |
+| `warnings` | array of [`RevisionWarning`](#schema-revisionwarning) | yes | What the revision that runs holds that an operator wants to know, though it passed, such as a rule of transfers that holds every address of IPv4, as the answer of a check lists them. It is read when the answer is made, as `waits_for_restart` is, so another change that lands first gives the list of its revision. A repeat of a change gets the list of now too. Present also where it is empty. |
 
 <a id="schema-asidereason"></a>
 
@@ -5336,6 +5355,7 @@ What a dry run of a change answers: what the save of the same request would do.
 | `revision` | integer | no | The revision that ran where the change was checked. For an `unchanged` change, the revision that holds what it writes. Where `command` is present, the revision that command became. Absent where no revision runs. |
 | `unchanged` | boolean | yes | Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change that writes what already runs. With a key, that is a key that names a change already applied, and a save with a key makes a revision even where the change writes what runs. |
 | `waits_for_restart` | array of string | yes | The settings whose change would wait for a restart, against what the process serves now: those of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and `stats_retention_days` where the value differs from the one that the start handed the query log, also where the log did not open. Empty where none would. |
+| `warnings` | array of [`RevisionWarning`](#schema-revisionwarning) | yes | What the configuration of the change holds that an operator wants to know, though it passes, such as a rule of transfers that holds every address of IPv4. Each has its file, its `code` and the words of its line in the log, in the order of the log: the warnings of transfers, of catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more` counts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a change that passed, the list is of the configuration that it makes, against the revision that runs. For an `unchanged` change, and where `command` is present, it is the list of the revision that runs. Empty where none holds. |
 
 <a id="schema-checkpointresult"></a>
 
@@ -8058,6 +8078,18 @@ Where a change of the configuration got to.
 
 One of `received`, `staged`, `activated`, `failed`.
 
+<a id="schema-revisionwarning"></a>
+
+### RevisionWarning
+
+One warning of a revision.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | [`WarningCode`](#schema-warningcode) | yes | What kind of warning it is. |
+| `detail` | string | yes | The words of the warning, which are those of its line in the log. |
+| `file` | string | yes | The file that the warning is about, relative to the config root, such as `server.toml` or `zones/home/zone.toml`. |
+
 <a id="schema-search"></a>
 
 ### Search
@@ -9234,6 +9266,16 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
+
+<a id="schema-warningcode"></a>
+
+### WarningCode
+
+The kind of a warning of a revision. The list is closed: one code for each case of the
+warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
+exposures of the node, and one for the entry that counts the warnings past the cap.
+
+One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
 
 <a id="schema-witnessstopcode"></a>
 

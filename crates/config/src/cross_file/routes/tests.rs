@@ -842,6 +842,7 @@ fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
         Ok(crate::CheckedChange::Unchanged {
             revision,
             settings: Some(_),
+            ..
         }) => assert_eq!(Some(revision), running),
         other => panic!("{other:?}"),
     }

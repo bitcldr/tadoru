@@ -121,7 +121,7 @@ fn without(blocking: &Blocking, id: &SourceId) -> Result<Payload, Problem> {
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets the answer of its first try", example = json!({"revision": 14, "command": "api:6c2f80d1a94e37b5f0e2c8a1"})),
+        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets the answer of its first try", example = json!({"revision": 14, "command": "api:6c2f80d1a94e37b5f0e2c8a1", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "An `If-Match` or an `Idempotency-Key` that this cannot read. Nothing is recorded"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
@@ -227,6 +227,7 @@ fn applied_answer(state: &ApiState, applied: &config::Applied) -> Response {
             command: applied.id.to_string(),
             still_stored: Vec::new(),
             waits_for_restart: crate::routes::running_waits(state),
+            warnings: state.live.warnings(),
         }),
     )
         .into_response()

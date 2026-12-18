@@ -958,6 +958,7 @@ async fn the_routes_of_server_and_node_answer_as_before() {
                 "unchanged": false,
                 "waits_for_restart": [],
                 "results_owed": false,
+                "warnings": [],
             })
         );
         let patched = call(&served.api, request("PATCH", path, &[JSON], patch)).await;
@@ -970,7 +971,13 @@ async fn the_routes_of_server_and_node_answer_as_before() {
             "{}",
             patched.body
         );
-        assert_eq!(applied.as_object().unwrap().len(), 2, "{}", patched.body);
+        assert_eq!(
+            applied["warnings"],
+            serde_json::json!([]),
+            "{}",
+            patched.body
+        );
+        assert_eq!(applied.as_object().unwrap().len(), 3, "{}", patched.body);
         let put = call(&served.api, request("PUT", path, &[TEXT], text)).await;
         assert_eq!(put.status, StatusCode::OK, "{}", put.body);
         assert_eq!(put.json()["revision"], revision + 2, "{}", put.body);

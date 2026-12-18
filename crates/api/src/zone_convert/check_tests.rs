@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use tadoru_core::Role;
 
-use super::tests::{convert, learned, moved, primary, running, send, with_stubs};
+use super::tests::{convert, exposed, learned, moved, primary, running, send, with_stubs};
 use crate::zones::tests::{call, four_zones_as};
 
 /// The check of the convert of zone `id` with `body` and these headers, its status and its body as
@@ -129,6 +129,24 @@ async fn a_keyed_check_after_the_convert_answers_its_command() {
         StatusCode::NOT_FOUND,
         "a check with no key is judged again: {other}"
     );
+}
+
+/// A keyed check after a landed convert answers 200 `unchanged` with its command and lists, also
+/// where the warnings of the revision that runs pass the 64 KiB that the check reads back of the
+/// answer of the write path ([`exposed`]). Break: let the repeat that the check reads list the
+/// warnings, which answers 500 "the convert landed, and its answer does not say its revision".
+#[tokio::test]
+async fn a_keyed_check_after_the_convert_answers_past_a_large_list_of_warnings() {
+    let (_dir, router, manager) = with_stubs();
+    exposed(&manager);
+    let key = [("idempotency-key", "checked-large")];
+    let body = moved(learned(), "dynamic-two");
+    let (status, saved) = convert(&router, "dynamic-zone", &body, &key).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, checked) = check(&router, "dynamic-zone", &body, &key).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["unchanged"], true, "{checked}");
+    assert_eq!(checked["command"], saved["command"], "{checked}");
 }
 
 /// A refusal that the check finds in the view meets `If-Match` first, as the convert does: a tag

@@ -171,8 +171,15 @@ pub async fn convert(
     let keyed = headers.contains_key("idempotency-key");
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) =
-            crate::zone_changes::repeated(&state, &headers, &identity, &caller, deadline).await
+        if let Some(answer) = crate::zone_changes::repeated(
+            &state,
+            &headers,
+            &identity,
+            &caller,
+            deadline,
+            crate::routes::Warned::Unlisted,
+        )
+        .await
         {
             return converted(&state, &zone, keyed, answer).await;
         }
@@ -188,6 +195,7 @@ pub async fn convert(
             base,
             deadline,
             keep: charge.clone(),
+            warned: crate::routes::Warned::Unlisted,
         };
         let step = match built_on(&state, &asked, &id, &view.snapshot, deadline).await {
             Built::Payload(payload) => {
@@ -200,6 +208,7 @@ pub async fn convert(
                     base: Some(base),
                     deadline: Some(deadline),
                     keep: charge.clone(),
+                    warned: crate::routes::Warned::Unlisted,
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
@@ -313,8 +322,15 @@ pub async fn check(
     // check of the view, so also where it moved the zone and the old id holds no zone.
     let keyed = headers.contains_key("idempotency-key");
     if keyed
-        && let Some(answer) =
-            crate::zone_changes::repeated(&state, &headers, &identity, &caller, deadline).await
+        && let Some(answer) = crate::zone_changes::repeated(
+            &state,
+            &headers,
+            &identity,
+            &caller,
+            deadline,
+            crate::routes::Warned::Unlisted,
+        )
+        .await
     {
         return repeat_checked(&state, &zone, keyed, answer).await;
     }

@@ -438,6 +438,7 @@ async fn first_check(
                 base: view.snapshot.revision,
                 deadline,
                 keep: None,
+                warned: crate::routes::Warned::Listed,
             },
         )
         .await;

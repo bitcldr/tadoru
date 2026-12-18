@@ -75,7 +75,7 @@ pub struct ImportQuery {
         example = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
+        (status = 200, body = crate::routes::Applied, description = "Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a query this route does not take, a `serial` that is no scheme or that comes without `name`, a body that is not UTF-8, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
@@ -154,7 +154,16 @@ pub async fn import(
     // mostly, so the text is read again only where the apex changed.
     let mut verdict: Option<(dns_proto::Name<'static>, Result<(), ImportRefused>)> = None;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
+        if let Some(answer) = repeated(
+            &state,
+            &headers,
+            &identity,
+            &caller,
+            deadline,
+            crate::routes::Warned::Listed,
+        )
+        .await
+        {
             return answer;
         }
         let Some(view) = state.config.zones().zone_view() else {
@@ -240,6 +249,7 @@ pub async fn import(
             base: Some(base),
             deadline: Some(deadline),
             keep: charge.clone(),
+            warned: crate::routes::Warned::Listed,
         };
         if let Step::Answer(answer) = crate::routes::change_on(&state, &headers, change).await {
             return answer;

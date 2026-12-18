@@ -379,9 +379,28 @@ pub struct Live {
     /// binary ([`Live::serve_tsig_keys`]). The warnings of a revision read it after its store.
     /// Unset, no warning names a key: nothing here knows the set.
     tsig_keys: std::sync::OnceLock<Arc<ArcSwap<tadoru_core::TsigKeys>>>,
+    /// The warnings with no key of the newest revision that [`Live::publish_after`] logged, for
+    /// [`Live::warnings`].
+    warnings: ArcSwap<LoggedWarnings>,
     /// A test's step right after the store of a new revision, before its warnings.
     #[cfg(test)]
     pub(crate) after_store: AfterStore,
+}
+
+/// The warnings of a revision that name no key, as the log of its publish cut them, with the
+/// revision and the set of zones that they read. `None` before the first new revision. The
+/// warnings of a key, held or not, are not kept: they follow the key set, which changes with no new
+/// revision, so [`Live::warnings`] builds them at each read.
+///
+/// The set of zones is held weak, so the kept list keeps no set alive past its publish, and a weak
+/// pointer holds its allocation, so no later set takes its address. An update of the zones alone
+/// ([`Live::publish_zones`]) publishes another set under the same revision, and the kept list is
+/// then not of the zones that run.
+#[derive(Debug, Default)]
+struct LoggedWarnings {
+    revision: Option<u64>,
+    zones: std::sync::Weak<zone::Zones>,
+    unkeyed: crate::revision_warnings::CappedWarnings,
 }
 
 /// The step of [`Live::after_store`].
@@ -438,6 +457,7 @@ impl Live {
             local_root: ArcSwap::from_pointee(LocalRootState::starting()),
             local_root_changed: watch::Sender::new(0),
             tsig_keys: std::sync::OnceLock::new(),
+            warnings: ArcSwap::from_pointee(LoggedWarnings::default()),
             #[cfg(test)]
             after_store: AfterStore::default(),
         }
@@ -585,9 +605,74 @@ impl Live {
         // (`front::secrets::tsig::routes`). So of a store and a remove that cross, one of the two
         // reads sees the other, and a revision that names a removed key always warns. That rests on
         // the one order of every operation on an `ArcSwap` under its default strategy.
+        //
+        // The warnings that name no key are kept for the answers of the API ([`Live::warnings`]),
+        // with the `before` that a snapshot alone does not have.
         if new {
+            use crate::revision_warnings::{
+                CappedWarnings, held_revision_warnings, key_revision_warnings,
+                unkeyed_revision_warnings,
+            };
             let keys = self.tsig_keys();
-            crate::transfer::log_revision_warnings(Some(&before), &published, keys.as_deref());
+            let keyed = key_revision_warnings(&published, keys.as_deref());
+            let unkeyed = CappedWarnings::of(unkeyed_revision_warnings(Some(&before), &published));
+            let held = held_revision_warnings(&published, keys.as_deref());
+            crate::transfer::log_capped(&CappedWarnings::joined(keyed, &unkeyed, held));
+            self.keep_warnings(revision, &published.zones, unkeyed);
+        }
+    }
+
+    /// Keep `unkeyed`, the warnings with no key of `revision` and its set of zones `zones`, where
+    /// no newer revision is kept. Two publishes log after their lock, so the older one can come
+    /// second, and it must not write over the newer list.
+    pub(crate) fn keep_warnings(
+        &self,
+        revision: u64,
+        zones: &Arc<zone::Zones>,
+        unkeyed: crate::revision_warnings::CappedWarnings,
+    ) {
+        self.warnings.rcu(|kept| match kept.revision {
+            Some(at) if at >= revision => Arc::clone(kept),
+            _ => Arc::new(LoggedWarnings {
+                revision: Some(revision),
+                zones: Arc::downgrade(zones),
+                unkeyed: unkeyed.clone(),
+            }),
+        });
+    }
+
+    /// The warnings of the revision that runs, as an answer of the API lists them
+    /// ([`crate::revision_warnings::answer_list`]): the warnings of a key that the key set of now
+    /// does not hold, then the warnings with no key that the publish of the revision logged, then
+    /// those of a key of a forward that the set of now holds, cut at the cap, then the entry
+    /// `more`, then the exposures of its node.
+    ///
+    /// Where the kept list is not of the revision of [`Live::snapshot`] and of its set of zones,
+    /// the list is built whole from the snapshot, with no revision before it: only a catalog zone
+    /// with a new name has no warning then. That is the moment between a store and its log, the
+    /// time before the first new revision, and the time after an update of the zones alone until
+    /// the next revision, such as an RFC 2136 update that takes away an oversized record. Another
+    /// publish can come between the call and its read of the snapshot, so the list is of the
+    /// revision that runs at the read.
+    pub fn warnings(&self) -> Vec<crate::revision_warnings::RevisionWarning> {
+        use crate::revision_warnings::{
+            CappedWarnings, answer_list, answer_of, held_revision_warnings, key_revision_warnings,
+        };
+        let snapshot = self.snapshot();
+        let keys = self.tsig_keys();
+        let kept = self.warnings.load();
+        let same = kept.revision == Some(snapshot.revision)
+            && std::ptr::eq(kept.zones.as_ptr(), Arc::as_ptr(&snapshot.zones));
+        match same {
+            true => answer_list(
+                &CappedWarnings::joined(
+                    key_revision_warnings(&snapshot, keys.as_deref()),
+                    &kept.unkeyed,
+                    held_revision_warnings(&snapshot, keys.as_deref()),
+                ),
+                &snapshot.node,
+            ),
+            false => answer_of(None, &snapshot, keys.as_deref()),
         }
     }
 

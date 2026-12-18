@@ -1043,3 +1043,25 @@ async fn a_tcp_door_takes_an_account_alone() {
     let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
     assert!(!actor.contains("uid:"), "{actor}");
 }
+
+/// A keyed import sent again answers its first answer whole, `warnings` included, where the list
+/// holds warnings: the repeat lists them as the first answer did. Break: let the repeat of an
+/// import leave the warnings out.
+#[tokio::test]
+async fn a_keyed_import_sent_again_answers_its_warnings() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    crate::zone_changes::tests::open_transfers(&manager);
+    let key = [("idempotency-key", "import-warned")];
+    let records = text("static.test", 8, "a IN A 192.0.2.10\n");
+    let (status, _, first) = call(&router, put("static-zone", "", &key, records.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert!(
+        !first["warnings"].as_array().unwrap().is_empty(),
+        "the premise: {first}"
+    );
+    let (status, _, again) = call(&router, put("static-zone", "", &key, records)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(again, first);
+}

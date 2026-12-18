@@ -444,6 +444,36 @@ pub struct Applied {
     /// this change alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waits_for_restart: Vec<String>,
+    /// What the revision that runs holds that an operator wants to know, though it passed, such as
+    /// a rule of transfers that holds every address of IPv4, as the answer of a check lists them.
+    /// It is read when the answer is made, as `waits_for_restart` is, so another change that lands
+    /// first gives the list of its revision. A repeat of a change gets the list of now too. Present
+    /// also where it is empty.
+    pub warnings: Vec<config::revision_warnings::RevisionWarning>,
+}
+
+/// Whether an answer [`Applied`] lists the warnings of the revision that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Warned {
+    /// The answer lists them, as every route of a save does.
+    Listed,
+    /// The answer leaves them out, for a route that reads the answer back and gives an answer of
+    /// its own, such as a convert. A list with no cap on the exposures can pass the bound of that
+    /// read, so the route would answer 500 for a change that landed.
+    Unlisted,
+}
+
+impl Warned {
+    /// The warnings of an answer of this kind: those of the revision that runs, or none.
+    pub(crate) fn warnings(
+        self,
+        state: &ApiState,
+    ) -> Vec<config::revision_warnings::RevisionWarning> {
+        match self {
+            Self::Listed => state.live.warnings(),
+            Self::Unlisted => Vec::new(),
+        }
+    }
 }
 
 /// The settings of the running revision whose change waits for a restart, of `node.toml` and of
@@ -543,11 +573,12 @@ pub(crate) fn keyed_id(
 pub(crate) async fn repeat_answer(
     state: &ApiState,
     id: config::CommandId,
+    warned: Warned,
 ) -> Option<axum::response::Response> {
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || config.repeat_of(&id)).await;
     match read {
-        Ok(Ok(found)) => settled(found).map(|error| refused(state, &error, no_refinement)),
+        Ok(Ok(found)) => settled(found).map(|error| refused(state, &error, no_refinement, warned)),
         Ok(Err(error)) => Some(Problem::from(&error).into_response()),
         Err(error) => Some(
             Problem::new(
@@ -598,6 +629,7 @@ pub(crate) async fn refuse_keyed(
         base,
         deadline,
         keep: None,
+        warned: Warned::Listed,
     };
     refuse_keyed_as(state, headers, refusal).await
 }
@@ -618,6 +650,8 @@ pub(crate) struct Refused<'a> {
     /// What the blocking task of the record holds until it ends, as [`Change::keep`]: the charge of
     /// the body where the identity is made of it.
     pub(crate) keep: Option<Arc<Charge>>,
+    /// Whether the answer of a repeat of a change that landed lists the warnings.
+    pub(crate) warned: Warned,
 }
 
 /// [`refuse_keyed`], with `summary` as the words of the audit row of a recorded refusal, for a
@@ -635,6 +669,7 @@ pub(crate) async fn refuse_keyed_as(
         base,
         deadline,
         keep,
+        warned,
     } = refusal;
     let against = match crate::entity_tag::against(headers) {
         Ok(revision) => revision,
@@ -685,7 +720,7 @@ pub(crate) async fn refuse_keyed_as(
     match recorded {
         Ok(Ok(())) => Step::Answer(problem.into_response()),
         Ok(Err(CommandError::Moved { .. })) => Step::Again,
-        Ok(Err(error)) => Step::Answer(refused(state, &error, no_refinement)),
+        Ok(Err(error)) => Step::Answer(refused(state, &error, no_refinement, warned)),
         Err(error) => Step::Answer(
             Problem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -700,7 +735,12 @@ pub(crate) async fn refuse_keyed_as(
 
 /// The answer of a refusal of the applier. A repeat of a command that was applied is the answer
 /// that the first attempt got, with what waits for a restart now.
-fn refused(state: &ApiState, error: &CommandError, refine: Refinement) -> axum::response::Response {
+fn refused(
+    state: &ApiState,
+    error: &CommandError,
+    refine: Refinement,
+    warned: Warned,
+) -> axum::response::Response {
     match error {
         CommandError::AlreadyApplied(applied) => (
             StatusCode::OK,
@@ -712,6 +752,7 @@ fn refused(state: &ApiState, error: &CommandError, refine: Refinement) -> axum::
                 still_stored: Vec::new(),
                 // A fact about now too, as the field says of every answer.
                 waits_for_restart: running_waits(state),
+                warnings: warned.warnings(state),
             }),
         )
             .into_response(),
@@ -739,6 +780,7 @@ async fn apply_and_say(
         base: None,
         deadline: None,
         keep,
+        warned: Warned::Listed,
     };
     match change_on(state, headers, change).await {
         Step::Answer(answer) => answer,
@@ -769,6 +811,8 @@ pub(crate) struct Change<'a> {
     /// Review found every settings write passing `None`, so a write held past its answer kept a
     /// copy of its body that the budget called free.
     pub(crate) keep: Option<Arc<Charge>>,
+    /// Whether the answer of a change that landed lists the warnings.
+    pub(crate) warned: Warned,
 }
 
 /// What a route does next with a change.
@@ -939,6 +983,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         base,
         deadline,
         keep,
+        warned,
     } = change;
     let until = deadline.unwrap_or_else(|| tokio::time::Instant::now() + WRITE_TIMEOUT);
     // A try that starts with no time left would only report that it has not settled, so it is
@@ -1085,12 +1130,14 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
                 // The running revision is the one of the change, published before the submit
                 // returned, unless a later change landed in between. Then the list is of that one.
                 waits_for_restart: running_waits(state),
+                // The same, of the revision that runs.
+                warnings: warned.warnings(state),
             }),
         )
             .into_response(),
         // Already applied is the answer the first attempt got, which is what a
         // retry is asking for.
-        Ok(Err(error)) => refused(state, &error, refine),
+        Ok(Err(error)) => refused(state, &error, refine, warned),
         Err(error) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

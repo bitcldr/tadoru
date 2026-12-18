@@ -253,7 +253,7 @@ pub struct NewStubServer {
         example = json!({"id": "home-arpa", "name": "home.arpa", "name_server": "ns.home.arpa", "addresses": ["192.168.1.2"], "serial": "date"}),
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
+        (status = 200, body = crate::routes::Applied, description = "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
@@ -287,7 +287,16 @@ pub async fn create(
     let identity = new_zone_identity(&asked);
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
+        if let Some(answer) = repeated(
+            &state,
+            &headers,
+            &identity,
+            &caller,
+            deadline,
+            crate::routes::Warned::Listed,
+        )
+        .await
+        {
             return answer;
         }
         let Some(view) = state.config.zones().zone_view() else {
@@ -304,6 +313,7 @@ pub async fn create(
                     base,
                     deadline,
                     keep: charge.clone(),
+                    warned: crate::routes::Warned::Listed,
                 };
                 crate::routes::refuse_keyed_as(&state, &headers, refusal).await
             }
@@ -323,6 +333,7 @@ pub async fn create(
                     base: Some(base),
                     deadline: Some(deadline),
                     keep: charge.clone(),
+                    warned: crate::routes::Warned::Listed,
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
@@ -1195,20 +1206,24 @@ pub(crate) fn zone_of(file: &FilePath) -> String {
 }
 
 /// The first answer of the command that `identity` names under the key of the request, where the
-/// request has a key and the ledger holds that command.
+/// request has a key and the ledger holds that command. `warned` says whether its `Applied` lists
+/// the warnings: a convert reads the answer back and gives its own, so it asks for none.
 pub(crate) async fn repeated(
     state: &ApiState,
     headers: &HeaderMap,
     identity: &config::Payload,
     caller: &auth::Caller,
     deadline: tokio::time::Instant,
+    warned: crate::routes::Warned,
 ) -> Option<axum::response::Response> {
     match crate::routes::keyed_id(headers, identity, caller) {
         // The read of the ledger waits for its connection, so it waits until the deadline of the
         // route at most, as the tries do.
-        Ok(Some(id)) => tokio::time::timeout_at(deadline, crate::routes::repeat_answer(state, id))
-            .await
-            .unwrap_or_else(|_| Some(crate::routes::ledger_unread().into_response())),
+        Ok(Some(id)) => {
+            tokio::time::timeout_at(deadline, crate::routes::repeat_answer(state, id, warned))
+                .await
+                .unwrap_or_else(|_| Some(crate::routes::ledger_unread().into_response()))
+        }
         Ok(None) => None,
         Err(problem) => Some(problem.into_response()),
     }
@@ -1234,7 +1249,7 @@ pub(crate) async fn repeated(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
+        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
@@ -1269,7 +1284,16 @@ pub async fn delete(
     };
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
+        if let Some(answer) = repeated(
+            &state,
+            &headers,
+            &identity,
+            &caller,
+            deadline,
+            crate::routes::Warned::Listed,
+        )
+        .await
+        {
             return answer;
         }
         let Some(view) = state.config.zones().zone_view() else {
@@ -1364,6 +1388,7 @@ pub async fn delete(
             base: Some(base),
             deadline: Some(deadline),
             keep: None,
+            warned: crate::routes::Warned::Listed,
         };
         if let Step::Answer(answer) = crate::routes::change_on(&state, &headers, change).await {
             return answer;
@@ -1443,7 +1468,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
+        (status = 200, body = crate::routes::Applied, description = "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
@@ -1492,7 +1517,16 @@ pub async fn patch(
     };
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &payload, &caller, deadline).await {
+        if let Some(answer) = repeated(
+            &state,
+            &headers,
+            &payload,
+            &caller,
+            deadline,
+            crate::routes::Warned::Listed,
+        )
+        .await
+        {
             return answer;
         }
         #[cfg(test)]
@@ -1521,6 +1555,7 @@ pub async fn patch(
                     base,
                     deadline,
                     keep: charge.clone(),
+                    warned: crate::routes::Warned::Listed,
                 };
                 crate::routes::refuse_keyed_as(&state, &headers, refusal).await
             }
@@ -1534,6 +1569,7 @@ pub async fn patch(
                     base: Some(base),
                     deadline: Some(deadline),
                     keep: charge.clone(),
+                    warned: crate::routes::Warned::Listed,
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
@@ -1725,7 +1761,7 @@ mod kind_keys_tests;
 mod new_zone_setting_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 // The tests make a manager that takes a secondary, through a hook of `config` that a build with
 // debug assertions alone holds.

@@ -853,10 +853,10 @@ fn the_log_of_a_revision_caps_the_warnings_of_its_catalog_zones() {
     );
 }
 
-const NOW: i64 = 1_791_374_400;
+pub(super) const NOW: i64 = 1_791_374_400;
 
 /// The roots of a server under `dir`.
-fn roots_in(dir: &Path) -> crate::Roots {
+pub(super) fn roots_in(dir: &Path) -> crate::Roots {
     let decided = |name: &str| crate::roots::Decided {
         path: dir.join(name),
         source: crate::roots::Source::Flag,
@@ -870,7 +870,7 @@ fn roots_in(dir: &Path) -> crate::Roots {
 
 /// A start of a server over `dir` that takes catalog zones: its pointer of what runs, and its
 /// manager, with the serial witness open and the recovery done.
-fn started(dir: &Path, now: i64) -> (Arc<crate::Live>, Arc<crate::ConfigManager>) {
+pub(super) fn started(dir: &Path, now: i64) -> (Arc<crate::Live>, Arc<crate::ConfigManager>) {
     let live = Arc::new(crate::Live::starting());
     let manager = crate::ConfigManager::open(&roots_in(dir))
         .unwrap()
@@ -903,7 +903,7 @@ fn salt_lines(logged: &str) -> usize {
 }
 
 /// A command `name` of the API that writes each file of `files`, with `more` beside them.
-fn writing(
+pub(super) fn writing(
     name: &str,
     files: &[(String, String)],
     more: Vec<crate::command::Payload>,

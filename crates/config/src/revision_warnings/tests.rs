@@ -190,3 +190,113 @@ fn a_cut_list_keeps_the_first_and_counts_all() {
     assert_eq!((whole.shown().len(), whole.rest()), (64, 0));
     assert_eq!(CappedWarnings::of(Vec::new()).rest(), 0);
 }
+
+/// The join of a list of keys, a cut list and a list of held keys gives what a cut of the three
+/// whole lists gives. With the middle list cut, the keys and the first of the middle show, and the
+/// count holds all three: 3 keys, 70 others and 2 held show 64 and leave 11. With the middle list
+/// whole, the held keys come after it. Breaks: count the shown entries of the middle alone, drop
+/// the held keys where the middle is whole, or put the keys after the others.
+#[test]
+fn a_joined_list_keeps_the_order_of_the_parts_and_counts_them_all() {
+    let list = |prefix: &str, count: usize| -> Vec<RevisionWarning> {
+        (0..count)
+            .map(|at| RevisionWarning {
+                file: PathBuf::from("server.toml"),
+                code: WarningCode::TransferWholeFamily,
+                detail: format!("{prefix}{at}"),
+            })
+            .collect()
+    };
+    let whole = |parts: &[(&str, usize)]| -> CappedWarnings {
+        CappedWarnings::of(
+            parts
+                .iter()
+                .flat_map(|(prefix, count)| list(prefix, *count))
+                .collect(),
+        )
+    };
+    let joined = CappedWarnings::joined(
+        list("k", 3),
+        &CappedWarnings::of(list("w", 70)),
+        list("h", 2),
+    );
+    assert_eq!(
+        (joined.shown().len(), joined.total(), joined.rest()),
+        (64, 75, 11)
+    );
+    assert_eq!(joined.shown()[..3], list("k", 3)[..]);
+    assert_eq!(joined.shown()[3..], list("w", 61)[..]);
+    assert_eq!(joined, whole(&[("k", 3), ("w", 70), ("h", 2)]));
+    let small = CappedWarnings::joined(
+        list("k", 3),
+        &CappedWarnings::of(list("w", 5)),
+        list("h", 2),
+    );
+    assert_eq!(small, whole(&[("k", 3), ("w", 5), ("h", 2)]));
+    assert_eq!(small.shown()[8..], list("h", 2)[..]);
+}
+
+/// The list of an answer is the shown warnings, then `more` with its own words and the count of
+/// the rest, then the exposures of the node, which the cap does not count. Where nothing is left,
+/// no `more` comes. Breaks: put the exposures before the cap, count them in it, write the words
+/// of the log in `more`, or give `more` where nothing is left.
+#[test]
+fn an_answer_lists_the_cap_then_more_then_the_exposures() {
+    let warnings: Vec<RevisionWarning> = (0..70)
+        .map(|at| RevisionWarning {
+            file: PathBuf::from("server.toml"),
+            code: WarningCode::TransferWholeFamily,
+            detail: format!("w{at}"),
+        })
+        .collect();
+    let raw: crate::raw::Node =
+        toml::from_str("listen = [\"1.2.3.4:53\"]\nallow_recursion = [\"0.0.0.0/0\"]\n").unwrap();
+    let node = crate::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+    let list = answer_list(&CappedWarnings::of(warnings.clone()), &node);
+    assert_eq!(list.len(), 66, "{list:#?}");
+    assert_eq!(list[..64], warnings[..64]);
+    assert_eq!(
+        list[64],
+        RevisionWarning {
+            file: PathBuf::from("server.toml"),
+            code: WarningCode::More,
+            detail: String::from(
+                "6 more warnings about zone transfers, catalog zones, NOTIFY and forwarded \
+                 updates are not listed one by one. Fix the ones above first"
+            ),
+        }
+    );
+    assert_eq!(
+        list[65],
+        RevisionWarning {
+            file: PathBuf::from("node.toml"),
+            code: WarningCode::ExposureOpenRecursion,
+            detail: String::from(
+                "allow_recursion holds every public IPv4 address, and 1.2.3.4:53 is a global \
+                 address, so this server resolves for any machine of the internet there. Name \
+                 your own networks in allow_recursion"
+            ),
+        }
+    );
+    let few = answer_list(&CappedWarnings::of(warnings[..3].to_vec()), &node);
+    assert_eq!(
+        few.iter().map(|warning| warning.code).collect::<Vec<_>>(),
+        [
+            WarningCode::TransferWholeFamily,
+            WarningCode::TransferWholeFamily,
+            WarningCode::TransferWholeFamily,
+            WarningCode::ExposureOpenRecursion
+        ]
+    );
+    for (code, word) in [
+        (WarningCode::ExposurePrivateRange, "exposure_private_range"),
+        (
+            WarningCode::ExposureOpenRecursion,
+            "exposure_open_recursion",
+        ),
+        (WarningCode::ExposureOpenBypass, "exposure_open_bypass"),
+        (WarningCode::More, "more"),
+    ] {
+        assert_eq!(self::word(code), word);
+    }
+}

@@ -178,6 +178,9 @@ pub enum CheckedChange {
     Unchanged {
         revision: u64,
         settings: Option<Box<(crate::Node, crate::Server)>>,
+        /// The warnings of the revision that runs, read under the same lock
+        /// ([`Live::warnings`]).
+        warnings: Vec<crate::revision_warnings::RevisionWarning>,
     },
     /// The change passed every check of a save that binds nothing, against the running revision
     /// `revision`, which is `None` where none runs. `node` and `server` are the `node.toml` and
@@ -191,6 +194,10 @@ pub enum CheckedChange {
         grants: crate::grants::Grants,
         /// The keys of the old `zone.toml` that a convert carries and drops, for a convert.
         convert: Option<convert::ConvertLists>,
+        /// The warnings of the configuration that the change makes, as an answer lists them:
+        /// judged against `revision` as the revision before, with the key set of the end of the
+        /// check, built after the lock of the check drops.
+        warnings: Vec<crate::revision_warnings::RevisionWarning>,
     },
 }
 
@@ -1803,6 +1810,7 @@ impl ConfigManager {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
                 settings: self.settings_of(applied.revision).map(Box::new),
+                warnings: self.running_warnings(),
             });
         }
         self.no_waiting_thaw()?;
@@ -1827,13 +1835,37 @@ impl ConfigManager {
         )?;
         self.check_judged(&judged)?;
         let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
+        // The revision that the change was judged against, taken under the lock. The list is
+        // built after the lock drops, so the check holds it no longer for the walk of the records.
+        let before = self
+            .live
+            .as_ref()
+            .map(|live| live.snapshot())
+            .filter(|running| Some(running.revision) == current);
+        drop(applying);
+        let keys = self.live.as_ref().and_then(|live| live.tsig_keys());
+        let warnings = crate::revision_warnings::answer_of(
+            before.as_deref(),
+            &judged.snapshot,
+            keys.as_deref(),
+        );
         Ok(CheckedChange::Passed {
             revision: current,
             node: Box::new(judged.snapshot.node),
             server: Box::new(judged.snapshot.server),
             grants,
             convert: next.converted,
+            warnings,
         })
+    }
+
+    /// The warnings of the revision that runs, as an answer lists them ([`Live::warnings`]). None
+    /// where nothing runs here.
+    fn running_warnings(&self) -> Vec<crate::revision_warnings::RevisionWarning> {
+        self.live
+            .as_ref()
+            .map(|live| live.warnings())
+            .unwrap_or_default()
     }
 
     /// What `command` gives that only an admin may give ([`crate::grants`]), judged under the lock

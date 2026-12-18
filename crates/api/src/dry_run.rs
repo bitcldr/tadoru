@@ -62,6 +62,15 @@ pub struct CheckedChange {
     /// The try can change the answer both ways, so this answer is provisional while it is true. A
     /// refusal of the checks carries the same member, `"results_owed": true`, where it holds.
     pub results_owed: bool,
+    /// What the configuration of the change holds that an operator wants to know, though it passes,
+    /// such as a rule of transfers that holds every address of IPv4. Each has its file, its `code`
+    /// and the words of its line in the log, in the order of the log: the warnings of transfers, of
+    /// catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more`
+    /// counts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a
+    /// change that passed, the list is of the configuration that it makes, against the revision
+    /// that runs. For an `unchanged` change, and where `command` is present, it is the list of the
+    /// revision that runs. Empty where none holds.
+    pub warnings: Vec<config::revision_warnings::RevisionWarning>,
 }
 
 /// The places that one check holds until it ends: one of the checks, and one among the changes
@@ -258,6 +267,7 @@ fn answer(
             revision,
             node,
             server,
+            warnings,
             ..
         }) => CheckedChange {
             revision: revision.map(Revision::new),
@@ -265,10 +275,15 @@ fn answer(
             command: None,
             waits_for_restart: crate::info::waits_for_restart(state, &node, &server),
             results_owed,
+            warnings,
         },
         // What waits for a restart, of the revision that the check found, and not of one that a
         // save made since.
-        Ok(config::CheckedChange::Unchanged { revision, settings }) => CheckedChange {
+        Ok(config::CheckedChange::Unchanged {
+            revision,
+            settings,
+            warnings,
+        }) => CheckedChange {
             revision: Some(Revision::new(revision)),
             unchanged: true,
             command: None,
@@ -277,6 +292,7 @@ fn answer(
                 None => running(),
             },
             results_owed: false,
+            warnings,
         },
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.
         Err(CommandError::AlreadyApplied(applied)) => CheckedChange {
@@ -285,6 +301,7 @@ fn answer(
             command: Some(applied.id.to_string()),
             waits_for_restart: running(),
             results_owed: false,
+            warnings: state.live.warnings(),
         },
         // A refusal of the checks that the try of the save can change carries the flag. A stale
         // revision, a repeat, a stop and a failure of the ledger do not depend on the try.
@@ -336,7 +353,7 @@ pub(crate) fn owing(problem: Problem) -> axum::response::Response {
         ),
     ),
     responses(
-        (status = 200, body = CheckedChange, description = "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false})),
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false, "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
@@ -384,7 +401,7 @@ pub(crate) async fn check_server(
         ),
     ),
     responses(
-        (status = 200, body = CheckedChange, description = "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked, so a port in use passes here and the save refuses it", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers"], "results_owed": false})),
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked, so a port in use passes here and the save refuses it", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers"], "results_owed": false, "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
@@ -432,7 +449,7 @@ pub(crate) async fn check_node(
         ),
     ),
     responses(
-        (status = 200, body = CheckedChange, description = "The change passed every check of its save, or its save would make no new revision (`unchanged`). Whether a source answers is not checked: the refresh after the save reads it", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false})),
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save, or its save would make no new revision (`unchanged`). Whether a source answers is not checked: the refresh after the save reads it", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false, "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
@@ -490,7 +507,7 @@ pub(crate) async fn check_blocking(
         ),
     ),
     responses(
-        (status = 200, body = CheckedChange, description = "The change passed every check of its save, or its save would make no new revision (`unchanged`)", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false})),
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save, or its save would make no new revision (`unchanged`)", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false, "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
@@ -528,3 +545,5 @@ pub(crate) async fn check_clients(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod warnings_tests;

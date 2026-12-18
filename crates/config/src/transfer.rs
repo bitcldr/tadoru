@@ -546,8 +546,8 @@ pub fn log_warnings(snapshot: &crate::Snapshot) {
 }
 
 /// [`log_warnings`] of `snapshot` after `before`, the revision in force before it, where there is
-/// one. [`crate::Live::publish_after`] calls it once for each new revision, after the revision
-/// runs, with the key set of that moment.
+/// one. [`crate::Live::publish_after`] logs the same list once for each new revision, after the
+/// revision runs, with the key set of that moment, and keeps the part with no key.
 ///
 /// The warnings of a key that `keys` does not hold come first ([`key_warnings`]): a missing key
 /// fails closed with no other sign, so the cap never drops its line for the sake of another. The
@@ -573,8 +573,8 @@ pub(crate) fn log_capped(capped: &crate::revision_warnings::CappedWarnings) {
     if rest > 0 {
         tracing::warn!(
             path = crate::server::FILE,
-            "{rest} more warnings about zone transfers, catalog zones, NOTIFY and forwarded \
-             updates are not logged one by one. Fix the ones above first"
+            "{}",
+            crate::revision_warnings::rest_words(rest, "logged")
         );
     }
 }

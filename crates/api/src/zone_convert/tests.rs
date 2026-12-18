@@ -975,3 +975,55 @@ async fn a_convert_that_settles_near_its_deadline_answers_its_lists() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(keys(&answer, "dropped"), ["query_from"]);
 }
+
+/// A convert lands and answers 200 with its lists, also where the warnings of the revision that
+/// runs pass the 64 KiB that the convert reads back of the answer of the write path
+/// ([`exposed`]). So does its keyed repeat. Break: let the answer that the convert reads back list the warnings, which answers 500
+/// "the convert landed, and its answer does not say its revision".
+#[tokio::test]
+async fn a_convert_answers_its_lists_past_a_large_list_of_warnings() {
+    let (_dir, router, manager) = with_stubs();
+    exposed(&manager);
+
+    let key = [("idempotency-key", "convert-large")];
+    let body = moved(learned(), "dynamic-two");
+    let (status, first) = convert(&router, "dynamic-zone", &body, &key).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(keys(&first, "dropped"), ["query_from", "update"]);
+    assert!(first.get("warnings").is_none(), "{first}");
+    let (status, again) = convert(&router, "dynamic-zone", &body, &key).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again, first);
+}
+
+/// Give the node of `manager` three global listeners and 64 private ranges of `allow_recursion`:
+/// 192 exposures, a list of warnings past the 64 KiB that a convert reads back of the answer of
+/// the write path. It asserts that size, so a test that calls it holds its own premise.
+pub(super) fn exposed(manager: &config::ConfigManager) {
+    let ranges: Vec<String> = (0..64).map(|at| format!("\"10.{at}.0.0/16\"")).collect();
+    let set = |setting: &str, value: String| config::Payload::Set {
+        path: std::path::PathBuf::from("node.toml"),
+        setting: setting.to_owned(),
+        value,
+    };
+    manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new("exposed").unwrap(),
+                origin: tadoru_core::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    set(
+                        "listen",
+                        String::from("[\"1.2.3.4:53\", \"1.2.3.5:53\", \"1.2.3.6:53\"]"),
+                    ),
+                    set("allow_recursion", format!("[{}]", ranges.join(", "))),
+                ]),
+            },
+            270,
+        )
+        .unwrap();
+    let live = manager.live().expect("a live pointer");
+    let listed = serde_json::to_vec(&live.warnings()).unwrap().len();
+    assert!(listed > 64 * 1024, "the premise: {listed} bytes");
+}

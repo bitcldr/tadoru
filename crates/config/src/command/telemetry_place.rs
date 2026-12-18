@@ -337,6 +337,7 @@ fn an_unchanged_check_carries_the_settings_of_its_revision() {
         CheckedChange::Unchanged {
             revision,
             settings: Some(settings),
+            ..
         } => {
             assert_eq!(revision, 2);
             assert_eq!(settings.1.retention_days(), 7);

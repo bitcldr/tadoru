@@ -1199,7 +1199,10 @@ fn the_document_gives_both_bodies_and_the_answer() {
         .map(|name| name.as_str().unwrap())
         .collect();
     required.sort_unstable();
-    assert_eq!(required, ["results_owed", "unchanged", "waits_for_restart"]);
+    assert_eq!(
+        required,
+        ["results_owed", "unchanged", "waits_for_restart", "warnings"]
+    );
 }
 
 /// The answer of an unchanged check names what waits for a restart from the settings of the
@@ -1235,6 +1238,7 @@ async fn an_unchanged_check_names_what_waits_of_its_revision() {
             outcome: Ok(config::CheckedChange::Unchanged {
                 revision: 2,
                 settings: Some(Box::new((snapshot.node.clone(), found))),
+                warnings: Vec::new(),
             }),
             results_owed: false,
         },

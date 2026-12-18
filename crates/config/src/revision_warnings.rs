@@ -4,7 +4,12 @@
 //! A revision that passes can still hold a fault that an operator wants to know, such as a rule of
 //! transfers that holds every address of IPv4. The log of each new revision writes them
 //! ([`crate::transfer::log_revision_warnings`]), and the answers of a check and of a save list
-//! them. Both read the list of [`revision_warnings`], so the two cannot say different things.
+//! them ([`crate::Live::warnings`]). Both read the parts of [`revision_warnings`], so the two
+//! cannot say different things.
+//!
+//! An answer adds two kinds that the log of a revision does not write: an entry `more` that
+//! counts the warnings past the cap, and the exposures of the node ([`Exposure`]), which the
+//! binary logs apart with no cap ([`answer_list`]).
 //!
 //! The list has three parts. The warnings of a TSIG key that the key set does not hold come first,
 //! because a missing key fails closed with no other sign, and a cap must never drop them for the
@@ -15,6 +20,8 @@
 //! with no new revision.
 
 use std::path::PathBuf;
+
+use tadoru_core::Exposure;
 
 use crate::notify::NotifyWarning;
 use crate::transfer::{CatalogWarning, LOGGED_WARNINGS, TransferWarning};
@@ -37,7 +44,8 @@ pub struct RevisionWarning {
 }
 
 /// The kind of a warning of a revision. The list is closed: one code for each case of the
-/// warnings of transfers, of catalog zones, of NOTIFY and of the forwarding of updates.
+/// warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
+/// exposures of the node, and one for the entry that counts the warnings past the cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
@@ -76,6 +84,26 @@ pub enum WarningCode {
     /// A rule of `[[update.forward]]` names a TSIG key that this server holds, so the primary sees
     /// every client of that key as one.
     ForwardHeldKey,
+    /// `allow_recursion` allows a range that is not global, and a listener is at a global address.
+    ExposurePrivateRange,
+    /// `allow_recursion` holds every public address of a family, and a listener of that family is
+    /// at a global address.
+    ExposureOpenRecursion,
+    /// `rate_bypass` holds every public address of a family.
+    ExposureOpenBypass,
+    /// The count of the warnings past the cap, which the answer does not list one by one.
+    More,
+}
+
+impl WarningCode {
+    /// The code of the exposure `found`.
+    pub fn of(found: &Exposure) -> Self {
+        match found {
+            Exposure::PrivateRange { .. } => Self::ExposurePrivateRange,
+            Exposure::OpenRecursion { .. } => Self::ExposureOpenRecursion,
+            Exposure::OpenBypass { .. } => Self::ExposureOpenBypass,
+        }
+    }
 }
 
 impl RevisionWarning {
@@ -155,8 +183,8 @@ pub fn revision_warnings(
 }
 
 /// A list of warnings cut at [`LOGGED_WARNINGS`]: the first ones, and how many there were. Its
-/// fields are private, so [`CappedWarnings::of`] is its one maker, and the count is never below
-/// the warnings shown.
+/// fields are private, so [`CappedWarnings::of`] and [`CappedWarnings::joined`] are its makers, and
+/// the count is never below the warnings shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CappedWarnings {
     /// The first [`LOGGED_WARNINGS`] of the list, in its order.
@@ -183,10 +211,83 @@ impl CappedWarnings {
         self.total
     }
 
+    /// The list of `keys`, then the list that `rest` cut, then the list of `held`, cut again: what
+    /// [`CappedWarnings::of`] gives for the three whole lists joined. The keys and the held keys
+    /// come whole, because they follow the key set of the moment. Where `rest` was cut, it held
+    /// [`LOGGED_WARNINGS`] at least, so the first of the join are the keys and the first of
+    /// `rest`, and neither the part of `rest` past its cut nor `held` is needed. Where it was not
+    /// cut, it holds its whole list.
+    pub fn joined(
+        mut keys: Vec<RevisionWarning>,
+        rest: &CappedWarnings,
+        held: Vec<RevisionWarning>,
+    ) -> Self {
+        let total = keys.len() + rest.total + held.len();
+        keys.extend(rest.shown.iter().cloned());
+        if rest.rest() == 0 {
+            keys.extend(held);
+        }
+        keys.truncate(LOGGED_WARNINGS);
+        Self { shown: keys, total }
+    }
+
     /// How many of the list are not in [`CappedWarnings::shown`].
     pub fn rest(&self) -> usize {
         self.total.saturating_sub(self.shown.len())
     }
+}
+
+/// The words of the warnings past the cap, `rest` of them, which are `said` not one by one:
+/// "logged" in the log, "listed" in an answer.
+pub(crate) fn rest_words(rest: usize, said: &str) -> String {
+    format!(
+        "{rest} more warnings about zone transfers, catalog zones, NOTIFY and forwarded updates are \
+         not {said} one by one. Fix the ones above first"
+    )
+}
+
+/// The warnings of the exposures of `node`, in the order of [`tadoru_core::exposure::exposures`],
+/// each about `node.toml`, in the words that the binary logs.
+pub fn exposure_warnings(node: &crate::Node) -> Vec<RevisionWarning> {
+    let private_on_global = node.recursion_private_on_global();
+    tadoru_core::exposure::exposures(node.listen(), node.recursion(), node.rate_bypass())
+        .iter()
+        .map(|found| RevisionWarning {
+            file: PathBuf::from(crate::node::FILE),
+            code: WarningCode::of(found),
+            detail: found.line(private_on_global),
+        })
+        .collect()
+}
+
+/// The list of an answer of the API: the warnings that `capped` shows, then an entry
+/// [`WarningCode::More`] that counts the rest where some are left, then the exposures of `node`.
+/// The exposures come after the cap and do not count in it.
+pub fn answer_list(capped: &CappedWarnings, node: &crate::Node) -> Vec<RevisionWarning> {
+    let mut out = capped.shown.clone();
+    let rest = capped.rest();
+    if rest > 0 {
+        out.push(RevisionWarning {
+            file: PathBuf::from(crate::server::FILE),
+            code: WarningCode::More,
+            detail: rest_words(rest, "listed"),
+        });
+    }
+    out.extend(exposure_warnings(node));
+    out
+}
+
+/// The list of an answer for `snapshot` after `before`, with the key set `keys`, built whole:
+/// [`revision_warnings`] cut, then [`answer_list`] with the node of `snapshot`.
+pub fn answer_of(
+    before: Option<&crate::Snapshot>,
+    snapshot: &crate::Snapshot,
+    keys: Option<&tadoru_core::TsigKeys>,
+) -> Vec<RevisionWarning> {
+    answer_list(
+        &CappedWarnings::of(revision_warnings(before, snapshot, keys)),
+        &snapshot.node,
+    )
 }
 
 impl TransferWarning {

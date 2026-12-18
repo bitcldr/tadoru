@@ -258,8 +258,10 @@ exit code does not depend on who checked the file. It is 0 for a pass, and 1 for
 that nothing checked.
 
 `--json` prints one object. `checked_by` is `server` or `file`. A pass of the server holds the
-answer of the dry run: `revision`, `unchanged`, `waits_for_restart` and `results_owed`, with
-`listeners_bound: false`. A refusal of the server holds `valid: false`, `status`, `type`,
+answer of the dry run: `revision`, `unchanged`, `waits_for_restart`, `results_owed` and
+`warnings`, with `listeners_bound: false`. `warnings` lists what the file holds that an operator wants
+to know, such as a rule of transfers that holds every address of IPv4. The text output does not show
+it yet. A refusal of the server holds `valid: false`, `status`, `type`,
 `problem` and `results_owed`. A server that did not check the file gives `checked: false` in place
 of `valid`, with `status`, `type` and `problem`. A file read alone holds `read_alone`, the reason.
 

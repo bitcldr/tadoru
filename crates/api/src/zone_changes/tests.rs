@@ -431,6 +431,7 @@ async fn a_try_with_no_time_left_records_nothing() {
         base: None,
         deadline: Some(tokio::time::Instant::now()),
         keep: None,
+        warned: crate::routes::Warned::Listed,
     };
     let crate::routes::Step::Answer(answer) =
         crate::routes::change_on(&state, &headers, change).await
@@ -2524,3 +2525,54 @@ async fn a_bare_session_cookie_is_a_credential_on_the_socket() {
 
 #[cfg(debug_assertions)]
 mod check_again;
+
+/// Open the transfers of `[zones]` of `manager` to every address of IPv4, with a `query_from` of
+/// every address, so each zone that takes them warns `transfer_whole_family`.
+pub(crate) fn open_transfers(manager: &config::ConfigManager) {
+    manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new("open-transfers").unwrap(),
+                origin: tadoru_core::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("server.toml"),
+                    content: String::from(
+                        "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\
+                         [[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n",
+                    ),
+                },
+            },
+            280,
+        )
+        .unwrap();
+}
+
+/// A keyed delete sent again answers its first answer whole, `warnings` included, where the list
+/// holds warnings: the repeat lists them as the first answer did. Break: let the repeat of a
+/// delete leave the warnings out.
+#[tokio::test]
+async fn a_keyed_delete_sent_again_answers_its_warnings() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    open_transfers(&manager);
+    let keyed = [("idempotency-key", "delete-warned")];
+    let (status, _, first) = call(
+        &router,
+        send("DELETE", "/api/zones/static-zone", &keyed, ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert!(
+        !first["warnings"].as_array().unwrap().is_empty(),
+        "the premise: {first}"
+    );
+    let (status, _, again) = call(
+        &router,
+        send("DELETE", "/api/zones/static-zone", &keyed, ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(again, first);
+}
