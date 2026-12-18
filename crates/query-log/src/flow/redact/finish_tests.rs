@@ -72,7 +72,7 @@ pub(super) fn with_rows() -> Run {
 
 /// The address, the name and the group of the client of the row `n` of [`with_client_rows`],
 /// and the address of the peer that it came through: values that no other field holds.
-fn client_of(n: u64) -> (std::net::IpAddr, String, String, std::net::IpAddr) {
+pub(super) fn client_of(n: u64) -> (std::net::IpAddr, String, String, std::net::IpAddr) {
     let n = u16::try_from(n).unwrap() + 1;
     (
         std::net::IpAddr::from([0x2001, 0xdb8, 0xc56, 0xc11e, 0, 0, 0, n]),
@@ -104,22 +104,28 @@ fn raw_values(n: u64) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// The row `n` of [`with_client_rows`] at `at`: the name `host-<n>.example.`, the values of
+/// [`client_of`] and a transport.
+pub(super) fn client_row(n: u64, at: i64) -> crate::QueryRow {
+    let mut facts = crate::testing::facts(at, 1, 0, crate::Source::Cache);
+    facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
+    let (client, name, group, via) = client_of(n);
+    facts.client = Some(client);
+    facts.client_name = Some(crate::testing::client(&name));
+    facts.client_group = Some(crate::testing::group(&group));
+    facts.via = Some(via);
+    facts.transport = Some(tadoru_core::Transport::Tls);
+    crate::QueryRow::new(facts, crate::Privacy::STORE_ALL)
+}
+
 /// [`with_rows`] with a client on each row: the values of [`client_of`] and a transport. The
 /// decoded rows of the log show them. A frame holds its rows packed by zstd, so its raw bytes
 /// show none of them.
-fn with_client_rows() -> Run {
+pub(super) fn with_client_rows() -> Run {
     let run = Run::started();
     let feed = run.flow().feed();
     for n in 0..10 {
-        let mut facts = crate::testing::facts(NOW, 1, 0, crate::Source::Cache);
-        facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
-        let (client, name, group, via) = client_of(n);
-        facts.client = Some(client);
-        facts.client_name = Some(crate::testing::client(&name));
-        facts.client_group = Some(crate::testing::group(&group));
-        facts.via = Some(via);
-        facts.transport = Some(tadoru_core::Transport::Tls);
-        feed.record(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
+        feed.record(client_row(n, NOW));
     }
     taken(&run);
     synced(&run);

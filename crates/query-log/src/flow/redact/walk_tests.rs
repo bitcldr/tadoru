@@ -427,8 +427,13 @@ fn files(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut walk = vec![root.join("telemetry")];
     while let Some(folder) = walk.pop() {
-        let entries = std::fs::read_dir(&folder)
-            .unwrap_or_else(|error| panic!("the list of {}: {error}", folder.display()));
+        // A folder that the writer removed since its parent was listed holds nothing. Any
+        // other error of the list fails the walk.
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("the list of {}: {error}", folder.display()),
+        };
         for entry in entries {
             let path = entry
                 .unwrap_or_else(|error| panic!("an entry of {}: {error}", folder.display()))
@@ -461,6 +466,8 @@ pub(super) fn walk(root: &Path, needles: &Needles, cleared: &Cleared) -> Walked 
             .into_owned();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
+            // A file that the writer renamed or removed since the list, as a `.new`, is gone.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 walked
                     .found

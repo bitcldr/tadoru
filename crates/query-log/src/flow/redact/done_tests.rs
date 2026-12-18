@@ -17,6 +17,7 @@ use super::{Cleared, JOB_FILE};
 use crate::Column;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken};
 use crate::frame::Body;
+use crate::rollup::hour_of;
 
 /// The names of `names` that the walk of the store above `telemetry` finds: in each field of each
 /// row, in the names of each trailer, in the unpacked bytes of each frame of rows or of a trailer,
@@ -415,14 +416,37 @@ fn with_daily_clients(keep_out: std::sync::Arc<dyn crate::KeepBackupsOut>) -> Ru
     run
 }
 
-/// 12c-13: the hour of the rows of the second day of [`with_daily_clients`] closes with their names in its
-/// hourly lists, then a purge of the names, in whose step 4 the clock passes the end of that day,
-/// so its close comes while the purge holds the daily lists. Then the close of an hour, the close
-/// of a day and a start: none writes a cleared name back into the rollups, and the daily lists of
-/// both days stand, with the clients and with no name. Break: the debt of the lists paid before
-/// step 4 ends.
-#[test]
-fn no_close_after_a_purge_writes_a_cleared_name_back() {
+/// The keys of `column` of each daily list under `telemetry`, by a raw walk of the month files.
+fn daily_keys(telemetry: &Path, column: Column) -> Vec<String> {
+    match column {
+        Column::Name => daily_name_keys(telemetry),
+        Column::Client => {
+            let mut keys = Vec::new();
+            frames_under(&telemetry.join("rollups"), &mut |_, body| {
+                if let Body::DailyLists(daily) = body {
+                    keys.extend(daily.lists.clients.entries.iter().map(|e| e.key.to_owned()));
+                }
+            });
+            keys
+        }
+    }
+}
+
+/// The key of `column` of the row `n` of [`with_daily_clients`].
+fn daily_key(column: Column, n: u64) -> String {
+    match column {
+        Column::Name => format!("host-{n}.example."),
+        Column::Client => format!("192.0.2.{}", n % 250 + 1),
+    }
+}
+
+/// 12c-13 for `column`: the hour of the rows of the second day of [`with_daily_clients`] closes
+/// with their keys in its hourly lists, then a purge of the column, in whose step 4 the clock
+/// passes the end of that day, so its close comes while the purge holds the daily lists. Then the
+/// close of an hour, the close of a day and a start: none writes a cleared key back into the
+/// rollups, and the daily lists of both days stand, with the keys of the other column and none of
+/// the purged one. Break: the purge of a daily lists frame keeps the keys of the clients.
+fn no_close_after_a_purge_writes_a_cleared_value_back(column: Column) {
     let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut run = with_daily_clients(crate::flow::testing::switch(std::sync::Arc::clone(&held)));
     let second = super::months_tests::DAY1 + super::months_tests::DAY_MS;
@@ -430,7 +454,7 @@ fn no_close_after_a_purge_writes_a_cleared_name_back() {
     run.step_until("the seal of the hour", Duration::from_secs(600), |_| {
         super::fault_tests::seal_of(&run.telemetry(), NOW + 15 * HOUR)
     });
-    let purged = daily_name_keys(&run.telemetry());
+    assert!(!daily_keys(&run.telemetry(), column).is_empty());
     // At the first segment of step 4, a backup takes the lock, so step 4 waits while the flushes
     // go on, and the clock passes the end of the second day.
     run.flow().shared().redaction_hooks.before_check.set({
@@ -446,7 +470,7 @@ fn no_close_after_a_purge_writes_a_cleared_name_back() {
     let at = run.flow().shared().clock.wall_ms();
     let ticket = run
         .flow()
-        .redact(Column::Name, true, "admin", at, PATIENCE)
+        .redact(column, true, "admin", at, PATIENCE)
         .unwrap();
     tick_until(&run, "the backup in step 4", || {
         held.load(std::sync::atomic::Ordering::Acquire)
@@ -455,11 +479,11 @@ fn no_close_after_a_purge_writes_a_cleared_name_back() {
         run.step(Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(2));
     }
-    let keys = daily_name_keys(&run.telemetry());
+    let keys = daily_keys(&run.telemetry(), column);
     assert!(
         !keys
             .iter()
-            .any(|key| (10..15).any(|n| *key == format!("host-{n}.example."))),
+            .any(|key| (10..15).any(|n| *key == daily_key(column, n))),
         "{keys:?}"
     );
     held.store(false, std::sync::atomic::Ordering::Release);
@@ -473,13 +497,16 @@ fn no_close_after_a_purge_writes_a_cleared_name_back() {
         Duration::from_secs(600),
         |_| daily_days(&run.telemetry()).contains(&second),
     );
-    let keys = daily_name_keys(&run.telemetry());
+    let keys = daily_keys(&run.telemetry(), column);
     assert!(keys.is_empty(), "{keys:?}");
     let days = daily_lists(&run.telemetry());
     for day in [super::months_tests::DAY1, second] {
         assert!(
-            days.iter()
-                .any(|&(at, names, clients)| at == day && names == 0 && clients > 0),
+            days.iter().any(|&(at, names, clients)| at == day
+                && match column {
+                    Column::Name => names == 0 && clients > 0,
+                    Column::Client => names > 0 && clients == 0,
+                }),
             "{day}: {days:?}"
         );
     }
@@ -487,10 +514,29 @@ fn no_close_after_a_purge_writes_a_cleared_name_back() {
     run.start(free());
     run.until_started();
     run.step(Duration::from_secs(HOUR as u64 / 1_000));
-    let keys = daily_name_keys(&run.telemetry());
+    let keys = daily_keys(&run.telemetry(), column);
     assert!(keys.is_empty(), "{keys:?}");
-    let found = names_under(&run.telemetry(), &purged, true);
-    assert!(found.is_empty(), "{found:?}");
+    let needles = kinds_needles(column, true);
+    let cleared = Gone {
+        line: 0,
+        rows: Vec::new(),
+        lists: vec![column],
+        through: None,
+    };
+    let found = walk(run.root.path(), &needles, &cleared).found;
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// 12c-13 for the names.
+#[test]
+fn no_close_after_a_purge_writes_a_cleared_name_back() {
+    no_close_after_a_purge_writes_a_cleared_value_back(Column::Name);
+}
+
+/// 12c-13 for the clients.
+#[test]
+fn no_close_after_a_purge_writes_a_cleared_client_back() {
+    no_close_after_a_purge_writes_a_cleared_value_back(Column::Client);
 }
 
 /// The write of the `.new` of the first segment, as the tries name it.
@@ -657,78 +703,369 @@ fn arm(run: &Run, cut: Cut) {
     }
 }
 
-/// The names that a raw walk of `run` finds of `names`, with an empty walk of the files that a
-/// clean store holds none of.
-fn walked(run: &Run, names: &[String], rollups: bool, said: &str) {
-    let found = names_under(&run.telemetry(), names, rollups);
-    assert!(found.is_empty(), "{said}: {found:?}");
-    let dirt = dirt(&run.telemetry());
-    assert!(dirt.is_empty(), "{said}: {dirt:?}");
+/// The row `n` of the tests of each cut at `at`, with every field of both columns: a name, an
+/// upstream, a rule, a chain and a path, and a client with its name and its group, a peer and a
+/// transport. An even row is blocked, with the name and the group of its block too. Each text
+/// ends in `-x` or `:53`, so no value of one row is a part of a value of another.
+fn every_field_row(n: u64, at: i64) -> crate::QueryRow {
+    let octet = u8::try_from(n % 250).unwrap() + 1;
+    let blocked = n.is_multiple_of(2);
+    let source = if blocked {
+        crate::Source::Blocked
+    } else {
+        crate::Source::Forwarded
+    };
+    let mut facts = crate::testing::facts(at, 1, 0, source);
+    facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
+    facts.client = Some(std::net::IpAddr::from([192, 0, 2, octet]));
+    facts.client_name = Some(crate::testing::client(&format!("kitchen-{n}-x")));
+    facts.client_group = Some(crate::testing::group(&format!("kids-{n}-x")));
+    facts.via = Some(std::net::IpAddr::from([198, 51, 100, octet]));
+    facts.upstream = Some(crate::testing::upstream(&format!("203.0.113.{octet}:53")));
+    facts.block_rule = Some(format!("rule-{n}-x"));
+    facts.chain = Some(format!("chain-{n}-x"));
+    facts.path = Some(format!("/path-{n}-x"));
+    facts.transport = Some(tadoru_core::Transport::Tls);
+    if blocked {
+        facts.block_list = Some("list".to_owned());
+        facts.block_name = Some(format!("blocked-{n}-x.example."));
+        facts.block_group = Some(crate::testing::group(&format!("bgroup-{n}-x")));
+    }
+    crate::QueryRow::new(facts, crate::Privacy::STORE_ALL)
 }
 
-/// 12b-19: three jobs, a clear of the names, a purge with daily lists and a purge with none,
-/// each cut at four places: after the boundary, in step 3.3, in step 4 and after the record.
-/// Each start ends the job, and the walk after `Done` finds no cleared name; a second start, and
-/// the walk again. Break: a start goes on from the line of the cut.
-#[test]
-fn each_cut_of_a_job_ends_clean_after_a_start() {
-    for purge in [false, true] {
-        for daily in [false, true] {
-            if daily && !purge {
-                continue;
-            }
-            for cut in [
-                Cut::AfterBoundary,
-                Cut::InStepThree,
-                Cut::InStepFour,
-                Cut::AfterRecord,
-            ] {
-                let said = format!("purge {purge}, daily {daily}, {cut:?}");
-                let mut run = if daily {
-                    with_daily(free())
-                } else {
-                    with_rows()
-                };
-                let names: Vec<String> = if daily {
-                    (0..15).map(|n| format!("host-{n}.example")).collect()
-                } else {
-                    sent_names()
-                };
-                arm(&run, cut);
-                if matches!(cut, Cut::AfterRecord) {
-                    open_gate(&run);
-                }
-                let at = run.flow().shared().clock.wall_ms();
-                let ticket = run
-                    .flow()
-                    .redact(Column::Name, purge, "admin", at, PATIENCE)
-                    .unwrap();
-                run.until("the writes stop", |flow| {
-                    flow.health().writes_stopped.is_some()
-                });
-                assert!(run.stop());
-                attach_again(&mut run);
-                run.start(free());
-                run.until_started();
-                open_gate(&run);
-                assert_eq!(
-                    until_done(&run, ticket),
-                    Cleared { record_lost: false },
-                    "{said}"
-                );
-                walked(&run, &names, purge, &said);
-                assert!(run.stop());
-                run.start(free());
-                run.until_started();
-                walked(&run, &names, purge, &said);
-                assert_eq!(
-                    run.flow().wait_redaction(ticket, Duration::ZERO),
-                    super::Outcome::Done(Cleared { record_lost: false }),
-                    "{said}"
-                );
+/// Record the rows `numbers` of [`every_field_row`] at `at`.
+fn record_every_field(run: &Run, numbers: impl IntoIterator<Item = u64>, at: i64) {
+    let feed = run.flow().feed();
+    for n in numbers {
+        feed.record(every_field_row(n, at));
+    }
+}
+
+/// The rows of a run of [`each_cut_of_a_job_of`] that the fixture syncs: 0 to 9 at [`NOW`], and
+/// with `daily`, 10 to 14 on the next day, past the close of the day of [`NOW`].
+fn synced_rows(daily: bool) -> std::ops::Range<u64> {
+    if daily { 0..15 } else { 0..10 }
+}
+
+/// The rows that wait in the queue at the request: 20 and 21 in the hour of the clock, and 22
+/// in the next hour, in the same frame.
+const QUEUED_ROWS: [u64; 3] = [20, 21, 22];
+
+/// A started run with the rows of [`synced_rows`], each synced, then the rows of
+/// [`QUEUED_ROWS`] with no sync: they wait at the hour of the clock, the last in the next hour.
+/// Where `queued` is false, the run has no row of the queue, as after a cut that lost them. The
+/// hour of the clock.
+fn every_field_fixture(daily: bool, queued: bool) -> (Run, i64) {
+    let mut run = Run::new();
+    run.start(free());
+    run.until_started();
+    record_every_field(&run, 0..10, NOW);
+    taken(&run);
+    synced(&run);
+    if daily {
+        run.step(Duration::from_secs(15 * 3_600));
+        run.step_until(
+            "the daily lists of the day",
+            Duration::from_secs(120),
+            |_| daily_days(&run.telemetry()).contains(&super::months_tests::DAY1),
+        );
+        record_every_field(&run, 10..15, NOW + 15 * HOUR);
+        taken(&run);
+        synced(&run);
+    }
+    let at = run.flow().shared().clock.wall_ms();
+    let hour = hour_of(at);
+    if queued {
+        record_every_field(&run, QUEUED_ROWS[..2].iter().copied(), at);
+        record_every_field(&run, [QUEUED_ROWS[2]], hour + HOUR + 30_000);
+        let shared = std::sync::Arc::clone(run.flow().shared());
+        crate::flow::testing::until("the rows wait in the queue", || shared.pending() > 0);
+    }
+    (run, hour)
+}
+
+/// The needles of `column` of the rows `numbers` of [`every_field_row`]: each value of each
+/// field of the column.
+fn every_field_needles(column: Column, numbers: impl IntoIterator<Item = u64>) -> Needles {
+    let mut needles = Needles::default();
+    for n in numbers {
+        let octet = n % 250 + 1;
+        match column {
+            Column::Name => needles.names.extend([
+                format!("host-{n}.example."),
+                format!("203.0.113.{octet}:53"),
+                format!("rule-{n}-x"),
+                format!("chain-{n}-x"),
+                format!("/path-{n}-x"),
+                format!("blocked-{n}-x.example."),
+            ]),
+            Column::Client => {
+                needles.addresses.extend([
+                    format!("192.0.2.{octet}")
+                        .parse::<std::net::IpAddr>()
+                        .unwrap(),
+                    format!("198.51.100.{octet}")
+                        .parse::<std::net::IpAddr>()
+                        .unwrap(),
+                ]);
+                needles.client_texts.extend([
+                    format!("kitchen-{n}-x"),
+                    format!("kids-{n}-x"),
+                    format!("bgroup-{n}-x"),
+                ]);
             }
         }
     }
+    needles
+}
+
+/// The needles of `column` of the rows of [`with_daily_clients`], for 12c-13.
+fn kinds_needles(column: Column, _daily: bool) -> Needles {
+    let mut needles = Needles::default();
+    for n in 0..15 {
+        match column {
+            Column::Name => needles.names.push(format!("host-{n}.example.")),
+            Column::Client => needles.addresses.push(std::net::IpAddr::from([
+                192,
+                0,
+                2,
+                u8::try_from(n % 250).unwrap() + 1,
+            ])),
+        }
+    }
+    needles
+}
+
+/// Add the counters `more` to `total`.
+fn add_counters(total: &mut crate::frame::Counters, more: &crate::frame::Counters) {
+    total.queries += more.queries;
+    total.blocked += more.blocked;
+    total.cached += more.cached;
+    total.failed += more.failed;
+    total.failures += more.failures;
+    total.authoritative += more.authoritative;
+    for (sum, add) in total.sources.iter_mut().zip(more.sources) {
+        *sum += add;
+    }
+    for (sum, add) in total.transports.iter_mut().zip(more.transports) {
+        *sum += add;
+    }
+    for (sum, add) in total.bands.iter_mut().zip(more.bands) {
+        *sum += add;
+    }
+    for (sum, add) in total.band_sums.iter_mut().zip(more.band_sums) {
+        *sum += add;
+    }
+    let merge = |into: &mut Vec<(u16, u64)>, from: &[(u16, u64)]| {
+        for (code, count) in from {
+            match into.iter_mut().find(|(have, _)| have == code) {
+                Some((_, sum)) => *sum += count,
+                None => into.push((*code, *count)),
+            }
+        }
+        into.sort_unstable();
+    };
+    merge(&mut total.types, &more.types);
+    merge(&mut total.rcodes, &more.rcodes);
+    total.other_types += more.other_types;
+    total.other_rcodes += more.other_rcodes;
+}
+
+/// The counters of every seal of `hour` under `telemetry` added up, the most devices of one,
+/// and whether one of them is the seal that ends the hour, not an early one.
+fn hour_counters(telemetry: &Path, hour: i64) -> (crate::frame::Counters, u64, bool) {
+    let mut total = crate::frame::Counters::default();
+    let (mut devices, mut ended) = (0, false);
+    frames_under(&telemetry.join("rollups"), &mut |_, body| {
+        if let Body::Seal(seal) = body
+            && seal.hour == hour
+            && seal.hours == 1
+        {
+            add_counters(&mut total, &seal.counters);
+            devices = devices.max(seal.devices);
+            ended |= !seal.early;
+        }
+    });
+    (total, devices, ended)
+}
+
+/// Step the clock of `run` past the end of the hour after `hour`, until the seals that end
+/// `hour` and the next hour are in the month files.
+fn seal_two_hours(run: &Run, hour: i64) {
+    let now = run.flow().shared().clock.wall_ms();
+    let end = hour + 2 * HOUR + 60_000;
+    if now < end {
+        run.step(Duration::from_millis(u64::try_from(end - now).unwrap()));
+    }
+    run.step_until(
+        "the seals that end the two hours",
+        Duration::from_secs(600),
+        |_| {
+            hour_counters(&run.telemetry(), hour).2
+                && hour_counters(&run.telemetry(), hour + HOUR).2
+        },
+    );
+}
+
+/// The counters and the devices of the hour `hour` and of the next hour of a run of the fixture
+/// with no job, once both hours sealed.
+fn control(daily: bool, queued: bool) -> [(crate::frame::Counters, u64); 2] {
+    let (run, hour) = every_field_fixture(daily, queued);
+    seal_two_hours(&run, hour);
+    [hour, hour + HOUR].map(|at| {
+        let (counters, devices, _) = hour_counters(&run.telemetry(), at);
+        (counters, devices)
+    })
+}
+
+/// 12b-19 for `column`: three jobs, a clear, a purge with daily lists and a purge with none,
+/// each cut at four places by a panic of the writer: after the boundary, in step 3.3, in step 4
+/// and after the record. Each row has every field of both columns, and three rows wait in the
+/// queue at the request, the last of them in the next hour, in the last frame before the line. A
+/// cut in step 3.3 loses those three, as a crash loses each row that no sync covered. Each start
+/// ends the job. Then the hour of the request and the next hour seal, each by the seal that ends
+/// it. The walk finds no value of the column in a row or a trailer, nor with a purge in a list,
+/// and no `.new` or job file stands. With no purge, the hourly lists of the hour hold each key of
+/// the column of its rows. A control run with the same rows and no job gives the counters of the
+/// two hours. The seals of the hour of the request, which the seal of step 3 covers, add up to
+/// every counter of the control: the questions, the sources, the types, the codes, the
+/// transports and the bands, and as many devices. The next hour counts the questions of the
+/// control, and at most its devices, as a start can count its question again after step 4. A
+/// second start, a question of the hour after, the seal that ends that hour, and the walk again.
+/// Breaks: the start of a job with no purge purges its column; the clear of the client keeps
+/// `via`, its transport, or the group of its block; the clear of the name keeps its path; a purge
+/// of the clients loses the count of the devices of the hour; a start counts the questions of the
+/// next hour in the frames up to the line twice.
+fn each_cut_of_a_job_of(column: Column) {
+    for (purge, daily) in [(false, false), (true, false), (true, true)] {
+        let controls = [control(daily, true), control(daily, false)];
+        for cut in [
+            Cut::AfterBoundary,
+            Cut::InStepThree,
+            Cut::InStepFour,
+            Cut::AfterRecord,
+        ] {
+            let said = format!("{column:?}, purge {purge}, daily {daily}, {cut:?}");
+            let (mut run, hour) = every_field_fixture(daily, true);
+            arm(&run, cut);
+            if matches!(cut, Cut::AfterRecord) {
+                open_gate(&run);
+            }
+            let at = run.flow().shared().clock.wall_ms();
+            let ticket = run
+                .flow()
+                .redact(column, purge, "admin", at, PATIENCE)
+                .unwrap();
+            run.until("the writes stop", |flow| {
+                flow.health().writes_stopped.is_some()
+            });
+            assert!(run.stop());
+            attach_again(&mut run);
+            run.start(free());
+            run.until_started();
+            open_gate(&run);
+            assert_eq!(
+                until_done(&run, ticket),
+                Cleared { record_lost: false },
+                "{said}"
+            );
+            seal_two_hours(&run, hour);
+            // A cut in step 3.3 comes before the sync of the rows of the queue, so they are lost
+            // with it. Every other cut comes after their sync.
+            let lost = matches!(cut, Cut::InStepThree);
+            let rows: Vec<u64> = synced_rows(daily)
+                .chain(QUEUED_ROWS.into_iter().filter(|_| !lost))
+                .collect();
+            let needles = every_field_needles(column, rows.iter().copied());
+            let cleared = Gone {
+                line: u64::MAX,
+                rows: vec![column],
+                lists: if purge { vec![column] } else { Vec::new() },
+                through: Some(u64::MAX),
+            };
+            let found = walk(run.root.path(), &needles, &cleared).found;
+            assert!(found.is_empty(), "{said}: {found:#?}");
+            assert!(dirt(&run.telemetry()).is_empty(), "{said}");
+            if !purge {
+                let (names, clients) = hourly_keys(&run.telemetry(), hour);
+                let of_hour = rows.iter().filter(|n| {
+                    if daily {
+                        (10..15).contains(*n) || **n < 22 && **n >= 20
+                    } else {
+                        **n < 22
+                    }
+                });
+                for n in of_hour {
+                    let (keys, key) = match column {
+                        Column::Name => (&names, format!("host-{n}.example.")),
+                        Column::Client => (&clients, format!("192.0.2.{}", n % 250 + 1)),
+                    };
+                    assert!(keys.contains(&key), "{said}: {key} not in {keys:?}");
+                }
+            }
+            let [of_hour, next] = &controls[usize::from(lost)];
+            let (counters, devices, _) = hour_counters(&run.telemetry(), hour + HOUR);
+            assert_eq!(counters.queries, next.0.queries, "{said}: the next hour");
+            assert!(
+                devices <= next.1,
+                "{said}: {devices} devices in the next hour"
+            );
+            let (counters, devices, _) = hour_counters(&run.telemetry(), hour);
+            assert_eq!(
+                (&counters, devices),
+                (&of_hour.0, of_hour.1),
+                "{said}: the counters and the devices of the hour"
+            );
+            assert!(run.stop());
+            run.start(free());
+            run.until_started();
+            // A question of the hour after the next, and the close of that hour, which the walk
+            // waits for. That question comes after the job, so the walk clears up to the rows
+            // before it.
+            let line = run.ids_on_disk().into_iter().max().unwrap_or(0);
+            let after = hour + 2 * HOUR;
+            let now = run.flow().shared().clock.wall_ms();
+            // Its values are no part of a value of a row before it: an address of 192.0.2.31
+            // holds the text of 192.0.2.3.
+            let mut facts =
+                crate::testing::facts(now.max(after + 1_000), 1, 0, crate::Source::Cache);
+            facts.name = Some(crate::testing::name("later.example."));
+            facts.client = Some(std::net::IpAddr::from([10, 9, 8, 7]));
+            run.flow()
+                .feed()
+                .record(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
+            taken(&run);
+            run.step(Duration::from_millis(
+                u64::try_from((after + HOUR + 60_000 - now).max(0)).unwrap(),
+            ));
+            run.step_until(
+                "the seal that ends the hour after",
+                Duration::from_secs(600),
+                |_| hour_counters(&run.telemetry(), after).2,
+            );
+            let cleared = Gone { line, ..cleared };
+            let found = walk(run.root.path(), &needles, &cleared).found;
+            assert!(found.is_empty(), "{said}: {found:#?}");
+            assert_eq!(
+                run.flow().wait_redaction(ticket, Duration::ZERO),
+                super::Outcome::Done(Cleared { record_lost: false }),
+                "{said}"
+            );
+        }
+    }
+}
+
+/// [`each_cut_of_a_job_of`] for the names.
+#[test]
+fn each_cut_of_a_job_of_the_names_ends_clean_after_a_start() {
+    each_cut_of_a_job_of(Column::Name);
+}
+
+/// [`each_cut_of_a_job_of`] for the clients.
+#[test]
+fn each_cut_of_a_job_of_the_clients_ends_clean_after_a_start() {
+    each_cut_of_a_job_of(Column::Client);
 }
 
 /// 12b-33: the requests after `Done`. At `Done`, the pending tickets hold no job. The same asker
