@@ -622,7 +622,7 @@ pub(crate) fn write_answer(
 /// DoT pads up to the payload size the query advertised. DoH, on either version of HTTP, and DoQ
 /// pad up to the message limit, because RFC 8484 section 6 and RFC 9250 section 4.6 tell the server
 /// to ignore that size.
-fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
+pub(crate) fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
     let ceiling = match transport {
         Transport::Tls => Ceiling::Advertised,
         Transport::Https | Transport::Quic | Transport::Http3 => Ceiling::MessageLimit,

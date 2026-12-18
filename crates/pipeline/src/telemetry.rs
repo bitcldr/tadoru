@@ -43,7 +43,8 @@ pub const TRUNCATED: &str = "dns_truncated_responses_total";
 
 /// Answers that went out with a padding option, labelled by transport. Only DoT, DoH and DoQ pad,
 /// and only an answer to a query with an OPT record. The gap to the encrypted rows of
-/// [`RESPONSES`] is mostly the answers to queries without one.
+/// [`RESPONSES`] is mostly the answers to queries without one. The messages of a zone transfer
+/// count nothing here, padded or not. The SOA alone of a current IXFR is an answer, and counts.
 pub const PADDED: &str = "dns_padded_responses_total";
 
 /// Questions we could not forward, labelled by the reason. The upstream side
@@ -91,8 +92,9 @@ pub const REFUSED_ZONE: &str = "zone";
 /// The reason label of [`REFUSED`] for a REFUSED or NOTAUTH answer to a zone transfer.
 pub const REFUSED_TRANSFER: &str = "transfer";
 
-/// Zone transfers, by `kind` (`axfr` or `ixfr`) and by `outcome`: `sent` whole, `cut` before their
-/// last message, `busy` past a limit, or `failed` at a stopped zone.
+/// Zone transfers, by `transport` (`tcp`, `tls` or `quic`), by `kind` (`axfr` or `ixfr`) and by
+/// `outcome`: `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a
+/// stopped zone.
 pub const TRANSFERS: &str = "dns_transfers_total";
 
 /// Zone transfers that stream now. A gauge.

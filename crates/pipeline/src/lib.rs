@@ -130,7 +130,7 @@ pub use tadoru_core::Transport;
 // meet an address in the mapped form.
 pub use tadoru_core::PeerAddress;
 
-pub use context::QueryContext;
+pub use context::{Alpn, QueryContext, Session, TlsVersion};
 pub use forward::{Concurrency, Forwarding, Probed};
 pub use gate::ConnectionGate;
 #[cfg(fuzzing)]

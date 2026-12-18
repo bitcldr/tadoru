@@ -184,7 +184,7 @@ async fn the_counter_of_transfers_keeps_its_kinds() {
     let of = |kind: &str, outcome: &str| {
         tally.labelled(
             crate::telemetry::TRANSFERS,
-            &[("kind", kind), ("outcome", outcome)],
+            &[("kind", kind), ("outcome", outcome), ("transport", "tcp")],
         )
     };
     assert_eq!((of("ixfr", "sent"), of("ixfr", "cut")), (2, 1));
@@ -231,6 +231,38 @@ async fn the_line_of_a_transfer_names_its_kind_and_the_serial_of_the_client() {
     for field in ["from=", "differences=", "reason="] {
         assert!(!sent[2].contains(field), "{field}: {logs}");
     }
+}
+
+/// An incremental IXFR over TLS from a client that showed a pinned key names the transport and the
+/// key in its line, as a whole transfer does. Break: the constructor of an incremental transfer
+/// takes no channel.
+#[tokio::test]
+async fn an_incremental_ixfr_over_tls_names_its_transport_and_key() {
+    let pin = dns_proto::KeyPin::new([9; dns_proto::KeyPin::LEN]);
+    let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
+    let rule = zone::TransferRule::with_client_keys(nets(&[CLIENT]), Vec::new(), vec![pin])
+        .expect("a rule");
+    let settings = crate::Settings {
+        zone_transfer: zone::TransferRules::new(vec![rule]).expect("rules"),
+        ..service.settings()
+    };
+    let service = service.built_with(settings);
+    let ctx = context(CLIENT, Transport::Tls).with_session(Arc::new(crate::Session {
+        version: crate::TlsVersion::Tls13,
+        alpn: Some(crate::Alpn::Dot),
+        client_key: Some(pin),
+    }));
+    let logs = logged(async {
+        let streamed = transfer(ask(&service, &ixfr(2), ctx).await);
+        assert_eq!(streamed.kind(), TransferKind::IxfrIncremental);
+        streamed.end(Ended::Sent);
+    })
+    .await;
+    let sent = lines(&logs, "sent a zone transfer");
+    assert_eq!(sent.len(), 1, "{logs}");
+    assert!(sent[0].contains("kind=\"ixfr-incremental\""), "{logs}");
+    assert!(sent[0].contains("transport=\"tls\""), "{logs}");
+    assert!(sent[0].contains(&format!("client_key={pin} ")), "{logs}");
 }
 
 /// An answer of one SOA writes the debug line `answered an IXFR with the SOA`, with the zone, the

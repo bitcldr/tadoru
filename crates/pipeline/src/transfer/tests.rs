@@ -28,6 +28,11 @@ mod runs;
 mod copied;
 // The transfers of a signed request, each message signed by the seal of its transfer.
 mod signed;
+// The gate of the transport and its session, the channel, and the transport in the counter and
+// the lines.
+mod encrypted;
+// The padding of the messages of a transfer over TLS and QUIC.
+mod padded;
 
 /// The zone of most tests: its apex, a delegation with glue, and names of its own.
 pub(super) const EXAMPLE: &str = "$TTL 300\n\
@@ -1692,7 +1697,7 @@ mod stream {
         let of = |kind: &str, outcome: &str| {
             tally.labelled(
                 "dns_transfers_total",
-                &[("kind", kind), ("outcome", outcome)],
+                &[("kind", kind), ("outcome", outcome), ("transport", "tcp")],
             )
         };
         assert_eq!(

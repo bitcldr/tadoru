@@ -13,7 +13,8 @@ use std::time::Duration;
 use dns_proto::transfer::{Difference, Oversized, Pack};
 
 use dns_proto::{
-    Edns, ExtendedError, InfoCode, Message, Name, Opcode, Question, Record, RecordType, Serial,
+    Edns, ExtendedError, InfoCode, KeyPin, MAX_MESSAGE_LEN, Message, Name, Opcode, Padding,
+    Question, Record, RecordType, Serial,
 };
 use metrics::counter;
 use query_log::Source;
@@ -21,8 +22,8 @@ use query_log::Source;
 use crate::answer::Answer;
 pub use crate::tsig::Seal;
 use crate::{
-    Asker, ConnectionGate, DnsService, Entry, Outcome, Policy, QueryContext, Rcode, Transport,
-    row_for, telemetry, update,
+    Alpn, Asker, ConnectionGate, DnsService, Entry, Outcome, Policy, QueryContext, Rcode,
+    TlsVersion, Transport, row_for, telemetry, update,
 };
 
 #[cfg(any(test, fuzzing))]
@@ -280,7 +281,6 @@ pub struct Transfer {
     /// The serial of the client of an IXFR, for the line of its end.
     from: Option<Serial>,
     deadline: tokio::time::Instant,
-    gate: Option<Arc<ConnectionGate>>,
     /// The places of the transfer and the version it holds, which go back when it drops.
     held: Held,
     /// When it was admitted, for the line of its end.
@@ -292,6 +292,22 @@ pub struct Transfer {
     /// The signer of each message, where the query was signed. The writer of the connection signs
     /// each message with it right before the write.
     seal: Option<Seal>,
+    /// How it travels, boxed, so that `Streamed` and the decision stay within the bound of clippy
+    /// on the size of a variant.
+    carried: Box<Carried>,
+}
+
+/// How a transfer travels: the gate of its connection, its transport, the key of the client
+/// certificate of its channel, and the padding of its messages.
+#[derive(Debug)]
+struct Carried {
+    gate: Option<Arc<ConnectionGate>>,
+    /// The transport of the query, for the counter and the lines of its end.
+    transport: Transport,
+    /// The pin of the key of the client certificate of its channel, for the line of its end.
+    client_key: Option<KeyPin>,
+    /// The padding of each message over TLS and QUIC, where the query carried an OPT record.
+    padding: Option<Padding>,
 }
 
 /// Why the messages of a transfer stopped before the closing SOA. The transport then ends the
@@ -343,32 +359,37 @@ impl CutReason {
     }
 }
 
-/// Count one transfer query that ended as `outcome` in `dns_transfers_total`.
-fn outcome(kind: &'static str, outcome: &'static str) {
-    counter!(telemetry::TRANSFERS, "kind" => kind, "outcome" => outcome).increment(1);
+/// Count one transfer query over `transport` that ended as `outcome` in `dns_transfers_total`.
+fn outcome(transport: Transport, kind: &'static str, outcome: &'static str) {
+    counter!(telemetry::TRANSFERS, "kind" => kind, "outcome" => outcome,
+        "transport" => transport.label())
+    .increment(1);
 }
 
 impl Transfer {
     /// The whole zone `zone`, for an AXFR or an IXFR of the kind `kind`, with the reason of a
-    /// whole IXFR where the gate is open.
+    /// whole IXFR where the gate is open, on the channel `channel`.
     fn whole(
         zone: &Arc<zone::Zone>,
         request: &Message<'_>,
         ctx: &QueryContext,
         kind: (TransferKind, Option<WholeReason>),
         held: Held,
+        channel: zone::Channel,
     ) -> Self {
-        Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held)
+        let body = Body::Whole(Arc::clone(zone));
+        Self::new(body, request, ctx, kind, held, channel)
     }
 
     /// The differences `run` of `zone` from the serial of the client, which end at `soa`, the SOA
-    /// record of `zone`.
+    /// record of `zone`, on the channel `channel`.
     fn incremental(
         zone: &zone::Zone,
         (soa, run): (Record<'static>, Vec<Arc<Difference>>),
         request: &Message<'_>,
         ctx: &QueryContext,
         held: Held,
+        channel: zone::Channel,
     ) -> Self {
         let body = Body::Incremental(Box::new(Run {
             soa,
@@ -383,6 +404,7 @@ impl Transfer {
             ctx,
             (TransferKind::IxfrIncremental, None),
             held,
+            channel,
         )
     }
 
@@ -392,13 +414,20 @@ impl Transfer {
         self
     }
 
+    /// Over TLS and QUIC each message pads by the rule of an answer of its transport, which reads
+    /// the OPT record of the query.
     fn new(
         body: Body,
         request: &Message<'_>,
         ctx: &QueryContext,
         (kind, reason): (TransferKind, Option<WholeReason>),
         held: Held,
+        channel: zone::Channel,
     ) -> Self {
+        let client_key = match channel {
+            zone::Channel::Encrypted { client_key } => client_key,
+            zone::Channel::Plain => None,
+        };
         Self {
             body,
             id: request.id,
@@ -414,12 +443,17 @@ impl Transfer {
                 TransferKind::IxfrWhole | TransferKind::IxfrIncremental => client_serial(request),
             },
             deadline: tokio::time::Instant::now() + TRANSFER_TIME,
-            gate: ctx.gate().cloned(),
             held,
             started: std::time::Instant::now(),
             sent: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
             ended: false,
             seal: None,
+            carried: Box::new(Carried {
+                gate: ctx.gate().cloned(),
+                transport: ctx.transport(),
+                client_key,
+                padding: crate::reply::padding_for(request, ctx.transport()),
+            }),
         }
     }
 
@@ -472,6 +506,7 @@ impl Transfer {
             records,
         )
         .with_expire(crate::expire::option(self.expire))
+        .with_padding(self.carried.padding)
         .map_while(move |message| {
             if stopped {
                 return None;
@@ -508,8 +543,17 @@ impl Transfer {
 
     /// The one message that ends the transfer early with `rcode`: the ID, QR set, the question, AA
     /// and RA clear, and an OPT record where the query carried one (RFC 5936 section 2.2). It is not
-    /// charged to the octets, so every stream can end.
+    /// charged to the octets, so every stream can end. Over TLS and QUIC it pads as each message of
+    /// the transfer does, with the room of its TSIG record where the transfer has a seal.
     pub fn terminator(&self, rcode: Rcode) -> Vec<u8> {
+        let trailer = self.seal.as_ref().map_or(0, Seal::trailer_len);
+        self.padded_terminator(rcode, trailer)
+    }
+
+    /// [`Transfer::terminator`], with `trailer` octets kept for the TSIG record that follows it.
+    /// The message alone ends on the block of the padding, or pads as far as the ceiling less the
+    /// trailer, or goes unpadded where fewer than the 4 octets of the option header are left.
+    fn padded_terminator(&self, rcode: Rcode, trailer: usize) -> Vec<u8> {
         let mut query = Message::query(self.id, Opcode::QUERY, self.question.clone());
         query.flags = query.flags.with_recursion_desired(self.recursion_desired);
         query.edns = self.dnssec_ok.map(|dnssec_ok| {
@@ -520,6 +564,19 @@ impl Transfer {
         let mut message = Message::response_to(&query, self.payload_size);
         message.set_rcode(rcode);
         let mut out = Vec::new();
+        let padding = self.carried.padding.and_then(|padding| {
+            let block = std::num::NonZeroU16::new(padding.block())?;
+            let room = u16::try_from(trailer).unwrap_or(u16::MAX);
+            Some(Padding::new(block, padding.ceiling().saturating_sub(room)))
+        });
+        if let Some(padding) = padding
+            && message
+                .write_within_padded(&mut out, MAX_MESSAGE_LEN.saturating_sub(trailer), padding)
+                .is_ok()
+        {
+            return out;
+        }
+        out.clear();
         // A header, one question and an OPT record with no option always write.
         let _ = message.write(&mut out);
         out
@@ -538,23 +595,26 @@ impl Transfer {
             .each_ref()
             .map(|sent| sent.load(Ordering::Relaxed));
         let (zone, serial, client) = (self.body.zone(), self.body.serial().value(), self.client());
+        let transport = self.carried.transport.label();
         match ended {
             Ended::Sent => {
-                outcome(self.kind.family(), "sent");
+                outcome(self.carried.transport, self.kind.family(), "sent");
                 // `from` for an IXFR, `differences` for an incremental one, and `reason` for a
                 // whole one where the gate is open: a field of `None` is not written.
                 let differences = match &self.body {
                     Body::Incremental(run) => Some(run.run.len()),
                     Body::Whole(_) => None,
                 };
-                tracing::info!(%zone, apex = %self.body.apex(), serial, %client,
+                // `client_key` where the client showed a certificate.
+                tracing::info!(%zone, apex = %self.body.apex(), serial, %client, transport,
+                    client_key = self.carried.client_key.as_ref().map(tracing::field::display),
                     kind = self.kind.label(), from = self.from.map(Serial::value), differences,
                     reason = self.reason.map(WholeReason::label), records, messages, octets,
                     seconds = self.started.elapsed().as_secs_f64(), "sent a zone transfer");
             }
             Ended::Cut(reason) => {
-                outcome(self.kind.family(), "cut");
-                tracing::info!(%zone, serial, %client, reason = reason.label(), records,
+                outcome(self.carried.transport, self.kind.family(), "cut");
+                tracing::info!(%zone, serial, %client, transport, reason = reason.label(), records,
                     "cut a zone transfer");
             }
         }
@@ -581,7 +641,7 @@ impl Transfer {
 
     /// The gate of the connection, which a transfer reads before each message.
     pub fn gate(&self) -> Option<&Arc<ConnectionGate>> {
-        self.gate.as_ref()
+        self.carried.gate.as_ref()
     }
 
     /// The client the transfer is for: the address that `query_from` judged.
@@ -676,15 +736,17 @@ impl DnsService {
             let coded = datagram || !ctx.transport().is_datagram();
             Decision::answer(refuse(ctx, name, reason, (coded, text)))
         };
-        // 1. Plain TCP through the stream entry alone, and the IXFR over UDP above. Over UDP the
-        // refusal of the transport carries no code, so it is no larger than the query of a source
-        // that can be forged.
-        if !datagram && (entry != Entry::Stream || ctx.transport() != Transport::Tcp) {
-            return refused("transport", None);
-        }
-        // Every transfer query on plain TCP is a start of its client, signed or not, a FORMERR and
-        // a refusal of the transfer rules included. A request that the TSIG check refuses never
-        // comes here, so it spends none. The limit of the starts is enforced after the
+        // 1. The transport and its session: plain TCP, TLS and QUIC through the stream entry alone,
+        // and the IXFR over UDP above. Over UDP the refusal of the transport carries no code, so it
+        // is no larger than the query of a source that can be forged. A refusal here comes before
+        // the zone and before the start, so it tells nothing of the zones and spends no start.
+        let channel = match channel_of(ctx, entry, datagram) {
+            Ok(channel) => channel,
+            Err((reason, text)) => return refused(reason, text),
+        };
+        // Every transfer query on a stream that passed step 1 is a start of its client, over TCP,
+        // TLS and QUIC alike, signed or not, a FORMERR and a refusal of the transfer rules
+        // included. A request that the TSIG check refuses never comes here, so it spends none. The limit of the starts is enforced after the
         // descendants, so a code decided before it wins, and a stranger never meets it. An IXFR
         // over UDP spends no start, since it takes no place and no octet of a transfer.
         let now = std::time::Instant::now();
@@ -706,11 +768,13 @@ impl DnsService {
         };
         // 3. The zone and the client, by the rule of the update path: a client learns that a zone
         // exists only where the zone allows it. The address is the one that `query_from` judges,
-        // and the key the one whose signature passed every check, which a rule of `key` reads.
+        // the key the one whose signature passed every check, which a rule of `key` reads, and the
+        // channel the one of step 1, which `encrypted` and `client_certificate` read.
         let requester = match ctx.signed_by() {
             Some(key) => zone::Requester::new(ctx.client_ip()).with_key(key.clone()),
             None => zone::Requester::new(ctx.client_ip()),
-        };
+        }
+        .with_channel(channel);
         let settings = &policy.settings;
         let zones = &settings.zones;
         // A zone turned off answers no name, and a stub holds no record of its zone, so each
@@ -742,7 +806,12 @@ impl DnsService {
             };
         };
         if !policy.may_transfer(zone, &requester) {
-            return refused("stranger", None);
+            // The text goes to a client that the zone allows over TLS or QUIC alone. It chooses
+            // the text and never the answer, and it comes before the state of the zone.
+            return match allowed_if_encrypted(policy, zone, &requester) {
+                true => refused("plain", Some(ENCRYPTED_ONLY)),
+                false => refused("stranger", None),
+            };
         }
         // 4. The state, for a client that the zone allows. A stopped zone answers SERVFAIL for
         // every name, a transfer included, for each reason that the witness stops one, and so does
@@ -755,7 +824,7 @@ impl DnsService {
         let served = crate::stop::served(zone, clock);
         if let crate::stop::Served::Stopped(_) = served {
             if !datagram {
-                outcome(kind_of(question.qtype), "failed");
+                outcome(ctx.transport(), kind_of(question.qtype), "failed");
             }
             return Decision::answer(Answer::code(Rcode::SERVFAIL));
         }
@@ -765,9 +834,7 @@ impl DnsService {
         }
         // 5. The descendants: a transfer holds every record of the zone below the apex
         // of a hosted zone, which the query path answers from that zone under its `query_from`.
-        if zones.descendants(zone).any(|below| {
-            !update::in_query_from(below, &settings.zone_query_from, requester.address())
-        }) {
+        if descendant_refuses(policy, zone, requester.address()) {
             return refused("descendant", Some(DESCENDANT));
         }
         // Over UDP, the SOA alone, whether the client holds the serial of the zone or is behind
@@ -798,7 +865,7 @@ impl DnsService {
         // 6. The limits. The starts first, which an IXFR that is current spends too, and then the
         // places, the octets and the versions of a transfer, which such an IXFR takes none of.
         let busy = |limit: Limit| {
-            outcome(kind_of(question.qtype), "busy");
+            outcome(ctx.transport(), kind_of(question.qtype), "busy");
             tracing::debug!(zone = %zone.id(), client = %requester.address(), limit = limit.label(),
                 "refused a zone transfer at a limit");
             Decision::answer(Answer::code(Rcode::SERVFAIL))
@@ -825,7 +892,7 @@ impl DnsService {
                 if held && !whole_zone_time {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
                     // before.
-                    outcome(TransferKind::IxfrWhole.family(), "sent");
+                    outcome(ctx.transport(), TransferKind::IxfrWhole.family(), "sent");
                     return Decision::answer(
                         with_the_soa(zone, ctx, client_serial, IxfrAnswer::Current)
                             .with_expire(expire),
@@ -866,7 +933,7 @@ impl DnsService {
                             Ok(held) => {
                                 IxfrAnswer::Incremental.count(ctx);
                                 return Decision::Transfer(
-                                    Transfer::incremental(zone, run, request, ctx, held)
+                                    Transfer::incremental(zone, run, request, ctx, held, channel)
                                         .with_expire(expire),
                                 );
                             }
@@ -887,7 +954,8 @@ impl DnsService {
                     IxfrAnswer::Whole(reason).count(ctx);
                 }
                 Decision::Transfer(
-                    Transfer::whole(zone, request, ctx, (kind, reason), held).with_expire(expire),
+                    Transfer::whole(zone, request, ctx, (kind, reason), held, channel)
+                        .with_expire(expire),
                 )
             }
             Err(limit) => busy(limit),
@@ -934,6 +1002,64 @@ impl DnsService {
         }
         transfer
     }
+}
+
+/// Step 1 of the decision: the channel of a transfer query from `ctx` through `entry`, or the
+/// reason of its refusal and its text. An IXFR over UDP behind the gate (`datagram`) and plain TCP
+/// through the stream entry are plain, whatever session a caller set. TLS and QUIC through the
+/// stream entry are encrypted where their session says TLS 1.3 and the ALPN of the transport, with
+/// the key of the client certificate of the session. Every other case is refused, a TLS or QUIC
+/// context with no session included.
+fn channel_of(
+    ctx: &QueryContext,
+    entry: Entry,
+    datagram: bool,
+) -> Result<zone::Channel, (&'static str, Option<&'static str>)> {
+    if datagram {
+        return Ok(zone::Channel::Plain);
+    }
+    let alpn = match (entry, ctx.transport()) {
+        (Entry::Stream, Transport::Tcp) => return Ok(zone::Channel::Plain),
+        (Entry::Stream, Transport::Tls) => Alpn::Dot,
+        (Entry::Stream, Transport::Quic) => Alpn::Doq,
+        _ => return Err(("transport", None)),
+    };
+    let Some(session) = ctx.session() else {
+        return Err(("transport", None));
+    };
+    // The texts name TLS and `dot`, so a QUIC session that breaks the rule, which no QUIC
+    // handshake of this server gives, gets the reason alone.
+    let tls = alpn == Alpn::Dot;
+    if session.version != TlsVersion::Tls13 {
+        return Err(("tls-version", tls.then_some(NEEDS_TLS_13)));
+    }
+    if session.alpn != Some(alpn) {
+        return Err(("tls-alpn", tls.then_some(NEEDS_DOT)));
+    }
+    Ok(zone::Channel::Encrypted {
+        client_key: session.client_key,
+    })
+}
+
+/// Whether `requester`, which the rules of `zone` refuse on a plain channel, is a client that the
+/// rules and the `query_from` of `zone` allow over TLS or QUIC with no client certificate, and that
+/// no zone below refuses. Such a client gets the text [`ENCRYPTED_ONLY`] with its REFUSED. A
+/// client on an encrypted channel never does: no certificate allows less than one.
+fn allowed_if_encrypted(policy: &Policy, zone: &zone::Zone, requester: &zone::Requester) -> bool {
+    let encrypted = zone::Channel::Encrypted { client_key: None };
+    requester.channel() == zone::Channel::Plain
+        && policy.may_transfer(zone, &requester.clone().with_channel(encrypted))
+        && !descendant_refuses(policy, zone, requester.address())
+}
+
+/// Whether a hosted zone below the apex of `zone` refuses `client` by its `query_from`, whose
+/// default is the `query_from` of `[zones]`: a transfer would hold every record of that zone.
+fn descendant_refuses(policy: &Policy, zone: &zone::Zone, client: std::net::IpAddr) -> bool {
+    let settings = &policy.settings;
+    settings
+        .zones
+        .descendants(zone)
+        .any(|below| !update::in_query_from(below, &settings.zone_query_from, client))
 }
 
 /// The differences of `zone` from `client`, the serial of a client behind it, with the SOA record
@@ -1093,6 +1219,16 @@ pub(crate) const ANAME: &str = "the zone holds an ANAME, which no transfer carri
 
 /// The text of the refusal of a zone below which a hosted zone refuses the client.
 pub(crate) const DESCENDANT: &str = "a zone below this zone does not answer this client";
+
+/// The text of the refusal of a client that the zone allows over TLS or QUIC alone, on a plain
+/// channel.
+pub(crate) const ENCRYPTED_ONLY: &str = "this zone transfers over TLS or QUIC alone";
+
+/// The text of the refusal of a transfer over TLS 1.2.
+pub(crate) const NEEDS_TLS_13: &str = "a zone transfer over TLS needs TLS 1.3";
+
+/// The text of the refusal of a transfer over TLS with no ALPN `dot`.
+pub(crate) const NEEDS_DOT: &str = "a zone transfer over TLS needs the ALPN dot";
 
 /// [`prohibited`], counted under `dns_refused_total{reason="transfer"}` and noted at debug level:
 /// a stranger can send one per packet, and the counter carries the volume.

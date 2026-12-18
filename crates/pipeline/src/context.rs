@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use dns_proto::Name;
+use dns_proto::{KeyPin, Name};
 use tadoru_core::Observed;
 use tadoru_core::tsig::Signed;
 
@@ -83,6 +83,44 @@ pub struct QueryContext {
     /// The request that passed every check of the TSIG step, with the signer of its answer, where
     /// it was signed. Only the TSIG step sets it, so no transport can claim a key.
     signed: Option<Arc<Signed>>,
+    /// What the TLS session of the connection proves, or `None` where no TLS session that this
+    /// server ended carries the query. Only [`QueryContext::with_session`] sets it. Behind an
+    /// `Arc`, so a context stays small in the future of every query, and a connection makes its
+    /// session once.
+    session: Option<Arc<Session>>,
+}
+
+/// What the TLS session of a stream proves, read once after its handshake by the transport that
+/// ended it. The decision on a zone transfer builds the channel of the request from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Session {
+    /// The version of TLS that the handshake agreed.
+    pub version: TlsVersion,
+    /// The protocol that ALPN agreed, or `None` where the client offered none that this server
+    /// takes.
+    pub alpn: Option<Alpn>,
+    /// The pin of the public key of the leaf certificate that the client showed, or `None` where
+    /// it showed none. The handshake proves that the client holds the private key of the leaf, and
+    /// of nothing above it.
+    pub client_key: Option<KeyPin>,
+}
+
+/// A version of TLS that a listener of this server takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsVersion {
+    /// TLS 1.2, which DNS over TLS takes for ordinary queries alone.
+    Tls12,
+    /// TLS 1.3.
+    Tls13,
+}
+
+/// A protocol that ALPN can agree on a listener of this server (RFC 7301).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alpn {
+    /// `dot`, DNS over TLS and zone transfers over TLS (RFC 7858, RFC 9103 section 7.1).
+    Dot,
+    /// `doq`, DNS over QUIC (RFC 9250 section 4.1).
+    Doq,
 }
 
 impl QueryContext {
@@ -109,6 +147,7 @@ impl QueryContext {
             relays,
             gate: None,
             signed: None,
+            session: None,
         }
     }
 
@@ -116,6 +155,17 @@ impl QueryContext {
     #[must_use]
     pub fn with_gate(mut self, gate: Arc<ConnectionGate>) -> Self {
         self.gate = Some(gate);
+        self
+    }
+
+    /// The same, on a TLS session with the facts `session`.
+    ///
+    /// The caller is the transport that ended the session: it reads the facts from its own
+    /// completed handshake, and never from anything that the peer or a relay claims. A PROXY header
+    /// does not set it, so a relay that saw TLS never makes a connection count as encrypted.
+    #[must_use]
+    pub fn with_session(mut self, session: Arc<Session>) -> Self {
+        self.session = Some(session);
         self
     }
 
@@ -257,6 +307,13 @@ impl QueryContext {
     #[must_use]
     pub fn signed_by(&self) -> Option<&Name<'static>> {
         self.signed.as_deref().map(|signed| signed.key().name())
+    }
+
+    /// The facts of the TLS session this query came on, or `None` where no TLS session that this
+    /// server ended carries it.
+    #[must_use]
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_deref()
     }
 
     /// The gate of the connection this query came on, or `None` for a datagram.

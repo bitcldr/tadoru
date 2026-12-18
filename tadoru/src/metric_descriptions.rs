@@ -51,7 +51,7 @@ pub(crate) fn register() {
         pipeline::MALFORMED => "Unreadable DNS packets, by transport. Unreadable updates receive a header-only answer. Other unreadable packets receive no answer.",
         pipeline::TRUNCATED => "DNS answers that exceed the UDP size limit and carry the TC bit.",
         pipeline::REFUSED => "DNS queries that the server refuses to serve, by reason.",
-        pipeline::TRANSFERS => "Zone transfers, by kind and outcome.",
+        pipeline::TRANSFERS => "Zone transfers, by transport, kind and outcome.",
         pipeline::TRANSFER_BYTES => "Bytes queued in messages of zone transfers.",
         pipeline::IXFR_ANSWERS => "IXFR answers, by transport, by the form that the server chose, and by why the whole zone goes. A count does not prove that the transfer ended.",
         config::DIFFERENCES_EMPTIED => "Times that the changes kept for IXFR of a zone started again with none, by reason.",

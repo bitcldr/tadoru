@@ -119,7 +119,8 @@ fn incremental(set: &zone::Zones, serial: u32, counts: &Arc<Transfers>) -> Trans
         .expect("a place");
     let held = place.with_run(footprint).expect("room for the run");
     let ctx = context(CLIENT, Transport::Tcp);
-    Transfer::incremental(served(set), (soa, run), &ixfr(serial), &ctx, held)
+    let channel = zone::Channel::Plain;
+    Transfer::incremental(served(set), (soa, run), &ixfr(serial), &ctx, held, channel)
 }
 
 /// The stream of `transfer`, an answer to an IXFR from `serial`, reads back whole, to the
@@ -188,6 +189,7 @@ fn an_incremental_transfer_sends_the_soa_its_differences_and_the_soa() {
         &ctx,
         (TransferKind::IxfrWhole, None),
         held,
+        zone::Channel::Plain,
     );
     reads_whole_from(&whole, 2, &versions[2]);
 }
