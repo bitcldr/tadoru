@@ -178,7 +178,7 @@ fn done(run: &Run, ticket: Ticket) -> bool {
 }
 
 /// Whether a page of `run` gives `Clearing`, as every read of the log does while a job runs.
-fn clearing(run: &Run) -> bool {
+pub(super) fn clearing(run: &Run) -> bool {
     let filter = Filter::default();
     let ask = Ask {
         from: i64::MIN,

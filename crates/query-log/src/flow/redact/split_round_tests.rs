@@ -292,8 +292,11 @@ fn a_waiting_split_reads_its_segment_once_an_hour_at_most() {
 }
 
 /// S-8d. The wall clock steps back by 3 hours in the run, an hour after the reserve, with no
-/// traffic: the bound of the monotonic clock writes the parts 6 hours after the reserve. Break:
-/// the deadline goes by the wall clock alone.
+/// traffic: the bound of the monotonic clock writes the parts 6 hours after the reserve, within a
+/// minute of it, and not before its last two minutes. The test idles four more hours, then looks
+/// at the parts each minute of the sixth hour, so a look of the job just after the end of an hour
+/// does not read as a seventh hour. Breaks: the deadline goes by the wall clock alone, and the
+/// parts come half an hour early.
 #[test]
 fn a_step_of_the_clock_back_in_a_run_holds_no_wait_past_6_hours() {
     let run = started(&gaps_and_rows());
@@ -301,15 +304,26 @@ fn a_step_of_the_clock_back_in_a_run_holds_no_wait_past_6_hours() {
     let began = run.clock.mono();
     idle(&run, 1);
     run.clock.step_wall(-3 * HOUR);
-    for _ in 0..8 {
+    idle(&run, 4);
+    assert!(!splits_done(&run), "the parts came before 5 hours");
+    // Each minute of the sixth hour and of the minute after it, with the writer at its end.
+    for _ in 0..61 {
         if splits_done(&run) {
             break;
         }
-        idle(&run, 1);
+        run.step(Duration::from_secs(60));
+        settled(&run);
     }
     let took = run.clock.mono() - began;
-    assert!(splits_done(&run), "the parts wait past 9 hours");
+    assert!(
+        splits_done(&run),
+        "the parts wait past 6 hours and a minute: {took:?}"
+    );
     assert!(took <= Duration::from_secs(6 * HOUR_SECS + 60), "{took:?}");
+    assert!(
+        took >= Duration::from_secs(6 * HOUR_SECS - 120),
+        "the parts came before their 6 hours: {took:?}"
+    );
     until_done(&run, ticket);
 }
 

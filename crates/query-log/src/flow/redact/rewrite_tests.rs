@@ -443,12 +443,15 @@ fn cut_in_work(bytes: &[u8]) -> (Run, BTreeMap<u64, (String, u64, u64)>, u64) {
 /// the log: it leaves the `.new` of the file in work, and the first write of the `.new` in step 4
 /// cuts it. Each segment up to the boundary is sealed with its rows. The job is due as soon as
 /// the start ends, so a take after the start waits until the test looked for the `.new`: step 4
-/// writes the `.new` only under its hold. Breaks: the start deletes the `.new` under a backup,
-/// and the write of a `.new` keeps the bytes of a `.new` that stands.
+/// writes the `.new` only under its hold. Then the bound of the log is what the log holds with
+/// that `.new`: room for one copy and not for two. The job deletes the `.new` under its hold
+/// before its check of room, so the account drops its charge, and the copy fits. Breaks: the
+/// start deletes the `.new` under a backup, the write of a `.new` keeps the bytes of a `.new`
+/// that stands, and the job keeps the `.new` before its check.
 #[test]
 fn a_start_from_step_4_under_a_backup_cuts_the_new() {
     let cut = vec![0x5a; 64 << 10];
-    let (mut run, before, _) = cut_in_work(&cut);
+    let (mut run, before, in_work) = cut_in_work(&cut);
     let gate = Arc::new(Gate::default());
     run.start(Arc::new({
         let gate = Arc::clone(&gate);
@@ -461,6 +464,19 @@ fn a_start_from_step_4_under_a_backup_cuts_the_new() {
     }));
     gate.know(run.flow().shared());
     run.until_started();
+    // Room for one copy of the `.new` beside the one that the cut left, and not for two: the need
+    // of a copy by the charge of its blocks, less half of the `.new` that stands.
+    let account = Arc::clone(run.account.as_ref().unwrap());
+    let (path, _, _) = &before[&in_work];
+    let len = std::fs::metadata(run.telemetry().join(path)).unwrap().len();
+    let stale = account.charge_of(&format!("{path}.new")).unwrap();
+    let used = account.usage().bytes;
+    let limit = used + account.write_charge(0, 0, len) - stale / 2;
+    account.set_policy(crate::retention::Policy {
+        limit,
+        target: limit,
+        ..account.policy()
+    });
     let left = news(&run);
     let kept = left
         .iter()
@@ -468,6 +484,19 @@ fn a_start_from_step_4_under_a_backup_cuts_the_new() {
         .collect::<Vec<_>>();
     gate.open();
     assert_eq!(left.len(), 1, "the start deleted the .new");
+    let began = std::time::Instant::now();
+    while !job_file(&run).is_some_and(|job| cleared(&job)) {
+        assert!(
+            began.elapsed() < PATIENCE,
+            "the end of step 4: {:?} {:?} {:?} {:?}",
+            job_file(&run),
+            run.flow().health(),
+            account.usage(),
+            news(&run)
+        );
+        run.step(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(
         kept[0].as_ref() == Some(&cut),
         "the .new is not the one that the cut left"
@@ -475,6 +504,7 @@ fn a_start_from_step_4_under_a_backup_cuts_the_new() {
     let job = step_until_job(&run, "the end of step 4", cleared);
     assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
     assert!(news(&run).is_empty(), "{:?}", news(&run));
+    assert_eq!(run.flow().health().redaction_waits, None);
     let after = sealed(&run);
     for (number, (path, rows, _)) in &before {
         assert_eq!(
@@ -493,27 +523,27 @@ fn a_start_from_step_4_under_a_backup_cuts_the_new() {
 /// flow, once the test knows it, and whether the test looked. The hold of the flow is weak, as the
 /// tree of the flow holds the gate.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     state: std::sync::Mutex<(Option<std::sync::Weak<crate::flow::shared::Shared>>, bool)>,
     turned: std::sync::Condvar,
 }
 
 impl Gate {
     /// Give the gate the flow whose start it waits for.
-    fn know(&self, shared: &Arc<crate::flow::shared::Shared>) {
+    pub(super) fn know(&self, shared: &Arc<crate::flow::shared::Shared>) {
         self.state.lock().unwrap().0 = Some(Arc::downgrade(shared));
         self.turned.notify_all();
     }
 
     /// Let each take after the start pass.
-    fn open(&self) {
+    pub(super) fn open(&self) {
         self.state.lock().unwrap().1 = true;
         self.turned.notify_all();
     }
 
     /// Wait until the test knows the flow. A take in the start passes then, and a take after the
     /// start waits until the test looked.
-    fn pass(&self) {
+    pub(super) fn pass(&self) {
         let state = self.state.lock().unwrap();
         let (state, _) = self
             .turned
