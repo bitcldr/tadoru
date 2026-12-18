@@ -25,7 +25,9 @@
 //! - A stranger gets no answer over UDP, and REFUSED, FORMERR or BADVERS over TCP. It wakes
 //!   nothing and leaves no slot.
 //! - A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, it
-//!   carries no signature, and its name is the apex of a secondary, in any case of its letters.
+//!   carries no signature, the TSIG step refuses nothing of it, and its name is the apex of a
+//!   secondary, in any case of its letters. A TSIG record that the step refuses, such as one in the
+//!   answer section, stops the request before its body counts.
 //!   One that commits wakes once, and gets NOERROR or BADVERS, or over UDP no answer: a datagram
 //!   can commit and find no room for its answer. One that does not commit wakes nothing, leaves no
 //!   slot and gets no NOERROR.
@@ -302,10 +304,14 @@ fn checked(
         return Ok(());
     }
     // A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, it
-    // carries no signature, and its name is the apex of a secondary of the fixture.
-    let commits = read
-        .as_ref()
-        .is_ok_and(|read| !read.signed() && secondary_at(read.apex()));
+    // carries no signature, the TSIG step refuses nothing of it, and its name is the apex of a
+    // secondary of the fixture. The step comes first, so a request that it refuses, such as one
+    // with a TSIG record in its answer section, never reaches the body.
+    let stepped = crate::transfer::fuzzing::step_refusal(query, transport).is_none();
+    let commits = stepped
+        && read
+            .as_ref()
+            .is_ok_and(|read| !read.signed() && secondary_at(read.apex()));
     if commits && pending != 1 {
         return Err(format!("a NOTIFY that commits got {rcode:?} and no wake"));
     }
@@ -682,6 +688,25 @@ mod tests {
             checked(picked, &query, Response::Answered, &out, &wake),
             Ok(())
         );
+    }
+
+    /// A NOTIFY over UDP of `copy.test`, from a sender that the zone allows, with a TSIG record in
+    /// its answer section, commits nothing. The fuzz smoke saved it. The TSIG step refuses the
+    /// record in that section, and over UDP the unsigned refusal goes out as nothing, so the
+    /// request wakes nothing and the checks pass. Break: the oracle counts a commit of a request
+    /// that the step refuses.
+    #[tokio::test]
+    async fn a_notify_with_a_tsig_record_in_its_answers_commits_nothing() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fuzz/regressions/pipeline/notify-tsig-in-answers");
+        let data = std::fs::read(&path).unwrap();
+        let (picked, query) = notify_input(&data).unwrap();
+        assert_ne!(picked.who, Who::Stranger);
+        assert!(
+            crate::transfer::fuzzing::step_refusal(query, Transport::Udp).is_some(),
+            "the TSIG step refuses the record in the answer section"
+        );
+        assert_eq!(notify_for_fuzzing(&data).await, Some(Ok(())));
     }
 
     /// The pointer seed commits and gets no answer over UDP, the case of a commit with no answer.
