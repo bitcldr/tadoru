@@ -361,3 +361,50 @@ async fn the_socket_makes_a_secondary() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(meta_of(&served, "made-test").is_some());
 }
+
+/// A `PATCH` of `update.allow` on a secondary whose `[update]` holds `[[update.forward]]`: `[]` and
+/// `null` leave the file as it is and make no revision, a list is refused with 422 and `setting`
+/// `update.allow`, and the forward rules still read. `update` by its own name is a 400 that says a
+/// primary zone alone takes `update.allow`. The text stays because the checked policies of the
+/// file before and after are the same, none, so the comparator of the rules keeps it. Break: the
+/// words of that 400 left out. Control: the forward rules in the read after each step.
+#[tokio::test]
+async fn the_rules_of_updates_leave_the_forward_of_a_secondary() {
+    let meta = format!(
+        "{}\n[update]\n\n[[update.forward]]\nfrom = [\"192.0.2.0/24\"]\n",
+        crate::zone_secondary::tests::PLAIN_META
+    );
+    let served = served_with(Role::Operator, &[("copy-test", &meta)]);
+    let router = served.router();
+    let revision = || served.manager.generations().current().unwrap();
+    let before = (revision(), meta_of(&served, "copy-test"));
+    for value in ["[]", "null"] {
+        let body = format!(r#"{{"update.allow": {value}}}"#);
+        let (status, answer) = json_of(&router, patch("copy-test", &body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{value}: {answer}");
+        assert_eq!(
+            (revision(), meta_of(&served, "copy-test")),
+            before,
+            "{value}"
+        );
+    }
+    let body =
+        r#"{"update.allow": [{"from": ["192.0.2.1"], "names": ["copy.test"], "types": ["A"]}]}"#;
+    let (status, answer) = json_of(&router, patch("copy-test", body, &[])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["setting"], "update.allow", "{answer}");
+    let (status, answer) = json_of(&router, patch("copy-test", r#"{"update": null}"#, &[])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer.to_string().contains("A primary zone alone takes it"),
+        "{answer}"
+    );
+    assert_eq!((revision(), meta_of(&served, "copy-test")), before);
+    let (status, row) = json_of(&router, get("/api/zones/copy-test")).await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert_eq!(
+        row["secondary"]["update_forward"],
+        json!([{"from": ["192.0.2.0/24"]}]),
+        "{row}"
+    );
+}

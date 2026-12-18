@@ -41,7 +41,10 @@ fn each_refusal_of_a_rule_of_a_key_names_its_place() {
         refused(&format!("{}{}", rule("key = [\"a.test\"]\n"), rule(""))),
         "update.allow[1]"
     );
-    assert_eq!(refused(&rule("from = []\nkey = [\"a.test\"]\n")), "from");
+    assert_eq!(
+        refused(&rule("from = []\nkey = [\"a.test\"]\n")),
+        "update.allow[0].from"
+    );
     assert_eq!(refused(&rule("key = []\n")), "update.allow[0].key");
     let nine: Vec<String> = (0..9).map(|n| format!("\"k{n}.test\"")).collect();
     let nine = format!("key = [{}]\n", nine.join(", "));
@@ -57,7 +60,7 @@ fn each_refusal_of_a_rule_of_a_key_names_its_place() {
     assert_eq!(refused(&rule("key = [\".\"]\n")), "update.allow[0].key[0]");
     assert_eq!(
         refused(&rule("from = [\"0.0.0.0/0\"]\nkey = [\"a.test\"]\n")),
-        "from"
+        "update.allow[0].from"
     );
     let sixteen = rule("key = [\"a.test\"]\n").repeat(16);
     assert!(read(&sixteen).unwrap().is_some(), "16 rules of a key read");

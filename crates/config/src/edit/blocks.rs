@@ -88,6 +88,10 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
                 _ => false,
             }
         }
+        Same::ZonePolicy(same) => match (zone_policy_of(file, old), zone_policy_of(file, new)) {
+            (Ok(old), Ok(new)) => same(old.as_ref(), new.as_ref()),
+            _ => false,
+        },
         Same::Clients(same) => {
             let checked = |text: &str| {
                 toml::from_str::<crate::raw::Clients>(text)
@@ -127,10 +131,26 @@ fn refusal_of(file: &Path, text: &str, array: &ArrayOfTables) -> Option<ConfigEr
                     .and_then(|meta| crate::zones::overrides_of(&raw, &meta, file))
                     .err()
             }),
+        Same::ZonePolicy(_) => zone_policy_of(file, text).err().flatten(),
         Same::Clients(_) => toml::from_str::<crate::raw::Clients>(text)
             .ok()
             .and_then(|raw| crate::clients::validate(raw, file).err()),
     }
+}
+
+/// The checked update policy of the `zone.toml` text `text`, `None` where it names no rule, after
+/// the checks of the file that the policy needs: the name and the kind first, then the values over
+/// `[zones]`. `Err(None)` for a text that is not TOML of a zone, which the write path refuses with
+/// its line, and `Err(Some(_))` for a refusal of the check.
+fn zone_policy_of(
+    file: &Path,
+    text: &str,
+) -> Result<Option<zone::UpdatePolicy>, Option<ConfigError>> {
+    let raw = toml::from_str::<crate::raw::Zone>(text).map_err(|_| None)?;
+    let meta = crate::zones::validate_meta(&raw, file).map_err(Some)?;
+    let policy = crate::zones::policy_of(&raw, file, meta.apex()).map_err(Some)?;
+    crate::zones::overrides_of(&raw, &meta, file).map_err(Some)?;
+    Ok(policy)
 }
 
 /// Which keys at their default a block keeps.
@@ -208,6 +228,13 @@ fn blocks_in_text(
              replaced here. Send the whole file"
         ))
     };
+    // A table of the way written inline, as `update = { allow = [...], aging = {...} }`: for an
+    // array whose bare table goes, the list is written in place, inline too.
+    if array.emptied == Emptied::BareTableGoes
+        && let Some(written) = inline_in_text(file, original, array, &entries)?
+    {
+        return Ok(written);
+    }
     let parse = |text: &str| {
         crate::toml_text::spanned(text.to_string())
             .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))
@@ -257,7 +284,11 @@ fn blocks_in_text(
             Some(_) => return Err(not_blocks()),
         }
         held = !parents.is_empty() && !holder.is_implicit() && !holder.is_dotted();
-        if held && keeps_table && value.is_none() {
+        // A header with nothing under it but the array, which the blocks leave empty.
+        let bare = array.emptied == Emptied::BareTableGoes
+            && entries.is_empty()
+            && holder.iter().all(|(key, _)| key == *name);
+        if held && (bare || keeps_table && value.is_none()) {
             cuts.push(
                 holder
                     .span()
@@ -388,6 +419,98 @@ fn blocks_in_text(
         ));
     }
     Ok(changed)
+}
+
+/// The text with the array `array` written as an inline list of `entries` where a table on its way
+/// is written inline, such as `update = { allow = [...] }`, with the rest of the document as it was.
+/// An empty list takes the list out, and a table that it leaves with nothing goes too, as a bare
+/// header does. `None` where no table on the way is inline. What comes back reads as the old text
+/// with the array replaced, which the check below holds.
+fn inline_in_text(
+    file: &Path,
+    original: &str,
+    array: &ArrayOfTables,
+    entries: &[toml_edit::InlineTable],
+) -> Result<Option<String>, ConfigError> {
+    let setting = array.setting;
+    let path: Vec<&str> = setting.split('.').collect();
+    let Some((name, parents)) = path.split_last() else {
+        return Ok(None);
+    };
+    let refused = || {
+        ConfigError::invalid(
+            file,
+            setting,
+            "could not be written in its inline table, and the file is left as it is",
+        )
+    };
+    let mut document = crate::toml_text::editable(original)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    // The first table of the way that is inline, by its depth.
+    let mut inline_at = None;
+    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    for (depth, parent) in parents.iter().enumerate() {
+        match table.get(parent) {
+            Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(_))) => {
+                inline_at = Some(depth);
+                break;
+            }
+            Some(item) => match item.as_table_like() {
+                Some(inner) => table = inner,
+                None => return Ok(None),
+            },
+            None => return Ok(None),
+        }
+    }
+    let Some(depth) = inline_at else {
+        return Ok(None);
+    };
+    let mut list = toml_edit::Array::new();
+    for entry in entries {
+        list.push(entry.clone());
+    }
+    // Walk again, to the table that holds the array, and keep the table above it.
+    fn walk<'d>(
+        table: &'d mut dyn toml_edit::TableLike,
+        parents: &[&str],
+    ) -> Option<&'d mut dyn toml_edit::TableLike> {
+        match parents.split_first() {
+            None => Some(table),
+            Some((first, rest)) => walk(table.get_mut(first)?.as_table_like_mut()?, rest),
+        }
+    }
+    let (holder_parents, holder_name) = (&parents[..parents.len() - 1], parents[parents.len() - 1]);
+    let above = walk(document.as_table_mut(), holder_parents).ok_or_else(refused)?;
+    let holder = above
+        .get_mut(holder_name)
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .ok_or_else(refused)?;
+    if entries.is_empty() {
+        holder.remove(name);
+        if holder.is_empty() && depth + 1 == parents.len() {
+            above.remove(holder_name);
+        }
+    } else {
+        holder.insert(name, toml_edit::value(list.clone()));
+    }
+    let written = list;
+    let changed = crate::edit::splice(original, &document.to_string());
+    let read = |text: &str| toml::from_str::<toml::Table>(text).ok();
+    let (Some(mut before), Some(mut after)) = (read(original), read(&changed)) else {
+        return Err(refused());
+    };
+    let wanted = read(&format!("value = {written}")).and_then(|mut table| table.remove("value"));
+    take(&mut before, &path);
+    let got = take(&mut after, &path);
+    let same = match (got, wanted) {
+        (Some(got), Some(wanted)) if !entries.is_empty() => same_toml(&got, &wanted),
+        (None, _) => entries.is_empty(),
+        _ => false,
+    };
+    if !same || !same_toml_tables(&after, &before) {
+        return Err(refused());
+    }
+    Ok(Some(changed))
 }
 
 /// The table under `table` that the keys of `parents` walk to, `None` where the file holds no such

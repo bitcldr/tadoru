@@ -909,10 +909,11 @@ has the `local_zones` setting that sends the reverse names upstream instead, and
 ## An update rule the server will not take
 
 A rule of `[[update.allow]]` in `zone.toml` is checked when the zone is read and by
-`tadoru config validate`. A refusal names the key, and the last good configuration keeps serving:
+`tadoru config validate`. A refusal names the rule by its place, counted from 0, and the key, and
+the last good configuration keeps serving:
 
 ```
-tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" is outside the zone home.arpa.
+tadoru: ./data/config/zones/home/zone.toml, setting update.allow[1].names: "laptop.example.net" is outside the zone home.arpa.
 ```
 
 | Refused                                                  | Why                                                         |
@@ -2717,20 +2718,42 @@ transfer is the table that holds transfer.allow, and a body changes the list by 
 Send the list instead. The check of the file refuses some lists with 422, with its own message:
 a list of 17 rules, a rule with no `from`, and a `from` of more than 64 networks.
 
+The rules of updates go the same way, as `update.allow` in `PATCH /api/zones/{id}`, and the table
+`update` is refused with 400 by its own name:
+
+```
+update is the table that holds update.allow, and a body changes the list by its own name. Send update.allow as a list of objects, [] or null. A primary zone alone takes it
+```
+
+A rule that the check refuses is a 422 that names its place, such as `update.allow[0].from`, as
+in [An update rule the server will not take](#an-update-rule-the-server-will-not-take). `[]` and
+`null` take every rule out, and an `[update]` header with nothing else under it goes too, so the
+zone takes no update. Where the file keeps `[update.aging]`, `[update]` would hold no rule, so the
+change is refused with 422 and `setting` `update.allow`:
+
+```
+setting update.allow: holds no rule. Write a rule, or leave out [update] to take no update
+```
+
+Take the aging out in the same body: `{"update.allow": [], "update.aging": null}` closes the zone in
+one revision. `null` for `update.aging` takes the whole table out. The two intervals,
+`update.aging.no_refresh_interval` and `update.aging.refresh_interval`, are keys: `null` takes one
+out, so its 7 days apply.
+
 A body that names one member twice in one object, such as `"from"` twice in one rule, is refused
-with 400 on every file, and so is a body with two names of one setting, such as `transfer.allow`
-and `'transfer'.allow`:
+with 400 on every file, and so is a body with two names of one setting, such as `update.allow`
+and `'update'.allow`:
 
 ```
 the body names from twice in one object, and a change names each member once
-transfer.allow and 'transfer'.allow name the same setting, and a change names each setting once
+update.allow and 'update'.allow name the same setting, and a change names each setting once
 ```
 
 A `PATCH` that sends a list of tables writes one block per entry in the place of the blocks of the
 file. These lists are:
 
 - `forward`, `negative_trust_anchor` and `zones.transfer.allow` in `server.toml`
-- `transfer.allow` in `zone.toml`
+- `transfer.allow` and `update.allow` in `zone.toml`
 - `source`, `block`, `allow` and `regex` in `blocking.toml`
 - `client` and `group` in `clients.toml`
 
@@ -2748,8 +2771,8 @@ second is a block with a table under it, such as a `[forward.x]` header or a dot
 `tadoru config edit` or a `PUT` of the whole file, and send the `PATCH` again. An empty list on a
 file that holds `forward = []` is no change, and is not refused. The same holds for each list of
 `blocking.toml` and of `clients.toml`, with its own name in the message. A list on one line under
-a table header, such as `allow = [{ from = [...] }]` under `[transfer]` of `zone.toml`, is not
-refused: the blocks take its place, and the same list sent back is no change.
+a table header, such as `allow = [{ from = [...] }]` under `[transfer]` or `[update]` of
+`zone.toml`, is not refused: the blocks take its place, and the same list sent back is no change.
 
 A key that a block does not take is refused by its place, such as `forward[0].nosuch` or
 `source[0].nosuch`, and the message lists the keys that the block takes.

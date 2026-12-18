@@ -136,6 +136,10 @@ pub enum Emptied {
     /// `zone.toml` closes a zone. So an empty list keeps that table, and writes it where the file
     /// holds no header of it, and an `Unset` takes the table out with its header.
     KeepsTable,
+    /// Both take the blocks out, and the header of the table that holds the array goes with them
+    /// where nothing else is under it, as `[update]` of `zone.toml`, which the check refuses with
+    /// no rule. A table with more under it, as `[update]` with `[update.aging]`, stays.
+    BareTableGoes,
 }
 
 /// Whether two checked texts of one file hold the same entries of one array of tables, by the
@@ -150,6 +154,9 @@ pub enum Same {
     Clients(fn(&crate::clients::Checked, &crate::clients::Checked) -> bool),
     /// An array of `zone.toml`, compared on the two values that it gives over `[zones]`.
     Zone(fn(&zone::Overrides, &zone::Overrides) -> bool),
+    /// An array of `zone.toml` that the update policy of the zone holds, which no value over
+    /// `[zones]` does, compared on the two checked policies: `None` where the file names no rule.
+    ZonePolicy(fn(Option<&zone::UpdatePolicy>, Option<&zone::UpdatePolicy>) -> bool),
 }
 
 /// Whether two checked `server.toml` files hold the same forwards.
@@ -195,13 +202,30 @@ fn same_zone_transfers(old: &zone::Overrides, new: &zone::Overrides) -> bool {
     old.transfer() == new.transfer()
 }
 
-/// The arrays of tables of `zone.toml`.
-const ZONE_ARRAYS: &[ArrayOfTables] = &[ArrayOfTables {
-    setting: "transfer.allow",
-    keys: crate::raw::TransferAllow::RULES,
-    same: Same::Zone(same_zone_transfers),
-    emptied: Emptied::KeepsTable,
-}];
+/// Whether two checked `zone.toml` files hold the same rules of `[[update.allow]]`. The aging
+/// beside them is not part of the array, so it does not count.
+fn same_update_rules(old: Option<&zone::UpdatePolicy>, new: Option<&zone::UpdatePolicy>) -> bool {
+    old.map(zone::UpdatePolicy::rules) == new.map(zone::UpdatePolicy::rules)
+}
+
+/// The arrays of tables of `zone.toml`. An `[update]` with no rule is refused by the check, so an
+/// empty list of `update.allow` keeps no table: a bare `[update]` header goes with the blocks, and
+/// where `[update.aging]` stays beside them, the check refuses the file. A body that takes
+/// `update.aging` out too closes the zone.
+const ZONE_ARRAYS: &[ArrayOfTables] = &[
+    ArrayOfTables {
+        setting: "transfer.allow",
+        keys: crate::raw::TransferAllow::RULES,
+        same: Same::Zone(same_zone_transfers),
+        emptied: Emptied::KeepsTable,
+    },
+    ArrayOfTables {
+        setting: "update.allow",
+        keys: crate::raw::UpdateAllow::RULES,
+        same: Same::ZonePolicy(same_update_rules),
+        emptied: Emptied::BareTableGoes,
+    },
+];
 
 /// Whether two checked `blocking.toml` files hold the same sources.
 fn same_sources(old: &crate::Blocking, new: &crate::Blocking) -> bool {
@@ -342,6 +366,7 @@ pub(crate) const fn between_u64((least, most): (u64, u64)) -> Limit {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod arrays;
     mod selectors;
 
     use std::collections::BTreeSet;
@@ -369,10 +394,11 @@ mod tests {
         Group,
         ZoneTransfer,
         TransferAllow,
+        UpdateAllow,
     }
 
     impl Table {
-        const ALL: [Self; 14] = [
+        const ALL: [Self; 15] = [
             Self::File,
             Self::Zones,
             Self::Forward,
@@ -387,6 +413,7 @@ mod tests {
             Self::Group,
             Self::ZoneTransfer,
             Self::TransferAllow,
+            Self::UpdateAllow,
         ];
 
         fn rules(self) -> &'static [Rule] {
@@ -405,6 +432,7 @@ mod tests {
                 Self::Group => raw::Group::RULES,
                 Self::ZoneTransfer => raw::ZoneTransfer::RULES,
                 Self::TransferAllow => raw::TransferAllow::RULES,
+                Self::UpdateAllow => raw::UpdateAllow::RULES,
             }
         }
 
@@ -427,6 +455,7 @@ mod tests {
                     blocking(text).map(drop)
                 }
                 Self::Clients | Self::Client | Self::Group => clients(text).map(drop),
+                Self::UpdateAllow => zone_file(text).map(drop),
                 Self::File
                 | Self::Zones
                 | Self::Forward
@@ -453,7 +482,8 @@ mod tests {
                 | Self::Client
                 | Self::Group
                 | Self::ZoneTransfer
-                | Self::TransferAllow => setting,
+                | Self::TransferAllow
+                | Self::UpdateAllow => setting,
             }
         }
 
@@ -487,6 +517,7 @@ mod tests {
                 Self::Regex => format!("regex[0].{setting}"),
                 Self::ZoneTransfer => format!("zones.transfer.{setting}"),
                 Self::TransferAllow => format!("zones.transfer.allow[0].{setting}"),
+                Self::UpdateAllow => format!("update.allow[0].{setting}"),
             }
         }
 
@@ -536,6 +567,18 @@ mod tests {
                     &[(&["from"], "from = [\"192.0.2.53\"]")],
                     lines,
                 ),
+                Self::UpdateAllow => format!(
+                    "name = \"home.arpa\"\n{}",
+                    entry_of(
+                        "update.allow",
+                        &[
+                            (&["from", "key"], "from = [\"192.0.2.1\"]"),
+                            (&["names"], "names = [\"home.arpa\"]"),
+                            (&["types"], "types = [\"*\"]"),
+                        ],
+                        lines,
+                    )
+                ),
                 Self::Group => entry_of(
                     "group",
                     &[
@@ -571,6 +614,16 @@ mod tests {
     fn blocking(text: &str) -> Result<Blocking, Option<ConfigError>> {
         let raw: raw::Blocking = toml::from_str(text).map_err(|_| None)?;
         Blocking::validate(raw, Path::new("blocking.toml")).map_err(Some)
+    }
+
+    /// What a text of `zone.toml` comes to, by the checks of `check_file`: its update policy.
+    fn zone_file(text: &str) -> Result<Option<zone::UpdatePolicy>, Option<ConfigError>> {
+        let raw: raw::Zone = toml::from_str(text).map_err(|_| None)?;
+        let path = Path::new("zone.toml");
+        let meta = crate::zones::validate_meta(&raw, path).map_err(Some)?;
+        let policy = crate::zones::policy_of(&raw, path, meta.apex()).map_err(Some)?;
+        crate::zones::overrides_of(&raw, &meta, path).map_err(Some)?;
+        Ok(policy)
     }
 
     /// What a text of `clients.toml` comes to.
@@ -785,6 +838,8 @@ mod tests {
                 "\"{}\"",
                 dns_proto::KeyPin::new([u8::try_from(at).unwrap(); 32])
             ),
+            "names" => format!("\"n{at}.home.arpa\""),
+            "types" => format!("\"{}\"", TYPES[at]),
             "addresses" => format!("\"192.0.2.{}\"", at + 1),
             "arrived_on" => format!("\"198.51.100.{}\"", at + 1),
             "client" => format!(
@@ -1233,142 +1288,6 @@ mod tests {
         assert_eq!(properties, ruled, "{table:?}: rules of no setting");
     }
 
-    /// An array of tables inside a table of a file, such as `[[zones.transfer.allow]]`, is named by
-    /// `arrays_of` with its dotted name and the rules of its table, so the writer of blocks writes
-    /// it. `array_inside` gives it for the table that holds it, in any spelling of the key, so the
-    /// API refuses that table and names the array.
-    #[test]
-    fn each_array_inside_a_table_is_written_by_name() {
-        // The tables inside a table of a file, by the dotted name of the inner table.
-        let inner: [(&str, &str, &[Rule]); 2] = [
-            ("server.toml", "zones.transfer", raw::ZoneTransfer::RULES),
-            ("zone.toml", "transfer", raw::ZoneTransfer::RULES),
-        ];
-        assert!(
-            zone_defaults::RULES
-                .iter()
-                .any(|rule| rule.setting == "zones.transfer"),
-            "[zones] has no rule of its table of transfers"
-        );
-        for (file, table, rules) in inner {
-            let ruled: Vec<String> = rules
-                .iter()
-                .filter(|rule| rule.limits.iter().any(|l| matches!(l, Limit::Tables(_))))
-                .map(|rule| format!("{table}.{}", rule.setting))
-                .collect();
-            let inside: Vec<String> = array_inside(Path::new(file), table)
-                .map(|array| array.setting.to_string())
-                .into_iter()
-                .collect();
-            let written: Vec<String> = arrays_of(Path::new(file))
-                .iter()
-                .filter(|array| array.setting.contains('.'))
-                .map(|array| {
-                    assert_eq!(array.keys, raw::TransferAllow::RULES, "{file}");
-                    array.setting.to_string()
-                })
-                .collect();
-            assert_eq!(written, ruled, "{file}");
-            assert_eq!(inside, ruled, "{file}");
-        }
-        let server = Path::new("server.toml");
-        let zone = Path::new("zones/home/zone.toml");
-        let named = |path, setting| array_named(path, setting).map(|array| array.setting);
-        let held = |path, setting| array_inside(path, setting).map(|array| array.setting);
-        // Every spelling of a key path names the same array or table.
-        for setting in ["transfer", "\"transfer\"", "'transfer'", " transfer "] {
-            assert_eq!(held(zone, setting), Some("transfer.allow"), "{setting}");
-        }
-        for setting in ["transfer.allow", "\"transfer\".allow", "'transfer'.'allow'"] {
-            assert_eq!(named(zone, setting), Some("transfer.allow"), "{setting}");
-            assert_eq!(held(zone, setting), None, "{setting}");
-        }
-        for setting in ["zones.transfer", "\"zones\".'transfer'"] {
-            assert_eq!(
-                held(server, setting),
-                Some("zones.transfer.allow"),
-                "{setting}"
-            );
-        }
-        assert_eq!(
-            named(server, "'zones'.transfer.allow"),
-            Some("zones.transfer.allow")
-        );
-        // Controls: the table of another file, a sibling key, `[zones]` and the root hold none.
-        for (path, setting) in [
-            (server, "transfer"),
-            (zone, "zones.transfer"),
-            (server, "zones"),
-            (server, "zones.notify"),
-            (zone, "update"),
-            (server, "forward"),
-            (zone, "transfer.allow.from"),
-        ] {
-            assert_eq!(held(path, setting), None, "{setting}");
-        }
-        assert_eq!(named(server, "forward.suffix"), None);
-        for file in ["node.toml", "blocking.toml", "clients.toml"] {
-            for setting in ["transfer", "zones.transfer", "source", "client"] {
-                assert_eq!(held(Path::new(file), setting), None, "{file} {setting}");
-            }
-        }
-    }
-
-    /// `arrays_of` names each setting whose rule is `Limit::Tables`, and no other, for each file
-    /// with rules, and the keys of each entry are the rules of its table.
-    #[test]
-    fn the_arrays_of_tables_are_the_settings_of_tables() {
-        for (file, rules) in [
-            ("server.toml", Server::RULES),
-            ("node.toml", Node::RULES),
-            ("blocking.toml", Blocking::RULES),
-            ("clients.toml", crate::clients::RULES),
-            ("zone.toml", &[][..]),
-        ] {
-            let ruled: Vec<&str> = rules
-                .iter()
-                .filter(|rule| rule.limits.iter().any(|l| matches!(l, Limit::Tables(_))))
-                .map(|rule| rule.setting)
-                .collect();
-            // The arrays inside a table have a test of their own, above.
-            let named: Vec<&str> = arrays_of(Path::new(file))
-                .iter()
-                .map(|array| array.setting)
-                .filter(|setting| !setting.contains('.'))
-                .collect();
-            assert_eq!(named, ruled, "{file}");
-        }
-        let keys = |setting: &str| {
-            arrays_of(Path::new("server.toml"))
-                .iter()
-                .find(|array| array.setting == setting)
-                .map(|array| array.keys)
-        };
-        assert_eq!(keys("forward"), Some(raw::Forward::RULES));
-        assert_eq!(
-            keys("negative_trust_anchor"),
-            Some(raw::NegativeTrustAnchor::RULES)
-        );
-        let keys = |setting: &str| {
-            arrays_of(Path::new("blocking.toml"))
-                .iter()
-                .find(|array| array.setting == setting)
-                .map(|array| array.keys)
-        };
-        assert_eq!(keys("source"), Some(raw::Source::RULES));
-        assert_eq!(keys("block"), Some(raw::Entry::RULES));
-        assert_eq!(keys("allow"), Some(raw::Entry::RULES));
-        assert_eq!(keys("regex"), Some(raw::Regex::RULES));
-        let keys = |setting: &str| {
-            arrays_of(Path::new("clients.toml"))
-                .iter()
-                .find(|array| array.setting == setting)
-                .map(|array| array.keys)
-        };
-        assert_eq!(keys("client"), Some(raw::Client::RULES));
-        assert_eq!(keys("group"), Some(raw::Group::RULES));
-    }
-
     /// The count of groups holds `default` whether the file writes it. So 63 groups of other
     /// names pass and 64 are refused, and 64 pass where one of them is `default`. The rule of
     /// `group` is the 64 that a file can write, and its description says the rest.
@@ -1414,6 +1333,7 @@ mod tests {
         covers(Table::Group, properties::<raw::Group>());
         covers(Table::ZoneTransfer, properties::<raw::ZoneTransfer>());
         covers(Table::TransferAllow, properties::<raw::TransferAllow>());
+        covers(Table::UpdateAllow, properties::<raw::UpdateAllow>());
         assert!(
             zone_defaults::RULES
                 .iter()

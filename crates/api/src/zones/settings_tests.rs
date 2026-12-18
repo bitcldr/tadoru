@@ -246,15 +246,16 @@ async fn a_file_that_does_not_read_gives_no_update_and_one_line() {
     assert!(!logged.contains("hunter2"), "{logged}");
 }
 
-/// The schema marks `update` `readOnly` and not required, and its parts are required and nullable.
-/// Break: `read_only` left off the field.
+/// The schema does not mark `update` `readOnly`, because `PATCH` writes it, and not required, and
+/// its parts are required and nullable. Break: `read_only` back on the field.
 #[test]
-fn the_schema_marks_update_read_only() {
+fn the_schema_offers_update_to_a_write() {
     let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
     let schemas = &document["components"]["schemas"];
     let row = &schemas["ZoneRow"];
     let update = &row["properties"]["update"];
-    assert!(update.to_string().contains("\"readOnly\":true"), "{update}");
+    assert!(update.is_object(), "{row}");
+    assert!(!update.to_string().contains("readOnly"), "{update}");
     for field in ["update", "default_ttl", "serial_scheme"] {
         let required = row["required"].as_array().unwrap();
         assert!(!required.iter().any(|name| name == field), "{field}");

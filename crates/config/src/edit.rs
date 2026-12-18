@@ -18,6 +18,9 @@ mod profiles;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod update_tests;
 
 /// Whether `setting` of the file at `path` is a table that a `Set` replaces whole with the rules
 /// under it, `member` or `group` of `zone.toml`, so a body sends it as one object or a list of
@@ -124,6 +127,10 @@ pub fn edit_text(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, Con
             // An array of tables goes whole: every block of it leaves the file.
             if let Some(array) = blocks::array_of(path, setting) {
                 return blocks::replace_blocks(file, text, array, None);
+            }
+            // `[update.aging]` goes whole, so a zone that ages can be closed to updates.
+            if names_aging(path, setting) {
+                return aging_out(file, text, setting);
             }
             if names_a_table(path, setting) {
                 return Err(ConfigError::invalid(
@@ -817,10 +824,68 @@ fn header_of(line: &str) -> Option<&str> {
     .then_some(name)
 }
 
+/// Whether `setting`, read as a TOML key path, is `update.aging` of `zone.toml`, the one table
+/// that an `Unset` takes out whole.
+fn names_aging(path: &Path, setting: &str) -> bool {
+    path.file_name().and_then(std::ffi::OsStr::to_str) == Some(crate::zones::META)
+        && toml_edit::Key::parse(setting)
+            .is_ok_and(|keys| keys.iter().map(toml_edit::Key::get).eq(["update", "aging"]))
+}
+
+/// The text with `[update.aging]` taken out whole, in any layout: a header, an inline table or
+/// dotted keys. An `[update]` that holds nothing after it goes too, because the check refuses
+/// `[update]` with no rule, and a bare table says nothing. A text with no aging comes back as it
+/// is. What is left reads as the old text without those two tables, which the check below holds.
+fn aging_out(file: &Path, text: &str, setting: &str) -> Result<String, ConfigError> {
+    let refused = |why: &str| ConfigError::invalid(file, setting, why);
+    let mut document = crate::toml_text::editable(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    let Some(update) = document
+        .get_mut("update")
+        .and_then(toml_edit::Item::as_table_like_mut)
+    else {
+        return Ok(text.to_string());
+    };
+    if update.remove("aging").is_none() {
+        return Ok(text.to_string());
+    }
+    if update.is_empty() {
+        document.remove("update");
+    }
+    let changed = splice(text, &document.to_string());
+    let read = |text: &str| toml::from_str::<toml::Table>(text).ok();
+    let (Some(mut before), Some(after)) = (read(text), read(&changed)) else {
+        return Err(refused(
+            "could not be taken out, and the file is left as it is",
+        ));
+    };
+    if let Some(toml::Value::Table(update)) = before.get_mut("update") {
+        update.remove("aging");
+        if update.is_empty() {
+            before.remove("update");
+        }
+    }
+    if before != after {
+        return Err(refused(
+            "could not be taken out, and the file is left as it is",
+        ));
+    }
+    Ok(changed)
+}
+
+/// The keys of `[update.aging]` of `zone.toml`, by their dotted names: the two intervals.
+const AGING_KEYS: [&str; 2] = [
+    "update.aging.no_refresh_interval",
+    "update.aging.refresh_interval",
+];
+
 /// Whether `setting` is a table or an array of tables of the file at `path`, whatever the file
 /// holds: a setting whose rule is `Limit::Tables`, such as `forward`, or one whose rules name keys
-/// under it, such as `zones` of `server.toml`, and `update` of `zone.toml`, which has no rules.
-/// `apply_payload` sends an `Unset` of an array of tables to `blocks` before it asks this.
+/// under it, such as `zones` of `server.toml`. In `zone.toml`, `update` and `update.aging` are
+/// tables, and so is any other name under `update`, but the two intervals of aging
+/// ([`AGING_KEYS`]), which are keys that an `Unset` takes out. `edit_text` takes `update.aging`
+/// out whole before it asks this, and sends an `Unset` of an array of tables, `update.allow`
+/// among them, to `blocks`.
 fn names_a_table(path: &Path, setting: &str) -> bool {
     let Ok(keys) = toml_edit::Key::parse(setting) else {
         return false;
@@ -835,8 +900,11 @@ fn names_a_table(path: &Path, setting: &str) -> bool {
         Some(crate::node::FILE) => &[crate::node::Node::RULES],
         Some(crate::blocking::FILE) => &[crate::blocking::Blocking::RULES],
         Some(crate::clients::FILE) => &[crate::clients::RULES],
-        // The `[update]` table of `raw::Zone`, with its `[[update.allow]]`.
-        Some(crate::zones::META) => return name == "update" || name.starts_with("update."),
+        // The `[update]` table of `raw::Zone`, with its `[update.aging]`.
+        Some(crate::zones::META) => {
+            return name == "update"
+                || (name.starts_with("update.") && !AGING_KEYS.contains(&name.as_str()));
+        }
         _ => return false,
     };
     let under = format!("{name}.");

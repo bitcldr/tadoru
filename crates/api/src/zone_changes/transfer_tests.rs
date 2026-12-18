@@ -153,7 +153,7 @@ async fn a_quoted_name_of_the_list_takes_its_rules() {
     let before = revision(&manager);
     for (route, body) in [
         ("server", format!(r#"{{"'zones'.query_from": {ONE}}}"#)),
-        ("zone", format!(r#"{{"'update'.allow": {ONE}}}"#)),
+        ("zone", format!(r#"{{"'notify'": {ONE}}}"#)),
     ] {
         let request = match route {
             "server" => server(&body),

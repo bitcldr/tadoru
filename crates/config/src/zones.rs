@@ -2118,8 +2118,28 @@ fn stub_refusal(meta: &Path) -> ConfigError {
     )
 }
 
+impl raw::UpdateAllow {
+    /// The rule of each key of one `[[update.allow]]`, in the order that a `PATCH` writes them.
+    /// Neither `from` nor `key` is required alone: a rule names one or both, which [`policy_of`]
+    /// checks. `udp` has no default of its own, because it follows `key`.
+    pub const RULES: &'static [crate::rules::Rule] = &[
+        crate::rules::Rule::of("from", &[crate::rules::Limit::LeastItems(1)]),
+        crate::rules::Rule::of(
+            "key",
+            &[
+                crate::rules::Limit::LeastItems(1),
+                crate::rules::Limit::MostItems(zone::UpdateRule::MAX_KEYS),
+            ],
+        ),
+        crate::rules::Rule::of("names", &[crate::rules::Limit::LeastItems(1)]),
+        crate::rules::Rule::of("types", &[crate::rules::Limit::LeastItems(1)]),
+        crate::rules::Rule::of("udp", &[]),
+    ];
+}
+
 /// The update policy that `[[update.allow]]` of `zone.toml` writes, checked, or `None` where the
-/// file writes no rule and the zone takes no update.
+/// file writes no rule and the zone takes no update. A refusal of one rule names it by its place,
+/// such as `update.allow[1].from`.
 ///
 /// Each rule names `from`, `key` or both, and at least one name. A network is an address or a
 /// canonical range, and an IPv4 address or range written in IPv6 form is refused, because a sender
@@ -2176,23 +2196,26 @@ pub fn policy_of(
                 ),
             ));
         }
+        // Each refusal of a key names the rule by its place, as the check of a transfer rule does.
+        let from_at = format!("{place}.from");
+        let names_at = format!("{place}.names");
         let mut networks = Vec::new();
         for written in rule.from.as_deref().unwrap_or_default() {
             let net = IpNet::parse(written).ok_or_else(|| {
                 ConfigError::invalid(
                     meta,
-                    "from",
+                    &from_at,
                     format!("{written} is not an address or a range"),
                 )
             })?;
-            crate::check::not_a_mapped_range(meta, "from", written, net)?;
-            crate::check::refuse_a_link_local(net.address(), written, meta, "from")?;
+            crate::check::not_a_mapped_range(meta, &from_at, written, net)?;
+            crate::check::refuse_a_link_local(net.address(), written, meta, &from_at)?;
             // Every address of a family, which no network of trust is. Before the check
             // of the link-local range, which `::/0` holds too. Review found it under that message.
             if net.prefix() == 0 {
                 return Err(ConfigError::invalid(
                     meta,
-                    "from",
+                    &from_at,
                     format!(
                         "{written} holds every address of its family, and a rule names the \
                          networks it trusts"
@@ -2203,7 +2226,7 @@ pub fn policy_of(
             if net.contains(std::net::IpAddr::V6(crate::check::LINK_LOCAL)) {
                 return Err(ConfigError::invalid(
                     meta,
-                    "from",
+                    &from_at,
                     format!(
                         "{written} holds the whole of fe80::/10. A link-local address names a \
                          different machine on every link, so no rule is about one"
@@ -2217,14 +2240,14 @@ pub fn policy_of(
             let pattern = NamePattern::parse(written).ok_or_else(|| {
                 ConfigError::invalid(
                     meta,
-                    "names",
+                    &names_at,
                     format!("{written:?} is not a name or `*.` and a name"),
                 )
             })?;
             if !pattern.name().is_subdomain_of(apex) {
                 return Err(ConfigError::invalid(
                     meta,
-                    "names",
+                    &names_at,
                     format!("{written:?} is outside the zone {apex}"),
                 ));
             }
@@ -2233,18 +2256,22 @@ pub fn policy_of(
         if rule.from.is_some() && networks.is_empty() {
             return Err(ConfigError::invalid(
                 meta,
-                "from",
+                &from_at,
                 "names no network, and a rule covers the networks it names",
             ));
         }
         if names.is_empty() {
             return Err(ConfigError::invalid(
                 meta,
-                "names",
+                &names_at,
                 "names no name, and a rule covers the names it names",
             ));
         }
-        let types = types_of(rule.types.as_deref().unwrap_or_default(), meta)?;
+        let types = types_of(
+            rule.types.as_deref().unwrap_or_default(),
+            meta,
+            &format!("{place}.types"),
+        )?;
         // A signature proves the sender, so a rule of a key takes UDP unless it says not to.
         let udp = rule.udp.unwrap_or(!keys.is_empty());
         // The checks above leave `UpdateRule::with_keys` nothing to refuse. Its guard stays, so a
@@ -2301,12 +2328,13 @@ pub fn aging_of(raw: &raw::UpdateAging, meta: &Path) -> Result<Aging, ConfigErro
     })
 }
 
-/// The types of a rule: `*` alone for every type, or names of types that a record can have.
-fn types_of(written: &[String], meta: &Path) -> Result<UpdateTypes, ConfigError> {
+/// The types of a rule: `*` alone for every type, or names of types that a record can have. A
+/// refusal names `setting`, the place of the types of the rule.
+fn types_of(written: &[String], meta: &Path, setting: &str) -> Result<UpdateTypes, ConfigError> {
     if written.is_empty() {
         return Err(ConfigError::invalid(
             meta,
-            "types",
+            setting,
             "names no type. Write `*` for every type",
         ));
     }
@@ -2315,7 +2343,7 @@ fn types_of(written: &[String], meta: &Path) -> Result<UpdateTypes, ConfigError>
             [_] => Ok(UpdateTypes::Every),
             _ => Err(ConfigError::invalid(
                 meta,
-                "types",
+                setting,
                 "writes `*` with another entry, and `*` already covers every type",
             )),
         };
@@ -2336,14 +2364,14 @@ fn types_of(written: &[String], meta: &Path) -> Result<UpdateTypes, ConfigError>
             .ok_or_else(|| {
                 ConfigError::invalid(
                     meta,
-                    "types",
+                    setting,
                     format!("{text:?} is not a type that a record has"),
                 )
             })?;
         if zone::made_by_a_signer(rtype) {
             return Err(ConfigError::invalid(
                 meta,
-                "types",
+                setting,
                 format!("{text:?} records come from signing a zone, and an update cannot add one"),
             ));
         }
@@ -3944,10 +3972,11 @@ pub(crate) mod tests {
     }
 
     /// The rules of `[[update.allow]]` read into the policy of the zone, and each refusal names its
-    /// key: an empty list of rules, a rule with no network or no name, a network that is no range, an
-    /// IPv4 range in IPv6 form, a link-local address or range, a range of every address, a name
-    /// outside the zone, a `*` in a name but as the whole first label, `*` with another type, a
-    /// type that no record has, and a type that a signer makes.
+    /// key by the place of its rule, such as `update.allow[0].from`: an empty list of rules, a
+    /// rule with no network or no name, a network that is no range, an IPv4 range in IPv6 form, a
+    /// link-local address or range, a range of every address, a name outside the zone, a `*` in a
+    /// name but as the whole first label, `*` with another type, a type that no record has, and a
+    /// type that a signer makes. Break: a refusal of `from` that names `from` alone.
     #[test]
     fn the_update_policy_reads_and_refuses_by_key() {
         let apex = Name::from_text("home.arpa").unwrap();
@@ -3989,33 +4018,36 @@ pub(crate) mod tests {
         );
         assert_eq!(
             refused(&rule("\"192.168.1.2/16\"", name, a)).as_deref(),
-            Some("from")
+            Some("update.allow[0].from")
         );
         assert_eq!(
             refused(&rule("\"::ffff:192.168.1.0/120\"", name, a)).as_deref(),
-            Some("from")
+            Some("update.allow[0].from")
         );
         assert_eq!(
             refused(&rule(net, "\"x.example.net\"", a)).as_deref(),
-            Some("names")
+            Some("update.allow[0].names")
         );
         assert_eq!(
             refused(&rule(net, "\"a.*.home.arpa\"", a)).as_deref(),
-            Some("names")
+            Some("update.allow[0].names")
         );
         assert_eq!(
             refused(&rule(net, name, "\"*\", \"A\"")).as_deref(),
-            Some("types")
+            Some("update.allow[0].types")
         );
         assert_eq!(
             refused(&rule(net, name, "\"AXFR\"")).as_deref(),
-            Some("types")
+            Some("update.allow[0].types")
         );
         assert_eq!(
             refused(&rule(net, name, "\"TSIG\"")).as_deref(),
-            Some("types")
+            Some("update.allow[0].types")
         );
-        assert_eq!(refused(&rule(net, name, "")).as_deref(), Some("types"));
+        assert_eq!(
+            refused(&rule(net, name, "")).as_deref(),
+            Some("update.allow[0].types")
+        );
         let message = |toml: &str| read(toml).unwrap_err().problem;
         assert!(message(&rule(net, name, "\"RRSIG\"")).contains("signing a zone"));
         assert!(message(&rule("\"0.0.0.0/0\"", name, a)).contains("every address"));
@@ -4042,21 +4074,27 @@ pub(crate) mod tests {
         assert!(message(&rule(net, name, "\"AXFR\"")).contains("not a type that a record has"));
         assert_eq!(
             refused(&rule("\"fe80::1\"", name, a)).as_deref(),
-            Some("from")
+            Some("update.allow[0].from")
         );
         assert_eq!(
             refused(&rule("\"fe80::/64\"", name, a)).as_deref(),
-            Some("from")
+            Some("update.allow[0].from")
         );
         assert_eq!(
             refused(&rule("\"fe00::/8\"", name, a)).as_deref(),
-            Some("from")
+            Some("update.allow[0].from")
         );
-        assert_eq!(refused(&rule("", name, a)).as_deref(), Some("from"));
-        assert_eq!(refused(&rule(net, "", a)).as_deref(), Some("names"));
+        assert_eq!(
+            refused(&rule("", name, a)).as_deref(),
+            Some("update.allow[0].from")
+        );
+        assert_eq!(
+            refused(&rule(net, "", a)).as_deref(),
+            Some("update.allow[0].names")
+        );
         assert_eq!(
             refused(&rule(net, "\"host*.home.arpa\"", a)).as_deref(),
-            Some("names")
+            Some("update.allow[0].names")
         );
         let missing = "[[update.allow]]\nnames = [\"x.home.arpa\"]\ntypes = [\"A\"]\n";
         assert_eq!(refused(missing).as_deref(), Some("update.allow[0]"));

@@ -27,9 +27,10 @@
 //!   the setting and one key of an entry, which are parts of the body, around a fixed sentence.
 //! - A body sent as JSON that is a non-empty object of `null`, a string, a boolean, a number that
 //!   TOML holds, or a list of those with no `null` and no object, is not refused, unless a member
-//!   names the table that holds a list of tables, in any spelling of its key path: `transfer` of
-//!   `zone.toml` and `zones.transfer` of `server.toml` ([`HELD_TABLES`]). Such a member is refused
-//!   whatever its value, and no payload holds one. The list itself, `transfer.allow`, is taken.
+//!   names the table that holds a list of tables, in any spelling of its key path: `transfer` and
+//!   `update` of `zone.toml`, and `zones.transfer` of `server.toml` ([`HELD_TABLES`]). Such a
+//!   member is refused whatever its value, and no payload holds one. The list itself, such as
+//!   `transfer.allow`, is taken.
 //! - A body that names one member twice in one object, at any depth, is refused, and so is a body
 //!   whose two names read as one key path, such as `update.allow` and `'update'.allow`
 //!   ([`repeats`]). No payload holds either.
@@ -168,9 +169,10 @@ fn carriable(value: &Value, top: bool) -> bool {
 
 /// The tables that hold a list of tables, by the file name and the key path of the table, written
 /// here by hand rather than read from `config`, so the model does not copy the code it checks.
-pub const HELD_TABLES: [(&str, &[&str]); 2] = [
+pub const HELD_TABLES: [(&str, &[&str]); 3] = [
     ("server.toml", &["zones", "transfer"]),
     ("zone.toml", &["transfer"]),
+    ("zone.toml", &["update"]),
 ];
 
 /// The key path of `name`, each key as it reads, or `None` where it does not read.

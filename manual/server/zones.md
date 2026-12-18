@@ -52,8 +52,14 @@ does](configuration.md#nodetoml-what-this-machine-does) has the port this server
 null}`, is taken out of the file, so its default applies. A key that the file does not hold is no
 change. `name` and `kind` are refused, also as `null`, because a zone with another name or kind is
 another zone. A key that `zone.toml` cannot hold is refused. A table, such as `update`, takes no
-`null`, and neither does a key deeper than one table yet. A change of a frozen zone is refused. A
-`null` that finds nothing to take out is no change, frozen or not. On a stub zone the route takes
+`null`, but a key inside it does, such as `{"update.aging.refresh_interval": null}`, and
+`update.aging` takes `null` too, which takes the table out whole. `update.allow` takes the rules of
+updates as a list of objects, in the shape of `update.allow` of `GET /api/zones/{id}`, and `[]` or
+`null` takes every rule out. On a zone with `[update.aging]`, `[]` or `null` of `update.allow`
+alone is refused with 422, because a zone that ages holds one rule at least. Close it with
+`{"update.allow": [], "update.aging": null}`, as
+[Troubleshooting](troubleshooting.md#a-list-of-tables-in-a-patch) says. A change of a frozen zone
+is refused. A `null` that finds nothing to take out is no change, frozen or not. On a stub zone the route takes
 the keys of a stub, such as `{"enabled": false}` or `{"primaries": ["192.0.2.10"]}`. A key of a
 primary, such as `default_ttl`, is refused there, as the file of a stub refuses it. A stub whose id
 still holds the journal of a primary zone takes no change of its settings. That holds even for a

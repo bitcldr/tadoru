@@ -2061,17 +2061,34 @@ async fn a_null_of_a_zone_meets_the_guards_of_a_value() {
     assert_eq!(meta(), made);
 }
 
-/// `zone.toml` takes no list of tables in a `PATCH`, so a list of objects for `update.allow`
-/// is a 400 and spends no revision, rather than an inline list that nobody designed.
+/// A list of objects in a `PATCH` of a zone goes to a list of tables of `zone.toml` alone:
+/// `update.allow` is taken and written as blocks, and a list of objects for a key that takes no
+/// tables, `notify` and `query_from`, is a 400 that spends no revision, rather than an inline list
+/// that nobody designed. Break: `update.allow` out of the arrays of `zone.toml`. Control: the
+/// refusal of `notify`, which a check turned around too far would take.
 #[tokio::test]
-async fn a_list_of_objects_for_a_zone_is_refused() {
+async fn a_list_of_objects_for_a_zone_goes_to_its_lists_of_tables_alone() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
-    let before = manager.generations().current().unwrap();
-    let body = r#"{"update.allow": [{"from": ["192.0.2.1"], "types": ["A"]}]}"#;
+    let before = manager.generations().current().unwrap().unwrap();
+    let body =
+        r#"{"update.allow": [{"from": ["192.0.2.1"], "names": ["static.test"], "types": ["A"]}]}"#;
     let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    assert!(answer.contains("takes no tables"), "{answer}");
-    assert_eq!(manager.generations().current().unwrap(), before);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(before + 1),
+        "{answer}"
+    );
+    let file = files_of(&manager, "static-zone").0.unwrap();
+    assert!(file.contains("[[update.allow]]\n"), "{file}");
+    for key in ["notify", "query_from"] {
+        let body = format!(r#"{{"{key}": [{{"from": ["192.0.2.1"]}}]}}"#);
+        let (status, _, answer) = call(&router, patch("static-zone", &body, &[])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {answer}");
+        assert!(answer.contains("takes no tables"), "{answer}");
+    }
+    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(files_of(&manager, "static-zone").0.unwrap(), file);
 }
 
 /// A change of a frozen zone with a key that `zone.toml` cannot hold meets the freeze first: a

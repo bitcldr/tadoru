@@ -1554,9 +1554,14 @@ fn one_setting_twice<'n>(names: impl Iterator<Item = &'n String>) -> Option<(&'n
 fn held_table_refusal(file: &str, setting: &str) -> Option<Problem> {
     let array = config::rules::array_inside(std::path::Path::new(file), setting)?;
     let list = array.setting;
+    // The rules of updates are a key of a primary zone, which a secondary refuses.
+    let whose = match list {
+        "update.allow" => ". A primary zone alone takes it",
+        _ => "",
+    };
     Some(Problem::bad_request(format!(
         "{setting} is the table that holds {list}, and a body changes the list by its own name. \
-         Send {list} as a list of objects, [] or null"
+         Send {list} as a list of objects, [] or null{whose}"
     )))
 }
 

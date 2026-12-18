@@ -438,8 +438,9 @@ fn a_patch_of_deny_entries_keeps_every_sign() {
     }
 }
 
-/// The model names a held table in any spelling of its key path, on its own file alone. The list
-/// inside it, a sibling table and a sibling key are not held tables.
+/// The model names a held table in any spelling of its key path, on its own file alone, `update`
+/// of `zone.toml` among them. The list inside it, a sibling table and a sibling key are not held
+/// tables.
 #[test]
 fn the_model_names_the_held_tables_alone() {
     for (file, name) in [
@@ -448,13 +449,16 @@ fn the_model_names_the_held_tables_alone() {
         ("zones/home/zone.toml", " \"transfer\" "),
         ("server.toml", "zones.transfer"),
         ("server.toml", "\"zones\".'transfer'"),
+        ("zones/home/zone.toml", "update"),
+        ("zones/home/zone.toml", "'update'"),
     ] {
         assert!(settings_body::held_table(file, name), "{file} {name}");
     }
     for (file, name) in [
         ("zones/home/zone.toml", "transfer.allow"),
         ("zones/home/zone.toml", "'transfer'.allow"),
-        ("zones/home/zone.toml", "update"),
+        ("zones/home/zone.toml", "update.allow"),
+        ("zones/home/zone.toml", "update.aging"),
         ("zones/home/zone.toml", "zones.transfer"),
         ("server.toml", "transfer"),
         ("server.toml", "zones"),
