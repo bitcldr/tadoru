@@ -9,6 +9,8 @@
 //!   which it never served. Its list holds a difference from each serial but the last.
 //! - `wait.arpa`, inside its whole-zone time: its list started empty for it.
 //! - `fenced.arpa`, with a list, below which `inner.fenced.arpa` answers 203.0.113.9 alone.
+//! - `locked.arpa`, whose one rule asks for TLS or QUIC: the named client gets REFUSED with the
+//!   text of such a zone over TCP and over UDP, whose channel is plain.
 //!
 //! An input whose first byte divided by 40 is odd runs under a tight budget: one transfer of
 //! `home.arpa` holds its version, and the room left fits the run from the newest start alone.
@@ -35,7 +37,9 @@ use super::{
     Input, NAMED, Outcome, STRANGER, answer_checked, context, entered, outside_answer, read_stream,
     refusal_for_fuzzing, stranger_learns_nothing, transfer_asked,
 };
-use crate::transfer::{DESCENDANT, TransferKind, TransferLimits, WholeReason, run_footprint};
+use crate::transfer::{
+    DESCENDANT, ENCRYPTED_ONLY, TransferKind, TransferLimits, WholeReason, run_footprint,
+};
 use crate::{DnsService, Ended, Ixfr, Response, Settings, Streamed, Transfer, Transport};
 
 /// The address of the transfer that holds the version of `home.arpa` under the tight budget.
@@ -49,6 +53,7 @@ const HOME: &str = "home.arpa";
 const WAIT: &str = "wait.arpa";
 const FENCED: &str = "fenced.arpa";
 const INNER: &str = "inner.fenced.arpa";
+const LOCKED: &str = "locked.arpa";
 
 struct Fixture {
     zones: Arc<zone::Zones>,
@@ -114,12 +119,18 @@ fn build() -> Result<Fixture, String> {
     let wait = version(WAIT, 5, 0, None)?;
     let holder = dns_proto::IpNet::new(HOLDER.into(), 32).ok_or("a network")?;
     let inner = version(INNER, 1, 0, Some(vec![holder]))?;
+    let named = dns_proto::IpNet::new(NAMED.into(), 32).ok_or("a network")?;
+    let locked = zone::TransferRule::new(vec![named])
+        .map(|rule| rule.with_encrypted(true))
+        .and_then(|rule| zone::TransferRules::new(vec![rule]));
+    let locked = version(LOCKED, 1, 0, None)?
+        .with_overrides(zone::Overrides::new(None, None, None).with_transfer(locked));
     let start = [
         (versions[0].id().clone(), Fresh::Start),
         (wait.id().clone(), Fresh::WholeZoneTime),
         (fenced[0].id().clone(), Fresh::Start),
     ];
-    let first = vec![versions[0].clone(), wait, fenced[0].clone(), inner];
+    let first = vec![versions[0].clone(), wait, fenced[0].clone(), inner, locked];
     let none = zone::Zones::new(Vec::new(), zone::Served::Upstream).map_err(|e| failed(&e))?;
     let published: Vec<_> = start
         .iter()
@@ -222,7 +233,7 @@ pub(super) async fn checked(input: &Input<'_>) -> Result<Outcome, String> {
         true => None,
         false => {
             let (fresh, limit) = (service(fixture, false), input.server_limit);
-            outside_answer(&fresh, input.query, input.transport, limit).await
+            outside_answer(&fresh, input.query, (input.transport, None), limit).await
         }
     };
     let judged = judge(fixture, input, outside.as_deref(), lists, streamed, &out);
@@ -318,6 +329,10 @@ fn expect(fixture: &Fixture, input: &Input<'_>, request: &Message<'_>) -> Option
         "fenced-arpa" => Expect::Refused {
             coded: true,
             text: Some(DESCENDANT),
+        },
+        "locked-arpa" => Expect::Refused {
+            coded: true,
+            text: Some(ENCRYPTED_ONLY),
         },
         "wait-arpa" if input.transport == Transport::Udp => Expect::OverTcp,
         _ if input.transport == Transport::Udp => Expect::Soa,
@@ -651,6 +666,7 @@ pub(super) mod tests {
             ("tcp-whole-zone-time", TCP, WAIT, Some(5), whole),
             ("tcp-descendant", TCP, FENCED, Some(7), refused),
             ("tcp-inner", TCP, INNER, None, refused),
+            ("tcp-locked", TCP, LOCKED, Some(0), refused),
             ("tcp-stranger", TCP_STRANGER, HOME, Some(s0), refused),
             ("tls", TLS, HOME, Some(s0), refused),
             ("tight-newest", TIGHT, HOME, Some(s2), run),
@@ -666,6 +682,7 @@ pub(super) mod tests {
             ("udp-current", UDP, HOME, Some(z), noerror),
             ("udp-whole-zone-time", UDP, WAIT, Some(5), noerror),
             ("udp-descendant", UDP, FENCED, Some(7), refused),
+            ("udp-locked", UDP, LOCKED, Some(0), refused),
             ("udp-axfr", UDP, HOME, None, refused),
             ("udp-stranger", UDP_STRANGER, HOME, Some(s0), refused),
         ];

@@ -1,54 +1,82 @@
-//! The stream mode of the fuzz target `pipeline`: a query goes
-//! through `DnsService::handle_stream`, the entry of a stream transport, and the answer is checked
-//! here, so `cargo test` runs the seeds through the same checks as the target.
+//! The stream mode of the fuzz target `pipeline`: a query goes through `DnsService::handle_stream`,
+//! the entry of a stream transport, and the answer is checked here, so `cargo test` runs the seeds
+//! through the same checks as the target.
 //!
-//! An input is three control bytes, then the query, as the target reads every input. The first
-//! byte picks the transport by [`super::fuzz_control`]: modulo 5 below 250, and DoH on HTTP/3 from 250,
-//! which this mode leaves to the mode of `handle`. An input of the stream mode is a query that is not an update,
-//! over TCP or TLS, whose first byte divided by 5 is odd. Divided by 10, an odd byte sends the
-//! query from a stranger, 198.51.100.7, and an even one from 192.168.0.1, which the transfer rule
-//! of `home.arpa` names. Divided by 20, an odd byte opens the gate `Settings::ixfr` to
-//! `Incremental` over the zones of [`ixfr`], whose lists hold differences, and takes UDP too,
-//! through `DnsService::handle`. That half builds with
-//! debug assertions alone, as the strict apply of `zone::testing` does, and every fuzz build has
-//! them. The checks with the gate shut:
+//! An input is three control bytes, then the query, as the target reads every input. The first byte
+//! picks the transport by [`super::fuzz_control`]: modulo 5 below 250, and DoH on HTTP/3 from 250,
+//! which this mode leaves to the mode of `handle`. An input of the stream mode is a query that is
+//! not an update, over TCP or TLS, or over QUIC with a session below, whose first byte divided by 5
+//! is odd. Divided by 10, an odd byte sends the query from a stranger, 198.51.100.7, and an even
+//! one from 192.168.0.1, which the transfer rule of `home.arpa` names. Divided by 20, an odd byte
+//! opens the gate `Settings::ixfr` to `Incremental` over the zones of [`ixfr`], whose lists hold
+//! differences, and takes UDP too, through `DnsService::handle`. That half builds with debug
+//! assertions alone, as the strict apply of `zone::testing` does, and every fuzz build has them.
+//! The checks with the gate shut:
 //!
 //! - A query whose TSIG record the TSIG step refuses gets the refusal of the step
 //!   ([`refusal_for_fuzzing`]), whatever the rest of it says, the parse and the shape of a transfer
 //!   included. The service holds no key, so a refusal is FORMERR with no record or BADKEY with an
-//!   unsigned record. It copies the first question where its name is in full after the header,
-//!   and else carries none. It is never padded, and over UDP it is no longer than its query.
+//!   unsigned record. It copies the first question where its name is in full after the header, and
+//!   else carries none. It is never padded, and over UDP it is no longer than its query.
 //! - A query that does not read gets no answer. Every answer keeps the rules of
 //!   [`answer_for_fuzzing`], which the mode of `handle` checks too: the query was no response, and
 //!   the answer reads, carries the QR bit, copies the ID and the question, fits the budget of a
 //!   datagram, and is padded as its transport asks.
+//! - A transfer query with no TSIG record gets, in the order of the pipeline, the answer of each
+//!   check that comes before a zone ([`due`]). An OPT record of another version, or a client subnet
+//!   option that does not read with a scope of 0, gets BADVERS or FORMERR. Then the gate of the
+//!   transport: a TLS or QUIC context with no session, or with a session other than TLS 1.3 and the
+//!   ALPN of the transport, gets REFUSED with code 18, and over TLS the text of TLS 1.3 or of the
+//!   ALPN `dot`. Then the shape: a record in the answer or additional section, or an authority
+//!   section other than the one SOA of an IXFR, gets FORMERR. Each has every section of records
+//!   empty and Extended DNS Errors that read, and none is dropped or answered with a transfer.
 //! - A stranger never gets a transfer. A transfer query from a stranger, of the shape that the
 //!   pipeline decides as a transfer, gets REFUSED, FORMERR or BADVERS, with every section of
 //!   records empty. Its answer equals the answer to the same query for a name outside every zone,
-//!   [`OUTSIDE`]: the same header bits, the same code, and the same EDNS record, its options and
-//!   the text of each Extended DNS Error included, padding aside. So it learns nothing of the
-//!   zone.
-//! - A transfer comes only over TCP, for the apex in any case, of type AXFR or IXFR, to the named
-//!   client. Its messages read back through `Reader`, in the mode of the question, to the records
-//!   of `Zone::transfer_order`, in order, and the stream gives nothing after the message that ends
-//!   it. An IXFR gets one only from a serial behind the zone, or 2^31 away.
+//!   [`OUTSIDE`], asked on the same session: the same header bits, the same code, and the same EDNS
+//!   record, its options and the text of each Extended DNS Error included, padding aside. So it
+//!   learns nothing of the zone.
+//! - A transfer comes only over TCP, or over TLS and QUIC on a session that the gate admits, for
+//!   the apex in any case, of type AXFR or IXFR, to the named client. Its messages read back
+//!   through `Reader`, in the mode of the question, to the records of `Zone::transfer_order`, in
+//!   order, and the stream gives nothing after the message that ends it. An IXFR gets one only from
+//!   a serial behind the zone, or 2^31 away.
 //! - An IXFR at the serial of the zone, or ahead of it, gets one message, which reads as current,
-//!   with the SOA of the zone. An AXFR never gets a single NOERROR message.
-//! - The fixture holds three secondaries beside `home.arpa`, each open to a transfer from the named
-//!   client: `copy.test`, the copy of a secondary whose deadline is a day ahead, `corp.test`, which
-//!   holds no copy, and `gone.test`, whose copy expired. A transfer comes only of `home.arpa` or
-//!   of `copy.test`, and reads back to the records of that zone. Its first message carries EDNS
-//!   EXPIRE where the query asked for it with no data, and only there: the EXPIRE field of the SOA
-//!   of `home.arpa`, and at most a day for the copy. Every message carries an OPT record where the
-//!   query had one, and none where it did not: version 0, the payload size of the server, the DO
-//!   bit of the query, EXPIRE in the first alone, and no other option but padding. `wide.test`
-//!   spreads a transfer over several messages. A
-//!   transfer query for a name at or below `corp.test` or `gone.test` gets no transfer, no
-//!   NOERROR and no AA. One over TCP from the named client at the apex of either, past the checks
-//!   of its shape, gets SERVFAIL.
+//!   with the SOA of the zone. Its OPT record is that of an ordinary answer, which echoes a client
+//!   subnet option of the query. An AXFR never gets a single NOERROR message.
+//! - The fixture holds four primaries, each open to a transfer from the named client: `home.arpa`,
+//!   `wide.test`, which spreads a transfer over several messages, `tls.test` and `pin.test`. It
+//!   holds three secondaries beside them: `copy.test`, the copy of a secondary whose deadline is a
+//!   day ahead, `corp.test`, which holds no copy, and `gone.test`, whose copy expired. A transfer
+//!   comes only of a primary or of `copy.test`, and reads back to the records of that zone. Its
+//!   first message carries EDNS EXPIRE where the query asked for it with no data, and only there:
+//!   the EXPIRE field of the SOA of each primary, 604,800 for `home.arpa`, `tls.test` and
+//!   `pin.test` and 86,400 for `wide.test`, and at most a day for the copy. Every message carries
+//!   an OPT record where the query had one, and none where it did not: version 0, the payload size
+//!   of the server, the DO bit of the query, EXPIRE in the first alone, and no other option but
+//!   padding. A transfer query for a name at or below `corp.test` or `gone.test` gets no transfer,
+//!   no NOERROR and no AA. One over TCP from the named client at the apex of either, past the
+//!   checks of its shape, gets SERVFAIL.
+//! - With the gate shut, the first byte divided by 80 picks the session of the context, and 0, the
+//!   value of every input of the stream mode saved before it (53 seeds), picks none. 1 is TLS 1.3
+//!   with the ALPN of the transport and the client key [`PIN`], 2 the same with no key, and 3 TLS
+//!   1.2 with `dot` and [`PIN`]. A byte of a session also takes QUIC (the byte modulo 5 is 4), and
+//!   over TCP the session is set and must make no encrypted channel. The session 3 comes from the
+//!   bytes 246, 247 and 249 alone, so from the named client alone, over TCP, TLS and QUIC.
+//! - `tls.test` transfers to the named client over TLS 1.3 with `dot` or QUIC with `doq` alone, and
+//!   `pin.test` only with [`PIN`]. A transfer or the one message of a current IXFR of either comes
+//!   on that channel alone, so no answer of a zone of encrypted rules goes out on a plain channel.
+//!   A well-shaped query of `tls.test` on a plain channel gets REFUSED with the text `this zone
+//!   transfers over TLS or QUIC alone`. One of `pin.test` without [`PIN`], and one of a name below
+//!   the apex of either zone on a channel that its rules refuse, gets REFUSED with code 18 and no
+//!   text. A transfer over TLS or QUIC comes only on the sessions 1 and 2. Where the query has an
+//!   OPT record, each of its messages carries one padding option at most, the last option, and pads
+//!   exactly: the next block of 468 at or above the message with the 4 octets of the option header,
+//!   cut to the advertised size over TLS and to 65,535 over QUIC, or no padding where fewer than
+//!   those 4 octets are left. Over TCP no message pads.
 //!
 //! With the gate open, the rules of every answer and of a stranger hold as above, and [`ixfr`]
-//! holds the answer that each query of the named client must get.
+//! holds the answer that each query of the named client must get. The gate open reads no session.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -60,8 +88,12 @@ use dns_proto::{
     Rcode, RecordType,
 };
 
+use super::{ENCRYPTED_ONLY, NEEDS_DOT, NEEDS_TLS_13};
 use super::{HTTP3_FROM, fuzz_control};
-use crate::{DnsService, Ended, QueryContext, Relays, Response, Stop, Streamed, Transport};
+use crate::{
+    Alpn, DnsService, Ended, QueryContext, Relays, Response, Session, Stop, Streamed, TlsVersion,
+    Transport,
+};
 use tadoru_core::TsigKeys;
 use tadoru_core::tsig::{Judged, Replays, TsigRefusal};
 
@@ -93,9 +125,18 @@ pub(crate) enum Outcome {
 #[cfg(debug_assertions)]
 mod ixfr;
 
-/// The zones that give a transfer to [`NAMED`]: `home.arpa`, a primary, and `copy.test`, the copy
-/// of a secondary.
-const SERVING: [&str; 3] = ["home.arpa", "copy.test", WIDE];
+/// The zones that give a transfer to [`NAMED`]: `home.arpa`, a primary, `copy.test`, the copy of a
+/// secondary, and the zones of a channel, each on its own channel alone.
+const SERVING: [&str; 5] = ["home.arpa", "copy.test", WIDE, ENCRYPTED, PINNED];
+
+/// A zone open to [`NAMED`] over TLS or QUIC alone (`encrypted = true`).
+const ENCRYPTED: &str = "tls.test";
+
+/// A zone open to [`NAMED`] with the client key [`PIN`] alone.
+const PINNED: &str = "pin.test";
+
+/// The client key of the sessions 1 and 3 of the stream mode, which the rule of [`PINNED`] names.
+const PIN: dns_proto::KeyPin = dns_proto::KeyPin::new([0x5a; dns_proto::KeyPin::LEN]);
 
 /// A zone open to [`NAMED`] whose transfer takes more than one message: [`WIDE_HOSTS`] hosts, each
 /// with a text of 100 octets.
@@ -115,6 +156,31 @@ const HOME_EXPIRE: u32 = 604_800;
 /// The longest EDNS EXPIRE of a transfer of `copy.test`: its deadline is a day ahead when the
 /// fixture is built.
 const DAY: u32 = 86_400;
+
+/// The rule of a channel of the zone at `apex`: [`NAMED`] over an encrypted channel for
+/// [`ENCRYPTED`], and [`NAMED`] with [`PIN`] for [`PINNED`].
+fn channel_rule(apex: &str) -> Option<zone::TransferRules> {
+    let named = vec![dns_proto::IpNet::parse("192.168.0.1")?];
+    let rule = match apex {
+        ENCRYPTED => zone::TransferRule::new(named)?.with_encrypted(true),
+        _ => zone::TransferRule::with_client_keys(named, Vec::new(), vec![PIN])?,
+    };
+    zone::TransferRules::new(vec![rule])
+}
+
+/// The zone of a channel at `apex`, with the records of `home.arpa` and the rule of
+/// [`channel_rule`].
+fn channel_zone(apex: &str) -> Option<zone::Zone> {
+    let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                ns IN A 192.168.0.53\nnas IN A 192.168.0.10\n";
+    let (id, name) = named_zone(apex)?;
+    let read = zone::Zone::read(id, name, text).ok()?;
+    Some(
+        read.with_overrides(
+            zone::Overrides::new(None, None, None).with_transfer(channel_rule(apex)),
+        ),
+    )
+}
 
 /// The transfer rule of every zone of the fixture: [`NAMED`] alone.
 fn named_alone() -> Option<zone::TransferRules> {
@@ -197,9 +263,11 @@ fn zones() -> Arc<zone::Zones> {
                         zone::Overrides::new(None, None, None).with_transfer(named_alone()),
                     )
                 });
+            let channels = [ENCRYPTED, PINNED].map(channel_zone);
             let held: Option<Vec<_>> =
                 [home, copy_of("copy.test"), corp, copy_of("gone.test"), wide]
                     .into_iter()
+                    .chain(channels)
                     .collect();
             let gone = named_zone("gone.test").map(|(id, _)| (id, Arc::from("expired")));
             Arc::new(
@@ -299,6 +367,40 @@ pub(super) fn opt_of_each_message(
     Ok(())
 }
 
+/// The rules of the OPT record of the one message that answers a current IXFR, an ordinary
+/// answer: one where the request carried one and none where it did not, with version 0, the
+/// payload size `payload` of the server and the DO bit of the request. Its options are padding,
+/// EXPIRE, and the client subnet option where the request carried one, which the answer echoes.
+fn opt_of_current(request: &Message<'_>, payload: u16, out: &[u8]) -> Result<(), String> {
+    let read =
+        Message::parse(out).map_err(|error| format!("an answer that does not read: {error}"))?;
+    let subnet = request
+        .edns
+        .as_ref()
+        .is_some_and(|edns| edns.client_subnet().is_some());
+    let held = match (&request.edns, &read.edns) {
+        (None, None) => true,
+        (Some(asked), Some(edns)) => {
+            edns.version == 0
+                && edns.payload_size == payload
+                && edns.dnssec_ok == asked.dnssec_ok
+                && edns.options().all(|(code, _)| {
+                    code == PADDING
+                        || code == dns_proto::EXPIRE
+                        || (subnet && code == dns_proto::CLIENT_SUBNET)
+                })
+        }
+        _ => false,
+    };
+    match held {
+        true => Ok(()),
+        false => Err(format!(
+            "the answer to a current IXFR carries the OPT record {:?} to a request with {:?}",
+            read.edns, request.edns
+        )),
+    }
+}
+
 /// The rules of EDNS EXPIRE over the first message of a transfer of the zone at `apex`, to
 /// `request`.
 fn expire_of_stream(
@@ -314,13 +416,12 @@ fn expire_of_stream(
         let read = Message::parse(message)
             .map_err(|error| format!("a message of a transfer does not read: {error}"))?;
         let expire = read.edns.as_ref().and_then(dns_proto::Edns::expire);
-        let home = Name::from_text("home.arpa").ok_or("the apex")?;
         let held = match (asked, expire) {
             (false, None) => true,
-            (true, Some(dns_proto::Expire::Seconds(seconds))) if apex == &home => {
-                seconds == HOME_EXPIRE
-            }
-            (true, Some(dns_proto::Expire::Seconds(seconds))) => seconds <= DAY,
+            (true, Some(dns_proto::Expire::Seconds(seconds))) => match primary_expire(apex) {
+                Some(field) => seconds == field,
+                None => seconds <= DAY,
+            },
             _ => false,
         };
         if !held {
@@ -331,6 +432,17 @@ fn expire_of_stream(
         }
     }
     Ok(())
+}
+
+/// The EXPIRE field of the SOA of the primary zone at `apex`, which EDNS EXPIRE gives for it, or
+/// `None` for `copy.test`, the copy of a secondary, whose EXPIRE is at most a day.
+fn primary_expire(apex: &Name<'_>) -> Option<u32> {
+    let is = |name: &str| Name::from_text(name).is_some_and(|name| &name == apex);
+    match () {
+        () if is("home.arpa") || is(ENCRYPTED) || is(PINNED) => Some(HOME_EXPIRE),
+        () if is(WIDE) => Some(DAY),
+        () => None,
+    }
 }
 
 /// One input of the stream mode, as its control bytes read.
@@ -347,6 +459,63 @@ struct Input<'a> {
     tight: bool,
     server_limit: u16,
     query: &'a [u8],
+    /// The session of the context, from the first byte divided by 80, with the gate shut alone.
+    session: Option<Session>,
+}
+
+/// The session that the first byte divided by 80, `picked`, gives over `transport`: none for 0,
+/// TLS 1.3 with the ALPN of the transport and [`PIN`] for 1, the same with no key for 2, and TLS
+/// 1.2 with `dot` and [`PIN`] for 3.
+fn session_of(picked: u8, transport: Transport) -> Option<Session> {
+    let alpn = match transport {
+        Transport::Quic => Alpn::Doq,
+        _ => Alpn::Dot,
+    };
+    let (version, alpn, client_key) = match picked {
+        1 => (TlsVersion::Tls13, alpn, Some(PIN)),
+        2 => (TlsVersion::Tls13, alpn, None),
+        3 => (TlsVersion::Tls12, Alpn::Dot, Some(PIN)),
+        _ => return None,
+    };
+    Some(Session {
+        version,
+        alpn: Some(alpn),
+        client_key,
+    })
+}
+
+/// The channel that the gate of the pipeline gives a transfer over `transport` on `session`, or
+/// `None` where it refuses one: plain over TCP whatever the session, and encrypted over TLS and
+/// QUIC on TLS 1.3 with the ALPN of the transport.
+fn channel_of(transport: Transport, session: Option<&Session>) -> Option<zone::Channel> {
+    let alpn = match transport {
+        Transport::Tcp => return Some(zone::Channel::Plain),
+        Transport::Tls => Alpn::Dot,
+        Transport::Quic => Alpn::Doq,
+        _ => return None,
+    };
+    let session = session?;
+    (session.version == TlsVersion::Tls13 && session.alpn == Some(alpn)).then_some(
+        zone::Channel::Encrypted {
+            client_key: session.client_key,
+        },
+    )
+}
+
+/// Whether the zone at `apex` may go to the named client on `channel`: [`ENCRYPTED`] on an
+/// encrypted channel alone, [`PINNED`] with [`PIN`] alone, and every other zone on any channel.
+fn channel_allows(apex: &Name<'_>, channel: zone::Channel) -> bool {
+    let is = |name: &str| Name::from_text(name).is_some_and(|name| &name == apex);
+    match channel {
+        _ if is(PINNED) => {
+            channel
+                == zone::Channel::Encrypted {
+                    client_key: Some(PIN),
+                }
+        }
+        zone::Channel::Plain => !is(ENCRYPTED),
+        zone::Channel::Encrypted { .. } => true,
+    }
 }
 
 /// The input of the stream mode in `data`, or `None` where it belongs to another mode of the
@@ -359,10 +528,17 @@ fn stream_input(data: &[u8]) -> Option<Input<'_>> {
     let server_limit = u16::from_be_bytes([*rest.first()?, *rest.get(1)?]);
     let query = rest.get(2..)?;
     let open = (control / 20) % 2 == 1;
+    // A session with the gate shut alone. Every saved input of the stream mode, 53 seeds, has a
+    // first byte below 80, so it keeps its meaning.
+    let picked = match open {
+        true => 0,
+        false => control / 80,
+    };
     let transport = match control % 5 {
         0 if open => Transport::Udp,
         1 => Transport::Tcp,
         2 => Transport::Tls,
+        4 if picked > 0 => Transport::Quic,
         _ => return None,
     };
     let update = Header::parse(query)
@@ -377,6 +553,7 @@ fn stream_input(data: &[u8]) -> Option<Input<'_>> {
         tight: open && (control / 40) % 2 == 1,
         server_limit,
         query,
+        session: session_of(picked, transport),
     })
 }
 
@@ -427,6 +604,7 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         named,
         server_limit,
         query,
+        session,
         ..
     } = input;
     let fixture = zones();
@@ -441,7 +619,7 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
     let streamed = entered(
         &service,
         query,
-        context(sender, transport, server_limit)?,
+        on_session(context(sender, transport, server_limit)?, session),
         &mut out,
     )
     .await;
@@ -452,7 +630,7 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
                 .with_zones(zones())
                 .with_answer_payload(u16::MAX)
                 .open_to_every_address();
-            outside_answer(&fresh, query, transport, server_limit).await
+            outside_answer(&fresh, query, (transport, session), server_limit).await
         }
     };
     let asked = Asked {
@@ -461,6 +639,7 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         server_limit,
         query,
         outside: outside.as_deref(),
+        session,
     };
     Some(check(&fixture, &asked, streamed, &out))
 }
@@ -473,6 +652,16 @@ struct Asked<'a> {
     query: &'a [u8],
     /// What a stranger gets for the same query at [`OUTSIDE`], where the query asks a transfer.
     outside: Option<&'a [u8]>,
+    /// The session of the context.
+    session: Option<Session>,
+}
+
+/// `context` on `session`, where there is one.
+fn on_session(context: QueryContext, session: Option<Session>) -> QueryContext {
+    match session {
+        Some(session) => context.with_session(Arc::new(session)),
+        None => context,
+    }
 }
 
 /// What a stranger gets from `service` over `transport` for `query` asked at [`OUTSIDE`] in place
@@ -481,7 +670,7 @@ struct Asked<'a> {
 async fn outside_answer(
     service: &DnsService,
     query: &[u8],
-    transport: Transport,
+    (transport, session): (Transport, Option<Session>),
     server_limit: u16,
 ) -> Option<Vec<u8>> {
     let mut request = Message::parse(query).ok()?;
@@ -495,7 +684,7 @@ async fn outside_answer(
     }
     let mut renamed = Vec::new();
     request.write(&mut renamed).ok()?;
-    let context = context(STRANGER, transport, server_limit)?;
+    let context = on_session(context(STRANGER, transport, server_limit)?, session);
     let mut out = Vec::new();
     match entered(service, &renamed, context, &mut out).await {
         Streamed::Once(Response::Answered | Response::AnsweredThenClose) => Some(out),
@@ -689,6 +878,192 @@ fn answer_checked<'q, 'o>(
     Ok((request, answer))
 }
 
+/// The padding of `message`, a message of a stream that answers `request` over `transport`: none
+/// over TCP or to a query with no OPT record. Over TLS and QUIC, the next block at or above the
+/// message with the 4 octets of the option header, cut to the ceiling of the transport, and no
+/// padding only where fewer than those 4 octets are left. The service holds no key, so no TSIG
+/// record follows.
+fn padded_message(
+    request: &Message<'_>,
+    transport: Transport,
+    message: &[u8],
+) -> Result<(), String> {
+    let read = Message::parse(message).map_err(|error| format!("a message: {error}"))?;
+    let options: Vec<(u16, usize)> = read
+        .edns
+        .iter()
+        .flat_map(|edns| edns.options())
+        .map(|(code, data)| (code, data.len()))
+        .collect();
+    // One padding option at most, and the last one, before the length counts.
+    let paddings = options.iter().filter(|(code, _)| *code == PADDING).count();
+    let pad = match options.last() {
+        _ if paddings == 0 => None,
+        Some((PADDING, len)) if paddings == 1 => Some(*len),
+        _ => {
+            return Err(format!(
+                "a message of a stream with {paddings} padding options, the last not one of them \
+                 where any: {options:?}"
+            ));
+        }
+    };
+    let ceiling = match (transport, &request.edns) {
+        (Transport::Tls, Some(edns)) => usize::from(edns.effective_payload_size(u16::MAX)),
+        (Transport::Quic, Some(_)) => MAX_MESSAGE_LEN,
+        _ => {
+            return match pad {
+                Some(_) => Err(format!("a message padded over {transport:?}")),
+                None => Ok(()),
+            };
+        }
+    };
+    let unpadded = message.len() - pad.map_or(0, |pad| pad + 4);
+    let block = usize::from(Padding::RESPONSE_BLOCK);
+    let target =
+        (unpadded + 4 <= ceiling).then(|| ((unpadded + 4).div_ceil(block) * block).min(ceiling));
+    match (pad, target) {
+        (Some(_), Some(target)) if message.len() == target => Ok(()),
+        (None, None) => Ok(()),
+        _ => Err(format!(
+            "a message of {unpadded} octets over {transport:?} is {} octets, where its target \
+             under {ceiling} is {target:?}",
+            message.len()
+        )),
+    }
+}
+
+/// Whether the OPT record of `request` passes the check that comes before step 1 of the
+/// decision: no OPT record, or one of a version that this server takes whose client subnet option,
+/// where it has one, reads with a scope of 0.
+fn edns_passes(request: &Message<'_>) -> bool {
+    request.edns.as_ref().is_none_or(|edns| {
+        edns.version
+            .cmp(&dns_proto::Edns::SUPPORTED_VERSION)
+            .is_le()
+            && edns
+                .client_subnet()
+                .is_none_or(|subnet| subnet.is_ok_and(|subnet| subnet.scope() == 0))
+    })
+}
+
+/// Whether a transfer query of `qtype` passes every check of its shape, a client subnet option
+/// that [`edns_passes`] takes included: no record in the answer and additional sections, and in
+/// the authority section none for an AXFR and the one SOA of class IN at the name of the question
+/// for an IXFR.
+fn shape_passes(request: &Message<'_>, qtype: RecordType) -> bool {
+    let authorities = match (qtype, request.authorities.as_slice()) {
+        (RecordType::IXFR, [record]) => {
+            matches!(record.rdata, RData::Soa(_))
+                && record.class == Class::IN
+                && record.name == request.questions[0].name
+        }
+        (RecordType::IXFR, _) => false,
+        _ => request.authorities.is_empty(),
+    };
+    authorities
+        && edns_passes(request)
+        && request.answers.is_empty()
+        && request.additionals.is_empty()
+}
+
+/// What the decision must give a transfer query before any zone answers it, in the order of the
+/// pipeline: the check of the OPT record, then the gate of the transport, then the shape, and then
+/// for the named client the rules of a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    /// BADVERS or FORMERR of the check of the OPT record.
+    Edns,
+    /// REFUSED, with code 18 and this text where the query has an OPT record.
+    Refused(&'static str),
+    /// FORMERR of the shape of the query.
+    Shape,
+}
+
+/// What [`Due`] the query `request` gets over `transport` on `session`, from the named client
+/// where `named`, or `None` where nothing before the zone decides it. A query with a TSIG record
+/// meets the TSIG step first, which the caller checks apart.
+///
+/// The gate refuses a TLS or QUIC context with no session, or with a session other than TLS 1.3
+/// and the ALPN of its transport. The text names TLS 1.3 or the ALPN `dot` over TLS alone. For
+/// the named client, a query of [`ENCRYPTED`] on a plain channel is refused with the text of a
+/// zone that transfers over TLS or QUIC alone. A query of [`PINNED`] with no [`PIN`], and a name
+/// below the apex of either zone on a channel that its rules refuse, is refused with no text.
+fn due(
+    request: &Message<'_>,
+    transport: Transport,
+    session: Option<&Session>,
+    named: bool,
+) -> Option<Due> {
+    let qtype = transfer_asked(request)?;
+    if !edns_passes(request) {
+        return Some(Due::Edns);
+    }
+    let Some(channel) = channel_of(transport, session) else {
+        let text = match (transport, session) {
+            (Transport::Tls, Some(session)) if session.version == TlsVersion::Tls12 => NEEDS_TLS_13,
+            (Transport::Tls, Some(_)) => NEEDS_DOT,
+            _ => "",
+        };
+        return Some(Due::Refused(text));
+    };
+    if !shape_passes(request, qtype) {
+        return Some(Due::Shape);
+    }
+    if !named {
+        return None;
+    }
+    let name = &request.questions[0].name;
+    let (encrypted, pinned) = (Name::from_text(ENCRYPTED)?, Name::from_text(PINNED)?);
+    let below = |apex: &Name<'_>| name != apex && name.is_subdomain_of(apex);
+    match () {
+        () if name == &encrypted && !channel_allows(&encrypted, channel) => {
+            Some(Due::Refused(ENCRYPTED_ONLY))
+        }
+        () if name == &pinned && !channel_allows(&pinned, channel) => Some(Due::Refused("")),
+        () if below(&encrypted) && !channel_allows(&encrypted, channel) => Some(Due::Refused("")),
+        () if below(&pinned) && !channel_allows(&pinned, channel) => Some(Due::Refused("")),
+        () => None,
+    }
+}
+
+/// Whether `answer`, the answer to `request`, is what `due` asks: every section of records empty,
+/// and the code of `due` with its Extended DNS Errors, each of which must read.
+fn holds_due(request: &Message<'_>, answer: &Message<'_>, due: Due) -> Result<(), String> {
+    let rcode = answer.rcode();
+    let empty =
+        answer.answers.is_empty() && answer.authorities.is_empty() && answer.additionals.is_empty();
+    let codes = answer
+        .edns
+        .iter()
+        .flat_map(|edns| edns.extended_errors())
+        .map(|error| {
+            error
+                .map(|error| (error.code().value(), error.text().to_owned()))
+                .map_err(|error| format!("an Extended DNS Error that does not read: {error:?}"))
+        })
+        .collect::<Result<Vec<(u16, String)>, String>>()?;
+    let held = empty
+        && match due {
+            Due::Edns => matches!(rcode, Rcode::BADVERS | Rcode::FORMERR),
+            Due::Shape => rcode == Rcode::FORMERR,
+            Due::Refused(text) => {
+                let wanted = match request.edns {
+                    Some(_) => vec![(18, text.to_owned())],
+                    None => Vec::new(),
+                };
+                rcode == Rcode::REFUSED && codes == wanted
+            }
+        };
+    match held {
+        true => Ok(()),
+        false => Err(format!(
+            "{rcode:?} with codes {codes:?} and empty sections {empty} to {:?}, where {due:?} is \
+             due",
+            request.questions.first().map(|question| &question.name)
+        )),
+    }
+}
+
 /// The padding rules: only an answer over DoT, DoH or DoQ to a query with an OPT record carries
 /// padding, as one option, last, and to a block of 468 or the ceiling. Where it carries none, it
 /// had no room for the option, or it took an exit of the padded writer.
@@ -848,7 +1223,15 @@ fn check(
         server_limit,
         query,
         outside,
+        session,
     } = *asked;
+    let channel = channel_of(transport, session.as_ref());
+    // What the decision must give before any zone, for a query that reads and that no TSIG step
+    // answers.
+    let due = Message::parse(query)
+        .ok()
+        .filter(|_| step_refusal(query, transport).is_none())
+        .and_then(|request| due(&request, transport, session.as_ref(), named));
     match streamed {
         Streamed::Transfer(transfer) => {
             let request = Message::parse(query)
@@ -856,12 +1239,17 @@ fn check(
             if !named {
                 return Err("a transfer to a client that no rule allows".to_owned());
             }
-            if transport != Transport::Tcp {
-                return Err(format!("a transfer over {transport:?}"));
+            if let Some(due) = due {
+                return Err(format!("a transfer where {due:?} is due"));
             }
+            let channel =
+                channel.ok_or_else(|| format!("a transfer over {transport:?} on {session:?}"))?;
             let qtype = transfer_asked(&request).ok_or("a transfer of a query that asks none")?;
             let (zone, apex) = serving(zones, &request.questions[0].name)
                 .ok_or("a transfer of a name that is not the apex of a zone that gives one")?;
+            if !channel_allows(&apex, channel) {
+                return Err(format!("a transfer of {apex} on the channel {channel:?}"));
+            }
             let order: Vec<_> = zone.transfer_order().cloned().collect();
             let serial = zone.soa().serial;
             let mode = match qtype {
@@ -887,6 +1275,9 @@ fn check(
             let messages: Vec<_> = transfer.messages().collect();
             transfer.end(Ended::Sent);
             opt_of_each_message(&request, Some(server_limit), &messages)?;
+            for message in messages.iter().flatten() {
+                padded_message(&request, transport, message)?;
+            }
             expire_of_stream(&request, &apex, &messages)?;
             let read = read_stream(reader, messages.into_iter());
             let Transferred::Whole { soa, records } = read? else {
@@ -908,6 +1299,9 @@ fn check(
                     "a request that the TSIG step refuses got no answer over a stream".to_owned(),
                 );
             }
+            if let Some(due) = due {
+                return Err(format!("a drop where {due:?} is due"));
+            }
             Ok(Outcome::Silent)
         }
         Streamed::Once(Response::Close) => Err("a close with no gate".to_owned()),
@@ -920,6 +1314,9 @@ fn check(
             let Some(qtype) = transfer_asked(&request) else {
                 return Ok(Outcome::Once(rcode));
             };
+            if let Some(due) = due {
+                holds_due(&request, &answer, due)?;
+            }
             if !named {
                 stranger_learns_nothing(&answer, outside)?;
                 return Ok(Outcome::Once(rcode));
@@ -946,7 +1343,15 @@ fn check(
                 }
                 let (zone, apex) = serving(zones, name)
                     .ok_or("NOERROR to a transfer of no zone that gives one")?;
-                opt_of_each_message(&request, Some(server_limit), &[Ok(out.to_vec())])?;
+                match channel {
+                    Some(channel) if channel_allows(&apex, channel) => {}
+                    _ => {
+                        return Err(format!(
+                            "NOERROR to an IXFR of {apex} over {transport:?} on {session:?}"
+                        ));
+                    }
+                }
+                opt_of_current(&request, server_limit, out)?;
                 expire_of_stream(&request, &apex, &[Ok(out.to_vec())])?;
                 let order: Vec<_> = zone.transfer_order().cloned().collect();
                 let client = serial_of(&request).ok_or("NOERROR to an IXFR with no SOA")?;
@@ -1056,6 +1461,18 @@ mod tests {
     const TCP_STRANGER: u8 = 16;
     const TLS: u8 = 7;
 
+    /// The control bytes of a session, from the named client but where it says a stranger: the
+    /// session 1 (TLS 1.3 with [`PIN`]) over TCP, TLS and QUIC and over TLS from a stranger, the
+    /// session 2 (no key) over TLS and QUIC, and the session 3 (TLS 1.2) over TLS and QUIC.
+    const S1_TCP: u8 = 86;
+    const S1_TLS: u8 = 87;
+    const S1_QUIC: u8 = 89;
+    const S1_TLS_STRANGER: u8 = 97;
+    const S2_TLS: u8 = 167;
+    const S2_QUIC: u8 = 169;
+    const S3_TLS: u8 = 247;
+    const S3_QUIC: u8 = 249;
+
     /// The seeds of the stream mode, each with what the stream entry must do with it, by hand.
     fn seeds() -> Vec<(String, Vec<u8>, Outcome)> {
         let seeds = shut()
@@ -1086,6 +1503,42 @@ mod tests {
         let wide_without_edns = {
             let mut message = query(WIDE, RecordType::AXFR, None);
             message.edns = None;
+            message
+        };
+        let encrypted_without_edns = {
+            let mut message = query(ENCRYPTED, RecordType::AXFR, None);
+            message.edns = None;
+            message
+        };
+        let axfr = |name: &str| query(name, RecordType::AXFR, None);
+        // An AXFR with an SOA in its authority section, which its shape refuses.
+        let with_authority = |mut message: Message<'static>| {
+            let soa = query("home.arpa", RecordType::IXFR, Some(1)).authorities[0].clone();
+            message.authorities.push(soa);
+            message
+        };
+        // A query that advertises `size` octets.
+        let advertising = |mut message: Message<'static>, size: u16| {
+            message.edns = message.edns.map(|mut edns| {
+                edns.payload_size = size;
+                edns
+            });
+            message
+        };
+        // A query whose OPT record names the version `version`.
+        let of_version = |mut message: Message<'static>, version: u8| {
+            message.edns = message.edns.map(|mut edns| {
+                edns.version = version;
+                edns
+            });
+            message
+        };
+        // A query with a client subnet option of scope 0, which the check of EDNS takes.
+        let with_subnet = |mut message: Message<'static>| {
+            message.edns = message.edns.map(|edns| {
+                let subnet = dns_proto::ClientSubnet::new([192, 168, 0, 0].into(), 24);
+                edns.with_client_subnet(Some(&subnet))
+            });
             message
         };
         vec![
@@ -1251,6 +1704,127 @@ mod tests {
                 Outcome::Once(Rcode::NOTAUTH),
             ),
             (
+                "stream-axfr-pin-tls",
+                input(S1_TLS, &axfr(PINNED)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-pin-quic",
+                input(S1_QUIC, &axfr(PINNED)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-pin-no-key",
+                input(S2_TLS, &axfr(PINNED)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-pin-tcp",
+                input(S1_TCP, &axfr(PINNED)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-ixfr-encrypted-current-tls",
+                input(S1_TLS, &query(ENCRYPTED, RecordType::IXFR, Some(1))),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-axfr-encrypted-quic",
+                input(S2_QUIC, &axfr(ENCRYPTED)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-encrypted-tcp",
+                input(TCP, &axfr(ENCRYPTED)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-encrypted-tcp-no-edns",
+                input(TCP, &encrypted_without_edns),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-encrypted-tcp-session",
+                input(S1_TCP, &axfr(ENCRYPTED)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-encrypted-tls-no-session",
+                input(TLS, &axfr(ENCRYPTED)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-encrypted-stranger-tls",
+                input(S1_TLS_STRANGER, &axfr(ENCRYPTED)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-tls12",
+                input(S3_TLS, &axfr("home.arpa")),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-tls12-quic",
+                input(S3_QUIC, &axfr("home.arpa")),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-encrypted-expire-quic",
+                input(S2_QUIC, &asking_expire(axfr(ENCRYPTED))),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-ixfr-pin-current-expire-tls",
+                input(
+                    S1_TLS,
+                    &asking_expire(query(PINNED, RecordType::IXFR, Some(1))),
+                ),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-axfr-tls12-authority",
+                input(S3_TLS, &with_authority(axfr("home.arpa"))),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-encrypted-tcp-subnet",
+                input(TCP, &with_subnet(axfr(ENCRYPTED))),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-wide-tls",
+                input(S1_TLS, &advertising(axfr(WIDE), u16::MAX)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-ixfr-encrypted-subnet-tls",
+                input(
+                    S1_TLS,
+                    &with_subnet(query(ENCRYPTED, RecordType::IXFR, Some(1))),
+                ),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-axfr-below-encrypted-tcp",
+                input(TCP, &axfr("nas.tls.test")),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-ixfr-tls-no-session",
+                input(TLS, &query("home.arpa", RecordType::IXFR, Some(1))),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-tls12-badvers",
+                input(S3_TLS, &of_version(axfr("home.arpa"), 1)),
+                Outcome::Once(Rcode::BADVERS),
+            ),
+            (
+                "stream-axfr-tls-authority",
+                input(S2_TLS, &with_authority(axfr("home.arpa"))),
+                Outcome::Once(Rcode::FORMERR),
+            ),
+            (
                 "stream-pointer-badkey",
                 // The first name points at the low octet of QDCOUNT in the header, so the
                 // refusal copies no question.
@@ -1300,6 +1874,7 @@ mod tests {
             server_limit: 1232,
             query,
             outside: None,
+            session: None,
         };
         let dropped = check(&zones(), &asked, Streamed::Once(Response::Drop), &[]);
         assert!(
@@ -1338,6 +1913,96 @@ mod tests {
             Streamed::Once(Response::Answered) => out,
             other => panic!("not one answer: {other:?}"),
         }
+    }
+
+    /// The oracle of a refusal that is due reads every Extended DNS Error. The refusal of a TLS
+    /// context with no session, code 18 with no text, passes. The same answer with one more
+    /// Extended DNS Error of a single octet, which does not read, fails, though the error that it
+    /// wants is still there.
+    #[tokio::test]
+    async fn the_oracle_refuses_an_extended_error_that_does_not_read() {
+        let request = query("home.arpa", RecordType::AXFR, None);
+        let context = context(NAMED, Transport::Tls, 1232).unwrap();
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
+        let mut out = Vec::new();
+        let streamed = service
+            .handle_stream(&wire(&request), context, &mut out)
+            .await;
+        assert!(matches!(streamed, Streamed::Once(Response::Answered)));
+        let due = due(&request, Transport::Tls, None, true).unwrap();
+        assert_eq!(due, Due::Refused(""));
+        let answer = Message::parse(&out).unwrap();
+        assert_eq!(holds_due(&request, &answer, due), Ok(()));
+        // The OPT record is the last record, so its options end the message, and its RDLENGTH
+        // stands right before them.
+        let options: usize = answer
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .map(|(_, value)| 4 + value.len())
+            .sum();
+        let at = out.len() - options - 2;
+        let length = u16::from_be_bytes([out[at], out[at + 1]]);
+        assert_eq!(usize::from(length), options);
+        let mut bad = out.clone();
+        bad[at..at + 2].copy_from_slice(&(length + 5).to_be_bytes());
+        bad.extend_from_slice(&[0, 15, 0, 1, 7]);
+        let answer = Message::parse(&bad).unwrap();
+        assert!(holds_due(&request, &answer, due).is_err());
+    }
+
+    /// The oracle of the padding of a stream takes one padding option, the last one, and no other
+    /// form of the same length. The first message of a transfer of `wide.test` over TLS on the
+    /// session 1, to a query that advertises 65,535 octets, passes. The same message with its
+    /// padding split into two options, of the same total length, fails. So does the message with a
+    /// padding option in front of another option.
+    #[tokio::test]
+    async fn the_oracle_takes_one_padding_option_and_the_last() {
+        // A query that advertises 65,535 octets, so the first message pads over TLS.
+        let mut request = query(WIDE, RecordType::AXFR, None);
+        request.edns = Some(Edns::new(u16::MAX));
+        let session = session_of(1, Transport::Tls).unwrap();
+        let context = context(NAMED, Transport::Tls, 1232)
+            .unwrap()
+            .with_session(Arc::new(session));
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
+        let mut out = Vec::new();
+        let Streamed::Transfer(transfer) = service
+            .handle_stream(&wire(&request), context, &mut out)
+            .await
+        else {
+            panic!("no transfer");
+        };
+        let message = transfer.messages().next().unwrap().unwrap();
+        transfer.end(Ended::Sent);
+        assert_eq!(padded_message(&request, Transport::Tls, &message), Ok(()));
+        // The padding option is the last one, and its octets are zeros: write a second header
+        // inside it, so two options fill the same octets.
+        let read = Message::parse(&message).unwrap();
+        let len = read
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .find(|(code, _)| *code == PADDING)
+            .map(|(_, data)| data.len())
+            .unwrap();
+        assert!(len >= 8, "{len} octets of padding");
+        let start = message.len() - 4 - len;
+        let mut split = message.clone();
+        split[start + 2..start + 4].copy_from_slice(&4u16.to_be_bytes());
+        split[start + 8..start + 10].copy_from_slice(&PADDING.to_be_bytes());
+        split[start + 10..start + 12]
+            .copy_from_slice(&u16::try_from(len - 8).unwrap().to_be_bytes());
+        assert_eq!(split.len(), message.len());
+        assert!(padded_message(&request, Transport::Tls, &split).is_err());
+        // The second option takes another code, so the one padding option is not the last.
+        let mut first = split.clone();
+        first[start + 8..start + 10].copy_from_slice(&65_001u16.to_be_bytes());
+        assert!(padded_message(&request, Transport::Tls, &first).is_err());
     }
 
     /// The rules of every answer hold in the stream mode too. The answers of the A query over TCP
@@ -1385,6 +2050,7 @@ mod tests {
             server_limit: 1232,
             query: &query,
             outside: None,
+            session: None,
         };
         let dropped = || Streamed::Once(Response::Drop);
         assert_eq!(check(&zones(), &asked, dropped(), &[]), Ok(Outcome::Silent));
@@ -1407,6 +2073,7 @@ mod tests {
             server_limit: 1232,
             query: &query,
             outside: None,
+            session: None,
         };
         let answered = || Streamed::Once(Response::Answered);
         let reply = answer_of(&query, Transport::Tcp, true).await;
@@ -1437,7 +2104,7 @@ mod tests {
         let service = DnsService::new()
             .with_zones(zones())
             .open_to_every_address();
-        let outside = outside_answer(&service, &query, Transport::Tcp, 1232)
+        let outside = outside_answer(&service, &query, (Transport::Tcp, None), 1232)
             .await
             .unwrap();
         let asked = Asked {
@@ -1446,6 +2113,7 @@ mod tests {
             server_limit: 1232,
             query: &query,
             outside: Some(&outside),
+            session: None,
         };
         let refused = answer_of(&query, Transport::Tcp, false).await;
         let answered = || Streamed::Once(Response::Answered);

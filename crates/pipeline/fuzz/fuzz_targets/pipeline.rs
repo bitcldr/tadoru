@@ -50,14 +50,20 @@
 //!   `home.arpa` or `copy.test` in class IN, to such a query, with AA set, TC clear and an OPT
 //!   record, carries it: the EXPIRE field of the SOA of `home.arpa`, and at most a day for
 //!   `copy.test`.
-//! - A query over TCP or TLS whose first byte divided by 5 is odd goes through
+//! - A query over TCP or TLS, or over QUIC with a session below, whose first
+//!   byte divided by 5 is odd goes through
 //!   `DnsService::handle_stream`, the entry of a stream transport, and divided
 //!   by 10 picks a client that the transfer rule of `home.arpa` names or a
 //!   stranger. Its answer keeps every rule above. A stranger never gets a
 //!   transfer, and gets REFUSED, FORMERR or BADVERS with every section empty
 //!   to one, the same answer as for a name outside every zone.
-//!   A transfer comes over TCP alone, and its messages read back through
-//!   `Reader` to the records of the zone. The checks live in
+//!   A transfer comes over TCP, or over TLS and QUIC on a session that the
+//!   gate admits, and its messages read back through `Reader` to the records
+//!   of the zone. With the gate shut, the first byte divided by 80 picks the
+//!   session (0 none, 1 TLS 1.3 with a client key, 2 with none, 3 TLS 1.2,
+//!   from the bytes 246, 247 and 249 alone, so never from a stranger), and a
+//!   byte of a session takes QUIC too. `tls.test` and `pin.test` transfer on
+//!   an encrypted channel, and the second with its key, alone. The checks live in
 //!   `crates/pipeline/src/transfer/fuzzing.rs`, so `cargo test` runs the seeds
 //!   through them.
 //! - Divided by 20, an odd first byte opens the gate `Settings::ixfr` of that
