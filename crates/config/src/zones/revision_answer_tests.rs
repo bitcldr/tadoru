@@ -168,6 +168,68 @@ fn an_update_of_the_zones_alone_gives_the_list_of_its_zones() {
     assert_eq!(codes(&live.warnings()), aname_codes);
 }
 
+/// An update of the zones alone keeps the entries of the zones on the default of `query_from` that
+/// the publish of its revision built with the revision before: a revision that keeps one zone on
+/// the default gives no `zone_reach_default`, and the update of its zones gives none either. Break:
+/// build them again with no revision before where the set of zones is another, which gives the
+/// entry that the log never wrote.
+#[test]
+fn an_update_of_the_zones_alone_keeps_the_entries_of_the_default() {
+    let zones = |records: &str| set_ok(&primary("home", "home.example", "", records));
+    let mut first = snapshot(zones(""), &[], "");
+    first.revision = 1;
+    let live = crate::Live::new(first);
+    let mut second = snapshot(zones(""), &[], "");
+    second.revision = 2;
+    live.publish(second);
+    assert!(
+        !codes(&live.warnings()).contains(&WarningCode::ZoneReachDefault),
+        "the control: the count stays"
+    );
+    live.publish_zones(Arc::new(zones("www IN A 192.0.2.9\n")), |_| {});
+    assert!(
+        !codes(&live.warnings()).contains(&WarningCode::ZoneReachDefault),
+        "{:?}",
+        live.warnings()
+    );
+    assert_eq!(
+        codes(&crate::zone_reach::reach_warnings(None, &live.snapshot())),
+        [WarningCode::ZoneReachDefault],
+        "the premise: with no revision before, the entry shows"
+    );
+}
+
+/// Between the store of a new revision and the log of its warnings, the list of [`crate::Live`]
+/// already holds the entries of the zones on the default that the publish built with the revision
+/// before: a revision that keeps one zone on the default gives no `zone_reach_default` there, as it
+/// gives none after. Break: keep the entries after the store, which leaves the reader of that
+/// moment with none of its revision, so it builds them with no revision before.
+#[test]
+fn the_moment_after_the_store_reads_the_kept_entries_of_the_default() {
+    let zones = |records: &str| set_ok(&primary("home", "home.example", "", records));
+    let mut first = snapshot(zones(""), &[], "");
+    first.revision = 1;
+    let live = Arc::new(crate::Live::new(first));
+    let seen: Arc<std::sync::Mutex<Option<Vec<WarningCode>>>> = Arc::default();
+    {
+        let reader = Arc::clone(&live);
+        let seen = Arc::clone(&seen);
+        *live.after_store.0.lock().unwrap() = Some(Box::new(move || {
+            *seen.lock().unwrap() = Some(codes(&reader.warnings()));
+        }));
+    }
+    let mut second = snapshot(zones(""), &[], "");
+    second.revision = 2;
+    live.publish(second);
+    let seen = seen
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the step after the store ran");
+    assert!(!seen.contains(&WarningCode::ZoneReachDefault), "{seen:?}");
+    assert!(!codes(&live.warnings()).contains(&WarningCode::ZoneReachDefault));
+}
+
 /// A server over `dir` with its first revision, and the pointer of what runs.
 fn running(dir: &Path) -> (Arc<crate::Live>, Arc<crate::ConfigManager>) {
     crate::prepare(&roots_in(dir)).unwrap();

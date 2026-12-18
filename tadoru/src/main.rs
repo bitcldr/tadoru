@@ -3365,7 +3365,7 @@ impl Reload {
             snapshot.blocking.enabled(),
             snapshot.revision,
         );
-        let reach = zone_reach::taking_default(&snapshot.server, &snapshot.zones);
+        let reach = config::zone_reach::taking_default(&snapshot.server, &snapshot.zones);
         zone_reach::note(reach_before, reach, &snapshot.node, snapshot.revision);
         exposure::note(&snapshot.node, snapshot.revision);
         let (limits, stale, bytes) = cache_policy(settings);

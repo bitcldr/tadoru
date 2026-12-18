@@ -5411,7 +5411,7 @@ What a dry run of a change answers: what the save of the same request would do.
 | `revision` | integer | no | The revision that ran where the change was checked. For an `unchanged` change, the revision that holds what it writes. Where `command` is present, the revision that command became. Absent where no revision runs. |
 | `unchanged` | boolean | yes | Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change that writes what already runs. With a key, that is a key that names a change already applied, and a save with a key makes a revision even where the change writes what runs. |
 | `waits_for_restart` | array of string | yes | The settings whose change would wait for a restart, against what the process serves now: those of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and `stats_retention_days` where the value differs from the one that the start handed the query log, also where the log did not open. Empty where none would. |
-| `warnings` | array of [`RevisionWarning`](#schema-revisionwarning) | yes | What the configuration of the change holds that an operator wants to know, though it passes, such as a rule of transfers that holds every address of IPv4. Each has its file, its `code` and the words of its line in the log, in the order of the log: the warnings of transfers, of catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more` counts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a change that passed, the list is of the configuration that it makes, against the revision that runs. For an `unchanged` change, and where `command` is present, it is the list of the revision that runs. Empty where none holds. |
+| `warnings` | array of [`RevisionWarning`](#schema-revisionwarning) | yes | What the configuration of the change holds that an operator wants to know, though it passes, such as a rule of transfers that holds every address of IPv4. Each has its file, its `code` and the words of its line in the log, in the order of the log: the warnings of transfers, of catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more` counts the rest. Then come the zones that take the default of `query_from`: one `zone_reach_default` where more of them take it than in the revision that runs, and one `zone_reach_uncovered` for each network of the recursion lists that the default leaves out. Then the exposures of `node.toml`. The cap counts neither of the last two kinds. For a change that passed, the list is of the configuration that it makes, against the revision that runs. For an `unchanged` change, and where `command` is present, it is the list of the revision that runs. Empty where none holds. |
 
 <a id="schema-checkpointresult"></a>
 
@@ -9358,10 +9358,11 @@ One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 ### WarningCode
 
 The kind of a warning of a revision. The list is closed: one code for each case of the
-warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
-exposures of the node, and one for the entry that counts the warnings past the cap.
+warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones
+that take the default of `query_from` and of the exposures of the node, and one for the entry
+that counts the warnings past the cap.
 
-One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `transfer_mixed_channels`, `transfer_unproven_client`, `transfer_no_encrypted_listener`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
+One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `transfer_mixed_channels`, `transfer_unproven_client`, `transfer_no_encrypted_listener`, `zone_reach_default`, `zone_reach_uncovered`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
 
 <a id="schema-witnessstopcode"></a>
 

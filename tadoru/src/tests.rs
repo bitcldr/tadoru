@@ -32,6 +32,8 @@ pub(crate) mod update_check;
 /// assertions.
 #[cfg(debug_assertions)]
 mod walk_groups;
+/// The two counts of the zones on the default of `query_from`, of the log and of an answer.
+mod zone_reach_log;
 
 /// A task that panics is named by its id and how it ended, in the text form and the JSON form
 /// of the real log, and the message of the panic, with a sentinel, stays out. The panic is

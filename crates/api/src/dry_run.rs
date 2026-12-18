@@ -71,7 +71,10 @@ pub struct CheckedChange {
     /// such as a rule of transfers that holds every address of IPv4. Each has its file, its `code`
     /// and the words of its line in the log, in the order of the log: the warnings of transfers, of
     /// catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more`
-    /// counts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a
+    /// counts the rest. Then come the zones that take the default of `query_from`: one
+    /// `zone_reach_default` where more of them take it than in the revision that runs, and one
+    /// `zone_reach_uncovered` for each network of the recursion lists that the default leaves out.
+    /// Then the exposures of `node.toml`. The cap counts neither of the last two kinds. For a
     /// change that passed, the list is of the configuration that it makes, against the revision
     /// that runs. For an `unchanged` change, and where `command` is present, it is the list of the
     /// revision that runs. Empty where none holds.
@@ -799,6 +802,8 @@ fn task_ended(error: &tokio::task::JoinError) -> axum::response::Response {
     .into_response()
 }
 
+#[cfg(test)]
+mod reach_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -7,9 +7,10 @@
 //! them ([`crate::Live::warnings`]). Both read the parts of [`revision_warnings`], so the two
 //! cannot say different things.
 //!
-//! An answer adds two kinds that the log of a revision does not write: an entry `more` that
-//! counts the warnings past the cap, and the exposures of the node ([`Exposure`]), which the
-//! binary logs apart with no cap ([`answer_list`]).
+//! An answer adds three kinds that the log of a revision does not write: an entry `more` that
+//! counts the warnings past the cap, the zones that take the default of `query_from`
+//! ([`crate::zone_reach`]), and the exposures of the node ([`Exposure`]). The binary logs the last
+//! two apart, with no cap ([`answer_list`]).
 //!
 //! The list has three parts. The warnings of a TSIG key that the key set does not hold come first,
 //! because a missing key fails closed with no other sign, and a cap must never drop them for the
@@ -44,8 +45,9 @@ pub struct RevisionWarning {
 }
 
 /// The kind of a warning of a revision. The list is closed: one code for each case of the
-/// warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
-/// exposures of the node, and one for the entry that counts the warnings past the cap.
+/// warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones
+/// that take the default of `query_from` and of the exposures of the node, and one for the entry
+/// that counts the warnings past the cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
@@ -91,6 +93,12 @@ pub enum WarningCode {
     TransferUnprovenClient,
     /// A transfer rule of the zone needs TLS or QUIC, and this node has no TLS or QUIC listener.
     TransferNoEncryptedListener,
+    /// Zones of the operator take the default of `query_from`, which holds the private and local
+    /// ranges alone, and more of them than in the revision before, or no revision ran before.
+    ZoneReachDefault,
+    /// A network of `allow_recursion`, or of `encrypted_allow_recursion` where an encrypted listener
+    /// reads it, that the default of `query_from` leaves out, while zones take that default.
+    ZoneReachUncovered,
     /// `allow_recursion` allows a range that is not global, and a listener is at a global address.
     ExposurePrivateRange,
     /// `allow_recursion` holds every public address of a family, and a listener of that family is
@@ -103,6 +111,36 @@ pub enum WarningCode {
 }
 
 impl WarningCode {
+    /// Every code, in the order of the enum, which is the order of the schema.
+    pub const ALL: &[Self] = &[
+        Self::TransferWholeFamily,
+        Self::TransferWideNetwork,
+        Self::TransferPastQueryFrom,
+        Self::TransferPastDescendants,
+        Self::TransferAname,
+        Self::TransferOversized,
+        Self::TransferUnheldKey,
+        Self::TransferUnheldNotifyKey,
+        Self::CatalogRefuses,
+        Self::CatalogAname,
+        Self::CatalogUnread,
+        Self::CatalogRenamed,
+        Self::NotifyRefused,
+        Self::NotifyAname,
+        Self::NotifyNoSource,
+        Self::NotifyWide,
+        Self::ForwardHeldKey,
+        Self::TransferMixedChannels,
+        Self::TransferUnprovenClient,
+        Self::TransferNoEncryptedListener,
+        Self::ZoneReachDefault,
+        Self::ZoneReachUncovered,
+        Self::ExposurePrivateRange,
+        Self::ExposureOpenRecursion,
+        Self::ExposureOpenBypass,
+        Self::More,
+    ];
+
     /// The code of the exposure `found`.
     pub fn of(found: &Exposure) -> Self {
         match found {
@@ -275,9 +313,14 @@ pub fn exposure_warnings(node: &crate::Node) -> Vec<RevisionWarning> {
 }
 
 /// The list of an answer of the API: the warnings that `capped` shows, then an entry
-/// [`WarningCode::More`] that counts the rest where some are left, then the exposures of `node`.
-/// The exposures come after the cap and do not count in it.
-pub fn answer_list(capped: &CappedWarnings, node: &crate::Node) -> Vec<RevisionWarning> {
+/// [`WarningCode::More`] that counts the rest where some are left, then `reach`, the entries of the
+/// zones that take the default of `query_from` ([`crate::zone_reach::reach_warnings`]), then the
+/// exposures of `node`. `reach` and the exposures come after the cap and do not count in it.
+pub fn answer_list(
+    capped: &CappedWarnings,
+    reach: &[RevisionWarning],
+    node: &crate::Node,
+) -> Vec<RevisionWarning> {
     let mut out = capped.shown.clone();
     let rest = capped.rest();
     if rest > 0 {
@@ -287,12 +330,14 @@ pub fn answer_list(capped: &CappedWarnings, node: &crate::Node) -> Vec<RevisionW
             detail: rest_words(rest, "listed"),
         });
     }
+    out.extend(reach.iter().cloned());
     out.extend(exposure_warnings(node));
     out
 }
 
 /// The list of an answer for `snapshot` after `before`, with the key set `keys`, built whole:
-/// [`revision_warnings`] cut, then [`answer_list`] with the node of `snapshot`.
+/// [`revision_warnings`] cut, then [`answer_list`] with the entries of
+/// [`crate::zone_reach::reach_warnings`] and the node of `snapshot`.
 pub fn answer_of(
     before: Option<&crate::Snapshot>,
     snapshot: &crate::Snapshot,
@@ -300,6 +345,7 @@ pub fn answer_of(
 ) -> Vec<RevisionWarning> {
     answer_list(
         &CappedWarnings::of(revision_warnings(before, snapshot, keys)),
+        &crate::zone_reach::reach_warnings(before, snapshot),
         &snapshot.node,
     )
 }

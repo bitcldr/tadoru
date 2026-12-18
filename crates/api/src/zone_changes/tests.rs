@@ -1766,7 +1766,8 @@ async fn a_stub_deletion_needs_a_writer_and_a_refusal_writes_nothing() {
 /// primary. The repeat gives the first command and revision, and the new zone keeps every file.
 #[tokio::test]
 async fn a_repeat_of_a_deletion_keeps_a_zone_of_another_kind() {
-    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
     with_defaults(&manager, "increment");
     for (id, first, then) in [
         (
@@ -1798,9 +1799,28 @@ async fn a_repeat_of_a_deletion_keeps_a_zone_of_another_kind() {
         assert!(files.0.is_some(), "{id}");
         let (status, _, again) = call(&router, send("DELETE", &path, &keyed, "")).await;
         assert_eq!(status, StatusCode::OK, "{again}");
-        let deleted: serde_json::Value = serde_json::from_str(&deleted).unwrap();
-        let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        // The warnings of an answer are of the revision that runs now, for a repeat too, so the
+        // zone made since can add one, such as `corp`, which takes the default of `query_from`.
+        let mut deleted: serde_json::Value = serde_json::from_str(&deleted).unwrap();
+        let mut again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        let now = again.as_object_mut().unwrap().remove("warnings");
+        deleted.as_object_mut().unwrap().remove("warnings");
         assert_eq!(again, deleted, "{id}");
+        assert_eq!(
+            now,
+            Some(serde_json::to_value(state.live.warnings()).unwrap()),
+            "{id}: the warnings of the revision that runs"
+        );
+        if id == "corp" {
+            assert!(
+                now.as_ref()
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|list| list
+                        .iter()
+                        .any(|warning| warning["code"] == "zone_reach_default")),
+                "{now:?}"
+            );
+        }
         assert_eq!(manager.generations().current().unwrap(), made, "{id}");
         assert_eq!(files_of(&manager, id), files, "{id}");
     }

@@ -201,8 +201,9 @@ async fn a_change_that_runs_answers_the_warnings_of_the_revision_that_runs() {
 }
 
 /// A save with no fault answers `"warnings": []`, present though empty, and the schemas of the
-/// answers of a save and of a check mark `warnings` as required. Breaks: leave an empty list out of
-/// the answer, or out of `required`.
+/// answers of a save and of a check mark `warnings` as required. The enum of `WarningCode` in the
+/// schema is the word of each code of `WarningCode::ALL`, in its order. Breaks: leave an empty list
+/// out of the answer, or out of `required`, or a code out of `ALL`.
 #[tokio::test]
 async fn a_save_with_no_fault_answers_an_empty_list() {
     let (_dir, _state, router, _manager) = served();
@@ -223,7 +224,11 @@ async fn a_save_with_no_fault_answers_an_empty_list() {
         );
     }
     let codes = &document["components"]["schemas"]["WarningCode"]["enum"];
-    assert_eq!(codes.as_array().map(Vec::len), Some(24), "{codes}");
+    let words: Vec<Value> = config::revision_warnings::WarningCode::ALL
+        .iter()
+        .map(|code| serde_json::to_value(code).unwrap())
+        .collect();
+    assert_eq!(codes, &Value::Array(words), "{codes}");
 }
 
 /// The ids of 70 zones.

@@ -57,6 +57,7 @@ mod walk;
 pub mod watcher;
 pub mod zone_defaults;
 pub mod zone_import;
+pub mod zone_reach;
 pub mod zone_root;
 pub mod zonemd_check;
 pub mod zones;

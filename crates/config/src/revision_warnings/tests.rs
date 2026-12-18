@@ -252,7 +252,7 @@ fn an_answer_lists_the_cap_then_more_then_the_exposures() {
     let raw: crate::raw::Node =
         toml::from_str("listen = [\"1.2.3.4:53\"]\nallow_recursion = [\"0.0.0.0/0\"]\n").unwrap();
     let node = crate::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-    let list = answer_list(&CappedWarnings::of(warnings.clone()), &node);
+    let list = answer_list(&CappedWarnings::of(warnings.clone()), &[], &node);
     assert_eq!(list.len(), 66, "{list:#?}");
     assert_eq!(list[..64], warnings[..64]);
     assert_eq!(
@@ -278,7 +278,7 @@ fn an_answer_lists_the_cap_then_more_then_the_exposures() {
             ),
         }
     );
-    let few = answer_list(&CappedWarnings::of(warnings[..3].to_vec()), &node);
+    let few = answer_list(&CappedWarnings::of(warnings[..3].to_vec()), &[], &node);
     assert_eq!(
         few.iter().map(|warning| warning.code).collect::<Vec<_>>(),
         [
@@ -288,15 +288,67 @@ fn an_answer_lists_the_cap_then_more_then_the_exposures() {
             WarningCode::ExposureOpenRecursion
         ]
     );
-    for (code, word) in [
-        (WarningCode::ExposurePrivateRange, "exposure_private_range"),
-        (
-            WarningCode::ExposureOpenRecursion,
-            "exposure_open_recursion",
-        ),
-        (WarningCode::ExposureOpenBypass, "exposure_open_bypass"),
-        (WarningCode::More, "more"),
-    ] {
-        assert_eq!(self::word(code), word);
+}
+
+/// Every code with its word on the wire, in the order of the enum. The answers of the API hold
+/// the schema of `WarningCode` to [`WarningCode::ALL`], and this list holds `ALL` to the words.
+const CODE_WORDS: &[(WarningCode, &str)] = &[
+    (WarningCode::TransferWholeFamily, "transfer_whole_family"),
+    (WarningCode::TransferWideNetwork, "transfer_wide_network"),
+    (
+        WarningCode::TransferPastQueryFrom,
+        "transfer_past_query_from",
+    ),
+    (
+        WarningCode::TransferPastDescendants,
+        "transfer_past_descendants",
+    ),
+    (WarningCode::TransferAname, "transfer_aname"),
+    (WarningCode::TransferOversized, "transfer_oversized"),
+    (WarningCode::TransferUnheldKey, "transfer_unheld_key"),
+    (
+        WarningCode::TransferUnheldNotifyKey,
+        "transfer_unheld_notify_key",
+    ),
+    (WarningCode::CatalogRefuses, "catalog_refuses"),
+    (WarningCode::CatalogAname, "catalog_aname"),
+    (WarningCode::CatalogUnread, "catalog_unread"),
+    (WarningCode::CatalogRenamed, "catalog_renamed"),
+    (WarningCode::NotifyRefused, "notify_refused"),
+    (WarningCode::NotifyAname, "notify_aname"),
+    (WarningCode::NotifyNoSource, "notify_no_source"),
+    (WarningCode::NotifyWide, "notify_wide"),
+    (WarningCode::ForwardHeldKey, "forward_held_key"),
+    (
+        WarningCode::TransferMixedChannels,
+        "transfer_mixed_channels",
+    ),
+    (
+        WarningCode::TransferUnprovenClient,
+        "transfer_unproven_client",
+    ),
+    (
+        WarningCode::TransferNoEncryptedListener,
+        "transfer_no_encrypted_listener",
+    ),
+    (WarningCode::ZoneReachDefault, "zone_reach_default"),
+    (WarningCode::ZoneReachUncovered, "zone_reach_uncovered"),
+    (WarningCode::ExposurePrivateRange, "exposure_private_range"),
+    (
+        WarningCode::ExposureOpenRecursion,
+        "exposure_open_recursion",
+    ),
+    (WarningCode::ExposureOpenBypass, "exposure_open_bypass"),
+    (WarningCode::More, "more"),
+];
+
+/// [`WarningCode::ALL`] is the list of every code, in its order, and each code has its word on the
+/// wire. Breaks: a code left out of `ALL`, two codes in another order, or a variant renamed.
+#[test]
+fn every_code_is_listed_with_its_word() {
+    let codes: Vec<WarningCode> = CODE_WORDS.iter().map(|(code, _)| *code).collect();
+    assert_eq!(codes, WarningCode::ALL);
+    for (code, want) in CODE_WORDS {
+        assert_eq!(word(*code), *want);
     }
 }

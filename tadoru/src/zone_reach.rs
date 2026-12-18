@@ -3,36 +3,15 @@
 //! this build stops doing so at the upgrade, and this line is where an operator who never wrote the
 //! setting reads why.
 
-/// How many zones of the operator in `zones` take the default of `query_from`: on, and with no
-/// list of their own in `zone.toml`. Zero where `[zones]` of `server.toml` writes the setting,
-/// because no zone then takes the default.
-pub(crate) fn taking_default(server: &config::Server, zones: &zone::Zones) -> usize {
-    if server.zone_defaults().query_from_written() {
-        return 0;
-    }
-    without_a_list(zones)
-}
-
-/// [`taking_default`] for the settings that ran before a revision, which carry the list of
+/// [`config::zone_reach::taking_default`] for the settings that ran before a revision, which carry the list of
 /// `[zones]` in force but not whether the file wrote it. The list in force counts: a revision
-/// that keeps what those zones answer says nothing.
+/// that keeps what those zones answer says nothing. So a `[zones]` that writes the default list
+/// counts its zones here, where `config` counts none, and the log keeps this count.
 pub(crate) fn took_default(settings: &pipeline::Settings) -> usize {
     if settings.zone_query_from != config::zone_defaults::ZoneDefaults::default().query_from() {
         return 0;
     }
-    without_a_list(&settings.zones)
-}
-
-/// The zones of the operator that are on and name no `query_from` of their own.
-fn without_a_list(zones: &zone::Zones) -> usize {
-    zones
-        .iter()
-        .filter(|zone| {
-            zone.origin() == zone::Origin::Operator
-                && zone.enabled()
-                && zone.overrides().query_from().is_none()
-        })
-        .count()
+    config::zone_reach::without_a_list(&settings.zones)
 }
 
 /// The lines, where `now` zones take the default. The info line at a start (`before` is `None`),
@@ -41,64 +20,24 @@ fn without_a_list(zones: &zone::Zones) -> usize {
 /// warning for each network of `allow_recursion`, and of `encrypted_allow_recursion` where an
 /// encrypted listener reads it, that the default does not hold whole: the server resolves for those
 /// clients, and these zones refuse them, which is the surprise of an operator who widened the
-/// recursion list and never wrote `query_from`.
+/// recursion list and never wrote `query_from`. The words come from `config`, which lists the same
+/// two kinds in the answers of a check and of a save.
 pub(crate) fn note(before: Option<usize>, now: usize, node: &config::Node, revision: u64) {
-    if let Some(line) = line(before, now) {
+    if let Some(line) = config::zone_reach::default_line(before, now) {
         tracing::info!(revision, zones = now, "{line}");
     }
     if now == 0 {
         return;
     }
-    for (setting, net) in uncovered(node) {
+    for (setting, net) in config::zone_reach::uncovered(node) {
         tracing::warn!(
             revision,
             zones = now,
             %net,
             setting,
-            "{setting} names {net}, which the default of query_from leaves out, so these zones \
-             refuse those clients. Write the networks that may ask the zones in query_from of \
-             [zones] in server.toml"
+            "{}",
+            config::zone_reach::uncovered_words(setting, &net)
         );
-    }
-}
-
-/// The allow entries of `allow_recursion` that the default of `query_from` does not hold whole, and
-/// those of `encrypted_allow_recursion` where a listener of the node reads that list, each with the
-/// name of its setting, in the order of the file. A node with no encrypted listener never answers
-/// by the encrypted list, so a warning about it would point at nothing.
-fn uncovered(node: &config::Node) -> Vec<(&'static str, dns_proto::IpNet)> {
-    let defaults = config::zone_defaults::ZoneDefaults::default();
-    let covered = |net: &dns_proto::IpNet| {
-        defaults
-            .query_from()
-            .iter()
-            .any(|wide| wide.prefix() <= net.prefix() && wide.contains(net.address()))
-    };
-    let mut lists = vec![("allow_recursion", node.recursion())];
-    if node.encrypted_listener() {
-        lists.push(("encrypted_allow_recursion", node.encrypted_recursion()));
-    }
-    let mut found = Vec::new();
-    for (setting, list) in lists {
-        for entry in list.entries() {
-            if entry.sign == tadoru_core::Sign::Allow && !covered(&entry.net) {
-                found.push((setting, entry.net));
-            }
-        }
-    }
-    found
-}
-
-/// The text of the info line of [`note`], apart so a test reads it.
-fn line(before: Option<usize>, now: usize) -> Option<&'static str> {
-    match (before, now) {
-        (_, 0) => None,
-        (Some(before), now) if now <= before => None,
-        _ => Some(
-            "these zones answer only the private and local ranges, because query_from is not \
-             set. To answer other networks, set query_from in [zones] of server.toml, or in the \
-             zone.toml of a zone",
-        ),
     }
 }
 
@@ -142,22 +81,105 @@ pub(crate) mod tests {
     #[test]
     fn the_line_shows_while_a_zone_takes_the_default() {
         let none = zone::Zones::new(Vec::new(), zone::Served::Locally).expect("no zone");
-        assert_eq!(taking_default(&server(""), &zones(None)), 1);
-        assert_eq!(taking_default(&server(""), &zones(Some("0.0.0.0/0"))), 0);
-        assert_eq!(taking_default(&server(""), &none), 0);
+        assert_eq!(
+            config::zone_reach::taking_default(&server(""), &zones(None)),
+            1
+        );
+        assert_eq!(
+            config::zone_reach::taking_default(&server(""), &zones(Some("0.0.0.0/0"))),
+            0
+        );
+        assert_eq!(config::zone_reach::taking_default(&server(""), &none), 0);
         for written in [
             "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
             "[zones]\nquery_from = [\"127.0.0.0/8\", \"::1\", \"10.0.0.0/8\", \"172.16.0.0/12\", \
              \"192.168.0.0/16\", \"169.254.0.0/16\", \"fe80::/10\", \"fc00::/7\"]\n",
         ] {
             assert_eq!(
-                taking_default(&server(written), &zones(None)),
+                config::zone_reach::taking_default(&server(written), &zones(None)),
                 0,
                 "{written}"
             );
         }
-        assert!(line(None, 1).is_some());
-        assert!(line(None, 0).is_none());
+        assert!(config::zone_reach::default_line(None, 1).is_some());
+        assert!(config::zone_reach::default_line(None, 0).is_none());
+    }
+
+    /// What `run` logs at the level of info and above, with no colour and no timestamp.
+    fn logged(run: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+
+        /// Somewhere to keep what was logged, so the test can read it.
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        crate::logging::registered_beside();
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// The lines of `note` are pinned whole, with their level, their target, their words and their
+    /// fields: the info line at a start and at a rise of the count, no info line where the count
+    /// stays, a warning for a network of `allow_recursion` and one of `encrypted_allow_recursion`
+    /// where an encrypted listener reads it, and no line where no zone takes the default. The test
+    /// was written and passed before the words moved into `config`. Breaks: a word of either text
+    /// changed, a field dropped, or the info line where the count stays.
+    #[test]
+    fn the_lines_of_the_default_are_pinned_whole() {
+        let info = " INFO tadoru::zone_reach: these zones answer only the private and local ranges, \
+                    because query_from is not set. To answer other networks, set query_from in \
+                    [zones] of server.toml, or in the zone.toml of a zone";
+        let routed = node("allow_recursion = [\"192.168.1.0/24\", \"2001:db8:1234::/48\"]\n");
+        assert_eq!(
+            logged(|| note(None, 1, &routed, 3)),
+            format!(
+                "{info} revision=3 zones=1\n WARN tadoru::zone_reach: allow_recursion names \
+                 2001:db8:1234::/48, which the default of query_from leaves out, so these zones \
+                 refuse those clients. Write the networks that may ask the zones in query_from of \
+                 [zones] in server.toml revision=3 zones=1 net=2001:db8:1234::/48 \
+                 setting=\"allow_recursion\"\n"
+            )
+        );
+        assert_eq!(
+            logged(|| note(Some(0), 2, &node(""), 4)),
+            format!("{info} revision=4 zones=2\n"),
+            "a rise"
+        );
+        assert_eq!(
+            logged(|| note(Some(2), 2, &node(""), 5)),
+            "",
+            "the count stays"
+        );
+        let roaming = node("encrypted_allow_recursion = [\"::/0\"]\nhttp_socket = true\n");
+        assert_eq!(
+            logged(|| note(Some(1), 1, &roaming, 6)),
+            " WARN tadoru::zone_reach: encrypted_allow_recursion names ::/0, which the default of \
+             query_from leaves out, so these zones refuse those clients. Write the networks that \
+             may ask the zones in query_from of [zones] in server.toml revision=6 zones=1 net=::/0 \
+             setting=\"encrypted_allow_recursion\"\n"
+        );
+        assert_eq!(logged(|| note(None, 0, &routed, 7)), "", "no zone takes it");
     }
 
     pub(crate) fn node(text: &str) -> config::Node {
@@ -175,7 +197,7 @@ pub(crate) mod tests {
         let lists = "allow_recursion = [\"192.168.1.0/24\", \"2001:db8:1234::/48\", \"!192.168.1.128/25\"]\n\
                      encrypted_allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n";
         let named = |text: &str| -> Vec<(&str, String)> {
-            uncovered(&node(text))
+            config::zone_reach::uncovered(&node(text))
                 .into_iter()
                 .map(|(setting, net)| (setting, net.to_string()))
                 .collect()
@@ -193,9 +215,12 @@ pub(crate) mod tests {
             [("allow_recursion", String::from("2001:db8:1234::/48"))],
             "no encrypted listener reads the encrypted list"
         );
-        assert!(uncovered(&node("")).is_empty(), "the default lists");
         assert!(
-            uncovered(&node("http_socket = true\n")).is_empty(),
+            config::zone_reach::uncovered(&node("")).is_empty(),
+            "the default lists"
+        );
+        assert!(
+            config::zone_reach::uncovered(&node("http_socket = true\n")).is_empty(),
             "the default lists with an encrypted listener"
         );
     }
@@ -205,11 +230,14 @@ pub(crate) mod tests {
     /// list in force. Break: log at every revision.
     #[test]
     fn a_revision_logs_only_a_turn_into_the_default() {
-        assert!(line(Some(0), 2).is_some());
-        assert!(line(Some(1), 2).is_some(), "a rise");
-        assert!(line(Some(2), 2).is_none());
-        assert!(line(Some(3), 2).is_none());
-        assert!(line(Some(2), 0).is_none());
+        assert!(config::zone_reach::default_line(Some(0), 2).is_some());
+        assert!(
+            config::zone_reach::default_line(Some(1), 2).is_some(),
+            "a rise"
+        );
+        assert!(config::zone_reach::default_line(Some(2), 2).is_none());
+        assert!(config::zone_reach::default_line(Some(3), 2).is_none());
+        assert!(config::zone_reach::default_line(Some(2), 0).is_none());
         let world = pipeline::Settings {
             zones: std::sync::Arc::new(zones(None)),
             zone_query_from: vec![dns_proto::IpNet::parse("0.0.0.0/0").expect("a range")],

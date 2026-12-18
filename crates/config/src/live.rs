@@ -382,6 +382,12 @@ pub struct Live {
     /// The warnings with no key of the newest revision that [`Live::publish_after`] logged, for
     /// [`Live::warnings`].
     warnings: ArcSwap<LoggedWarnings>,
+    /// The entries of the zones that take the default of `query_from`
+    /// ([`crate::zone_reach::reach_warnings`]) of the revision that runs and of the newest new one,
+    /// each with its revision, for [`Live::warnings`]. [`Live::publish_after`] writes them under its
+    /// lock, before the store of the snapshot, so a reader finds the entries of the revision that it
+    /// reads on either side of the store.
+    reach: ArcSwap<Vec<(u64, Vec<crate::revision_warnings::RevisionWarning>)>>,
     /// A test's step right after the store of a new revision, before its warnings.
     #[cfg(test)]
     pub(crate) after_store: AfterStore,
@@ -458,6 +464,7 @@ impl Live {
             local_root_changed: watch::Sender::new(0),
             tsig_keys: std::sync::OnceLock::new(),
             warnings: ArcSwap::from_pointee(LoggedWarnings::default()),
+            reach: ArcSwap::from_pointee(Vec::new()),
             #[cfg(test)]
             after_store: AfterStore::default(),
         }
@@ -575,6 +582,17 @@ impl Live {
             ..snapshot
         };
         activate(&snapshot);
+        // The entries of the zones on the default of `query_from`, with the revision before, kept
+        // before the store: a reader of the revision that ran and a reader of this one each find
+        // theirs. They read the keys of `zone.toml`, `[zones]` and the node, which an update of the
+        // zones alone does not change, so they hold for the revision whatever its set of zones.
+        if new {
+            self.keep_reach(
+                before.revision,
+                revision,
+                crate::zone_reach::reach_warnings(Some(&before), &snapshot),
+            );
+        }
         let published = Arc::new(snapshot);
         self.current.store(Arc::clone(&published));
         #[cfg(test)]
@@ -641,11 +659,31 @@ impl Live {
         });
     }
 
+    /// Keep `reach`, the entries of `revision`, beside those of `running`, the revision that runs,
+    /// and drop any other. Under the lock of a publish, so writers come one at a time.
+    fn keep_reach(
+        &self,
+        running: u64,
+        revision: u64,
+        reach: Vec<crate::revision_warnings::RevisionWarning>,
+    ) {
+        let mut next: Vec<_> = self
+            .reach
+            .load()
+            .iter()
+            .filter(|(at, _)| *at == running)
+            .cloned()
+            .collect();
+        next.push((revision, reach));
+        self.reach.store(Arc::new(next));
+    }
+
     /// The warnings of the revision that runs, as an answer of the API lists them
     /// ([`crate::revision_warnings::answer_list`]): the warnings of a key that the key set of now
     /// does not hold, then the warnings with no key that the publish of the revision logged, then
     /// those of a key of a forward that the set of now holds, cut at the cap, then the entry
-    /// `more`, then the exposures of its node.
+    /// `more`, then the entries of the zones that take the default of `query_from` that the publish
+    /// built with the revision before, then the exposures of its node.
     ///
     /// Where the kept list is not of the revision of [`Live::snapshot`] and of its set of zones,
     /// the list is built whole from the snapshot, with no revision before it: only a catalog zone
@@ -654,26 +692,38 @@ impl Live {
     /// the next revision, such as an RFC 2136 update that takes away an oversized record. Another
     /// publish can come between the call and its read of the snapshot, so the list is of the
     /// revision that runs at the read.
+    ///
+    /// The entries of the zones that take the default are those that the publish of the revision of
+    /// the snapshot kept, also after an update of the zones alone, which changes none of what they
+    /// read, and also between the store of a revision and the log of its warnings. Where none are
+    /// kept for it, as for the revision of a start, they are built with no revision before, so
+    /// `zone_reach_default` shows where any zone takes the default.
     pub fn warnings(&self) -> Vec<crate::revision_warnings::RevisionWarning> {
         use crate::revision_warnings::{
-            CappedWarnings, answer_list, answer_of, held_revision_warnings, key_revision_warnings,
+            CappedWarnings, answer_list, held_revision_warnings, key_revision_warnings,
+            revision_warnings,
         };
         let snapshot = self.snapshot();
         let keys = self.tsig_keys();
         let kept = self.warnings.load();
         let same = kept.revision == Some(snapshot.revision)
             && std::ptr::eq(kept.zones.as_ptr(), Arc::as_ptr(&snapshot.zones));
-        match same {
-            true => answer_list(
-                &CappedWarnings::joined(
-                    key_revision_warnings(&snapshot, keys.as_deref()),
-                    &kept.unkeyed,
-                    held_revision_warnings(&snapshot, keys.as_deref()),
-                ),
-                &snapshot.node,
+        let capped = match same {
+            true => CappedWarnings::joined(
+                key_revision_warnings(&snapshot, keys.as_deref()),
+                &kept.unkeyed,
+                held_revision_warnings(&snapshot, keys.as_deref()),
             ),
-            false => answer_of(None, &snapshot, keys.as_deref()),
-        }
+            false => CappedWarnings::of(revision_warnings(None, &snapshot, keys.as_deref())),
+        };
+        let reach = self
+            .reach
+            .load()
+            .iter()
+            .find(|(at, _)| *at == snapshot.revision)
+            .map(|(_, reach)| reach.clone())
+            .unwrap_or_else(|| crate::zone_reach::reach_warnings(None, &snapshot));
+        answer_list(&capped, &reach, &snapshot.node)
     }
 
     /// Make the query path use these zones, then put them in force here, in the snapshot that runs.
