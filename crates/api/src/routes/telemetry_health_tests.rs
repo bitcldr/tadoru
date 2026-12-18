@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use query_log::{
-    Effective, Emptied, Full, Left, LeftFile, Lifecycle, Off, OldCopy, Place, Reports, Retention,
-    Room, Root, Storage, StoreId, Unmeasured,
+    Effective, Emptied, Full, Left, LeftFile, Lifecycle, Off, OldCopy, Place, Reports, Room, Root,
+    StoreId, Unfit, Unmeasured,
 };
 
 use crate::telemetry_health::TelemetryHealth;
@@ -113,12 +113,7 @@ async fn the_full_report_alone_names_both_places() {
 #[test]
 fn each_reason_of_off_has_its_word() {
     let path = PathBuf::from("/run/tadoru/telemetry-x");
-    let unfit = Retention {
-        stats_max_age: std::time::Duration::from_secs(1826 * 86_400),
-        ..Retention::default()
-    }
-    .at(Storage::Memory, room(64))
-    .unwrap_err();
+    let unfit = Unfit::new(1826, room(64), 204, 571);
     let problem = || String::from("it failed");
     let cases = [
         (Off::NotLinux, "not_linux"),
@@ -229,12 +224,7 @@ fn each_reason_of_off_has_its_word() {
 /// counts, and the field says 128. Break: give the bare room of the counts.
 #[test]
 fn the_room_that_unfit_names_is_the_least_room_at_least() {
-    let unfit = Retention {
-        stats_max_age: std::time::Duration::from_secs(150 * 86_400),
-        ..Retention::default()
-    }
-    .at(Storage::Memory, room(32))
-    .unwrap_err();
+    let unfit = Unfit::new(150, room(32), 102, 47);
     assert!(unfit.room_needed_mib() < 128, "{}", unfit.room_needed_mib());
     let read = field(
         &node("telemetry_storage = \"memory\"\ntelemetry_memory_mib = 32\n"),

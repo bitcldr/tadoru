@@ -1,7 +1,7 @@
 //! The values of the settings of the query log: where `node.toml` asks the store to run
 //! (`telemetry_storage`), the room of a store in memory (`telemetry_memory_mib`), how long a row is
 //! kept and how much room the log takes (`retention_days`, `retention_mib` and
-//! `stats_retention_days`), and why the counts of a store in memory do not fit its room.
+//! `stats_retention_days`), and the figures of `Unfit`, the reason `unfit` that the health gives.
 //!
 //! Values alone, with `std` alone. `config` reads them from the files, and `query-log` places and
 //! bounds the store by them and re-exports them at its paths of before.
@@ -12,18 +12,13 @@ use std::time::Duration;
 /// A mebibyte, the unit of [`Room`].
 const MIB: u64 = 1024 * 1024;
 
-/// The octets of the share of the counts that one MiB of [`Room`] gives: three quarters of the MiB
-/// for the data, and a quarter of that for the counts. Exact,
-/// because a MiB divides by 16.
-const COUNTS_SHARE_PER_MIB: u64 = MIB / 4 * 3 / 4;
-
 /// Where `node.toml` asks the store to run: the value of `telemetry_storage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Storage {
-    /// `telemetry.sqlite` in the state root, as before a store could live in memory.
+    /// The tree of the log, `telemetry/`, in the state root.
     #[default]
     Disk,
-    /// `telemetry.sqlite` in `RUNTIME_ROOT/telemetry-<id>/`, on a memory mount that the start
+    /// The tree of the log is `RUNTIME_ROOT/telemetry-<id>/`, on a memory mount that the start
     /// verifies.
     Memory,
 }
@@ -47,8 +42,9 @@ impl Storage {
     }
 }
 
-/// The room of the mount that a store in memory may take: `telemetry_memory_mib`, its file, its
-/// `-wal`, its `-shm` and its free pages.
+/// The room of the mount that a store in memory may take, `telemetry_memory_mib`: the month files
+/// of the rollups take one half ([`Self::rollups_bytes`]), and the files of the log the other
+/// ([`Self::log_bytes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room(u32);
 
@@ -83,12 +79,6 @@ impl Room {
         self.0 as u64 * MIB
     }
 
-    /// Three quarters of the room: what the data that the prune keeps may take. The quarter left
-    /// is for the `-wal`, the `-shm` and the free pages.
-    pub const fn data_bytes(self) -> u64 {
-        self.bytes() / 4 * 3
-    }
-
     /// The half of the room that the month files of the rollups of the segment log take, in
     /// octets.
     pub const fn rollups_bytes(self) -> u64 {
@@ -118,57 +108,15 @@ impl Default for Room {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     pub max_age: Duration,
-    /// The room of the data of the file: the rows, the gap records, the hourly counts and their
-    /// lists. Free pages that SQLite reuses do not count. On the disk the write-ahead log does not
-    /// count either, and in memory it does.
+    /// The most room that the files of the log take on their disk, by their blocks
+    /// (`retention_mib`): its segments, the files set aside, and the files that a prune deleted
+    /// while a read still holds them. In memory, the half of the room for the log bounds it too
+    /// ([`Room::log_bytes`]).
     pub max_bytes: u64,
     /// How long the hourly counts and their lists are kept. Their own age, because a bucket
     /// outlives the rows it came from, which is what makes a question about last year
-    /// answerable. The lists can go before it, to their share of the size.
+    /// answerable. The lists can go before it.
     pub stats_max_age: Duration,
-}
-
-/// The part of [`Retention::max_bytes`] that the lists take at most, and the counts: one in four.
-const SHARE_OF: u64 = 4;
-
-impl Retention {
-    /// About the most that the hourly counts of one day take: 24 buckets with their types and
-    /// codes, at about 2.5 KiB an hour.
-    pub const COUNTS_PER_DAY: u64 = 60 * 1024;
-
-    /// A quarter of [`Self::max_bytes`]: the most that the three lists of the hours take
-    /// together, and the most that the hourly counts may take. So the rows keep at least half,
-    /// which is what an operator reads to find out why a name failed.
-    pub const fn share(&self) -> u64 {
-        self.max_bytes / SHARE_OF
-    }
-
-    /// The days of [`Self::stats_max_age`], each part of a day counted as a day, to the
-    /// nanosecond: a day and one nanosecond is two days.
-    pub const fn stats_days(&self) -> u64 {
-        const DAY: u64 = 24 * 60 * 60;
-        let seconds = self.stats_max_age.as_secs();
-        let part = !seconds.is_multiple_of(DAY) || self.stats_max_age.subsec_nanos() != 0;
-        seconds / DAY + part as u64
-    }
-
-    /// What the counts of [`Self::stats_max_age`] take at most, at [`Self::COUNTS_PER_DAY`] for
-    /// each day or part of one ([`Self::stats_days`]).
-    pub const fn counts_bytes(&self) -> u64 {
-        self.stats_days().saturating_mul(Self::COUNTS_PER_DAY)
-    }
-
-    /// Whether the counts fit their share: the rule of the store of before in memory, which prunes
-    /// the counts by age alone ([`Self::at`]). The configuration no longer judges it, because the
-    /// log of segments keeps the counts apart from the rows.
-    pub const fn counts_fit(&self) -> bool {
-        self.counts_bytes() <= self.share()
-    }
-
-    /// The most whole days of counts that the share of [`Self::max_bytes`] holds.
-    pub const fn most_days_of_counts(&self) -> u64 {
-        self.share() / Self::COUNTS_PER_DAY
-    }
 }
 
 impl Default for Retention {
@@ -182,43 +130,31 @@ impl Default for Retention {
     }
 }
 
-impl Retention {
-    /// The retention of a store at `storage`, with `room` for a store in memory.
-    ///
-    /// On the disk it is `self`. In memory, `max_bytes` is the smaller of itself and three quarters
-    /// of the room, and the counts of [`Self::stats_max_age`] must fit a quarter of that bound,
-    /// or the answer is why they do not. Only the store of before reads it, until that store goes.
-    pub fn at(self, storage: Storage, room: Room) -> Result<Self, Unfit> {
-        if storage == Storage::Disk {
-            return Ok(self);
-        }
-        let bounded = Self {
-            max_bytes: self.max_bytes.min(room.data_bytes()),
-            ..self
-        };
-        match bounded.counts_fit() {
-            true => Ok(bounded),
-            false => Err(Unfit {
-                days: bounded.stats_days(),
-                room,
-                days_that_fit: bounded.most_days_of_counts(),
-            }),
-        }
-    }
-}
-
 /// Why the counts of a store in memory do not fit its room: the reason that a node gives where its
-/// telemetry is off for it.
+/// telemetry is off for it. It holds its figures as data. The store of before judged them, and the
+/// log of segments, which keeps the counts apart from the rows, judges none, so no build gives
+/// this reason now. The health keeps its shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unfit {
     days: u64,
     room: Room,
     days_that_fit: u64,
+    room_needed_mib: u64,
 }
 
 impl Unfit {
-    /// The days of counts asked for, each part of a day counted as a day
-    /// ([`Retention::stats_days`]).
+    /// The reason that `days` days of counts do not fit `room`, where `days_that_fit` days fit,
+    /// and `days` need `room_needed_mib` MiB.
+    pub const fn new(days: u64, room: Room, days_that_fit: u64, room_needed_mib: u64) -> Self {
+        Self {
+            days,
+            room,
+            days_that_fit,
+            room_needed_mib,
+        }
+    }
+
+    /// The days of counts asked for, each part of a day counted as a day.
     pub const fn days(self) -> u64 {
         self.days
     }
@@ -233,13 +169,10 @@ impl Unfit {
         self.days_that_fit
     }
 
-    /// The least room, in MiB, whose data holds the counts of [`Self::days`]. Computed from the
-    /// days in 128 bits with one division that rounds up, so no product is cut short. It can pass
+    /// The least room, in MiB, that holds the counts of [`Self::days`]. It can pass
     /// [`Room::MOST`].
-    pub fn room_needed_mib(self) -> u64 {
-        let counts = u128::from(self.days) * u128::from(Retention::COUNTS_PER_DAY);
-        let needed = counts.div_ceil(u128::from(COUNTS_SHARE_PER_MIB));
-        u64::try_from(needed).unwrap_or(u64::MAX)
+    pub const fn room_needed_mib(self) -> u64 {
+        self.room_needed_mib
     }
 }
 
@@ -253,7 +186,7 @@ impl fmt::Display for Unfit {
             days = self.days,
             room = self.room.mib(),
             fit = self.days_that_fit,
-            needed = self.room_needed_mib(),
+            needed = self.room_needed_mib,
         )
     }
 }
