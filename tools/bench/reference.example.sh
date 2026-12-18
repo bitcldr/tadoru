@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The adapter of the reference server. Copy this file to the server machine, outside the checkout, make it
 # yours alone (`chmod 700`), and fill in each function. `side.sh` sources it and calls six functions. Run
 # `side.sh check-adapter --reference FILE` to see that it loads and names a version.
@@ -25,6 +26,8 @@
 
 # Says which kinds of query log the adapter can set, as "on off" or as "off". An adapter that cannot turn the
 # log on says "off", and the comparison runs without the row that has the log on.
+# side.sh reads this variable after it sources the file.
+# shellcheck disable=SC2034
 reference_query_log="on off"
 
 # Prints the version number of the server, on one line and nothing else.

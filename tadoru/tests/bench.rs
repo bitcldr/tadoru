@@ -664,47 +664,268 @@ fn the_roots_of_start_tadoru_validate_with_a_console() {
     }
 }
 
-/// The wait of `run.sh` counts a TXT answer only. What `dig` prints on a timeout is on its standard
-/// output as well, and the wait must not take it for an answer.
-#[test]
-fn the_wait_of_run_sh_takes_no_error_text_of_dig_for_an_answer() {
-    let script = bench("run.sh");
-    let start = script.find("wait_for() {").expect("run.sh has wait_for");
-    let end = start + script[start..].find("\n}\n").expect("wait_for ends") + 3;
-    let function = &script[start..end];
-    let tools = tempfile::tempdir().expect("a temporary directory");
-    let dig = tools.path().join("dig");
-    let write_dig = |body: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&dig, format!("#!/bin/sh\n{body}\n")).expect("dig is written");
-        std::fs::set_permissions(&dig, std::fs::Permissions::from_mode(0o755))
-            .expect("dig is made executable");
-    };
-    let run = |label: &str| {
-        let path = format!(
-            "{}:{}",
-            tools.path().display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                "{function}\nwait_for 127.0.0.1:5399 h00000.bench.example"
-            ))
-            .env("PATH", path)
-            .env("BENCH_WAIT_TRIES", "1")
-            .output()
-            .unwrap_or_else(|error| panic!("{label}: bash did not run: {error}"))
-    };
-    write_dig("echo ';; connection timed out; no servers could be reached'\nexit 9");
+/// The functions that `tools/bench/lib.sh` holds, in the order of the file. The benchmark scripts
+/// share them, so each one parses `dnsperf` and reads metrics the same way.
+const LIBRARY_FUNCTIONS: [&str; 8] = [
+    "wait_for",
+    "check_answers",
+    "check_blocked",
+    "platform",
+    "metric",
+    "metric_reading",
+    "dropped_text",
+    "stat_of",
+];
+
+/// The source line of the library, with the directive that lets shellcheck follow it.
+const SOURCE_DIRECTIVE: &str = "# shellcheck source=tools/bench/lib.sh";
+const SOURCE_LINE: &str = ". \"$here/lib.sh\"";
+
+/// The names of the functions that a script defines at column 0, in order.
+fn defined_functions(script: &str) -> Vec<String> {
+    script
+        .lines()
+        .filter_map(|line| line.split_once("() {").map(|(name, _)| name))
+        .filter(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// The index of the line of `script` that sources the library, after its directive.
+fn source_line_of(script: &str, name: &str) -> usize {
+    let lines: Vec<&str> = script.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == SOURCE_LINE)
+        .unwrap_or_else(|| panic!("tools/bench/{name} does not source lib.sh as `{SOURCE_LINE}`"));
     assert!(
-        !run("timeout").status.success(),
+        at > 0 && lines[at - 1] == SOURCE_DIRECTIVE,
+        "tools/bench/{name} sources lib.sh without `{SOURCE_DIRECTIVE}` on the line above, so \
+         shellcheck -x does not follow it"
+    );
+    at
+}
+
+/// `tools/bench/lib.sh` holds the shared functions, and `run.sh` sources it and defines none of them.
+///
+/// A copy left in `run.sh` wins over the library, because it is defined later. The tests of the
+/// library then test code that no run calls.
+#[test]
+fn the_library_holds_the_shared_functions_and_run_sh_none_of_them() {
+    let library = bench("lib.sh");
+    assert_eq!(
+        defined_functions(&library),
+        LIBRARY_FUNCTIONS,
+        "tools/bench/lib.sh defines other functions than the list"
+    );
+    let run = bench("run.sh");
+    let own = defined_functions(&run);
+    for name in LIBRARY_FUNCTIONS {
+        assert!(
+            !own.iter().any(|defined| defined == name),
+            "tools/bench/run.sh defines {name} again, which hides the one of lib.sh"
+        );
+        // A call is the name at the start of a command or of a command substitution, so a word
+        // of a message, such as "Server platform:", does not count.
+        let called = run.lines().map(str::trim_start).any(|line| {
+            !line.starts_with('#')
+                && (line.starts_with(&format!("{name} "))
+                    || line.contains(&format!("$({name} "))
+                    || line.contains(&format!("$({name})")))
+        });
+        assert!(called, "tools/bench/run.sh never calls {name} of lib.sh");
+    }
+    let at = source_line_of(&run, "run.sh");
+    let first = run
+        .lines()
+        .position(|line| line.contains("() {"))
+        .expect("run.sh defines a function");
+    assert!(
+        at < first,
+        "tools/bench/run.sh sources lib.sh after its first function"
+    );
+    source_line_of(&bench("scrape-test.sh"), "scrape-test.sh");
+}
+
+/// A bash that sources `tools/bench/lib.sh`, with a stand-in `dig` first on the path, and runs
+/// `call`. `die` prints its message and exits 1, as the one of `run.sh` does.
+fn with_library(dig: &str, call: &str, scratch: &std::path::Path) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = scratch.join("tools");
+    std::fs::create_dir_all(&tools).expect("the directory of the stand-in");
+    let stand_in = tools.join("dig");
+    std::fs::write(&stand_in, format!("#!/bin/sh\n{dig}\n")).expect("dig is written");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
+        .expect("dig is made executable");
+    let path = format!(
+        "{}:{}",
+        tools.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "die() {{ printf '%s\\n' \"$*\" >&2; exit 1; }}\n. \"$1\"\n{call}"
+        ))
+        .arg("bash")
+        .arg(root().join("tools/bench/lib.sh"))
+        .env("PATH", path)
+        .env("BENCH_WAIT_TRIES", "1")
+        .env("SERVER", "127.0.0.1:5399")
+        .env("GENERATOR", "192.0.2.7")
+        .env("SCRATCH", scratch)
+        .output()
+        .expect("bash runs")
+}
+
+/// The wait of the library counts a TXT answer only. What `dig` prints on a timeout is on its
+/// standard output as well, and the wait must not take it for an answer.
+#[test]
+fn the_wait_of_the_library_takes_no_error_text_of_dig_for_an_answer() {
+    let scratch = tempfile::tempdir().expect("a temporary directory");
+    let call = "wait_for 127.0.0.1:5399 h00000.bench.example";
+    let timeout = with_library(
+        "echo ';; connection timed out; no servers could be reached'\nexit 9",
+        call,
+        scratch.path(),
+    );
+    assert!(
+        !timeout.status.success(),
         "the wait took the timeout text of dig for an answer"
     );
-    write_dig("echo '\"xxxxxxxxxx\"'");
+    let answer = with_library("echo '\"xxxxxxxxxx\"'", call, scratch.path());
     assert!(
-        run("answer").status.success(),
+        answer.status.success(),
         "the wait did not take a TXT answer"
+    );
+}
+
+/// The whole text that `dig` prints for one answer, with the status and the answer line given.
+fn dig_text(status: &str, answer: &str) -> String {
+    format!(
+        "cat <<'EOF'\n;; ->>HEADER<<- opcode: QUERY, status: {status}, id: 1\n;; ANSWER SECTION:\n\
+         {answer}\n\n;; MSG SIZE  rcvd: 512\nEOF"
+    )
+}
+
+/// The checks of an answer stop the run on a wrong answer, and pass a right one.
+///
+/// A run that measures a server that answers REFUSED, the wrong records or no block measures
+/// nothing, and these two checks are the only thing that says so before the rate is taken.
+#[test]
+fn the_checks_of_an_answer_refuse_a_wrong_one() {
+    let scratch = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(scratch.path().join("blocked.txt"), "ads.example A\n")
+        .expect("blocked.txt is written");
+    let txt = "h00000.bench.example. 3600 IN TXT \"xxxxxxxxxxxxxxxxxxxx\"";
+    let blocked = |address: &str| format!("ads.example. 2 IN A {address}");
+
+    let good = with_library(&dig_text("NOERROR", txt), "check_answers", scratch.path());
+    assert!(
+        good.status.success() && String::from_utf8_lossy(&good.stdout).trim() == "512",
+        "check_answers did not pass a right answer and print its size: {}{}",
+        String::from_utf8_lossy(&good.stdout),
+        String::from_utf8_lossy(&good.stderr)
+    );
+    let block = with_library(
+        &dig_text("NOERROR", &blocked("0.0.0.0")),
+        "check_blocked",
+        scratch.path(),
+    );
+    assert!(
+        block.status.success(),
+        "check_blocked did not pass a block of 0.0.0.0: {}",
+        String::from_utf8_lossy(&block.stderr)
+    );
+
+    for (label, dig, call, said) in [
+        (
+            "REFUSED",
+            dig_text("REFUSED", txt),
+            "check_answers",
+            "answered REFUSED. Add 192.0.2.7 to allow_recursion",
+        ),
+        (
+            "a wrong TXT",
+            dig_text(
+                "NOERROR",
+                "h00000.bench.example. 3600 IN TXT \"yyyyyyyyyyyy\"",
+            ),
+            "check_answers",
+            "and the fixture says a run of x",
+        ),
+        (
+            "a block of another address",
+            dig_text("NOERROR", &blocked("192.0.2.1")),
+            "check_blocked",
+            "and a blocked name answers 0.0.0.0",
+        ),
+    ] {
+        let output = with_library(&dig, call, scratch.path());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.code() == Some(1) && stderr.contains(said),
+            "{call} did not stop on {label} with '{said}': {stderr}"
+        );
+    }
+}
+
+/// `tools/bench/scrape-test.sh` passes. It holds how a record reads the dropped-rows counter of
+/// the query log, through `dropped_text` of the library.
+#[test]
+fn the_scrape_test_passes() {
+    let output = Command::new("bash")
+        .arg(root().join("tools/bench/scrape-test.sh"))
+        .output()
+        .expect("bash runs");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("scrape-test: ok"),
+        "tools/bench/scrape-test.sh failed:\n{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The workflow lint runs the pinned shellcheck over every script of `tools/bench/`, after the
+/// step that puts it first on the path, and follows the library with `-x`.
+#[test]
+fn the_workflow_lint_checks_the_benchmark_scripts() {
+    let ci = std::fs::read_to_string(root().join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml is there");
+    let lines: Vec<&str> = ci.lines().map(str::trim).collect();
+    let at = |line: &str| {
+        lines
+            .iter()
+            .position(|found| *found == line)
+            .unwrap_or_else(|| panic!("ci.yml lacks `{line}`"))
+    };
+    let first = at("echo \"$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}\" >> \"$GITHUB_PATH\"");
+    let step = at("- name: shellcheck of the benchmark scripts");
+    let found = at("mapfile -t scripts < <(find tools/bench -name '*.sh' | sort)");
+    let floor = at(
+        "[ \"${#scripts[@]}\" -ge 8 ] || { echo \"::error::only ${#scripts[@]} scripts under tools/bench\"; exit 1; }",
+    );
+    let checked = at("shellcheck -x \"${scripts[@]}\"");
+    assert!(
+        first < step && step < found && found < floor && floor < checked && checked - step == 5,
+        "the step of shellcheck over tools/bench is not one step after the install of shellcheck"
+    );
+    let scripts = std::fs::read_dir(root().join("tools/bench"))
+        .expect("tools/bench")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".sh")
+        })
+        .count();
+    assert!(
+        scripts >= 8,
+        "tools/bench holds {scripts} scripts, under the floor of the step"
     );
 }
 

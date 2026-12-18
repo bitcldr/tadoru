@@ -151,7 +151,7 @@ validate_flags() {
 	[ -n "$UPSTREAM" ] || UPSTREAM="$GENERATOR:5301"
 	is_address "$UPSTREAM" || die "--upstream takes ADDR:PORT, and not '$UPSTREAM'"
 	for name in RUNS LENGTH WARMUP SETTLE; do
-		is_number "${!name}" && [ "${!name}" -gt 0 ] || die "--$(printf '%s' "$name" | tr 'A-Z_' 'a-z-') takes a whole number above 0"
+		{ is_number "${!name}" && [ "${!name}" -gt 0 ]; } || die "--$(printf '%s' "$name" | tr 'A-Z_' 'a-z-') takes a whole number above 0"
 	done
 	is_number "$IDLE_WAIT" || die "--idle-wait takes whole seconds"
 	set -f
@@ -162,7 +162,7 @@ validate_flags() {
 	done
 	[ -n "$LOADS" ] || die "--loads names no load"
 	for rate in $RATES; do
-		is_number "$rate" && [ "$rate" -gt 0 ] || die "--rates takes whole numbers above 0, and not '$rate'"
+		{ is_number "$rate" && [ "$rate" -gt 0 ]; } || die "--rates takes whole numbers above 0, and not '$rate'"
 	done
 	set +f
 	if [ -n "$ONLY" ]; then
@@ -303,6 +303,8 @@ sha256_here() {
 
 # The same sum, on the server machine.
 sha256_there() {
+	# The single quotes are meant: the shell on the server machine expands "$1".
+	# shellcheck disable=SC2016
 	remote sh -c 'if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi' sh "$1" |
 		awk '{print $1}'
 }

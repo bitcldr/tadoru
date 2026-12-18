@@ -393,7 +393,7 @@ cmd_idle() {
 		esac
 	done
 	is_number "$wait" || die "idle: --wait takes whole seconds"
-	is_number "$window" && [ "$window" -gt 0 ] || die "idle: --window takes whole seconds above 0"
+	{ is_number "$window" && [ "$window" -gt 0 ]; } || die "idle: --window takes whole seconds above 0"
 	if [ "$wait" -eq 0 ]; then
 		echo "idle: skipped"
 		return 0
@@ -485,7 +485,7 @@ cmd_sample() {
 	done
 	[ -n "$label" ] || die "sample needs --label"
 	for pid in ${pids[@]+"${pids[@]}"}; do
-		is_number "$pid" && [ "$pid" -gt 0 ] || die "sample: '$pid' is not a pid"
+		{ is_number "$pid" && [ "$pid" -gt 0 ]; } || die "sample: '$pid' is not a pid"
 	done
 
 	echo "sample: $label"
@@ -718,7 +718,7 @@ check_pid_value() {
 	[ -n "$pid" ] || die "the pid file holds no pid, so nothing is stopped"
 	is_number "$pid" || die "the pid file holds '$pid', which is not a pid"
 	[ "$pid" -gt 1 ] || die "the pid file holds pid $pid, and that is never stopped"
-	[ "$pid" -ne "$$" ] && [ "$pid" -ne "$PPID" ] || die "the pid file holds the pid of this script"
+	{ [ "$pid" -ne "$$" ] && [ "$pid" -ne "$PPID" ]; } || die "the pid file holds the pid of this script"
 }
 
 # The port of an ADDR:PORT is free: no UDP socket listens on it, or no TCP socket where the second
@@ -761,6 +761,8 @@ launch() {
 	chmod 600 "$pidfile"
 	identity=""
 	# The marker is how the wait below tells the shell from the program that replaced it.
+	# The single quotes are meant: the new shell expands its own $$, "$1" and "$@".
+	# shellcheck disable=SC2016
 	setsid sh -c 'echo $$ >"$1"; shift; exec "$@" # side-launch-marker' sh "$pidfile" "$@" \
 		</dev/null >"$log" 2>&1 &
 	for ((i = 0; i < 50; i++)); do
@@ -1054,6 +1056,8 @@ run_adapter() {
 	local function_name="$1" log="$2"
 	shift 2
 	command -v setsid >/dev/null || die "setsid is needed to run the adapter detached from the terminal"
+	# The single quotes are meant: the new shell expands "$1" and "$@".
+	# shellcheck disable=SC2016
 	setsid bash -c 'set -euo pipefail; . "$1"; shift; "$@"' bash "$SERVER_ARGS_REFERENCE" "$function_name" "$@" \
 		</dev/null >>"$log" 2>&1 &
 	wait $! || return 1
@@ -1066,7 +1070,7 @@ adapter_pids() {
 	out=$(bash -c 'set -euo pipefail; . "$1"; reference_pids' bash "$SERVER_ARGS_REFERENCE" 2>/dev/null) ||
 		die "reference_pids of $SERVER_ARGS_REFERENCE fails, so what is left of the server cannot be told"
 	for pid in $out; do
-		is_number "$pid" && [ "$pid" -gt 1 ] || continue
+		{ is_number "$pid" && [ "$pid" -gt 1 ]; } || continue
 		if alive "$pid"; then echo "$pid"; fi
 	done
 	return 0

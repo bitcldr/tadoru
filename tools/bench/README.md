@@ -15,12 +15,13 @@ The same page holds the two targets that a run is held against.
 | ---------------- | ----------------------------------------------------------------------- |
 | `queries.py`     | The four query files and the fixture zone, from a fixed seed           |
 | `run.sh`         | `serve` starts both instances, `upstream` the fixture upstream alone, `load` measures and prints a record |
+| `lib.sh`         | The functions that the scripts share: the wait for a server, the checks of an answer, the platform line, the readings of the metrics and of a `dnsperf` summary. `run.sh` sources it |
 | `side.sh`        | The readings of the server machine for a comparison: `facts`, `idle`, `sample`, `throttle-check` and `check-adapter` |
 | `compare.sh`     | The comparison of two servers, part one: the flags, the checks of both machines, the query files with their sums, `facts.md`, the plan and `--dry-run` |
 | `side-test.sh`   | A test of `side.sh` on fake /proc and /sys files, which `bench.rs` runs |
 | `reference.example.sh` | The template of the adapter of the other server, with six empty functions |
 | `profile.sh`     | A flame graph with the load beside it                                   |
-| `scrape-test.sh` | A test of how a record reads the dropped-rows counter                   |
+| `scrape-test.sh` | A test of how a record reads the dropped-rows counter, which `bench.rs` runs |
 | `config/`        | Two templates: the server under test, and the upstream with the answers |
 
 `tadoru/tests/bench.rs` holds all of it to the code. Every fixture file validates through the
@@ -83,7 +84,10 @@ read from `dns_querylog_dropped_total` before and after it. A server that drops 
 per query than one that keeps them, so a rate with a count above zero is not a rate to compare with
 one of zero. The line says what a failed scrape, an absent series and a counter that went down (a
 restart in the window) leave unknown, and prints no window count in those cases. `scrape-test.sh`
-holds that logic: run it with `bash tools/bench/scrape-test.sh`.
+holds that logic, in `dropped_text` of `lib.sh`. `tadoru/tests/bench.rs` runs it, and so can
+`bash tools/bench/scrape-test.sh`.
+
+`ci.yml` runs `shellcheck -x` over every script under `tools/bench/`, in the job of the workflow lint.
 
 `dnsperf` reports no latency percentiles. A record carries the average with its minimum and maximum,
 and the standard deviation, because those are what the tool gives.

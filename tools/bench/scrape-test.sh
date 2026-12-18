@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # A test of how `run.sh` reads the query log counter around a window: a failed scrape, an absent
 # series and a counter that went down each say what is unknown, and never print a count that is
-# not known. It runs the function `dropped_text` of `run.sh` as it stands.
+# not known. It runs the function `dropped_text` of `lib.sh`, which `run.sh` sources, as it stands.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-eval "$(sed -n '/^dropped_text() {/,/^}/p' "$here/run.sh")"
+# shellcheck source=tools/bench/lib.sh
+. "$here/lib.sh"
 
 failures=0
 expect() {

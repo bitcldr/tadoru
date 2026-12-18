@@ -844,6 +844,15 @@ jobs:
       - name: shellcheck of the installers
         run: shellcheck --shell=sh packaging/install.sh packaging/tadoru-install.sh
 
+      # The benchmark scripts. `-x` follows the library that they source. find also takes in any
+      # subdirectory that comes later, and the floor stops a step that checks nothing.
+      - name: shellcheck of the benchmark scripts
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(find tools/bench -name '*.sh' | sort)
+          [ "${#scripts[@]}" -ge 8 ] || { echo "::error::only ${#scripts[@]} scripts under tools/bench"; exit 1; }
+          shellcheck -x "${scripts[@]}"
+
       # The rules of cookbook/CONTRIBUTING.md that a script can hold: each script passes
       # shellcheck and can run, each recipe has a row in the index, and each row has a recipe.
       # Its README carries the Author line and the six headings, and its title in kebab case is
