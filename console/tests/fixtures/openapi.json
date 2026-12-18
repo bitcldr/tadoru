@@ -16247,7 +16247,7 @@
           },
           "local_root": {
             "$ref": "#/components/schemas/LocalRootHealth",
-            "description": "The local root, where the revision holds one that is on and not idle: `not_in_use` says why\nthe walk has not read its copy for more than 15 minutes, for a fault. Absent with no local\nroot, and for one that is off or idle. A dashboard alerts on `not_in_use`."
+            "description": "The local root, where the revision holds one that is on and not idle: `not_in_use` says why\nthe walk has not read its copy for more than 15 minutes, for a fault, and `serial_old` says\nthat the serial of the copy names a date more than 2 days back. Absent with no local root,\nand for one that is off or idle. A dashboard alerts on `not_in_use` and on `serial_old`."
           },
           "query_log": {
             "$ref": "#/components/schemas/QueryLogHealth",
@@ -17324,6 +17324,10 @@
           "zone": {
             "type": "string",
             "description": "The id of the zone."
+          },
+          "serial_old": {
+            "$ref": "#/components/schemas/SerialOld",
+            "description": "The warning of a copy whose serial names a date more than 2 days back, as\n`serial_age_days` of `GET /api/zones/{id}` counts it. This warning changes nothing of the\nuse of the copy. Absent otherwise, and where the server does not trust its clock."
           }
         }
       },
@@ -17368,6 +17372,12 @@
           "withdrawn": {
             "$ref": "#/components/schemas/LocalRootWithdrawn",
             "description": "When and why the walk withdrew the copy. Absent where it withdrew none, or where a copy\nloaded since."
+          },
+          "serial_age_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The days between the date that `serial` names, as the operator of the root writes it\n(`YYYYMMDDnn`), and the date of the wall clock, both in UTC. A date one day ahead counts 0.\nAbsent where no serial shows, where it names no date or one further ahead, and where the\nserver does not trust its clock.",
+            "minimum": 0
           }
         }
       },
@@ -23551,6 +23561,29 @@
             "format": "int32",
             "description": "The serial of the SOA record of the copy that it verified.",
             "minimum": 0
+          }
+        }
+      },
+      "SerialOld": {
+        "type": "object",
+        "description": "The serial of the copy of the root names a date more than 2 days back.",
+        "required": ["serial", "days", "words"],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its age in days, as `serial_age_days` counts it.",
+            "minimum": 0
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the copy.",
+            "minimum": 0
+          },
+          "words": {
+            "type": "string",
+            "description": "What it means, in plain words."
           }
         }
       }

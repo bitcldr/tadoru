@@ -3061,8 +3061,9 @@ export type Health = {
     live: boolean;
     /**
      * The local root, where the revision holds one that is on and not idle: `not_in_use` says why
-     * the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local
-     * root, and for one that is off or idle. A dashboard alerts on `not_in_use`.
+     * the walk has not read its copy for more than 15 minutes, for a fault, and `serial_old` says
+     * that the serial of the copy names a date more than 2 days back. Absent with no local root,
+     * and for one that is off or idle. A dashboard alerts on `not_in_use` and on `serial_old`.
      */
     local_root?: LocalRootHealth;
     /**
@@ -4017,6 +4018,12 @@ export type LocalRootHealth = {
      * The id of the zone.
      */
     zone: string;
+    /**
+     * The warning of a copy whose serial names a date more than 2 days back, as
+     * `serial_age_days` of `GET /api/zones/{id}` counts it. This warning changes nothing of the
+     * use of the copy. Absent otherwise, and where the server does not trust its clock.
+     */
+    serial_old?: SerialOld;
 };
 
 /**
@@ -4052,6 +4059,13 @@ export type LocalRootRow = {
      * loaded since.
      */
     withdrawn?: LocalRootWithdrawn;
+    /**
+     * The days between the date that `serial` names, as the operator of the root writes it
+     * (`YYYYMMDDnn`), and the date of the wall clock, both in UTC. A date one day ahead counts 0.
+     * Absent where no serial shows, where it names no date or one further ahead, and where the
+     * server does not trust its clock.
+     */
+    serial_age_days?: number;
 };
 
 /**
@@ -9840,6 +9854,24 @@ export type ZonemdVerificationRow = {
      * The serial of the SOA record of the copy that it verified.
      */
     serial: number;
+};
+
+/**
+ * The serial of the copy of the root names a date more than 2 days back.
+ */
+export type SerialOld = {
+    /**
+     * Its age in days, as `serial_age_days` counts it.
+     */
+    days: number;
+    /**
+     * The serial of the copy.
+     */
+    serial: number;
+    /**
+     * What it means, in plain words.
+     */
+    words: string;
 };
 
 /**
