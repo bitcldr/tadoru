@@ -2377,6 +2377,62 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/check
+
+Check a change of the `zone.toml` of zone `id`, with the body of `PATCH /api/zones/{id}`, as
+that `PATCH` would check it, and change nothing.
+
+The order is that of the `PATCH`: with a key, the ledger first at each try, then the checks of
+the zones that the `PATCH` runs, then the dry run. A refusal of those checks is judged under the
+lock of the applier, so a stale `If-Match` is the 409 of the save. The dry run judges the
+revision that runs, and pins nothing. The checks of the zones read the revision that the server
+published last. So where the two differ, the check reads the zones again and checks again, as
+the `PATCH` does where its revision moved.
+
+Role: `operator` or `admin`. The word of the socket does not count: no command of the command
+line sends it.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is |
+| header | `idempotency-key` | string | no | The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
+| body | `application/json` | object | yes | The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A key that the `PATCH` refuses, such as `name`, `kind` or a key that only the sync of a secondary catalog zone writes (`zone-key`), a key that does not read (`unreadable-key`), or a setting the server cannot use, with its file, setting and line, as the `PATCH` refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this check read the zones (`configuration-moving`), the check did not finish inside the write timeout (`still-checking`) and it wrote nothing, or the ledger did not answer for its key in time (`ledger-unread`). Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"notify":["198.51.100.53"]}' \
+  http://localhost/api/zones/{id}/check
+```
+
+```json
+{
+  "results_owed": false,
+  "revision": 41,
+  "unchanged": false,
+  "waits_for_restart": [],
+  "warnings": []
+}
+```
+
 ### POST /api/zones/{id}/checkpoint
 
 Checkpoint a zone: write the updates of its journal into `records.zone`, as a revision of its

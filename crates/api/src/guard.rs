@@ -538,6 +538,15 @@ pub const ROUTES: &[Route] = &[
         true,
         SETTINGS_BODY,
     ),
+    // No socket: no command of the command line checks a change of a zone. The body of the
+    // `PATCH`.
+    change(
+        Method::POST,
+        "/api/zones/{id}/check",
+        Needs::Operator,
+        false,
+        SETTINGS_BODY,
+    ),
     change(
         Method::DELETE,
         "/api/zones/{id}",

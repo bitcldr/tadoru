@@ -14,7 +14,7 @@ thread_local! {
 }
 
 /// A request with the token of the test server, and these headers.
-pub(super) fn send(
+pub(crate) fn send(
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
@@ -2239,7 +2239,7 @@ async fn a_key_keeps_the_refusal_of_its_check() {
 /// Put back a view of the zones from before the last change, as a route that read the view
 /// just before another writer landed sees it.
 #[cfg(debug_assertions)]
-pub(super) fn stale_view(manager: &config::ConfigManager, view: &config::command::view::ZoneView) {
+pub(crate) fn stale_view(manager: &config::ConfigManager, view: &config::command::view::ZoneView) {
     config::publish_view_for_tests(
         manager,
         config::command::view::ZoneView::for_tests(

@@ -342,14 +342,14 @@ pub async fn check(
         let payload = match built_on(&state, &asked, &id, &view.snapshot, deadline).await {
             Built::Payload(payload) => payload,
             Built::Refused(problem) => {
-                let judging = Judging {
+                let judging = crate::dry_run::Judging {
                     against: against.clone(),
                     base,
                     deadline,
                     held: Arc::clone(&place),
                     keep: charge.clone(),
                 };
-                match judged_in_view(&state, judging, problem).await {
+                match crate::dry_run::judged_in_view(&state, judging, problem).await {
                     Step::Answer(answer) => return answer,
                     Step::Again => continue,
                 }
@@ -415,56 +415,6 @@ pub async fn check(
         }
     }
     crate::routes::moving().into_response()
-}
-
-/// What the judge of a refusal of the view takes: `If-Match`, the revision of the view, the
-/// deadline of the check, and what its blocking task holds until it ends.
-struct Judging {
-    against: Option<config::Against>,
-    base: u64,
-    deadline: tokio::time::Instant,
-    /// The places of the check, which go back when the task ends, also past a `still-checking`.
-    held: Arc<crate::dry_run::Admitted>,
-    /// The charge of the body, whose words the refusal carries.
-    keep: Option<Arc<Charge>>,
-}
-
-/// Answer `problem`, a refusal that the check found against the view, as the save answers it before
-/// it records anything: a malformed or stale `If-Match` first, and a revision of the view that no
-/// longer runs is a check again. The check records nothing, so no command goes with it. The task
-/// waits for the lock of the applier, so it holds the places of the check and the charge of the
-/// body until it ends.
-async fn judged_in_view(state: &ApiState, judging: Judging, problem: Problem) -> Step {
-    let Judging {
-        against,
-        base,
-        deadline,
-        held,
-        keep,
-    } = judging;
-    let config = Arc::clone(&state.config);
-    let detail = problem.detail.clone();
-    let now = now_seconds();
-    let judging = tokio::task::spawn_blocking(move || {
-        let _held = held;
-        let _keep = keep;
-        config.refuse_on(None, None, against.as_ref(), &detail, base, now)
-    });
-    match tokio::time::timeout_at(deadline, judging).await {
-        Ok(Ok(Ok(()))) => Step::Answer(problem.into_response()),
-        Ok(Ok(Err(config::CommandError::Moved { .. }))) => Step::Again,
-        Ok(Ok(Err(error))) => Step::Answer(Problem::from(&error).into_response()),
-        Ok(Err(error)) => Step::Answer(
-            Problem::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "The convert could not be checked",
-                crate::problem::ended(&error).to_string(),
-            )
-            .into_response(),
-        ),
-        Err(_) => Step::Answer(crate::dry_run::still_checking().into_response()),
-    }
 }
 
 /// The answer of a check whose ledger read found the command of its key: a convert that landed is

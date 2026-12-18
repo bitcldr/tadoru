@@ -571,8 +571,9 @@ async fn the_role_of_the_row_lets_its_callers_through() {
 }
 
 /// The rows of the writes of a zone that a local root takes refuse a viewer before the handler
-/// runs, and let an operator through: the make of a zone, its change and its delete, its refresh
-/// and its convert. Break: `Needs::Operator` to a row that a viewer passes, on each of them.
+/// runs, and let an operator through: the make of a zone, its change, the check of its change and
+/// its delete, its refresh and its convert. Break: `Needs::Operator` to a row that a viewer
+/// passes, on each of them.
 #[tokio::test]
 async fn the_rows_of_the_zone_writes_refuse_a_viewer() {
     async fn ran() -> &'static str {
@@ -583,6 +584,7 @@ async fn the_rows_of_the_zone_writes_refuse_a_viewer() {
         axum::Router::new()
             .route("/api/zones", post(ran))
             .route("/api/zones/{id}", patch(ran).delete(ran))
+            .route("/api/zones/{id}/check", post(ran))
             .route("/api/zones/{id}/refresh", post(ran))
             .route("/api/zones/{id}/convert", post(ran))
             .route("/api/zones/{id}/convert/check", post(ran))
@@ -593,6 +595,7 @@ async fn the_rows_of_the_zone_writes_refuse_a_viewer() {
         ("POST", "/api/zones"),
         ("PATCH", "/api/zones/root"),
         ("DELETE", "/api/zones/root"),
+        ("POST", "/api/zones/root/check"),
         ("POST", "/api/zones/root/refresh"),
         ("POST", "/api/zones/root/convert"),
         ("POST", "/api/zones/root/convert/check"),

@@ -1,6 +1,8 @@
 //! The dry run of a change of `server.toml`, `node.toml`, `blocking.toml` or `clients.toml`:
 //! `POST /api/server/check`,
-//! `POST /api/node/check`, `POST /api/blocking/check` and `POST /api/clients/check`.
+//! `POST /api/node/check`, `POST /api/blocking/check` and `POST /api/clients/check`. And the dry
+//! run of a change of the `zone.toml` of one zone, `POST /api/zones/{id}/check`, which takes the
+//! body of `PATCH /api/zones/{id}` and runs its checks of the zones first ([`check_zone`]).
 //!
 //! A dry run checks a change the way the save of the same request checks it, and records nothing
 //! ([`config::ConfigManager::check`]). The body is the body of the `PATCH` as JSON, or the whole
@@ -22,7 +24,8 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse as _;
 use config::{Command, CommandError, Payload};
@@ -31,7 +34,9 @@ use tadoru_core::Revision;
 
 use crate::guard::Charge;
 use crate::problem::Problem;
-use crate::routes::{keyed_id, now_seconds, replace_payload, settings_payload, too_many_changes};
+use crate::routes::{
+    Step, keyed_id, now_seconds, replace_payload, settings_payload, too_many_changes,
+};
 use crate::settings_file::SettingsFile;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
@@ -230,13 +235,7 @@ pub(crate) async fn check_file(
     };
     match checked {
         Ok(dry) => answer(state, caller, dry),
-        Err(error) => Problem::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "The change could not be checked",
-            crate::problem::ended(&error).to_string(),
-        )
-        .into_response(),
+        Err(error) => task_ended(&error),
     }
 }
 
@@ -331,6 +330,48 @@ pub(crate) fn owing(problem: Problem) -> axum::response::Response {
         document.to_string(),
     )
         .into_response()
+}
+
+/// What the judge of a refusal of the view takes: `If-Match`, the revision of the view, the
+/// deadline of the check, and what its blocking task holds until it ends.
+pub(crate) struct Judging {
+    pub(crate) against: Option<config::Against>,
+    pub(crate) base: u64,
+    pub(crate) deadline: tokio::time::Instant,
+    /// The places of the check, which go back when the task ends, also past a `still-checking`.
+    pub(crate) held: Arc<Admitted>,
+    /// The charge of the body, whose words the refusal carries.
+    pub(crate) keep: Option<Arc<Charge>>,
+}
+
+/// Answer `problem`, a refusal that the check found against the view, as the save answers it before
+/// it records anything: a malformed or stale `If-Match` first, and a revision of the view that no
+/// longer runs is a check again. The check records nothing, so no command goes with it. The task
+/// waits for the lock of the applier, so it holds the places of the check and the charge of the
+/// body until it ends.
+pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: Problem) -> Step {
+    let Judging {
+        against,
+        base,
+        deadline,
+        held,
+        keep,
+    } = judging;
+    let config = Arc::clone(&state.config);
+    let detail = problem.detail.clone();
+    let now = now_seconds();
+    let judging = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        let _keep = keep;
+        config.refuse_on(None, None, against.as_ref(), &detail, base, now)
+    });
+    match tokio::time::timeout_at(deadline, judging).await {
+        Ok(Ok(Ok(()))) => Step::Answer(problem.into_response()),
+        Ok(Ok(Err(config::CommandError::Moved { .. }))) => Step::Again,
+        Ok(Ok(Err(error))) => Step::Answer(Problem::from(&error).into_response()),
+        Ok(Err(error)) => Step::Answer(task_ended(&error)),
+        Err(_) => Step::Answer(still_checking().into_response()),
+    }
 }
 
 /// Check a change of `server.toml` as its save would check it, and change nothing.
@@ -543,7 +584,224 @@ pub(crate) async fn check_clients(
     .await
 }
 
+/// Check a change of the `zone.toml` of zone `id`, with the body of `PATCH /api/zones/{id}`, as
+/// that `PATCH` would check it, and change nothing.
+///
+/// The order is that of the `PATCH`: with a key, the ledger first at each try, then the checks of
+/// the zones that the `PATCH` runs, then the dry run. A refusal of those checks is judged under the
+/// lock of the applier, so a stale `If-Match` is the 409 of the save. The dry run judges the
+/// revision that runs, and pins nothing. The checks of the zones read the revision that the server
+/// published last. So where the two differ, the check reads the zones again and checks again, as
+/// the `PATCH` does where its revision moved.
+///
+/// Role: `operator` or `admin`. The word of the socket does not count: no command of the command
+/// line sends it.
+#[utoipa::path(
+    post,
+    path = "/api/zones/{id}/check",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
+    ),
+    request_body(
+        content = Object,
+        description = "The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does",
+        example = json!({"notify": ["198.51.100.53"]}),
+    ),
+    responses(
+        (status = 200, body = CheckedChange, description = "The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false, "warnings": []})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A key that the `PATCH` refuses, such as `name`, `kind` or a key that only the sync of a secondary catalog zone writes (`zone-key`), a key that does not read (`unreadable-key`), or a setting the server cannot use, with its file, setting and line, as the `PATCH` refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this check read the zones (`configuration-moving`), the check did not finish inside the write timeout (`still-checking`) and it wrote nothing, or the ledger did not answer for its key in time (`ledger-unread`). Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+pub(crate) async fn check_zone(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+    path: Result<Path<String>, PathRejection>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    // The payload is made of the body, so each task that holds it keeps its charge until it ends.
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let id = match crate::zones::zone_id(path) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let text = match crate::problem::text_of(&body) {
+        Ok(text) => text,
+        Err(problem) => return problem.into_response(),
+    };
+    let payload = match settings_payload(&headers, &crate::zone_changes::meta_path(&id), &text) {
+        Ok(payload) => payload,
+        Err(problem) => return problem.into_response(),
+    };
+    let against = match crate::entity_tag::against(&headers) {
+        Ok(against) => against,
+        Err(problem) => return problem.into_response(),
+    };
+    let keyed = match keyed_id(&headers, &payload, &caller) {
+        Ok(keyed) => keyed,
+        Err(problem) => return problem.into_response(),
+    };
+    // A place of the checks, and one among the changes that wait, held until the last task ends.
+    let place = match admit(&state) {
+        Ok(place) => Arc::new(place),
+        Err(problem) => return problem.into_response(),
+    };
+    let deadline = tokio::time::Instant::now() + WRITE_TIMEOUT;
+    for _try in 0..crate::zone_changes::ATTEMPTS {
+        #[cfg(test)]
+        if _try > 0
+            && let Some(named) = &keyed
+        {
+            zone_tests::between_tries(named, &payload);
+        }
+        // With a key, the ledger first at each try, as the `PATCH` reads it: a change that landed
+        // or was refused under the key answers so, whatever the zones are now.
+        if let Some(named) = &keyed
+            && let Some(answer) = ledger_answer(&state, &caller, named, deadline).await
+        {
+            return answer;
+        }
+        #[cfg(test)]
+        zone_tests::VIEW_READS.with(|reads| reads.set(reads.get() + 1));
+        let Some(view) = state.config.zones().zone_view() else {
+            return crate::zone_changes::unpublished();
+        };
+        let base = view.snapshot.revision;
+        if let Some(problem) = crate::zone_changes::refused_in_view(&view.snapshot, &id, &payload) {
+            let judging = Judging {
+                against: against.clone(),
+                base,
+                deadline,
+                held: Arc::clone(&place),
+                keep: keep.clone(),
+            };
+            match judged_in_view(&state, judging, problem).await {
+                Step::Answer(answer) => return answer,
+                Step::Again => continue,
+            }
+        }
+        // The identifier of the save of this request, as `routes::change_on` derives it for the
+        // `PATCH`, with the revision of its view.
+        let id = match (&keyed, &against) {
+            (Some(named), _) => named.clone(),
+            (None, Some(against)) => config::command_id_against("api", &payload, against),
+            (None, None) => config::command_id("api", &payload, base),
+        };
+        let command = Command {
+            id,
+            origin: config::ChangeOrigin::Api {
+                user: caller.name.clone(),
+            },
+            revision: against.clone(),
+            payload: payload.clone(),
+        };
+        let config = Arc::clone(&state.config);
+        let now = now_seconds();
+        let held = Arc::clone(&place);
+        let held_keep = keep.clone();
+        let is_keyed = keyed.is_some();
+        let checking = tokio::task::spawn_blocking(move || {
+            let _held = held;
+            let _keep = held_keep;
+            let dry = match is_keyed {
+                true => config.check(&command, false, now),
+                false => config.check_without_key(&command, now),
+            };
+            // The revision that runs after the dry run, for a refusal, which names none.
+            let after = config.generations().current().ok().flatten();
+            (dry, after)
+        });
+        let Ok(checked) = tokio::time::timeout_at(deadline, checking).await else {
+            return still_checking().into_response();
+        };
+        let (dry, after) = match checked {
+            Ok(checked) => checked,
+            Err(error) => return task_ended(&error),
+        };
+        if judged_elsewhere(&dry.outcome, after, base) {
+            continue;
+        }
+        return answer(&state, &caller, dry);
+    }
+    crate::routes::moving().into_response()
+}
+
+/// Whether the dry run judged another revision than `base`, the revision of the view whose checks
+/// passed: a pass or an unchanged change by the revision that it names, and a refusal by `after`,
+/// the revision that ran after it. The repeat of a command that the ledger holds depends on no
+/// revision. A read of `after` that failed says nothing, so the answer goes out as it is.
+fn judged_elsewhere(
+    outcome: &Result<config::CheckedChange, CommandError>,
+    after: Option<u64>,
+    base: u64,
+) -> bool {
+    match outcome {
+        Ok(config::CheckedChange::Passed { revision, .. }) => *revision != Some(base),
+        Ok(config::CheckedChange::Unchanged { revision, .. }) => *revision != base,
+        Err(CommandError::AlreadyApplied(_)) => false,
+        Err(_) => after.is_some_and(|after| after != base),
+    }
+}
+
+/// The answer of the ledger for command `named`, read on a blocking thread until `deadline`: the
+/// answer of its repeat where the ledger holds it, as the save gives it, and `None` where it holds
+/// none or the command has not settled, which the dry run decides under the lock.
+async fn ledger_answer(
+    state: &ApiState,
+    caller: &auth::Caller,
+    named: &config::CommandId,
+    deadline: tokio::time::Instant,
+) -> Option<axum::response::Response> {
+    let config = Arc::clone(&state.config);
+    let named = named.clone();
+    let reading = tokio::task::spawn_blocking(move || config.repeat_of(&named));
+    match tokio::time::timeout_at(deadline, reading).await {
+        Ok(Ok(Ok(None) | Ok(Some(CommandError::Unfinished { .. })))) => None,
+        Ok(Ok(Ok(Some(error)))) => {
+            let dry = config::DryRun {
+                outcome: Err(error),
+                results_owed: false,
+            };
+            Some(answer(state, caller, dry))
+        }
+        Ok(Ok(Err(error))) => Some(Problem::from(&error).into_response()),
+        Ok(Err(error)) => Some(task_ended(&error)),
+        Err(_) => Some(crate::routes::ledger_unread().into_response()),
+    }
+}
+
+/// The 500 of a task of a check that ended with no answer.
+fn task_ended(error: &tokio::task::JoinError) -> axum::response::Response {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "The change could not be checked",
+        crate::problem::ended(error).to_string(),
+    )
+    .into_response()
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod warnings_tests;
+#[cfg(test)]
+mod zone_tests;

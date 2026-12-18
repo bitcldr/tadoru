@@ -11,6 +11,7 @@ use crate::ApiState;
 pub(super) const PATHS: &[&str] = &[
     "/api/zones",
     "/api/zones/{id}",
+    "/api/zones/{id}/check",
     "/api/zones/{id}/records",
     "/api/zones/{id}/records/import",
     "/api/zones/{id}/export",
@@ -37,6 +38,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
                 .patch(crate::zone_changes::patch)
                 .delete(crate::zone_changes::delete),
         )
+        .route("/zones/{id}/check", post(crate::dry_run::check_zone))
         .route(
             "/zones/{id}/records",
             get(crate::zones::records).post(crate::zone_records::change),
@@ -79,6 +81,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zones::one,
         crate::zone_changes::create,
         crate::zone_changes::patch,
+        crate::dry_run::check_zone,
         crate::zone_changes::delete,
         crate::zone_import::import,
         crate::zones::records,

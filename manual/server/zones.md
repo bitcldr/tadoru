@@ -62,6 +62,11 @@ the stub first, then make the zone again`. Its deletion keeps the journal, so a 
 under the id holds it too. It takes the settings of its `POST /api/zones`, and no `PATCH` after.
 This build has no way to delete that journal yet.
 
+`POST /api/zones/{id}/check` takes the same JSON object and checks it as the `PATCH` would, but
+writes nothing. It answers with the refusal that the `PATCH` gives, or with the revision in force
+and the warnings of the change, such as a server in `notify` that no transfer rule of the zone
+allows. Send the check before the save, and the save with the `If-Match` of the same read.
+
 ## The kinds of a zone
 
 `kind` in `zone.toml` says where the records of a zone are. A zone without it is a `primary`.

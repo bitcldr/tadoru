@@ -4829,6 +4829,10 @@ records, and the save settles that first. Read it as provisional. At most four c
 write path at once. Past that, a check answers 503 `too-many-changes` at once, so a save keeps at
 least four places. Send the check again in a moment.
 
+`POST /api/zones/{id}/check` checks a change of the settings of one zone the same way, with the
+body of `PATCH /api/zones/{id}`. It takes JSON alone, as that `PATCH` does, so another content type
+gets 415.
+
 Every failure a handler raises is a problem document, as `application/problem+json`. It
 carries a stable `type`, a `title` that is the same for every failure of that kind, and a
 `detail` about this one. [API Reference](api.md) lists the answers each route gives.

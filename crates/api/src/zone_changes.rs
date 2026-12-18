@@ -1505,13 +1505,7 @@ pub async fn patch(
         Ok(text) => text,
         Err(problem) => return problem.into_response(),
     };
-    let file = format!(
-        "{}/{}/{}",
-        zone_store::zones::DIR,
-        id.as_str(),
-        config::zones::META
-    );
-    let payload = match crate::routes::settings_payload(&headers, &file, &text) {
+    let payload = match crate::routes::settings_payload(&headers, &meta_path(&id), &text) {
         Ok(payload) => payload,
         Err(problem) => return problem.into_response(),
     };
@@ -1538,14 +1532,7 @@ pub async fn patch(
         // A zone of an operator, a stub zone or the local root. The kind is the applier's to
         // judge, on the files that land under its lock, and the base sends the change back here
         // where another writer moved the revision.
-        let refusal = match keep_owned_keys(&view.snapshot, &id, &payload) {
-            Err(problem) => Some(problem),
-            Ok(()) if !held_id(&view.snapshot, &id) => {
-                Some(crate::zones::no_zone(&view.snapshot, &id))
-            }
-            Ok(()) => None,
-        };
-        let step = match refusal {
+        let step = match refused_in_view(&view.snapshot, &id, &payload) {
             Some(problem) => {
                 let refusal = crate::routes::Refused {
                     identity: &payload,
@@ -1579,6 +1566,33 @@ pub async fn patch(
         }
     }
     crate::routes::moving().into_response()
+}
+
+/// The `zone.toml` of zone `id`, relative to the config root: the file that `PATCH` and its check
+/// change.
+pub(crate) fn meta_path(id: &zone::ZoneId) -> String {
+    format!(
+        "{}/{}/{}",
+        zone_store::zones::DIR,
+        id.as_str(),
+        config::zones::META
+    )
+}
+
+/// The refusal of `payload`, a change of the settings of zone `id`, that `snapshot` gives before
+/// any write: a key that the server owns ([`keep_owned_keys`]) first, then an id that holds no zone
+/// of an operator, no stub zone and no local root. `PATCH` and its check both judge it here, so the
+/// two answer one rule.
+pub(crate) fn refused_in_view(
+    snapshot: &config::Snapshot,
+    id: &zone::ZoneId,
+    payload: &config::Payload,
+) -> Option<Problem> {
+    match keep_owned_keys(snapshot, id, payload) {
+        Err(problem) => Some(problem),
+        Ok(()) if !held_id(snapshot, id) => Some(crate::zones::no_zone(snapshot, id)),
+        Ok(()) => None,
+    }
 }
 
 /// Refuse each `Set` and each `Unset` of `payload` whose key, read as the applier reads it, is
