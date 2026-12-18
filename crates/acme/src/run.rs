@@ -1573,10 +1573,8 @@ mod tests {
 
     /// The removals get their own deadline after the wait for a slow add: both records go, though
     /// the wait took longer than the removals may. The clock stops at the slow add, the last
-    /// exchange with the authority, so the order, the wait and the removals run on paused time and
-    /// a busy machine does not move their limits. Until the pause the order runs on real time, so
-    /// its limit leaves a busy machine room for the exchanges before the slow add: else the order
-    /// can end before that add, the clock never stops, and a removal takes its delay.
+    /// exchange with the authority, so the wait and the removals run on paused time. The order has
+    /// room for a busy machine before it: else the clock never stops, and a removal takes a delay.
     #[tokio::test(flavor = "current_thread")]
     async fn the_removals_get_their_own_deadline_after_a_slow_add() {
         let authority = Authority::start(Vec::new()).await;
