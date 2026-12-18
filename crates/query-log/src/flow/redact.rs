@@ -45,6 +45,8 @@ mod held_tests;
 #[cfg(test)]
 mod lists_tests;
 #[cfg(test)]
+mod load_tests;
+#[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
 mod months_tests;
