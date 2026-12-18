@@ -127,7 +127,7 @@ fn rooted_gated(root: &str, text: &str, server: &str, gate: Arc<ClockGate>) -> R
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let writer = config::take_local_roots_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = vec![
         Payload::CreateFile {
             path: meta(root),
@@ -182,7 +182,8 @@ fn boot_gated(
 ) -> Rooted {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
-    let manager = config::take_local_roots_for_tests(ConfigManager::open(&roots).unwrap())
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();

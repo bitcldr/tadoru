@@ -1,5 +1,5 @@
-//! A local root through the manager: the switch that keeps the kind out of a revision, and the one
-//! local root of a revision.
+//! A local root through the manager: each way a revision takes one, and the one local root of a
+//! revision.
 
 use tadoru_core::ChangeOrigin;
 
@@ -37,42 +37,136 @@ fn refusal(answer: Result<u64, CommandError>) -> crate::error::ConfigError {
     }
 }
 
-/// A manager that keeps the kind refused refuses a revision with a local root, naming `kind` of
-/// its `zone.toml`, and writes nothing, though the manager takes a secondary. With its own switch
-/// on, the same revision is taken, and the set of zones of the revision holds no zone at its id.
-/// Break: the refusal of the kind dropped from the judge of a revision.
-#[test]
-fn the_switch_keeps_a_local_root_out_of_a_revision() {
-    let (_dir, manager) = manager();
-    let before = manager.generations.current().unwrap();
-    let refused = refusal(write(&manager, "add-root", "root", LOCAL_ROOT));
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert!(
-        refused.to_string().contains("zones/root/zone.toml")
-            && refused.to_string().contains(
-                "\"local_root\", a kind of zone that this build reads and does not serve yet. \
-                 Delete the zone, and the walk asks the root servers"
-            ),
-        "{refused}"
-    );
-    assert_eq!(manager.generations.current().unwrap(), before);
-
-    let manager = manager.with_local_roots();
-    let revision = write(&manager, "add-root-on", "root", LOCAL_ROOT).expect("the kind is on");
-    assert_ne!(Some(revision), before);
+/// The id of the local root of the revision `revision` of `manager`, where it holds one, and
+/// whether the zones that answer clients hold none at its id or at the root.
+fn root_of(manager: &ConfigManager, revision: u64) -> (Option<String>, bool) {
     let snapshot = manager.snapshot_of(revision).unwrap();
+    let held = snapshot
+        .local_root
+        .as_ref()
+        .map(|root| root.id().as_str().to_owned());
     let zones = snapshot.zones.clone().check().unwrap();
-    assert!(zones.iter().all(|zone| zone.id().as_str() != "root"));
-    assert!(zones.iter().all(|zone| !zone.apex().is_root()));
+    let apart = zones
+        .iter()
+        .all(|zone| zone.id().as_str() != "root" && !zone.apex().is_root());
+    (held, apart)
 }
 
-/// With the switch on, a revision that adds a second local root under another id is refused,
+/// A manager with no hook takes a revision with a local root by a command: the revision
+/// holds it as its local root, and the zones that answer clients hold no zone at its id or at the
+/// root. Break: the judge refuses every revision that holds a local root.
+#[test]
+fn a_manager_takes_a_local_root_by_a_command() {
+    let (_dir, manager) = manager();
+    let revision = write(&manager, "add-root", "root", LOCAL_ROOT).expect("the kind is on");
+    assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    assert_eq!(
+        root_of(&manager, revision),
+        (Some(String::from("root")), true)
+    );
+}
+
+/// The first start adopts a config root that holds a local root, as a start of the
+/// binary does. Break: the judge refuses a local root in an adoption alone.
+#[test]
+fn the_first_start_adopts_a_local_root() {
+    let (dir, manager) = manager();
+    let place = dir.path().join("config").join("zones").join("root");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("zone.toml"), LOCAL_ROOT).unwrap();
+    let revision = manager.adopt(NOW).unwrap().expect("a first revision");
+    assert_eq!(
+        root_of(&manager, revision),
+        (Some(String::from("root")), true)
+    );
+}
+
+/// The watcher sends a `zone.toml` of a local root that an editor wrote into the config root of a
+/// running server as a command, which lands. The binary runs the watcher itself in
+/// `tadoru/tests/local_root_run.rs`. Break: the judge refuses every revision with a local root.
+#[test]
+fn the_watcher_takes_a_local_root_by_a_hand_edit() {
+    let (dir, manager) = manager();
+    let first = manager.adopt(NOW).unwrap().expect("a first revision");
+    let manager = std::sync::Arc::new(manager);
+    let place = dir.path().join("config").join("zones").join("root");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("zone.toml"), LOCAL_ROOT).unwrap();
+    let reconciler = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager));
+    let done = reconciler.reconcile(NOW + 10).unwrap();
+    assert!(done.refused.is_empty(), "{done:?}");
+    let edited = manager.generations.current().unwrap().unwrap();
+    assert_ne!(edited, first, "{done:?}");
+    assert_eq!(
+        root_of(&manager, edited),
+        (Some(String::from("root")), true)
+    );
+}
+
+/// The pass of a start takes a `zone.toml` of a local root that an editor wrote while the server
+/// was stopped. The binary runs that pass itself in `tadoru/tests/local_root_run.rs`. Break: the
+/// judge refuses every revision with a local root.
+#[test]
+fn the_pass_of_a_start_takes_a_local_root_written_while_stopped() {
+    let (dir, manager) = manager();
+    let first = manager.adopt(NOW).unwrap().expect("a first revision");
+    drop(manager);
+    let place = dir.path().join("config").join("zones").join("root");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("zone.toml"), LOCAL_ROOT).unwrap();
+    let stopped =
+        std::sync::Arc::new(ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap());
+    let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&stopped))
+        .reconcile_at_start(NOW + 10)
+        .unwrap();
+    assert!(done.refused.is_empty(), "{done:?}");
+    let started = stopped.generations.current().unwrap().unwrap();
+    assert_ne!(started, first, "{done:?}");
+    assert_eq!(
+        root_of(&stopped, started),
+        (Some(String::from("root")), true)
+    );
+}
+
+/// A rollback to a revision that holds a local root lands, and the revision in force
+/// holds the local root again. Break: the judge refuses a local root in a rollback alone.
+#[test]
+fn a_rollback_to_a_revision_with_a_local_root_lands() {
+    let (_dir, manager) = manager();
+    let with_root = write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
+    let delete = Command {
+        id: id("delete-root"),
+        origin: ChangeOrigin::Filesystem,
+        revision: None,
+        payload: Payload::DeleteFile {
+            path: std::path::PathBuf::from("zones/root/zone.toml"),
+        },
+    };
+    let without = manager.submit(delete, NOW + 10).unwrap().revision;
+    assert_eq!(root_of(&manager, without).0, None);
+    let back = Command {
+        id: id("back"),
+        origin: ChangeOrigin::Filesystem,
+        revision: None,
+        payload: Payload::Rollback { to: with_root },
+    };
+    let rolled = manager
+        .submit(back, NOW + 20)
+        .expect("the rollback")
+        .revision;
+    assert_eq!(manager.generations.current().unwrap(), Some(rolled));
+    assert_eq!(
+        root_of(&manager, rolled),
+        (Some(String::from("root")), true)
+    );
+}
+
+/// A revision that adds a second local root under another id is refused,
 /// naming both ids, and the running revision stays. Break: the rule of one local root dropped
 /// from the set.
 #[test]
 fn a_manager_refuses_a_second_local_root() {
     let (_dir, manager) = manager();
-    let manager = manager.with_local_roots();
     let first = write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
     let refused = refusal(write(&manager, "add-second", "the-root", LOCAL_ROOT));
     assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
@@ -94,7 +188,6 @@ fn a_manager_refuses_a_second_local_root() {
 #[test]
 fn a_change_of_the_settings_of_a_local_root_lands() {
     let (dir, manager) = manager();
-    let manager = manager.with_local_roots();
     write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
     let set = |name: &str, value: bool, at: i64| {
         let command = Command {
@@ -131,7 +224,7 @@ fn a_change_of_the_settings_of_a_local_root_lands() {
 #[test]
 fn a_local_root_over_a_journal_takes_no_change_of_kind() {
     use crate::command::journal::updates::tests::{add, command as update, serving_with};
-    let (_dir, manager, _live) = serving_with(ConfigManager::with_local_roots);
+    let (_dir, manager, _live) = serving_with(|manager| manager);
     manager
         .zones()
         .submit_update(update("u1", add("a", 1)), 110)
@@ -216,7 +309,7 @@ fn a_local_root_over_a_journal_takes_no_change_of_kind() {
 #[test]
 fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
     use crate::command::journal::updates::tests::{add, command as update, serving_with};
-    let (dir, manager, _live) = serving_with(ConfigManager::with_local_roots);
+    let (dir, manager, _live) = serving_with(|manager| manager);
     let zone = zone::ZoneId::new("example-test").unwrap();
     let origin = ChangeOrigin::Api {
         user: String::from("ops"),
@@ -308,7 +401,6 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
 #[test]
 fn a_journal_that_does_not_read_holds_no_file_of_a_local_root() {
     let (dir, manager) = manager();
-    let manager = manager.with_local_roots();
     write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
     let place = dir
         .path()

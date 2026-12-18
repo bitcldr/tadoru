@@ -60,7 +60,7 @@ impl crate::command::Locked<'_> {
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut checked = validate(files, &self.roots, revision, judged, &self.rows())?;
         // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
-        // the refusals of a secondary and of a catalog zone over a journal, and of a local root.
+        // the refusals of a secondary and of a catalog zone over a journal.
         let secondaries = crate::zones::secondaries_in_set(
             &self.roots.config.path,
             files,
@@ -68,7 +68,6 @@ impl crate::command::Locked<'_> {
         )?;
         self.refuse_secondaries_over_journals(&secondaries)?;
         self.refuse_catalogs(files)?;
-        self.refuse_local_roots(files)?;
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get()
             && let Some((contents, _)) = files.get(std::path::Path::new(crate::node::FILE))

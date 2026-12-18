@@ -126,16 +126,6 @@ pub fn local_root_in(
     Ok(found)
 }
 
-/// The ids of the local roots of the files of a set, as the applier holds them, by the `kind` of
-/// each `zone.toml`, in the order of the ids, with no other check: what the switch of the manager
-/// refuses. A file of a zone that is not text is refused, as the write path refuses it.
-pub(crate) fn local_roots_in_set(
-    root: &Path,
-    files: &crate::file_set::FileSet,
-) -> Result<Vec<ZoneId>, ConfigError> {
-    Ok(local_root_ids(&super::metas_of_set(root, files)?))
-}
-
 /// The ids of the local roots of `parts`, by the `kind` of each `zone.toml`, in the order of the
 /// ids, with no other check. A text that does not read says no kind.
 pub fn local_root_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<ZoneId> {

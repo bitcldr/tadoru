@@ -407,9 +407,9 @@ archive. A restore does these things with it:
 - It keeps each copy set aside.
 - It refuses an archive that names one of them.
 
-The copy of a secondary zone is never in the archive. It is `secondary.zone` in the directory of
-the zone under `zones/` of the state root. Its check `secondary.checked` is not in the archive
-either, nor `secondary.zone.damaged`, which a start set aside, nor a temporary file of the first
+The copy of a secondary zone is never in the archive, and neither is the copy of the local root.
+It is `secondary.zone` in the directory of the zone under `zones/` of the state root. Its check
+`secondary.checked` is not in the archive either, nor `secondary.zone.damaged`, which a start set aside, nor a temporary file of the first
 two. A copy holds serials that this node served, which the serial witness of the archive never saw.
 So a restore with `--yes` deletes each of these files, in the directory of every zone, under its
 mark and at each run:
@@ -424,7 +424,9 @@ mark and at each run:
   which deletes the rest.
 
 After the restore, each secondary zone serves nothing until it transfers again from its primaries.
-The preview and the run name each one.
+The local root has no copy either. Where the server walks from the root, the walk asks the root
+servers until the local root transfers again. The preview and the run name each secondary zone and
+the local root.
 
 Each refusal of a name of the machine covers two things. One is a name of the manifest. The other is
 a file that an archive unpacks and that its manifest does not list.
@@ -570,9 +572,7 @@ and in the shell's history.
 A restore checks the MAC of the archive first, where it has the passphrase. It then stages the
 archive and checks every checksum. It reads the configuration inside the archive's generations
 with the server's own reader, and it opens the control database and the credentials database. So a
-configuration or a schema that this build cannot read is refused before anything is replaced. So is
-a local root in the generation that the restore makes active, with `setting kind`, because this
-build reads the kind and serves no local root yet.
+configuration or a schema that this build cannot read is refused before anything is replaced.
 
 A zone frozen on this machine refuses the restore with the name of the zone and
 `tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while

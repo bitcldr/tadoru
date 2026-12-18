@@ -3501,10 +3501,9 @@ key = ["admin.corp.example"]       # a key of this server, from any address
 ### A local root
 
 A `local_root` zone is a copy of the root zone for the walk of this server (RFC 8806). The walk of
-the resolver can then read the root from the copy in place of a question to a root server. This
-build reads and checks the kind, and the server does not serve one yet: a change that writes one is
-refused, a hand edit and the first start that adopts the configuration root too. `tadoru config
-validate` of its directory refuses it in the same words.
+the resolver then reads the root from the copy in place of a question to a root server, where it
+walks from the root and validates. [A local copy of the root](zones.md#a-local-copy-of-the-root)
+says when the walk reads the copy, and what to watch.
 
 ```toml
 # zones/root/zone.toml: a copy of the root for the walk of this server

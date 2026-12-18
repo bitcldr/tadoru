@@ -87,7 +87,6 @@ pub use catalog_standing::{CatalogStanding, catalog_standing_in, catalog_standin
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
 pub(crate) use consumer_member::secondary_catalogs_in;
 use consumer_member::{ConsumerMember, Consumers};
-pub(crate) use local_root::local_roots_in_set;
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };
@@ -1059,7 +1058,7 @@ fn read_entry_with(
         ));
     }
     // The records of a static stub are read and checked first, so a mistake in them shows before
-    // the refusal of a kind that this build reads and does not serve.
+    // the checks of the kind.
     if let ZoneKind::Stub(stub) = checked.kind() {
         let source = match (stub.source(), records) {
             (StubSource::Static, Some(records)) => {
@@ -1417,33 +1416,6 @@ pub(crate) fn catalogs_in_set(
     files: &crate::file_set::FileSet,
 ) -> Result<Vec<ZoneId>, ConfigError> {
     Ok(catalog_ids(&metas_of_set(root, files)?))
-}
-
-/// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
-/// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
-/// under `root`: a local root. A manager that keeps the kind refused,
-/// a restore before it replaces anything, and `tadoru config validate` of a zone each refuse with
-/// it. A start does not judge the kind: a start that refused would take every answer down.
-///
-/// # Errors
-///
-/// Where `ids` holds an id.
-pub fn refuse_unserved_kind(root: &Path, kind: &str, ids: &[&ZoneId]) -> Result<(), ConfigError> {
-    let Some(first) = ids.first() else {
-        return Ok(());
-    };
-    // A primary at the root is refused, so a local root has one way out.
-    let way_out = match kind {
-        LOCAL_ROOT => "Delete the zone, and the walk asks the root servers",
-        _ => "Delete the zone, or make it again as a primary",
-    };
-    Err(ConfigError::invalid(
-        &root.join(DIR).join(first.as_str()).join(META),
-        "kind",
-        format!(
-            "is {kind:?}, a kind of zone that this build reads and does not serve yet. {way_out}"
-        ),
-    ))
 }
 
 /// Whether the `zone.toml` of `parts` says `kind = "stub"`. A file that does not read is not
@@ -2458,8 +2430,8 @@ pub(crate) fn check_without_set(
             unbuilt.build(&Catalogs::default(), &[], root)?;
             return Ok(());
         }
-        // A local root that reads is still refused, as the write path of this build refuses it.
-        Entry::LocalRoot(_) => return refuse_unserved_kind(root, LOCAL_ROOT, &[id]),
+        // A local root, read and checked with its keys. It holds no records to check.
+        Entry::LocalRoot(_) => return Ok(()),
     };
     let (zone, _) = *read;
     // A target inside the zone is checked against the zone alone. The set checks it again, where

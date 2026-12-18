@@ -529,8 +529,8 @@ fn the_ids_of_the_secondaries_of_a_set_come_from_the_kind() {
 }
 
 /// Test 31. The check of the set that a restore makes active takes a secondary, and a generation
-/// of the history does too. A local root in the same set is still refused, naming `kind` of its
-/// `zone.toml`, with its own words. Break: keep the secondary arm of the check of a set.
+/// of the history does too, and so does a set that holds a secondary and a local root together.
+/// Break: keep the secondary arm of the check of a set.
 #[test]
 fn the_check_of_a_restored_set_takes_a_secondary() {
     let meta = format!("{DIR}/corp/{META}");
@@ -550,15 +550,8 @@ fn the_check_of_a_restored_set_takes_a_secondary() {
         (meta.as_str(), SECONDARY_TEXT),
         (root_meta.as_str(), "name = \".\"\nkind = \"local_root\"\n"),
     ];
-    let refused = crate::check_set_of_running(root, &with_root).expect_err("a local root");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert_eq!(refused.file, root.join(&root_meta));
-    assert!(
-        refused
-            .to_string()
-            .contains("the walk asks the root servers"),
-        "{refused}"
-    );
+    let both = crate::check_set_of_running(root, &with_root);
+    assert!(both.is_ok(), "{both:?}");
 }
 
 /// The zone of the `zone.toml` of the secondary `corp.example` with `lines` after its name and its

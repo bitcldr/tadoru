@@ -487,8 +487,8 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
 
-// The local root of these tests needs a manager that takes the kind, through a hook of `config`
-// that a build with debug assertions alone holds.
+// These tests publish a view of the applier through a hook of `config` that a build with debug
+// assertions alone holds.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod local_root_tests;

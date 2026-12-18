@@ -1,7 +1,7 @@
 //! The local root in the read routes and the health report: the row of the list, the objects
 //! `secondary` and `local_root`, the proof that the report of the task follows this local root,
-//! and the warning of a copy out of use. Each server here takes the kind through the hook of
-//! `config`, and loads its copy through the load of the applier. The look of the slot is a closure
+//! and the warning of a copy out of use. Each server here loads its copy through the load of the
+//! applier. The look of the slot is a closure
 //! over a value that each test sets, and the report of the task is a value that each test stores.
 
 use std::time::Duration;

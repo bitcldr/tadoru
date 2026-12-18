@@ -117,22 +117,6 @@ pub fn older_build_for_tests(manager: &ConfigManager, on: bool) {
 #[allow(dead_code)]
 fn older_build_for_tests() {}
 
-/// Make `manager` take a revision that holds a local root, for a test of another crate that makes
-/// one. A manager refuses such a revision unless this or a builder of the crate turns it on, and
-/// the server does not turn it on yet.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[must_use]
-pub fn take_local_roots_for_tests(mut manager: ConfigManager) -> ConfigManager {
-    manager.takes.local_roots = true;
-    manager
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn take_local_roots_for_tests() {}
-
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// The count of files of a new set on this thread, where a test gave one in place of

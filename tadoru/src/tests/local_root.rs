@@ -212,8 +212,7 @@ impl Rig {
         let roots = roots_of(&dir);
         config::prepare(&roots).unwrap();
         state::testing::state_file(&roots.state.path).unwrap();
-        let writer =
-            config::take_local_roots_for_tests(config::ConfigManager::open(&roots).unwrap());
+        let writer = config::ConfigManager::open(&roots).unwrap();
         let files = vec![
             config::Payload::CreateFile {
                 path: PathBuf::from("zones/root/zone.toml"),
@@ -248,9 +247,9 @@ impl Rig {
     ) -> Self {
         let roots = roots_of(&dir);
         let live = Arc::new(config::Live::starting());
-        let manager =
-            config::take_local_roots_for_tests(config::ConfigManager::open(&roots).unwrap())
-                .with_live(Arc::clone(&live));
+        let manager = config::ConfigManager::open(&roots)
+            .unwrap()
+            .with_live(Arc::clone(&live));
         manager.witness().open_witness(unix_now()).unwrap();
         manager.recover(unix_now()).unwrap();
         let running = manager.verified_current().unwrap().unwrap();

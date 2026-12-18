@@ -7,13 +7,11 @@ use resolver::zonemd::ZonemdDistrust;
 
 use super::*;
 
-// These tests make a local root through a hook of `config` that a build with debug assertions
-// alone holds.
+// These tests write a hand edit past its check through a hook of `config` that a build with
+// debug assertions alone holds.
 #[cfg(debug_assertions)]
 mod follow;
-#[cfg(debug_assertions)]
 mod source;
-#[cfg(debug_assertions)]
 mod tries;
 
 fn address(text: &str) -> SocketAddr {

@@ -1,5 +1,4 @@
-//! A server of the tests with a local root: its manager takes the kind through the hook of
-//! `config`, a copy loads through the load of the applier, the look of the slot is a value that a
+//! A server of the tests with a local root: a copy loads through the load of the applier, the look of the slot is a value that a
 //! test sets, and the report of the task is a value that a test stores.
 
 use std::net::SocketAddr;
@@ -113,7 +112,7 @@ pub(crate) fn rooted_with(role: Role, meta: Option<&str>, server: &str) -> Roote
     if let Some(meta) = meta {
         files.push(file("zones/root/zone.toml", meta));
     }
-    let open = || config::take_local_roots_for_tests(config::ConfigManager::open(&roots).unwrap());
+    let open = || config::ConfigManager::open(&roots).unwrap();
     let writer = open();
     writer
         .submit(

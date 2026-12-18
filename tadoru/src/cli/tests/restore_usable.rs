@@ -391,13 +391,8 @@ fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
 }
 
 /// The staged archive of a server whose generation holds the zone `corp` of `adopted`, its
-/// `zone.toml`, with that file in the generation that the restore makes active replaced by
-/// `staged` where it is given. Gives the staged archive, the directory of the server, and the
-/// `zone.toml` of the zone in its state root.
-fn staged_with_zone(
-    adopted: &str,
-    staged: Option<&str>,
-) -> (state::backup::Staged, tempfile::TempDir, PathBuf) {
+/// `zone.toml`. Gives the staged archive and the directory of the server.
+fn staged_with_zone(adopted: &str) -> (state::backup::Staged, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| Decided {
         path: dir.path().join(name),
@@ -410,8 +405,6 @@ fn staged_with_zone(
     };
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    // A stub that learns its servers holds `zone.toml` alone, as a secondary and a local root do,
-    // so a staged generation of another kind differs in that one file.
     let zone = roots.config.path.join("zones").join("corp");
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(zone.join("zone.toml"), adopted).unwrap();
@@ -431,45 +424,86 @@ fn staged_with_zone(
     state::backup::write(&what, &archive).unwrap();
 
     let staging = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let in_generation = |root: &Path| {
-        root.join("generations")
-            .join("1")
-            .join("zones")
-            .join("corp")
-            .join("zone.toml")
-    };
-    let staged_meta = in_generation(&staging.directory.path().join("state"));
+    let staged_meta = staging
+        .directory
+        .path()
+        .join("state/generations/1/zones/corp/zone.toml");
     assert!(staged_meta.is_file(), "the archive carries the zone");
-    if let Some(meta) = staged {
-        std::fs::write(&staged_meta, meta).unwrap();
-    }
-    let running = in_generation(&roots.state.path);
-    (staging, dir, running)
+    (staging, dir)
 }
 
-/// A stub that learns its servers.
-const STUB: &str = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n";
-
-/// Test 33. An archive whose generation holds a secondary zone, which a manager adopted, restores:
-/// the check of the set that a restore makes active takes the kind. One whose generation holds a
-/// local root, written into the staged archive, is refused before anything is replaced, naming
-/// `kind` of its `zone.toml`, because the walk of this build does not read a local root, and the
-/// state root keeps its stub. Break: keep the refusal of a secondary in the check of the set that a
-/// restore makes active.
+/// Test 33. An archive whose generation holds a secondary zone, which a manager
+/// adopted, restores: the check of the set that a restore makes active takes the kind. So does one
+/// whose generation holds a local root that a manager adopted. Break: the check of the set that a
+/// restore makes active refuses either kind.
 #[test]
-fn an_archive_with_a_secondary_restores_and_one_with_a_local_root_is_refused() {
+fn an_archive_with_a_secondary_or_a_local_root_restores() {
     let secondary = "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n";
-    let (staged, _dir, _) = staged_with_zone(secondary, None);
+    let (staged, _dir) = staged_with_zone(secondary);
     usable_staged(&staged).expect("an archive with a secondary");
 
-    let (staged, _dir, running) =
-        staged_with_zone(STUB, Some("name = \".\"\nkind = \"local_root\"\n"));
-    let refused = usable_staged(&staged).expect_err("a local root is not served");
-    assert!(refused.contains("setting kind"), "{refused}");
+    let (staged, _dir) = staged_with_zone("name = \".\"\nkind = \"local_root\"\n");
+    usable_staged(&staged).expect("an archive with a local root");
+}
+
+/// The preview of a restore of an archive of a node that holds a local root says that
+/// the walk asks the root servers until the local root transfers again, and `tadoru restore --yes`
+/// records a revision that holds the local root. Break: the adoption that records the restore
+/// refuses a revision that holds a local root.
+#[test]
+fn a_restore_with_yes_puts_the_local_root_back() {
+    let (dir, roots) = crate::cli::tests::adopted_with_zone(crate::cli::tests::ZONE);
+    let place = roots.config.path.join("zones").join("root");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(
+        place.join("zone.toml"),
+        "name = \".\"\nkind = \"local_root\"\n",
+    )
+    .unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    let done = config::watcher::Reconciler::new(std::sync::Arc::new(manager))
+        .reconcile(200)
+        .unwrap();
+    assert!(done.refused.is_empty(), "{done:?}");
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    std::fs::remove_file(place.join("zone.toml")).unwrap();
+    std::fs::remove_dir(&place).unwrap();
+
+    let mut report = Vec::new();
+    crate::cli::restore::restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report)
+        .expect("the preview");
+    let report = String::from_utf8(report).unwrap();
     assert!(
-        refused.contains("the walk asks the root servers"),
-        "{refused}"
+        report.contains(
+            "is a local root. An archive holds no copy, so where the server walks from the root, \
+             the walk asks the root servers until it transfers again"
+        ),
+        "{report}"
     );
-    assert!(refused.contains("nothing was replaced"), "{refused}");
-    assert_eq!(std::fs::read_to_string(running).unwrap(), STUB);
+    crate::cli::restore::restore(&roots, &archive, None, true, "0.1.0").expect("the restore");
+    let manager = ConfigManager::open(&roots).unwrap();
+    let revision = manager.generations().current().unwrap().unwrap();
+    let restored = manager.snapshot_of(revision).unwrap();
+    assert_eq!(
+        restored.local_root.as_ref().map(|root| root.id().as_str()),
+        Some("root"),
+        "the restored revision"
+    );
+    // The adoption that records the restore is in the history as a revision in force, and its
+    // projection wrote the deleted `zone.toml` back into the config root.
+    let audit = manager.audit(0, 20).unwrap();
+    let recorded = audit
+        .iter()
+        .find(|row| row.id.as_str().starts_with("restore:"))
+        .expect("the command of the restore");
+    assert_eq!(recorded.state, tadoru_core::CommandState::Activated);
+    assert_eq!(recorded.revision.map(|at| at.value()), Some(revision));
+    assert_eq!(
+        std::fs::read_to_string(place.join("zone.toml"))
+            .ok()
+            .as_deref(),
+        Some("name = \".\"\nkind = \"local_root\"\n"),
+        "the restore put no zone.toml of the local root back"
+    );
 }

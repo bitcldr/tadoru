@@ -1234,8 +1234,8 @@ impl RestoreJudgment {
                 self.zone, self.apex
             ),
             RestoreOutcome::RootTransfersAgain => format!(
-                "zone {} ({}) is a local root. An archive holds no copy, so the walk asks the \
-                 root servers until it transfers again",
+                "zone {} ({}) is a local root. An archive holds no copy, so where the server \
+                 walks from the root, the walk asks the root servers until it transfers again",
                 self.zone, self.apex
             ),
         }

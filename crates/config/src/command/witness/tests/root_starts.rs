@@ -78,9 +78,7 @@ pub(super) fn root_left(
 /// A revision `name` at `now` that a process with no witness and the kind of a local root writes
 /// over `dir`, with the server stopped.
 pub(super) fn root_offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64) {
-    let writer = ConfigManager::open(&roots_of(dir))
-        .unwrap()
-        .with_local_roots();
+    let writer = ConfigManager::open(&roots_of(dir)).unwrap();
     writer.recover(now).unwrap();
     crate::command::hand_edit::uncheck_hand_edits();
     generation(&writer, name, payload, now);
@@ -103,7 +101,7 @@ pub(super) fn start_root_with(
     now: i64,
     before: impl FnOnce(&ConfigManager),
 ) -> (ConfigManager, Arc<Live>) {
-    let (manager, live) = opened_with(dir, now, ConfigManager::with_local_roots);
+    let (manager, live) = opened_with(dir, now, |manager| manager);
     before(&manager);
     replay(&manager, &live, true).unwrap();
     (manager, live)
@@ -515,7 +513,7 @@ fn start_root_between(
     now: i64,
     between: impl FnOnce(&mut crate::Unserved),
 ) -> (ConfigManager, Arc<Live>) {
-    let (manager, live) = opened_with(dir, now, ConfigManager::with_local_roots);
+    let (manager, live) = opened_with(dir, now, |manager| manager);
     let running = manager.generations.current().unwrap().unwrap();
     let mut snapshot = manager.snapshot_of(running).unwrap();
     between(&mut snapshot);
@@ -586,7 +584,7 @@ fn a_start_whose_row_fails_is_refused() {
         (NOW, NOW + i64::from(WEEK)),
         VERIFIED,
     );
-    let (manager, live) = opened_with(&dir, NOW + 100, ConfigManager::with_local_roots);
+    let (manager, live) = opened_with(&dir, NOW + 100, |manager| manager);
     fail_next_row(&manager);
     let refused = replay(&manager, &live, true);
     assert!(

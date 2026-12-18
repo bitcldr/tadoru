@@ -621,25 +621,15 @@ fn the_check_of_one_zone_takes_a_secondary() {
     assert_eq!(refused.setting.as_deref(), Some("serial"), "{refused}");
 }
 
-/// `tadoru config validate` of the folder of a local root refuses the kind, naming `kind`, as the
-/// write path of this build does, with the one way out, and names a fault of its files first.
-/// Break: the refusal of the kind taken out of the check of one zone.
+/// `tadoru config validate` of the folder of a local root takes it, as the write path
+/// does, and still names a fault of its files. Break: the check of one zone refuses the kind.
 #[test]
-fn the_check_of_one_zone_refuses_a_local_root() {
+fn the_check_of_one_zone_takes_a_local_root() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join(DIR).join("root");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join(META), LOCAL_ROOT_TEXT).unwrap();
-    let refused = check_one(&directory).expect_err("a local root");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert!(
-        refused.to_string().contains(
-            "is \"local_root\", a kind of zone that this build reads and does not serve yet. \
-             Delete the zone, and the walk asks the root servers"
-        ),
-        "{refused}"
-    );
-    assert!(!refused.to_string().contains("primary"), "{refused}");
+    check_one(&directory).expect("a local root");
     std::fs::write(
         directory.join(META),
         format!("{LOCAL_ROOT_TEXT}serial = \"increment\"\n"),

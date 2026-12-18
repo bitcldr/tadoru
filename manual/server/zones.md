@@ -84,6 +84,8 @@ allows. Send the check before the save, and the save with the `If-Match` of the 
 - `secondary`: the records are on other servers, its primaries. This server copies the zone from
   them by zone transfer, checks their serial at the times of the SOA record, and answers from its
   copy ([A secondary zone](configuration.md#a-secondary-zone)).
+- `local_root`: a copy of the root zone that the walk of this server reads in place of the root
+  servers. It answers no client ([A local copy of the root](#a-local-copy-of-the-root)).
 
 Any other word is refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the defaults `default_ttl`,
 `ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a primary.
@@ -1831,6 +1833,65 @@ a secondary catalog zone deletes each of its members in the same revision.
 The transfer of a catalog trusts the address of its primary, as the transfer of a secondary does:
 this build gives a catalog no TSIG key yet. No metric counts the syncs yet: the log line `a catalog
 zone changed its members` and the read of the zone show them.
+
+## A local copy of the root
+
+A local root is a copy of the root zone that the walk of this server reads in place of a root
+server (RFC 8806). The walk asks the root zone for each top-level domain that the cache does not
+hold, such as `com` or a mistyped `.lan`. With the copy, that question does not leave the server.
+A name under a top-level domain that does not exist gets its NXDOMAIN from memory, and an attack on
+the root servers does not stop the walk while the copy is good.
+
+Make it with `zones/root/zone.toml`, which [A local root](configuration.md#a-local-root) shows, or
+with `POST /api/zones` and `{"id": "root", "name": ".", "kind": "local_root"}`. The copy comes from a list of 16 addresses of the servers that offer the root zone to anybody,
+which ships in the build, or from the `primaries` that you write. That section has the keys and
+the refusals. A server holds one local root.
+
+The server takes the copy by zone transfer, as for a secondary zone, and keeps it current on the
+timers of the SOA record of the root. A copy goes in force only where each check passes: the
+signatures over its SOA and ZONEMD records chain to the trust anchors of the root, its ZONEMD
+digest matches, and it is not behind the copy before it. Each reply that the walk takes from the
+copy is then validated, as a reply of a root server is.
+
+The walk reads the copy only where all of these hold:
+
+- `resolution` is `recurse`, and `dnssec_validation` is `true`. Else the local root is idle.
+- `enabled` is not `false`.
+- The clock gate trusts the clock.
+- The copy is before its deadline, the expiry of its SOA record, and the signatures over its apex
+  have not ended.
+- No set that the root signs failed from the copy. Where one fails, the walk withdraws the copy,
+  and the server empties its cache and deletes its cache snapshot, so no answer that the copy
+  proved stays. A new copy from a source puts the local root back in use.
+
+Where the server walks from the root and one of the others does not hold, the walk asks the root
+servers at once, as with no local root. A server that forwards asks its forwarders, as before.
+
+What to read:
+
+- `GET /api/zones/root` says whether the walk reads the copy now in `local_root.in_use`, why not in
+  `local_root.reason`, and the serial of the copy. `GET /api/zones` gives `in_use` and `reason` in
+  the row of the zone. [The local root is not in use](troubleshooting.md#the-local-root-is-not-in-use)
+  says what each reason means.
+- The health report names a local root that has been out of use for more than 15 minutes for a
+  fault, in `local_root.not_in_use`.
+- The metrics `dns_local_root_*` count the replies of the copy and the questions that went to the
+  root servers, and give the serial of the copy. [A local copy of the
+  root](observability.md#a-local-copy-of-the-root) has them, and how to alert on a serial that
+  stops.
+
+An archive holds no copy of the local root. After a restore, where the server walks from the root,
+the walk asks the root servers until the local root transfers again.
+
+What this build does not do yet:
+
+- No warning of a copy whose serial is days old while it is still in force. The metric
+  `dns_local_root_serial` shows it.
+- A copy that already left force, and then fails a check of the walk, empties no cache.
+- A crash, a power cut, or a second signal during the stop, after a withdraw and before the delete
+  of the cache snapshot, leaves the snapshot. The next start restores its answers.
+- A restart puts a withdrawn copy back in use, because the server keeps the mark of a withdrawn
+  copy in memory alone. The copy stays in use until a set fails from it again or a new copy loads.
 
 ## Changing the kind of a zone
 

@@ -161,7 +161,7 @@ fn a_copy_of_the_root_that_fails_its_digest_is_no_copy_for_a_command() {
 #[test]
 fn the_preview_of_a_restore_names_the_local_root() {
     let dir = root_dir();
-    let manager = stopped(&dir).with_local_roots();
+    let manager = stopped(&dir);
     let revision = manager.generations.current().unwrap().unwrap();
     let restored = manager.snapshot_of(revision).unwrap();
     let lines: Vec<String> = RestoreJudgment::transfers_again(&restored)
@@ -171,8 +171,8 @@ fn the_preview_of_a_restore_names_the_local_root() {
     assert_eq!(
         lines,
         [
-            "zone root (.) is a local root. An archive holds no copy, so the walk asks the root \
-          servers until it transfers again"
+            "zone root (.) is a local root. An archive holds no copy, so where the server walks \
+             from the root, the walk asks the root servers until it transfers again"
         ]
     );
 }

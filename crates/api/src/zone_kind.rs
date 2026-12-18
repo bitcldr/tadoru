@@ -91,8 +91,6 @@ pub(crate) fn record_refused(state: &ApiState, id: &zone::ZoneId) -> Option<Resp
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
-// The local root of these tests needs a manager that takes the kind, through a hook of `config`
-// that a build with debug assertions alone holds.
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod local_root_tests;

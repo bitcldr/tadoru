@@ -567,13 +567,13 @@ pub(crate) fn is_local_root(snapshot: &config::Snapshot, id: &zone::ZoneId) -> b
 }
 
 /// An end of the look for a test: a closure, which the trait takes through its blanket impl.
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 pub(crate) fn look_of(
     seen: impl Fn(SystemTime, Option<u64>) -> LocalRootSeen + Send + Sync + 'static,
 ) -> Arc<dyn LocalRootLook> {
     Arc::new(seen)
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests;

@@ -94,7 +94,7 @@ fn rooted(sources: &[&Source]) -> Rooted {
         .iter()
         .map(|source| format!("\"{}\"", source.address))
         .collect();
-    let writer = config::take_local_roots_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = vec![
         Payload::CreateFile {
             path: PathBuf::from("zones/root/zone.toml"),
@@ -118,7 +118,8 @@ fn rooted(sources: &[&Source]) -> Rooted {
         .unwrap();
     drop(writer);
     let live = Arc::new(Live::starting());
-    let manager = config::take_local_roots_for_tests(ConfigManager::open(&roots).unwrap())
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();

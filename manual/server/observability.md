@@ -1134,6 +1134,19 @@ Log lines of a local root, beside the lines of a secondary zone:
 A start logs no warning before the first copy loads. A local root that becomes usable with no copy,
 after it was off or idle, warns `unloaded` once.
 
+To watch the refresh, as RFC 8806 section 3 asks, alert on two things. The first is
+`dns_local_root_in_use` at 0 on a server whose local root is on and not idle, or
+`local_root.not_in_use` in the health report, which says why. The second is
+`dns_local_root_serial` that has not moved for more than two days: the root changes its serial
+every day, even where nothing else changes, so a copy that keeps its serial does not refresh. A
+rule of Prometheus for the second, which holds only where a sample of two days before is there, so
+a server that started a short time ago does not fire it:
+
+```yaml
+- alert: LocalRootStale
+  expr: dns_local_root_serial > 0 and dns_local_root_serial == dns_local_root_serial offset 2d
+```
+
 ### The query log and the configuration
 
 | Metric                         | Type    | Labels | What it counts                                                  |

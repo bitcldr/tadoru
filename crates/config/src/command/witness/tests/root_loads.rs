@@ -78,7 +78,7 @@ pub(super) fn rooted_with(
 ) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     drop(manager);
-    let (manager, live) = opened_with(&dir, NOW + 100, |manager| takes(manager.with_local_roots()));
+    let (manager, live) = opened_with(&dir, NOW + 100, takes);
     replay(&manager, &live, true).unwrap();
     generation(
         &manager,

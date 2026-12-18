@@ -150,8 +150,37 @@ impl Snapshots {
         // The timer is made inside the block: one made before `block_on` enters the runtime has no
         // time driver to register with, and it panics.
         let _ = runtime.block_on(async { tokio::time::timeout(SNAPSHOT_STOPPING, finished).await });
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        held_after_stop();
     }
 }
+
+/// A hold of the stop of the snapshot for a test of the built binary, after its last write, while
+/// the listeners still answer. So a withdraw of the local root comes after the task ended. Where
+/// `TADORU_TEST_HOLD_AFTER_SNAPSHOT` names a path, this writes a file there and waits until the
+/// test removes it, a minute at most. Only a debug build with `test-support` holds it. Only
+/// dev-dependencies turn that feature on, those of the binary and of `front`, so a build of tests
+/// can hold it, and no build that ships does: a release build has no debug assertions.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+fn held_after_stop() {
+    let Some(path) = std::env::var_os("TADORU_TEST_HOLD_AFTER_SNAPSHOT") else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    if std::fs::write(&path, b"held").is_err() {
+        return;
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while path.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn held_after_stop() {}
 
 /// Whether the snapshot is on: an interval, and `store_names` on. A snapshot holds the names the
 /// house asked, so it follows the setting that says whether names may be kept.

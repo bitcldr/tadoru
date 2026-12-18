@@ -571,7 +571,6 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the local root, and the walk asks the root servers. The server serves no local root yet |
 | `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog`, `local_root` or `secondary_catalog` |
 | `is a key of a secondary catalog zone`              | Delete the key, or set `kind = "secondary_catalog"` (on a local root: delete the key) |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"` (on a local root: delete the key) |
@@ -779,7 +778,7 @@ than 15 minutes for a fault, in `local_root.not_in_use`.
 | `pending`        | The server does not follow the local root yet, as for a moment after a change. The copy of the revision before stays as it was | Read the zone again. No field of the tries shows until the server follows it |
 | `unloaded`       | No copy is in force yet                                                                       | Check that a source answers a transfer of `.`. `secondary.last_try` names each source that failed |
 | `expired`        | The copy passed its deadline with no check of a source that worked, or the signatures over its apex ended | Check the sources and the path to them. A check that works, or a new copy, puts it back in use |
-| `withdrawn`      | A set that the root signed failed from the copy, so the walk took the copy out. `local_root.withdrawn` names the set and why | A new copy from a source puts it back in use. A refresh with `{"full": true}` asks for one now. Check the trust anchors of the root |
+| `withdrawn`      | A set that the root signed failed from the copy, so the walk took the copy out. `local_root.withdrawn` names the set and why | A new copy from a source puts it back in use. A refresh with `{"full": true}` asks for one now. Check the trust anchors of the root. A restart also puts the copy back in use, until a set fails from it again or a new copy loads, because the server keeps the mark of a withdraw in memory alone |
 | `no-anchor`      | The trust anchors of the root hold no key                                                     | Fix the trust anchors. The health report names them in `dnssec.anchors`                  |
 | `clock`          | The server does not trust its clock, so an old copy could look current                       | Set the clock. The health report names its state in `clock`                              |
 
@@ -808,7 +807,6 @@ the `setting` in the answer say why:
 | 422    | `invalid-zone`          | `POST /api/zones` with `kind` `local_root` and a `name` that is not `.`, or the name `.` with another kind. `setting` is `name` | Send the name `.` with `kind` `local_root` alone. Any other zone is named for what it serves, such as `home.arpa` |
 | 422    | `invalid-zone`          | `POST /api/zones` of the local root with a key of another kind, such as `name_server`, `serial`, `zonemd` or `member_names`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `id`, `name`, `kind` and one to sixteen `primaries` alone, or no `primaries` for the built-in list |
 | 422    | `invalid-configuration` | `POST /api/zones` of a second local root, with `setting` `kind`. The words name both ids                | Keep one local root. Delete the other first                                            |
-| 422    | `invalid-configuration` | `POST /api/zones` of a local root, with `setting` `kind`, and the words `does not serve yet`           | This build serves no local root yet                                                    |
 | 422    | `invalid-configuration` | `PATCH /api/zones/{id}` of the local root with a key other than `enabled` and `primaries`, or with an empty list or more than 16 `primaries`. `setting` names the key | Send `enabled` or `primaries`. `primaries` as `null` takes the built-in list |
 
 ## A secondary catalog zone that a route refuses
@@ -870,7 +868,7 @@ failed`.
 | `soa`         | The copy holds no SOA record at its apex, or two that differ                | Fix the zone at the primary                                                          |
 
 The words `keys`, `signature`, `missing`, `unproved`, `clock` and `budget` come from the DNSSEC
-check of a copy of the root, which this build does not serve yet.
+check of a copy of the root ([The local root is not in use](#the-local-root-is-not-in-use)).
 
 ## A zone of yours at `localhost`
 

@@ -100,23 +100,6 @@ impl ConfigManager {
         Some(journalless_with_journal(kind, id, &trace))
     }
 
-    /// The refusal of a revision whose files `files` hold a local root, where this manager does not
-    /// take the kind ([`ConfigManager::with_local_roots`]). It names the `zone.toml` of the first.
-    /// Every write of a revision passes here, a hand edit and an adoption too.
-    pub(in crate::command) fn refuse_local_roots(
-        &self,
-        files: &crate::generation::FileSet,
-    ) -> Result<(), CommandError> {
-        if self.takes.local_roots {
-            return Ok(());
-        }
-        let root = &self.roots.config.path;
-        let ids = crate::zones::local_roots_in_set(root, files).map_err(CommandError::Invalid)?;
-        let ids: Vec<&zone::ZoneId> = ids.iter().collect();
-        crate::zones::refuse_unserved_kind(root, crate::zones::LOCAL_ROOT, &ids)
-            .map_err(CommandError::Invalid)
-    }
-
     /// The rows of the serial witness that a catalog zone of a set takes its serial from: the row
     /// of its apex as the judgment reads it, from the copy that each change of the rows stores, or
     /// none where this process holds no witness and no command of the witness opened its store.

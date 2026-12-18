@@ -1,7 +1,6 @@
 //! The writes of the local root: `POST /api/zones` with `kind: "local_root"` and each refusal of
 //! it, `PATCH` and `DELETE` of it, a convert into it, and the role of each of them: through the
-//! handlers alone, where the guard does not answer first, and through the whole router. Each
-//! server here takes the kind through the hook of `config`.
+//! handlers alone, where the guard does not answer first, and through the whole router.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -173,10 +172,11 @@ async fn each_refusal_of_a_new_local_root_names_its_setting() {
     }
 }
 
-/// A second local root at another id is refused by the applier, naming `kind` and both ids, and a
-/// manager without the switch refuses the kind, naming `kind`.
+/// A second local root at another id is refused by the applier, naming `kind` and both ids. A
+/// manager with no hook of a test makes the local root by `POST` on the socket, and the read
+/// of the zone gives its kind. Break: the judge refuses every revision that holds a local root.
 #[tokio::test]
-async fn the_applier_refuses_a_second_local_root_and_the_kind_behind_its_switch() {
+async fn the_applier_refuses_a_second_local_root_and_takes_the_first() {
     let rooted = rooted(Role::Operator, ROOT_META, RECURSE);
     let (status, answer) = rooted
         .send(
@@ -195,11 +195,29 @@ async fn the_applier_refuses_a_second_local_root_and_the_kind_behind_its_switch(
     let router = crate::testing::router(state, crate::Door::Socket);
     let body = json!({"id": "root", "name": ".", "kind": "local_root"});
     let (status, answer) = Rooted::send_on(&router, "POST", "/api/zones", Some(&body), false).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
-    let (kind, setting, detail) = problem(&answer);
-    assert_eq!(kind, "/problems/invalid-configuration", "{answer}");
-    assert_eq!(setting.as_deref(), Some("kind"), "{answer}");
-    assert!(detail.contains("does not serve yet"), "{detail}");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["revision"].as_u64().is_some(), "{answer}");
+    let (status, read) = Rooted::send_on(&router, "GET", "/api/zones/root", None, false).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["kind"], "local_root", "{read}");
+}
+
+/// The document still gives the `422` of `POST /api/zones` with the refusal of a second
+/// local root, and no longer says that this build serves no local root. Break: the old sentence
+/// put back in the answer of the route.
+#[test]
+fn the_document_no_longer_refuses_the_kind() {
+    use utoipa::OpenApi as _;
+    let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+    let refused = document["paths"]["/api/zones"]["post"]["responses"]["422"]["description"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        refused.contains("a second local root (`setting` `kind`)"),
+        "{refused}"
+    );
+    assert!(!refused.contains("serves no local root"), "{refused}");
 }
 
 /// The id of the local root is taken: a primary made at it, and a convert to it, are each `409
@@ -368,6 +386,42 @@ async fn a_patch_refuses_the_keys_that_a_local_root_does_not_take() {
         assert_eq!(named.as_deref(), Some(setting), "{body}: {answer}");
     }
     assert_eq!(meta_of(&rooted, "root").as_deref(), Some(ROOT_META));
+}
+
+/// `POST /api/zones/{id}/check` of the local root: a change that its `PATCH` takes passes, and the
+/// answer names the revision that it checked, and a key of a primary is refused with the `422` of
+/// the `PATCH`, naming the key. Neither changes the revision in force, its `zone.toml`, or the
+/// `zone.toml` of the checkout of the config root. Break: the routes do not find the local root
+/// (`held_id` without it).
+#[tokio::test]
+async fn a_check_of_a_change_of_the_local_root_writes_nothing() {
+    let rooted = rooted(Role::Operator, ROOT_META, RECURSE);
+    let before = rooted.manager.verified_current().unwrap();
+    let checkout = rooted
+        .manager
+        .roots()
+        .config
+        .path
+        .join("zones/root/zone.toml");
+    let checked_out = std::fs::read_to_string(&checkout).unwrap();
+    let body = json!({"enabled": false});
+    let (status, answer) = rooted
+        .send("POST", "/api/zones/root/check", Some(&body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["unchanged"], false, "{answer}");
+    assert!(answer["revision"].as_u64().is_some(), "{answer}");
+    let body = json!({"serial": "increment"});
+    let (status, answer) = rooted
+        .send("POST", "/api/zones/root/check", Some(&body))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let (kind, named, _) = problem(&answer);
+    assert_eq!(kind, "/problems/invalid-configuration", "{answer}");
+    assert_eq!(named.as_deref(), Some("serial"), "{answer}");
+    assert_eq!(rooted.manager.verified_current().unwrap(), before);
+    assert_eq!(meta_of(&rooted, "root").as_deref(), Some(ROOT_META));
+    assert_eq!(std::fs::read_to_string(&checkout).unwrap(), checked_out);
 }
 
 /// `DELETE` of the local root lands, and the next revision holds none. Break: the `404` of a

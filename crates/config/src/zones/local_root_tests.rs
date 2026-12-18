@@ -448,11 +448,11 @@ fn a_command_on_the_files_of_a_local_root_is_refused() {
     }
 }
 
-/// The check of the set that a restore makes active refuses a local root, naming `kind` of its
-/// `zone.toml`, before anything is replaced. A generation of the history keeps it, which the
-/// judge of a rollback refuses. Break: the refusal of the kind taken out of the check of a set.
+/// The check of the set that a restore makes active takes a local root, and so do the
+/// check of a set and a generation of the history. A second local root is still refused, naming
+/// `kind` of its `zone.toml`. Break: the check of the active set refuses the kind.
 #[test]
-fn the_check_of_a_restored_set_refuses_a_local_root() {
+fn the_check_of_a_restored_set_takes_a_local_root() {
     let meta = format!("{DIR}/root/{META}");
     let files = [
         ("node.toml", ""),
@@ -460,9 +460,22 @@ fn the_check_of_a_restored_set_refuses_a_local_root() {
         (meta.as_str(), LOCAL_ROOT_TEXT),
     ];
     let root = Path::new("/staged");
-    let refused = crate::check_set_of_running(root, &files).expect_err("a local root");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert_eq!(refused.file, root.join(&meta));
-    assert!(refused.to_string().contains("\"local_root\""), "{refused}");
+    let taken = crate::check_set_of_running(root, &files);
+    assert!(taken.is_ok(), "{taken:?}");
+    crate::check_set(root, &files).expect("a local root in a set");
     crate::check_set_of_history(root, &files).expect("a local root in the history");
+    let second = format!("{DIR}/the-root/{META}");
+    let two = [
+        ("node.toml", ""),
+        ("server.toml", ""),
+        (meta.as_str(), LOCAL_ROOT_TEXT),
+        (second.as_str(), LOCAL_ROOT_TEXT),
+    ];
+    let refused = crate::check_set_of_running(root, &two).expect_err("two local roots");
+    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    assert_eq!(refused.file, root.join(&second));
+    assert!(
+        refused.to_string().contains("is a local root too"),
+        "{refused}"
+    );
 }

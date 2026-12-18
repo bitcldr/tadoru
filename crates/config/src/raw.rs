@@ -1316,8 +1316,7 @@ pub struct Zone {
     /// `catalog`, a catalog zone (RFC 9432) whose records this server builds, `local_root`, a
     /// copy of the root zone for the walk of this server alone (RFC 8806), or
     /// `secondary_catalog`, a secondary whose records are a catalog zone of another server, from
-    /// which this server makes its members. This build serves a catalog zone and a secondary
-    /// catalog zone, and reads a local root and does not serve one yet.
+    /// which this server makes its members.
     pub kind: Option<String>,
     /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
     /// unless set. This build reads `false` and does not serve such a zone yet.

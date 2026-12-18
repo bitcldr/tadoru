@@ -273,6 +273,32 @@ fn validate_refuses_half_a_zone_and_names_the_directory() {
     assert!(problem.contains("not-an-address"), "{problem}");
 }
 
+/// `tadoru config validate` of the folder of a local root takes it, and still names a key of a
+/// primary in its `zone.toml`. Break: the check of one zone refuses the kind.
+#[test]
+fn validate_takes_the_folder_of_a_local_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let zone = dir.path().join("zones").join("root");
+    std::fs::create_dir_all(&zone).unwrap();
+    std::fs::write(
+        zone.join("zone.toml"),
+        "name = \".\"\nkind = \"local_root\"\n",
+    )
+    .unwrap();
+    let roots = Roots::platform_defaults();
+    let problem = validate(&zone, &roots, false, true).problem();
+    assert!(problem.is_none(), "{problem:?}");
+    std::fs::write(
+        zone.join("zone.toml"),
+        "name = \".\"\nkind = \"local_root\"\nserial = \"increment\"\n",
+    )
+    .unwrap();
+    let problem = validate(&zone, &roots, false, true)
+        .problem()
+        .unwrap_or_default();
+    assert!(problem.contains("serial"), "{problem}");
+}
+
 /// A relative path that climbs is refused rather than joined to the config root.
 ///
 /// `found` tries a relative path in the config root, so `../../etc/passwd` reached a

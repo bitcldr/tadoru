@@ -449,8 +449,7 @@ pub use hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, take_local_roots_for_tests,
-    uncheck_hand_edits_for_tests,
+    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
 };
 use ids::adopt_id;
 pub(crate) use ids::summarize;
@@ -661,8 +660,6 @@ pub struct ConfigManager {
     freeze_doubts: Mutex<witness::FreezeDoubts>,
     /// Whether each publish keeps the differences of its zones (`command/witness/lists.rs`).
     difference_lists: DifferenceLists,
-    /// The kinds of zone that this build reads and does not serve, which a revision can hold here.
-    takes: builders::Unserved,
     /// The commands that this process refused where the ledger did not take the write of `failed`,
     /// so their rows still say `staged` or `received`. Their revisions never ran, so a rollback
     /// and its difference refuse them as they refuse a row that says `failed`
@@ -776,7 +773,6 @@ impl ConfigManager {
             witness_serials: std::sync::Arc::default(),
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
-            takes: builders::Unserved::default(),
             unwritten_failures: Mutex::default(),
             spent_lists: Mutex::default(),
             owed_unconfirmed: std::sync::atomic::AtomicBool::new(true),
