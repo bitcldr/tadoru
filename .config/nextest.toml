@@ -26,3 +26,10 @@ fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 10 }
 retries = 0
 failure-output = "immediate-final"
+
+# The test of a segment of a later version in step 4 starts the flow again from each image of a
+# crash, so its time follows the load of the runner: two to four minutes, and once past ten. It
+# gets twenty minutes; each wait inside it still fails after its own limit.
+[[profile.ci.overrides]]
+filter = "package(query-log) & test(=flow::redact::clear_tests::a_segment_of_a_later_version_is_deleted_in_step_4)"
+slow-timeout = { period = "60s", terminate-after = 20 }
