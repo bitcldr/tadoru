@@ -1129,6 +1129,7 @@ Log lines of a local root, beside the lines of a secondary zone:
 | warn  | `the local root is not in use, and the walk asks the root servers` | `reason`, one of the reasons above except `useless`. Once at each change |
 | info  | `the local root is idle` | `reason`: `forwarding` or `not-validating` |
 | warn  | `a reply of the local root failed validation` | `name`, `type`, `fault`, `serial`. The walk withdraws the copy |
+| warn  | `the serial of the local root is old` | `serial`, `days`. The date that the serial of the copy in force names is more than 2 days back. Once for each new pair of the serial and its age, so once a day while the copy stays old, and again after a restart. The line changes nothing of the use of the copy |
 | warn  | `a copy of the root did not pass its checks` | `source`, `serial`, `step`, `reason`. The step is `shape`, `root_nsec3`, `apex`, `zonemd` or `witness`. A copy at a serial behind the one that the server holds, or at the same serial with other records, logs the step `witness` |
 
 A start logs no warning before the first copy loads. A local root that becomes usable with no copy,
@@ -1136,11 +1137,12 @@ after it was off or idle, warns `unloaded` once.
 
 To watch the refresh, as RFC 8806 section 3 asks, alert on two things. The first is
 `dns_local_root_in_use` at 0 on a server whose local root is on and not idle, or
-`local_root.not_in_use` in the health report, which says why. The second is
-`dns_local_root_serial` that has not moved for more than two days: the root changes its serial
-every day, even where nothing else changes, so a copy that keeps its serial does not refresh. A
-rule of Prometheus for the second, which holds only where a sample of two days before is there, so
-a server that started a short time ago does not fire it:
+`local_root.not_in_use` in the health report, which says why. The second is a serial that does not
+move: the root changes its serial every day, even where nothing else changes, so a copy that keeps
+its serial does not refresh. The health report says so in `local_root.serial_old`, where the date
+that the serial names is more than 2 days back, by a clock that the server trusts, and the log line
+above says it too. A rule of Prometheus for the second, which holds only where a sample of two days
+before is there, so a server that started a short time ago does not fire it:
 
 ```yaml
 - alert: LocalRootStale

@@ -82,8 +82,9 @@ pub struct Health {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
     /// The local root, where the revision holds one that is on and not idle: `not_in_use` says why
-    /// the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local
-    /// root, and for one that is off or idle. A dashboard alerts on `not_in_use`.
+    /// the walk has not read its copy for more than 15 minutes, for a fault, and `serial_old` says
+    /// that the serial of the copy names a date more than 2 days back. Absent with no local root,
+    /// and for one that is off or idle. A dashboard alerts on `not_in_use` and on `serial_old`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub local_root: Option<crate::zone_local_root::LocalRootHealth>,
@@ -1124,7 +1125,7 @@ pub(super) async fn health(
             .as_ref()
             .and_then(|report| discovery_health(&report.load())),
         zones,
-        local_root: crate::zone_local_root::health_of(&state, &snapshot, wall),
+        local_root: crate::zone_local_root::health_of(&state, &snapshot, (wall, instant)),
         expiry: crate::expiry::health_of(
             state
                 .expiry

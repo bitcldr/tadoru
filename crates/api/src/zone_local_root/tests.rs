@@ -16,6 +16,7 @@ use super::{LocalRootReason, LocalRootSeen, OutOfUse, SlotWithdrawn};
 use crate::zones::tests::call;
 
 pub(crate) mod harness;
+mod serial_age;
 
 use harness::{During, ROOT_META, Rooted, root_id, rooted, secs};
 
@@ -661,14 +662,24 @@ async fn a_root_made_again_before_the_first_sample_shows_nothing_of_it() {
         ..out(LocalRootReason::Expired, Duration::from_secs(3_600))
     });
     let zone = old.local_root.as_ref().unwrap();
-    let row = super::one_of(&rooted.state, &old, zone, std::time::SystemTime::now());
+    let row = super::one_of(
+        &rooted.state,
+        &old,
+        zone,
+        (std::time::SystemTime::now(), std::time::Instant::now()),
+    );
     let read = serde_json::to_value(&row).unwrap();
     assert_eq!(read["local_root"]["reason"], "pending", "{read}");
     assert!(read["local_root"].get("serial").is_none(), "{read}");
     assert!(read.get("serial").is_none(), "{read}");
     assert!(read["secondary"].get("copy").is_none(), "{read}");
     assert!(read["secondary"].get("last_try").is_none(), "{read}");
-    let health = super::health_of(&rooted.state, &old, std::time::SystemTime::now()).unwrap();
+    let health = super::health_of(
+        &rooted.state,
+        &old,
+        (std::time::SystemTime::now(), std::time::Instant::now()),
+    )
+    .unwrap();
     assert_eq!(health.not_in_use, None);
     // The control: the view of now shows the new root.
     let read = rooted.one().await;

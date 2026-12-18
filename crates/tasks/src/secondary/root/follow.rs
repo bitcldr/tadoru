@@ -71,6 +71,9 @@ pub(in crate::secondary) struct RootFollow {
     installed: Option<(Serial, ContentDigest)>,
     /// What the task last saw of the slot, or `None` before its first look.
     look: Option<observed::Look>,
+    /// The serial of the copy in force and its age in days, as the last line of an old serial
+    /// named them, so the line comes once for each new pair: once a day while the copy stays old.
+    aged: Option<(Serial, u32)>,
 }
 
 impl RootFollow {
@@ -91,6 +94,7 @@ impl RootFollow {
             usable: false,
             installed: None,
             look: None,
+            aged: None,
         }
     }
 

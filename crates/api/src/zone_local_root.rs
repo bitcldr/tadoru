@@ -14,18 +14,29 @@
 //! slot says of the use, because the walk still reads the slot.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use dns_proto::Serial;
 use serde::Serialize;
 use tadoru_core::UnixSeconds;
 use zone::copy::{CopyTimers, CopyTries, RootFollowed};
 
+use tadoru_core::serial_date::SERIAL_AGE_WARNING;
+
 use crate::ApiState;
 use crate::zone_secondary::{CopyRow, SecondaryRow, SecondaryState, ZonemdPolicy};
 
 /// How long a local root that is on and not idle stays out of use before the health report warns.
 pub const NOT_IN_USE_WARNING: Duration = Duration::from_secs(15 * 60);
+
+/// The words of the warning of an old serial, with no address, as for `not_in_use`.
+fn serial_old_words() -> String {
+    format!(
+        "the serial of the copy of the local root names a date more than {SERIAL_AGE_WARNING} days \
+         back, so no new copy came. This warning changes nothing of the use of the copy. Check \
+         that a source of the root answers, and ask for a refresh with full"
+    )
+}
 
 /// The look of the slot that the walk reads the copy of the root from, which the binary
 /// implements over the slot, the trust anchors and the clock gate of the walk.
@@ -187,6 +198,13 @@ pub struct LocalRootRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub withdrawn: Option<LocalRootWithdrawn>,
+    /// The days between the date that `serial` names, as the operator of the root writes it
+    /// (`YYYYMMDDnn`), and the date of the wall clock, both in UTC. A date one day ahead counts 0.
+    /// Absent where no serial shows, where it names no date or one further ahead, and where the
+    /// server does not trust its clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub serial_age_days: Option<u32>,
 }
 
 /// When and why the walk withdrew the copy of the root.
@@ -250,6 +268,25 @@ pub struct LocalRootHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub not_in_use: Option<NotInUse>,
+    /// The warning of a copy whose serial names a date more than 2 days back, as
+    /// `serial_age_days` of `GET /api/zones/{id}` counts it. This warning changes nothing of the
+    /// use of the copy. Absent otherwise, and where the server does not trust its clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub serial_old: Option<SerialOld>,
+}
+
+/// The serial of the copy of the root names a date more than 2 days back.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SerialOld {
+    /// The serial of the copy.
+    #[schema(value_type = u32)]
+    #[serde(with = "config::serial_number")]
+    pub serial: Serial,
+    /// Its age in days, as `serial_age_days` counts it.
+    pub days: u32,
+    /// What it means, in plain words.
+    pub words: String,
 }
 
 /// Why the walk has not read the copy of the root for more than 15 minutes.
@@ -441,15 +478,13 @@ pub(crate) fn one_of(
     state: &ApiState,
     snapshot: &config::Snapshot,
     zone: &config::zones::LocalRootZone,
-    now: SystemTime,
+    (now, instant): (SystemTime, Instant),
 ) -> crate::zones::ZoneRow {
     let judged = judge(state, snapshot, zone, now);
     let book = book_of(judged.local.as_ref(), zone.id());
     let mut row = row_with(zone, &judged);
     let slot = judged.slot.as_ref();
-    let serial = slot
-        .and_then(|seen| seen.serial)
-        .or_else(|| book.map(config::HeldRoot::serial));
+    let serial = shown_serial(&judged, zone);
     row.local_root = Some(LocalRootField::Whole(LocalRootRow {
         in_use: judged.in_use,
         reason: judged.reason,
@@ -464,6 +499,7 @@ pub(crate) fn one_of(
                 at: UnixSeconds::of(withdrawn.at),
                 detail: withdrawn.detail.clone(),
             }),
+        serial_age_days: serial.and_then(|serial| age_of(state, serial, (now, instant))),
     }));
     row.secondary = Some(secondary_row(zone, book, &judged, now));
     if book.is_some()
@@ -535,7 +571,7 @@ fn secondary_row(
 pub(crate) fn health_of(
     state: &ApiState,
     snapshot: &config::Snapshot,
-    now: SystemTime,
+    (now, instant): (SystemTime, Instant),
 ) -> Option<LocalRootHealth> {
     let zone = snapshot.local_root.as_ref()?;
     if config::RootUse::of(zone, &snapshot.server) != config::RootUse::Usable {
@@ -552,10 +588,42 @@ pub(crate) fn health_of(
             since: UnixSeconds::of(out.since),
             words: reason.words().to_owned(),
         });
+    let serial_old = shown_serial(&judged, zone)
+        .and_then(|serial| Some((serial, age_of(state, serial, (now, instant))?)))
+        .filter(|(_, days)| *days > SERIAL_AGE_WARNING)
+        .map(|(serial, days)| SerialOld {
+            serial,
+            days,
+            words: serial_old_words(),
+        });
     Some(LocalRootHealth {
         zone: zone.id().as_str().to_owned(),
         not_in_use,
+        serial_old,
     })
+}
+
+/// The serial that the read of `zone` shows, as `judged`: the serial of the look of the slot where
+/// the read proved it of this local root, else the serial of the copy of the book.
+fn shown_serial(judged: &Judged, zone: &config::zones::LocalRootZone) -> Option<Serial> {
+    judged
+        .slot
+        .as_ref()
+        .and_then(|seen| seen.serial)
+        .or_else(|| book_of(judged.local.as_ref(), zone.id()).map(config::HeldRoot::serial))
+}
+
+/// The age of `serial` in days at `(now, instant)`, where the clock gate of `state` trusts the
+/// wall clock: a witness, or a grace window that ended with the clock past its floor. A state with
+/// no gate, which only a test builds, trusts no clock.
+fn age_of(state: &ApiState, serial: Serial, (now, instant): (SystemTime, Instant)) -> Option<u32> {
+    let gate = state.clock.as_ref()?;
+    match gate.clock(now, instant) {
+        tadoru_core::clock::Clock::Synchronized | tadoru_core::clock::Clock::Assumed => {
+            tadoru_core::serial_date::serial_age_days(serial.value(), now)
+        }
+        tadoru_core::clock::Clock::Wrong | tadoru_core::clock::Clock::Unconfirmed => None,
+    }
 }
 
 /// Whether `snapshot` holds `id` as its local root.

@@ -789,12 +789,9 @@ pub async fn one(
             return problem.into_response();
         }
         let journal = journal_of(&state, &id).await;
-        let mut row = crate::zone_local_root::one_of(
-            &state,
-            &view.snapshot,
-            local,
-            std::time::SystemTime::now(),
-        );
+        // Both clocks are read once, so the gate judges the wall clock that the age counts from.
+        let at = (std::time::SystemTime::now(), std::time::Instant::now());
+        let mut row = crate::zone_local_root::one_of(&state, &view.snapshot, local, at);
         row.journal = Some(journal);
         let answer = tagged(&state, view.snapshot.revision, Json(row)).await;
         return ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response();

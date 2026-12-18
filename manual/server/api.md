@@ -6543,7 +6543,7 @@ Whether the server is answering, and what it is answering with.
 | `listen` | array of string | yes | Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@` with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`. |
 | `listener_devices` | array of [`ListenerDeviceHealth`](#schema-listenerdevicehealth) | no | Each served listener with a device whose sockets do not all hold the index of the device of the name of its entry, as the server last read them, every 10 seconds. It lists the faults that a read saw, not every listener. A socket on an index that no device has takes no query. A restart binds the device of the name, once a device has it. It gives the kernel index of the device of the sockets, the index of the device that has the name now, and the new name of a renamed device. Absent where every socket holds the device of its name, on a system that is not Linux, and on the answer that needs no credential. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
-| `local_root` | [`LocalRootHealth`](#schema-localroothealth) | no | The local root, where the revision holds one that is on and not idle: `not_in_use` says why the walk has not read its copy for more than 15 minutes, for a fault. Absent with no local root, and for one that is off or idle. A dashboard alerts on `not_in_use`. |
+| `local_root` | [`LocalRootHealth`](#schema-localroothealth) | no | The local root, where the revision holds one that is on and not idle: `not_in_use` says why the walk has not read its copy for more than 15 minutes, for a fault, and `serial_old` says that the serial of the copy names a date more than 2 days back. Absent with no local root, and for one that is off or idle. A dashboard alerts on `not_in_use` and on `serial_old`. |
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the log opens, `ready` once its flow runs, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A log that is `ready` can still drop questions or refuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and `redaction_stopped`. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
@@ -6999,6 +6999,7 @@ The local root in the health report.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `not_in_use` | [`NotInUse`](#schema-notinuse) | no | The warning of a copy that is out of use for more than 15 minutes for a fault. Absent while the walk reads the copy, and for a moment after a change. |
+| `serial_old` | [`SerialOld`](#schema-serialold) | no | The warning of a copy whose serial names a date more than 2 days back, as `serial_age_days` of `GET /api/zones/{id}` counts it. This warning changes nothing of the use of the copy. Absent otherwise, and where the server does not trust its clock. |
 | `zone` | string | yes | The id of the zone. |
 
 <a id="schema-localrootreason"></a>
@@ -7020,6 +7021,7 @@ The local root in `GET /api/zones/{id}`.
 | `in_use` | boolean | yes | Whether the walk answers from the copy now. While the refresh task does not follow this local root yet, it is what the slot of the walk says, and the copy of the revision before stays as it was. |
 | `reason` | [`LocalRootReason`](#schema-localrootreason) | no | Why not, where `in_use` is false. |
 | `serial` | integer | no | The serial of the copy in force, of the copy that the walk withdrew, or of the copy that the server holds. Absent with no copy. |
+| `serial_age_days` | integer | no | The days between the date that `serial` names, as the operator of the root writes it (`YYYYMMDDnn`), and the date of the wall clock, both in UTC. A date one day ahead counts 0. Absent where no serial shows, where it names no date or one further ahead, and where the server does not trust its clock. |
 | `sources` | [`LocalRootSources`](#schema-localrootsources) | yes | Where the copy comes from. |
 | `withdrawn` | [`LocalRootWithdrawn`](#schema-localrootwithdrawn) | no | When and why the walk withdrew the copy. Absent where it withdrew none, or where a copy loaded since. |
 
@@ -8337,6 +8339,18 @@ The body of a write: one JSON object with the one member `value`, and no other m
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break. |
+
+<a id="schema-serialold"></a>
+
+### SerialOld
+
+The serial of the copy of the root names a date more than 2 days back.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `days` | integer | yes | Its age in days, as `serial_age_days` counts it. |
+| `serial` | integer | yes | The serial of the copy. |
+| `words` | string | yes | What it means, in plain words. |
 
 <a id="schema-serialscheme"></a>
 

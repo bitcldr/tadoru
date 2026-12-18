@@ -793,6 +793,13 @@ the step that refused a copy, and the log says `a copy of the root did not pass 
 | `zonemd`     | The digest of the copy does not match its ZONEMD record. The word after it is the `reason` of [A copy fails its ZONEMD verification](#a-copy-fails-its-zonemd-verification) | The copy is not the root zone. Use another source |
 | `witness`    | The copy is behind the copy in force or the serial witness, or has the same serial with other records | A source replays an old root. Use another source. The ways out of the witness are in [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) |
 
+A copy can also be in use and old: `local_root.serial_age_days` of `GET /api/zones/root` is more
+than 2, the health report has `local_root.serial_old`, and the log says `the serial of the local
+root is old`. The root operator moves the serial every day, so each source that the server reached
+still sends the same old copy, or the server reached none and the timers of the copy keep it. Check
+`secondary.last_try` for the sources that failed, check the path to them, and ask for a refresh with
+`{"full": true}`. Write other `primaries` where the sources of the built-in list keep the old copy.
+
 ## A local root that a route refuses
 
 The local root holds a copy of the root zone that no file of the configuration holds. So no route

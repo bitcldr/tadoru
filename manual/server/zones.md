@@ -1883,6 +1883,13 @@ What to read:
   says what each reason means.
 - The health report names a local root that has been out of use for more than 15 minutes for a
   fault, in `local_root.not_in_use`.
+- The root operator writes the date into the serial of the root, as `YYYYMMDDnn`, and moves it every
+  day. `GET /api/zones/root` gives the age of that date in days, in `local_root.serial_age_days`.
+  Where it is more than 2 days, the health report warns in `local_root.serial_old`, and the log says
+  `the serial of the local root is old`. The warning changes nothing of the use of the copy: it
+  stays in force until its timers end it or the walk withdraws it. The age is absent where no
+  serial shows, where the serial names no date or a date more than a day ahead, and where the
+  server does not trust its clock.
 - The metrics `dns_local_root_*` count the replies of the copy and the questions that went to the
   root servers, and give the serial of the copy. [A local copy of the
   root](observability.md#a-local-copy-of-the-root) has them, and how to alert on a serial that
@@ -1893,8 +1900,6 @@ the walk asks the root servers until the local root transfers again.
 
 What this build does not do yet:
 
-- No warning of a copy whose serial is days old while it is still in force. The metric
-  `dns_local_root_serial` shows it.
 - A copy that already left force, and then fails a check of the walk, empties no cache.
 - A crash, a power cut, or a second signal during the stop, after a withdraw and before the delete
   of the cache snapshot, leaves the snapshot. The next start restores its answers.

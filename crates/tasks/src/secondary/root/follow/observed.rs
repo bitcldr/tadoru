@@ -17,6 +17,8 @@ use resolver::local_root::{Unused, Validating};
 use resolver::telemetry::{LOCAL_ROOT_IN_USE, LOCAL_ROOT_SERIAL};
 use tokio::sync::watch;
 
+use tadoru_core::serial_date::SERIAL_AGE_WARNING;
+
 use super::RootFollow;
 
 /// The target of the log events of this module: the path that it would have in the crate
@@ -76,6 +78,8 @@ impl RootFollow {
             }
             None => Look::START,
         };
+        // Before the test of a change, because the age moves while the look stays the same.
+        self.aged(seen, now);
         if self.look == Some(seen) {
             return;
         }
@@ -86,6 +90,32 @@ impl RootFollow {
         if self.at.is_some() {
             self.said(before, seen);
         }
+    }
+
+    /// The line of an old serial of the copy in force, as `seen` gives it at `now`: where its date is
+    /// more than [`SERIAL_AGE_WARNING`] days back, once for each new pair of the serial and its
+    /// age. A copy is in force only under a clock that the gate trusts, so the wall clock that the
+    /// age counts from is one that the gate trusts.
+    fn aged(&mut self, seen: Look, now: SystemTime) {
+        if self.at.is_none() {
+            return;
+        }
+        let Some(serial) = seen.serial else {
+            return;
+        };
+        let Some(days) = tadoru_core::serial_date::serial_age_days(serial.value(), now) else {
+            return;
+        };
+        if days <= SERIAL_AGE_WARNING || self.aged == Some((serial, days)) {
+            return;
+        }
+        self.aged = Some((serial, days));
+        tracing::warn!(
+            target: TARGET,
+            serial = serial.value(),
+            days,
+            "the serial of the local root is old"
+        );
     }
 
     /// The log line of a change from `before` to `seen`. A new serial in use is a change too.
@@ -123,3 +153,7 @@ impl RootFollow {
         (Some(held.serial()) == serial).then(|| held.stamp().from())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

@@ -41,6 +41,7 @@ pub mod retry;
 pub mod revision;
 pub mod route;
 pub mod secret;
+pub mod serial_date;
 pub mod serving;
 pub mod signatures;
 pub mod subnet;
