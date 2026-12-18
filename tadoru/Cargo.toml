@@ -18,6 +18,12 @@ console = ["api/console", "front/console"]
 name = "tadoru"
 path = "src/main.rs"
 
+# The scratch root and the replies of a local copy of it, for `tools/differential/run.sh --local-root`.
+# Its tests run under `cargo test`, since they hold the tool to the replies of the copy.
+[[example]]
+name = "local_root_replies"
+test = true
+
 [dependencies]
 server.workspace = true
 # The client of ACME, which `tadoru acme` rotates the account key with, and the store of the

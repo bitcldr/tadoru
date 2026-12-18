@@ -200,6 +200,58 @@ fn every_question_names_a_name_and_a_type() {
     assert!(asked > 0, "questions.txt asks nothing");
 }
 
+/// Every question of `run.sh --local-root` reads as `compare.py` reads it: an absolute name, a type
+/// this server knows, and the options `do` and `tcp` both, so each reply is the whole reply of a
+/// query with DO set. The list holds each row that the run compares: `. NS`, `. RRSIG`, `. SOA`, a
+/// TLD with a DS set, one without, and a TLD that does not exist.
+#[test]
+fn every_question_of_the_local_root_is_absolute_with_do_and_tcp() {
+    let path = fixture().join("local-root").join("questions.txt");
+    let text = std::fs::read_to_string(&path).expect("local-root/questions.txt");
+    let mut asked = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let words: Vec<&str> = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        let at = number + 1;
+        assert_eq!(
+            words.get(2..),
+            Some(&["do", "tcp"][..]),
+            "line {at}: a name, a type, then `do tcp`"
+        );
+        assert!(
+            words[0].ends_with('.') && Name::from_text(words[0]).is_some(),
+            "line {at}: {} is not an absolute name",
+            words[0]
+        );
+        assert!(
+            RecordType::parse(words[1]).is_some(),
+            "line {at}: {} is not a type",
+            words[1]
+        );
+        asked.push(format!("{} {}", words[0], words[1]));
+    }
+    for row in [
+        ". NS",
+        ". RRSIG",
+        ". SOA",
+        "com. DS",
+        "net. DS",
+        "no-such-tld. A",
+    ] {
+        assert!(
+            asked.iter().any(|question| question == row),
+            "{row} is not asked"
+        );
+    }
+}
+
 /// `run.sh` leaves a zone with an ANAME out of `named.conf` as a primary, and checks the refusal of
 /// its transfer as a secondary. `compare.py` leaves its names out of the comparison. `run.sh` finds
 /// such a zone by a line of its records file, so its pattern must find each zone that the reader

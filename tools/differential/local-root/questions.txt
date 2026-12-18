@@ -1,0 +1,41 @@
+# The questions of `run.sh --local-root`, one per line: a name, a type, and options. Every name is
+# absolute. `do` sets the DNSSEC OK bit, as the walk does when it asks the copy, and `tcp` asks over
+# TCP, so neither reply is cut to a size. compare.py asks each one of the reply tool, which answers
+# from the copy as the walk reads it, and of BIND, which serves the same root. Each group follows
+# one row of the table of replies of the local root.
+
+# The apex holds the type. The NS set comes with the addresses of the root servers.
+. SOA do tcp
+. NS do tcp
+. DNSKEY do tcp
+. NSEC do tcp
+. ZONEMD do tcp
+. RRSIG do tcp
+
+# A type that the apex does not hold: NODATA, with the SOA of a denial and the NSEC of the apex.
+. A do tcp
+. TXT do tcp
+
+# The cut with a DS set: its DS set, its NSEC, its signatures, and a referral with glue of both
+# families and the address of a server below the other cut.
+com. DS do tcp
+com. NSEC do tcp
+com. RRSIG do tcp
+com. NS do tcp
+www.com. A do tcp
+ns.com. AAAA do tcp
+
+# The cut with no DS set: NODATA from the parent, its NSEC, its signatures, and a referral with the
+# NSEC that proves no DS set. The root servers have their addresses below it.
+net. DS do tcp
+net. NSEC do tcp
+net. RRSIG do tcp
+net. NS do tcp
+www.net. A do tcp
+a.root-servers.net. A do tcp
+
+# A TLD that does not exist: NXDOMAIN, with the SOA of a denial and the NSEC records that cover the
+# name and the wildcard.
+no-such-tld. A do tcp
+no-such-tld. DS do tcp
+zzz. NS do tcp
