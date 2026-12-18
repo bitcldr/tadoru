@@ -394,7 +394,7 @@ impl QueryRow {
     }
 }
 
-/// The text of `name` as `queries` holds it, written into `text`: its presentation form, folded.
+/// The text of `name` as a row holds it, written into `text`: its presentation form, folded.
 ///
 /// On the thread of the writer, from the wire bytes that the row holds. The longest name writes
 /// 1004 characters, within [`MAX_NAME_TEXT`], so no name is cut.
@@ -406,11 +406,9 @@ pub(crate) fn name_text<'t>(name: &Name<'_>, text: &'t mut String) -> &'t str {
     text
 }
 
-/// `text` as `queries` holds a name: the ASCII letters in lower case, and every other byte as it
-/// is.
+/// `text` as a row holds a name: the ASCII letters in lower case, and every other byte as it is.
 ///
-/// DNS compares names in this way (RFC 4343), and `lower` of SQLite folds in this way too, which
-/// migration 10 wrote the older rows with. The presentation form that `Name` writes escapes every
+/// DNS compares names in this way (RFC 4343). The presentation form that `Name` writes escapes every
 /// byte outside printable ASCII as digits, so no escape changes.
 pub(crate) fn fold(text: &mut str) {
     text.make_ascii_lowercase();

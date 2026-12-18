@@ -29,7 +29,7 @@ pub struct Filter {
     pub failure: Option<bool>,
     pub source: Option<Values<Source>>,
     pub policy: Option<Values<PolicyState>>,
-    /// The name of one group, in `client_group`. No row from before migration 11 has one.
+    /// The name of one group, in `client_group`.
     pub group: Option<String>,
     pub client_name: Option<String>,
 }
@@ -47,8 +47,8 @@ impl<T> Values<T> {
     }
 }
 
-/// The name that a page asks for. It holds the name as `queries` holds it, the presentation form
-/// in lower case with its last dot, as `write_batch` folds the column.
+/// The name that a page asks for. It holds the name as a row holds it: the presentation form in
+/// lower case with its last dot, as `row::fold` folds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameFilter {
     name: String,
@@ -77,7 +77,7 @@ impl NameFilter {
     }
 }
 
-/// Part of a name that a page asks for, as `queries` holds it: folded to lower case, and made of
+/// Part of a name that a page asks for, as a row holds it: folded to lower case, and made of
 /// the characters that the presentation form writes, `!` to `~`. Not empty, and
 /// [`NamePart::MAX_LEN`] bytes at most. A row matches where its name holds the text as it is: `%`,
 /// `_` and `\` are plain characters.

@@ -3,10 +3,10 @@
 //!
 //! The lists, the devices and the percentiles of an hour rest on its rows, and the rows of a log
 //! that keeps one question in N stand for N questions each. The counts of an hour count every
-//! question, so they need no such mark. The fold writes the state of each hour into its bucket,
-//! because the buckets and the lists outlive the rows and the runs of N that say it.
+//! question, so they need no such mark. The rollups keep the state of each hour with its counts,
+//! because the rollups and the lists outlive the rows and the runs of N that say it.
 //!
-//! The N of a row comes from the runs of `sample_runs`. A transfer weighs 1 whatever the N, and an
+//! The N of a row comes from the run frames of the log. A transfer weighs 1 whatever the N, and an
 //! update is not a question, so neither says anything of the N.
 
 use super::OneIn;

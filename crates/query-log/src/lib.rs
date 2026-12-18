@@ -1,31 +1,28 @@
-//! The query log and its statistics: `telemetry.sqlite`, its writer thread, its folds and its
-//! reads, and `telemetry.place`, which says where the store runs.
+//! The query log and its statistics: the log of segments in the tree `telemetry/`, its rollups and
+//! its reads, and `telemetry.place`, which says where the store runs.
 //!
-//! `telemetry.sqlite`: a row per query answered, and what it costs.
-//!
-//! The highest-volume writer in the server, holding the data that matters least.
-//! That pair decides everything here. It has its own database so a long dashboard
-//! read cannot stall a write of another store. It uses `synchronous=NORMAL`,
-//! because half a second of a query log is not worth what a flush per batch
-//! costs. And the queue in front of it drops rather than waits, because a query
-//! log that applies back pressure to the query path has turned a full disk into a
-//! DNS outage.
-//!
-//! One writer, on a thread of its own, with a connection that never leaves it. A
-//! `spawn_blocking` per row would spend more on scheduling than on writing.
-//! Readers get a second connection, opened read-only.
+//! The highest-volume writer in the server, holding the data that matters least. That pair decides
+//! everything here. The queue in front of the log drops rather than waits, because a query log that
+//! applies back pressure to the query path has turned a full disk into a DNS outage. One writer, on
+//! a thread of its own, appends the frames of the rows to the open segment, and a sync covers them
+//! in turns. The reads run on threads of their own, on the sealed segments and on a snapshot of the
+//! rows that wait.
 //!
 //! Where each part lives:
 //!
-//! - `writer`: the handle that the query path holds, and the turns of the writer thread. Its
-//!   children are `writer::opening`, how the thread gets its connection, and `writer::redaction`,
-//!   the redaction of a column.
-//! - `reader`: the reads of the rows and of the hours.
-//! - `fold`: the fold of the rows into the hours. `folding` runs it off the writer thread.
-//! - `prune`: one pass of the prune. Its steps over the hours and over the rows are
-//!   `prune::buckets` and `prune::rows`.
-//! - This file: the types that the parts share, the schema and its migrations, the start and the
-//!   reports of the store, and the measures of its file.
+//! - `store`: the store that the server runs, its start at its place and its stop. `handle`: the
+//!   handle of the query path. `row`: the row of one answered query.
+//! - `flow`: the way of an item from the query path to the disk: the queue, the intake, the writer
+//!   and the snapshot of the rows that wait.
+//! - `segment`, `frame` and `index`: the files of frames under `log/`, their format and their index.
+//! - `rollup` and `stats`: the counts and the top lists of each hour, and the stats of the console
+//!   from them. `reads` and `filter`: the pages of `GET /api/queries`.
+//! - `retention` and `durable`: the room of the files and the prune, and the layer of files that
+//!   every write goes through.
+//! - `mount`, `placing`, `place_file` and `old_copy`: the place of the store, its checks, its record
+//!   and the copy that a change of place leaves.
+//! - `part`: the part `query_log` of the state file. `backup`: the backup of the tree.
+//! - This file: the types that the parts share, the lifecycle and the reports of the store.
 
 // A public item that names a type of a private module, or a type that no path outside the crate
 // names, is a way past the surface of the reads.
@@ -300,8 +297,8 @@ const KNOWN: u8 = 0b100;
 impl Default for Switches {
     /// Nothing, until a generation says otherwise.
     ///
-    /// Fail closed. The store opens before the configuration is read, and its first
-    /// folding pass can run before the first commit, so defaulting to "write
+    /// Fail closed. The store starts before the configuration is read, and its first
+    /// close of an hour can run before the first commit, so defaulting to "write
     /// everything" meant a top list built from names the running configuration had
     /// turned off. Found by review.
     fn default() -> Self {
@@ -540,8 +537,7 @@ pub struct StoredRow {
     /// id, for the reason `client_name` gives, so a row keeps a group renamed or removed later.
     ///
     /// `store_clients` covers it, because a group of one machine is that machine's name.
-    /// `None` for a row written with the
-    /// switch off, and for a row from before migration 11.
+    /// `None` for a row written with the switch off.
     pub client_group: Option<String>,
     /// The peer that relayed the query, where a header named the client in `client`: a load
     /// balancer with a PROXY header, or a proxy with an HTTP header. `None` for a query that came
@@ -583,8 +579,7 @@ pub struct StoredRow {
     /// volume writer here.
     pub chain: Option<String>,
     /// The Extended DNS Error codes the client received, in wire order. Empty for an answer
-    /// that carried none, and `None` for a row written before the column existed, whose codes
-    /// nobody recorded.
+    /// that carried none, and `None` for a row that holds no list of codes.
     ///
     /// The numbers and not the text. The text holds a list name, a rule or a note, and the
     /// other columns hold those under the privacy switches. A number is neither a machine nor a
@@ -595,38 +590,32 @@ pub struct StoredRow {
     pub kind: Kind,
     /// The path of the answer, as JSON: each exchange that forwarding or recursion had with a
     /// server for this query. `None`
-    /// where no resolution sent anything, and for a row from before migration 13.
+    /// where no resolution sent anything.
     ///
     /// `store_names` covers it, because the steps name the zones that a walk crossed and the
     /// servers of a `[[forward]]` name a suffix. Past [`MAX_PATH_TEXT`], [`QueryRow::new`]
     /// leaves it out whole, because a cut JSON object is a column that no reader can parse.
     pub path: Option<String>,
     /// The transport that the query came over. A query on `doh.sock` came over HTTPS. `None` for
-    /// a row written with `store_clients` off, and for a row from before migration 14.
+    /// a row written with `store_clients` off.
     ///
     /// `store_clients` covers it, as it covers `via`: on a network with one client of DNS over
     /// HTTPS, the transport names that machine.
     pub transport: Option<Transport>,
     /// Whether the response that the client got has the AA bit (RFC 1035 section 4.1.1). A zone of
     /// this server sets it, an answer that a zone began and an upstream finished included, such
-    /// as an alias in the zone to a name outside it. `Some(false)` for an update. `None` for a row
-    /// from before migration 14. Under neither privacy switch: it names neither a machine nor a
-    /// name.
+    /// as an alias in the zone to a name outside it. `Some(false)` for an update. Under neither
+    /// privacy switch: it names neither a machine nor a name.
     pub authoritative: Option<bool>,
 }
 
 /// What kind of request a row records: a question, or a dynamic update (opcode 5).
 ///
-/// One column, so a later kind, such as a transfer or a NOTIFY, is one more word rather than one
-/// more column. Every row before migration 9 recorded a question, so that is what such a row reads.
-///
-/// A new word comes with a migration of its own, even one that changes no table. The migration
-/// raises the schema version, so an older build refuses the file at open, naming both versions,
-/// rather than opening it and failing on each row of the new kind. A row with a word this build
-/// does not know still reads as unreadable, for a file that a build wrote without the migration.
+/// One field, so a later kind, such as a transfer or a NOTIFY, is one more word rather than one
+/// more field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {
-    /// A question, which is every row before migration 9.
+    /// A question.
     #[default]
     Query,
     /// A dynamic update. The row names the zone of its zone section in `name`, with type SOA,

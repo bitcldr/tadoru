@@ -56,9 +56,9 @@ pub(crate) fn retention_served(asked: &query_log::Asked) -> tadoru_core::Retenti
     }
 }
 
-/// The hold that keeps `tadoru backup` off the query log while a start moves a damaged file aside:
-/// `prune.lock` of the state root, exclusive and with no wait. A backup holds it shared while it
-/// copies the databases.
+/// The hold that keeps `tadoru backup` off the tree of the query log while a step of the log moves
+/// or removes a file: `prune.lock` of the state root, exclusive and with no wait. A backup holds it
+/// shared while it copies the tree.
 pub(crate) struct BackupsOut {
     state_root: PathBuf,
 }

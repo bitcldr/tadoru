@@ -91,7 +91,7 @@ impl Position {
     }
 }
 
-/// A row as the log holds it, with the identifier that the database never gives twice.
+/// A row as the log holds it, with the identifier that the log never gives twice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Logged {
     pub id: i64,

@@ -1,18 +1,14 @@
 //! The bands of time of an hour: how many of its questions were answered in each span of time.
 //!
-//! The exact percentiles of an hour do not add across hours. Counts do, so each bucket also keeps
-//! its questions in [`BANDS`] bands, and a range of hours adds them. The band that holds the
+//! The exact percentiles of an hour do not add across hours. Counts do, so the counts of each hour,
+//! in the counts frames and in the rollups, also keep its questions in [`BANDS`] bands, and a range
+//! of hours adds them. The band that holds the
 //! nearest rank of a share of the range is the band of the exact percentile of the same answers.
 //!
 //! A band holds `from <= elapsed_us < to`: its lower edge is inside it, its upper edge is not.
 //! Band 0 holds every answer under 100 µs, a 0 included. Bands 1 to 40 are eight a decade up to
 //! 10 s, and two finite edges next to each other differ by at most 34 %. Band 41 holds 10 s and
-//! more. A negative time, which only a damaged file holds, falls in band 0 here, but the fold keeps
-//! no bands for an hour that holds one: its exact percentiles answer the size of such a time.
-//!
-//! In the file, the bands of a bucket are one blob in `stats_hourly.bands`, version 1: the byte 1,
-//! then one unsigned LEB128 count for each band, band 0 first, with every 0 at the end left out.
-//! The decoder takes only what the encoder writes, so a blob that it takes encodes back to itself.
+//! more.
 
 /// How many bands an hour keeps.
 pub const BANDS: usize = 42;
@@ -89,7 +85,7 @@ pub fn nearest_rank(total: u128, share: u64) -> Option<u128> {
     })
 }
 
-/// The band that a time falls in, as the fold counts it.
+/// The band that a time falls in, as the counts of an hour count it.
 pub fn band_of(elapsed_us: i64) -> usize {
     EDGES_US.partition_point(|edge| *edge <= elapsed_us)
 }

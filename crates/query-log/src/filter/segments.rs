@@ -45,9 +45,8 @@ pub(crate) enum Names {
 pub(crate) struct Stopped;
 
 impl Filter {
-    /// Whether the decoded `row` matches every filter: the conditions that the database checks
-    /// today, on the row of a frame. A row with no value in a column, as under a privacy switch,
-    /// matches no filter on it.
+    /// Whether the decoded `row` matches every filter, on the row of a frame. A row with no value
+    /// in a column, as under a privacy switch, matches no filter on it.
     pub(crate) fn matches(&self, row: &Row<'_>) -> bool {
         let client = row.client;
         let failed =
@@ -85,8 +84,7 @@ impl Filter {
     pub(crate) fn name_matches(&self, name: &str) -> bool {
         let whole = self.name.as_ref().is_none_or(|asked| match &asked.zone {
             None => name == asked.name,
-            // The text first, as the database compares it, then the labels: an escaped dot ends
-            // no label.
+            // The text first, byte for byte, then the labels: an escaped dot ends no label.
             Some(zone) => {
                 (name == asked.name
                     || name

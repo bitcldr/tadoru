@@ -630,13 +630,16 @@ pub struct TelemetryFull {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FullReason {
-    /// The store, with what a checkpoint owes, would pass `telemetry_memory_mib`.
+    /// The store of before, with what a checkpoint owed, would pass `telemetry_memory_mib`. No
+    /// build gives it now.
     Allowance,
-    /// The tmpfs has less free room than the write needs.
+    /// The tmpfs had less free room than a write of the store of before needed. No build gives it
+    /// now.
     Mount,
-    /// SQLite found the tmpfs full.
+    /// SQLite found the tmpfs of the store of before full. No build gives it now.
     Sqlite,
-    /// A checkpoint failed, and its write-ahead log keeps its room.
+    /// A checkpoint of the store of before failed, and its write-ahead log kept its room. No build
+    /// gives it now.
     Checkpoint,
     /// The log refuses its input for room, its start waits for room, or the last close of its
     /// counts found no room for a seal or for daily lists. Questions drop and count while the

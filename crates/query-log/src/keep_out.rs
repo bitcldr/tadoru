@@ -1,17 +1,17 @@
-//! The hold that keeps a backup off the store of the query log, while a start moves a damaged file
-//! aside and opens a new one in its place.
+//! The hold that keeps a backup off the tree of the query log, while a step of the log moves or
+//! removes a file ([`crate::durable::Tree::backups_out`]).
 //!
-//! A backup copies `telemetry.sqlite` beside the server, through its own connection, and holds the
-//! lock of the state root that orders it against the prune of the journals. That lock is of the
-//! crate `state`, which depends on this crate, so the server gives the hold through this trait, as a
-//! call into a crate above is given at its seam.
+//! A backup copies the tree beside the server, and holds the lock of the state root, `prune.lock`,
+//! that orders it against the prune of the journals. That lock is of the crate `state`, which
+//! depends on this crate, so the server gives the hold through this trait, as a call into a crate
+//! above is given at its seam.
 
 use crate::error::StoreError;
 
 /// A held hold: whatever keeps a backup out, until it drops.
 pub type Hold = Box<dyn Send>;
 
-/// What keeps a backup off the store while a start moves a damaged file aside.
+/// What keeps a backup off the tree while a step moves or removes a file.
 pub trait KeepBackupsOut: Send + Sync {
     /// Take the hold with no wait. `Ok(None)` where a backup holds it now.
     ///

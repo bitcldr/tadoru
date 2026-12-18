@@ -801,8 +801,8 @@ pub(super) fn scanning_busy() -> axum::response::Response {
     response
 }
 
-/// What the query log routes say when the log is not running: there is no log in this build, or
-/// its database did not open.
+/// What the query log routes say when the log is not running: there is no log in this build, or its
+/// start refused or did not run.
 const NOTHING_TO_READ: &str = "the query log is not running, so there is nothing to read. The log \
                                of the query log could not open, and the server log says why";
 const NOTHING_TO_CLEAR: &str = "the query log is not running, so there is nothing to clear";

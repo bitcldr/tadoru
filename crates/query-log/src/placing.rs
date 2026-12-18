@@ -33,8 +33,8 @@ use super::{Place, Root, Storage, StoreId};
 const TARGET: &str = "state::telemetry::placing";
 
 /// The place that settled, as the record of `telemetry.place` needs it: the held directory in
-/// memory, the directory of the store, and whether this start made it. A place of the database
-/// of the log and a place of the tree of the segment log both give one.
+/// memory, the directory of the store, and whether this start made it. A place of the tree of the
+/// log gives one ([`crate::mount::PlacedTree::at`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct At<'a> {
     pub(crate) held: Option<&'a super::mount::Held>,

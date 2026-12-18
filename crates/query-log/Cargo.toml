@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The query log and its statistics in telemetry.sqlite. It holds the row of each query and the queue that the query path fills with no wait, the writer thread, the hourly folds and the reads of the console, and telemetry.place, which says where the store runs. It also holds the frames of the segment log that is to replace that file: their header, their checks and their bodies. It knows nothing of the other stores, the backup or the configuration files."
+description = "The query log and its statistics: the log of segments in the tree telemetry/, with its frames, its index, its rollups of each hour and the reads of the console. It holds the row of each query and the queue that the query path fills with no wait, the writer of the segments, the part query_log of the state file, and telemetry.place, which says where the store runs. It knows nothing of the other stores, the backup of the state root or the configuration files."
 
 # Rule: the query log and nothing else. It never depends on `state`: the backup and the rewrite of
 # the state root reach the query log, and not the reverse. Of DNS it knows one thing: the filter
@@ -12,16 +12,15 @@ description = "The query log and its statistics in telemetry.sqlite. It holds th
 [dependencies]
 dns-proto.workspace = true
 tadoru-core.workspace = true
-# The open and the migration of the file of the store, and `StoreError`, which the query log
-# shares with the other stores.
+# The open of the part `query_log` of the state file, its write queue, and `StoreError`, which the
+# query log shares with the other stores.
 sqlite-base.workspace = true
 metrics.workspace = true
 rand.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-# The progress handler of `hooks` lets a fold on a snapshot of its own end inside a statement when
-# the writer cancels it.
-rusqlite = { workspace = true, features = ["hooks", "functions"] }
+# The statements of the part `query_log`, on the connection that `sqlite-base` opens.
+rusqlite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 rustix.workspace = true
@@ -29,13 +28,13 @@ rustix.workspace = true
 zstd.workspace = true
 
 [features]
-# The gates that hold the open of the query log (`gate`): in process for the tests of other crates,
+# The gates that hold the start of the query log (`gate`): in process for the tests of other crates,
 # and across processes through the variables `TADORU_TEST_QUERY_LOG_GATE` and
 # `TADORU_TEST_QUERY_LOG_GATE_ROOT` for the tests of the binary, which a build without
 # `debug_assertions` never reads. Also the boot and the failed read that a test gives a start, and
-# the fixtures of the tests, such as the pages of a file and a log of an older build. Off in an
-# ordinary build of the binary, and every hook needs debug assertions as well.
-test-support = ["sqlite-base/test-support"]
+# the fixtures of the tests, such as a state file with the part and the files of an older build.
+# Off in an ordinary build of the binary, and every hook needs debug assertions as well.
+test-support = []
 # The door of the benches: the raw reads of the log and the stats (`reads` and `stats`), the
 # snapshot of a flow and the reads with no flow, for the benches `reads`, `peak`, `life`, `start` and
 # `redact`, which measure them with no body of an answer. No other build turns it on:
@@ -44,14 +43,13 @@ test-support = ["sqlite-base/test-support"]
 bench-internals = ["test-support"]
 
 [dev-dependencies]
-# The record of each open, and the fixture `open::open` of the tests.
-sqlite-base = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The tests of the metrics read what a write records, as `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true
 # The tests of the lines of the log read what the store logs.
 tracing-subscriber.workspace = true
-rusqlite = { workspace = true, features = ["limits", "hooks"] }
+# The commit hook that the tests of the part arm (`part/hooks.rs`).
+rusqlite = { workspace = true, features = ["hooks"] }
 # A chunk of a body goes into the body of a response as `Bytes::from_owner` does, which keeps its
 # share of the lease of the read until the response drops it.
 bytes.workspace = true

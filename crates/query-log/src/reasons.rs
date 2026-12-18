@@ -1,11 +1,12 @@
 //! The reasons of the health of a store in memory of the store of before: one that was full or
 //! could not measure its room, and one that started empty. `GET /api/health` gives them in the field
-//! `telemetry`.
+//! `telemetry`. No build gives them now: the log of segments has a reason of its own for a log with
+//! no room. They stay so that the health keeps its shape for a client.
 
 use crate::Room;
 
-/// Why the writer of a store in memory writes no row: the field `telemetry` of the health gives it
-/// as `full`.
+/// Why the writer of a store in memory of the store of before wrote no row: the field `telemetry` of
+/// the health gives it as `full`. No build gives one now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Full {
     /// The files of the store, the growth that a checkpoint owes and the write would pass the
@@ -15,8 +16,8 @@ pub enum Full {
     Mount { free: u64 },
     /// SQLite answered that the mount is full.
     Sqlite,
-    /// The checkpoint of a store that writes no row failed, so the log of `wal_bytes` octets stays
-    /// in the measure until one works.
+    /// The checkpoint of a store that wrote no row failed, so the log of `wal_bytes` octets stayed
+    /// in the measure until one worked. The schema of the health and the console still name it.
     Checkpoint { wal_bytes: u64 },
 }
 
@@ -38,8 +39,8 @@ impl std::fmt::Display for Full {
     }
 }
 
-/// A measure of the store that failed: which call, and its error. The field `telemetry` of the
-/// health gives it as `unmeasured`.
+/// A measure of the store of before that failed: which call, and its error. The field `telemetry`
+/// of the health gives it as `unmeasured`. No build gives one now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmeasured {
     pub call: &'static str,
@@ -52,8 +53,8 @@ impl std::fmt::Display for Unmeasured {
     }
 }
 
-/// Why a store in memory started empty at this start: the field `telemetry` of the health gives it
-/// as `emptied`.
+/// Why a store in memory of the store of before started empty at its start: the field `telemetry`
+/// of the health gives it as `emptied`. No build gives one now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emptied {
     /// The migration that did not fit, the octets that it needed, and those that the room had.

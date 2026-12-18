@@ -2,10 +2,9 @@
 
 /// What a column holds, for a redaction that clears it.
 ///
-/// An enum and not a column name, so a caller cannot ask this store to write a
-/// statement of their own choosing.
+/// An enum and not a name, so a caller can ask only for a column that a redaction knows.
 ///
-/// One variant covers every database column that holds the same fact. `Client` is who
+/// One variant covers every column of a row that holds the same fact. `Client` is who
 /// asked, which is the address, the name `clients.toml` gives it and the group that name
 /// is in. An operator who turns off one of them and keeps the other keeps the answer to
 /// "which machine".
