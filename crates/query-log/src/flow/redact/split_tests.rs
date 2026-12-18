@@ -302,11 +302,11 @@ pub(super) fn pages_after(run: &Run, limit: usize) -> BTreeSet<i64> {
         let ask = crate::reads::Ask {
             from: i64::MIN,
             to: i64::MAX,
-            order: crate::page::Order {
-                sort: crate::page::Sort::Time,
-                direction: crate::page::Direction::Descending,
+            order: crate::cursor::Order {
+                sort: crate::cursor::Sort::Time,
+                direction: crate::cursor::Direction::Descending,
             },
-            cursor: crate::page::Cursor::After(after),
+            cursor: crate::cursor::Cursor::After(after),
             limit,
             filter: &filter,
         };

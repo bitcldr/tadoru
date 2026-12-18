@@ -18,9 +18,9 @@ use rand::{Rng, SeedableRng};
 
 use super::testing::{Asked, DAY, TestLog, read, row, start};
 use super::{Bounds, Busy, ReadError};
+use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::frame::{Client, Row};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Page, Sort};
 use crate::{Filter, Kind, NameFilter, NamePart, PolicyState, Source, Values};
 
 const SECOND: i64 = 1_000;
@@ -749,7 +749,7 @@ fn a_read_that_takes_no_place_reads_only_the_frames_of_its_rows() {
 #[test]
 fn filter_scans_takes_a_place_where_it_did() {
     let mut rng = StdRng::seed_from_u64(0x7363_616e);
-    let position = |order| crate::page::Position {
+    let position = |order| crate::cursor::Position {
         order,
         value: 5,
         at: DAY,

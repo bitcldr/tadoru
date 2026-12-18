@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use crate::bands::BANDS;
+use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::durable::Tree;
 use crate::filter::Filter;
 use crate::flow::testing::PATIENCE;
@@ -19,7 +20,6 @@ use crate::frame::{
     NAME_BLOOM_BYTES, Position, Row, Sampling, Seal,
 };
 use crate::index::Catalog;
-use crate::page::{Cursor, Direction, Order, Page, Sort};
 use crate::reads::{Ask, Published, ReadError, Reads, View};
 use crate::rollup::{
     EARLY_SEALS_A_DAY, Found, HOUR_MS, Log, LogFault, MonthFile, OPEN_HOUR, Rollups, SealSummary,

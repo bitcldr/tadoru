@@ -12,8 +12,8 @@ use rand::{Rng, SeedableRng};
 
 use super::testing::{Asked, DAY, Keep, TestLog, client_of, read};
 use super::{Bounds, Busy, ReadError};
+use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Page, Sort};
 
 const SECOND: i64 = 1_000;
 const HOUR: i64 = 3_600 * SECOND;

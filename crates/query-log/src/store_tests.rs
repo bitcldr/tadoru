@@ -39,11 +39,11 @@ fn names(store: &LogStore) -> Vec<Option<String>> {
         .page(&crate::reads::Ask {
             from: i64::MIN,
             to: i64::MAX,
-            order: crate::page::Order {
-                sort: crate::page::Sort::Time,
-                direction: crate::page::Direction::Descending,
+            order: crate::cursor::Order {
+                sort: crate::cursor::Sort::Time,
+                direction: crate::cursor::Direction::Descending,
             },
-            cursor: crate::page::Cursor::Newest,
+            cursor: crate::cursor::Cursor::Newest,
             limit: 1000,
             filter: &filter,
         })
@@ -278,11 +278,11 @@ fn the_drop_of_the_placer_ends_by_its_deadline() {
         .page(&crate::reads::Ask {
             from: i64::MIN,
             to: i64::MAX,
-            order: crate::page::Order {
-                sort: crate::page::Sort::Time,
-                direction: crate::page::Direction::Descending,
+            order: crate::cursor::Order {
+                sort: crate::cursor::Sort::Time,
+                direction: crate::cursor::Direction::Descending,
             },
-            cursor: crate::page::Cursor::Newest,
+            cursor: crate::cursor::Cursor::Newest,
             limit: 10,
             filter: &filter,
         })

@@ -88,8 +88,8 @@ pub use crate::rollup::ListsOwed;
 pub use crate::segment::{Aside, Damage, DarkBound, Evidence, More, Stayed, Uncounted};
 
 use crate::QueryCount;
+use crate::handle::Loss;
 use crate::row::QueryRow;
-use crate::writer::Loss;
 use shared::Shared;
 
 /// The items that the queue holds: the depth of the queue of today.

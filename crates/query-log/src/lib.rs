@@ -69,6 +69,7 @@ mod counted_review_tests;
 mod counted_tests;
 #[cfg(test)]
 mod counted_upkeep_tests;
+mod cursor;
 mod hour;
 mod kept;
 #[cfg(test)]
@@ -162,6 +163,7 @@ mod form_tests;
 pub(crate) mod guard;
 #[cfg(all(test, target_os = "linux"))]
 mod guard_tests;
+mod handle;
 #[cfg(all(test, target_os = "linux"))]
 mod held_tests;
 #[cfg(test)]
@@ -353,15 +355,17 @@ pub fn write_old_log(state_root: &Path, version: usize, rows: i64) {
 #[path = "gate_off.rs"]
 pub(crate) mod gate;
 
+pub use cursor::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use damage::{DAMAGED_BEFORE_COPY, found_damaged};
 pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 pub use fold::{AGGREGATE_EVERY, Folded, TOP_PER_HOUR};
+use handle::Dropped;
+pub use handle::QueryLog;
 pub use keep_out::{Hold, KeepBackupsOut};
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use mount::{Asked, IdFrom, Off};
 pub use old_copy::{Left, LeftFile, OldCopy};
-pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Effective, Place, Room, Root, Storage, StoreId, Unfit};
 #[cfg(test)]
 use prune::rows::prune_beside;
@@ -371,9 +375,9 @@ pub use reset::MARKER as RESET_MARKER;
 // How long a row is kept and how much room the log takes: a value of the settings, in
 // `tadoru-core` so that `config` reads it with no edge to this crate. Its path here stays.
 pub use tadoru_core::query_log_settings::Retention;
+pub use writer::Writer;
 use writer::opening::{count_while_off, place_in_thread};
-use writer::{Dropped, Ended, said_ready, write_rows};
-pub use writer::{QueryLog, Writer};
+use writer::{Ended, said_ready, write_rows};
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";

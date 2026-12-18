@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use crate::page::{Direction, Logged, Order, Page, Position, Sort};
+use crate::cursor::{Direction, Logged, Order, Page, Position, Sort};
 use crate::{BlockOrigin, Kind, PolicyState, Source, StoredRow};
 
 /// The orders of a page.
@@ -79,7 +79,7 @@ pub fn seeded_page(seed: u64, most_rows: usize, most_text: usize) -> (Page, Orde
         before,
         after: rng.random(),
         caught_up: rng.random(),
-        limit: rng.random_range(1..=crate::page::MAX_PAGE),
+        limit: rng.random_range(1..=crate::cursor::MAX_PAGE),
         dropped_in_range: rng.random(),
         unreadable: rng.random(),
     };

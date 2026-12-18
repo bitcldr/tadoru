@@ -49,9 +49,13 @@ count.rs OneIn get
 count.rs OneIn of
 count.rs QueryCount new
 count.rs impl Default for OneIn
-counted.rs QueryLog count
-counted.rs QueryLog keeps
 counted.rs impl Default for Counts
+cursor.rs - const MAX_EXAMINED
+cursor.rs - const MAX_PAGE
+cursor.rs Filter scans
+cursor.rs Order const NEWEST_FIRST
+cursor.rs Position newest_first
+cursor.rs impl std fmt Debug for Page
 damage.rs - const DAMAGED_BEFORE_COPY
 damage.rs - found_damaged
 durable.rs DurableError is_no_room
@@ -162,6 +166,11 @@ frame/job.rs Gone hour_fits
 frame/job.rs Gone merge
 frame/job.rs Gone of
 guard.rs impl Drop for Place
+handle.rs QueryLog count
+handle.rs QueryLog keeps
+handle.rs QueryLog record
+handle.rs impl Default for Slot
+handle.rs impl Drop for InSlot
 index/cache.rs impl Drop for Pending
 index/catalog.rs Copied place_of
 keep_out.rs KeepBackupsOut try_hold
@@ -238,15 +247,9 @@ old_copy.rs - clear
 old_copy.rs - fail_read
 old_copy.rs - fail_read_at
 old_copy.rs impl std fmt Display for Gone
-page.rs - const MAX_EXAMINED
-page.rs - const MAX_PAGE
-page.rs Filter scans
-page.rs Order const NEWEST_FIRST
-page.rs Position newest_first
 page.rs Reader filtered
 page.rs Reader page
 page.rs Reader sorted
-page.rs impl std fmt Debug for Page
 part.rs - check_reads
 part.rs - const MAX_REDACTIONS
 part.rs - const MAX_WHO
@@ -471,10 +474,7 @@ telemetry.rs - const WRITE_FAILED
 upkeep.rs impl Drop for NoWait
 writer.rs QueryLog dropped
 writer.rs QueryLog fold
-writer.rs QueryLog record
 writer.rs QueryLog redact
 writer.rs Writer place
 writer.rs Writer place_keeping
-writer.rs impl Default for Slot
-writer.rs impl Drop for InSlot
 writer.rs impl Drop for Writer

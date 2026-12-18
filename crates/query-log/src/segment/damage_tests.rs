@@ -19,10 +19,10 @@ use super::start_tests::{FIRST, begin, ids, later, read_file, segment_paths, sha
 use super::tests::{DAY, HOUR, STORE, free, opened, rows, store};
 use super::*;
 use crate::HOUR_MS;
+use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::durable::{SetAside, Step, Tree};
 use crate::frame::{self, Body, HEADER_BYTES, Head, HeadBound, IndexEntry, Kind, MAX_BODY};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Page, Sort};
 use crate::reads::testing::{Asked, TestLog, read as read_page};
 
 /// 2026-12-04 10:15:00.250 UTC, in milliseconds: a fixed clock in a day after the segments.

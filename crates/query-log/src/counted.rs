@@ -15,46 +15,17 @@
 //! need to commit together.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use dns_proto::Rcode;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{
-    HOUR_MS, OneIn, Privacy, QueryCount, QueryLog, Source, StoreError, bands, transport_index,
-};
+use super::{HOUR_MS, Privacy, QueryCount, QueryLog, Source, StoreError, bands, transport_index};
 use crate::count::Span;
 
 /// The target of the events here, under `state::telemetry` as every target of the query log, so a
 /// filter of `TADORU_LOG` that names `state` covers it. Fixed, so a move of the module keeps it.
 const TARGET: &str = "state::telemetry::counted";
-
-impl QueryLog {
-    /// Whether the next question is kept as a row, one in `one_in`. The first question is kept. At
-    /// one in 1 every question is, and no counter is read.
-    ///
-    /// The counter is shared by every clone of the handle, so two query paths together keep
-    /// exactly one in N.
-    pub fn keeps(&self, one_in: OneIn) -> bool {
-        match one_in.get() {
-            1 => true,
-            n => self
-                .seen
-                .fetch_add(1, Ordering::Relaxed)
-                .is_multiple_of(u64::from(n)),
-        }
-    }
-
-    /// Count one question that is not kept as a row, or count it as dropped. Never waits, as
-    /// [`QueryLog::record`] does not.
-    pub fn count(&self, count: QueryCount) {
-        if let Some(feed) = &self.feed {
-            return feed.count(count);
-        }
-        self.send_or_lose(crate::writer::Work::Count(count), count.at());
-    }
-}
 
 /// The facets of a counted row: what its value says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -189,7 +160,7 @@ pub(crate) struct Counts {
     last_flush: Instant,
     /// Why the last piece of a flush went back to the map, for the counts that are still there at
     /// the stop.
-    held_back: Option<crate::writer::Loss>,
+    held_back: Option<crate::handle::Loss>,
 }
 
 impl Default for Counts {
@@ -309,7 +280,7 @@ impl Counts {
     /// Put back a piece of a flush that was refused or did not commit, with why, so the next flush
     /// tries it again. Where the store never takes it, its questions count as lost at the stop, or
     /// with its hour once the map passes twice its bound.
-    pub(crate) fn put_back(&mut self, piece: Taken, why: crate::writer::Loss) {
+    pub(crate) fn put_back(&mut self, piece: Taken, why: crate::handle::Loss) {
         for (key, tally) in piece.values {
             let held = self.values.entry(key).or_default();
             held.count = held.count.saturating_add(tally.count);
@@ -328,7 +299,7 @@ impl Counts {
     }
 
     /// Why counts were held back last, where some were.
-    pub(crate) const fn held_back(&self) -> Option<crate::writer::Loss> {
+    pub(crate) const fn held_back(&self) -> Option<crate::handle::Loss> {
         self.held_back
     }
 
@@ -632,30 +603,17 @@ impl QueryLog {
     pub(crate) fn send_or_lose(&self, work: crate::writer::Work, at: i64) {
         let lost = match self.rows.try_send(work) {
             Ok(()) => return,
-            Err(std::sync::mpsc::TrySendError::Full(_)) => crate::writer::Loss::QueueFull,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => crate::handle::Loss::QueueFull,
             // The writer thread has ended, so nothing will write it.
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => crate::writer::Loss::LogOff,
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => crate::handle::Loss::LogOff,
         };
         // The question's own moment, so the gap is recorded against the interval it fell in
         // rather than the moment the writer noticed.
         self.dropped.record(at);
-        if lost == crate::writer::Loss::QueueFull {
+        if lost == crate::handle::Loss::QueueFull {
             self.dropped.queue_was_full();
         }
         lost.count(1);
-    }
-}
-
-impl super::Dropped {
-    /// Count `span.questions` lost questions over the times of `span`, as [`Self::record`] counts
-    /// one.
-    pub(crate) fn record_many(&self, span: &Span) {
-        if span.questions == 0 {
-            return;
-        }
-        #[cfg(test)]
-        self.ever.fetch_add(span.questions, Ordering::Relaxed);
-        self.add(span.questions, span.first_at, span.last_at);
     }
 }
 
@@ -714,7 +672,7 @@ impl crate::writer::Sink<'_> {
         // question of each, and the rest is cut in pieces.
         let lost = taken.oldest_past(2 * MOST_VALUES);
         if !lost.spans.is_empty() {
-            self.lose(&lost, why.unwrap_or(crate::writer::Loss::StoreFull));
+            self.lose(&lost, why.unwrap_or(crate::handle::Loss::StoreFull));
         }
         // In memory each piece fits the reserve, and is admitted on its own, as a batch of rows is
         // cut in pieces. A piece with no room, or that does not commit, goes back to the map for the
@@ -729,8 +687,8 @@ impl crate::writer::Sink<'_> {
                     .admits(super::admit::flush_bound(piece.values() as u64))
                     .err()
                     .map(|loss| {
-                        loss.map_or(crate::writer::Loss::StoreFull, |_| {
-                            crate::writer::Loss::StoreUnmeasured
+                        loss.map_or(crate::handle::Loss::StoreFull, |_| {
+                            crate::handle::Loss::StoreUnmeasured
                         })
                     }),
                 None => None,
@@ -740,7 +698,7 @@ impl crate::writer::Sink<'_> {
                     .err()
                     .map(|error| {
                         tracing::error!(target: TARGET, %error, questions = piece.questions(), "could not write the counts of the query log");
-                        crate::writer::Loss::WriteFailed
+                        crate::handle::Loss::WriteFailed
                     })
             });
             let Some(loss) = failed else {
@@ -761,12 +719,12 @@ impl crate::writer::Sink<'_> {
 
     /// Count every count that waits as lost to `loss`, for a writer that turns off and writes no
     /// more.
-    pub(crate) fn lose_counts(&self, loss: crate::writer::Loss) {
+    pub(crate) fn lose_counts(&self, loss: crate::handle::Loss) {
         let taken = self.counts.borrow_mut().take();
         self.lose(&taken, loss);
     }
 
-    fn lose(&self, taken: &Taken, loss: crate::writer::Loss) {
+    fn lose(&self, taken: &Taken, loss: crate::handle::Loss) {
         loss.count(taken.questions());
         for (&hour, span) in &taken.spans {
             self.dropped.record_many(&Span {

@@ -21,11 +21,11 @@ use super::testing::{
     HOUR, NOW, PATIENCE, Run, free, send, shown, step_shown, switch, taken, until,
 };
 use super::writer::Writer;
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::durable::{Step, Tree};
 use crate::frame::{self, Before, Body, HEADER_BYTES, Kind, Read};
 use crate::index::{Carried, SegmentEntry, Uncounted};
 use crate::keep_out::KeepBackupsOut;
-use crate::page::{Cursor, Direction, Order, Sort};
 use crate::reads::testing::row;
 use crate::reads::{Ask, BodyChunk, Busy, FaultKind, ReadError};
 use crate::segment::{self, Evidence, OpenSegment, Place, Rule, segment_bytes};

@@ -13,9 +13,9 @@ use super::barrier::Point;
 use super::testing::{Asked, DAY, TestLog, read};
 use super::threads::Point as ThreadPoint;
 use super::{Barrier, Held, ReadError, Reads};
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::frame::Position;
 use crate::index::{Catalog, INDEX_CACHE};
-use crate::page::{Cursor, Direction, Order, Sort};
 
 const NEWEST: Order = Order {
     sort: Sort::Time,
@@ -61,7 +61,7 @@ fn log_behind(barrier: &Arc<Barrier>) -> TestLog {
 }
 
 /// Every row of `log`, as one page.
-fn every(log: &TestLog) -> Result<crate::page::Page, ReadError> {
+fn every(log: &TestLog) -> Result<crate::cursor::Page, ReadError> {
     read(
         &log.reads,
         &log.snapshots,
@@ -70,7 +70,7 @@ fn every(log: &TestLog) -> Result<crate::page::Page, ReadError> {
 }
 
 /// The rows of `log` from `from` on, as one page.
-fn from(log: &TestLog, from: i64) -> Result<crate::page::Page, ReadError> {
+fn from(log: &TestLog, from: i64) -> Result<crate::cursor::Page, ReadError> {
     read(
         &log.reads,
         &log.snapshots,

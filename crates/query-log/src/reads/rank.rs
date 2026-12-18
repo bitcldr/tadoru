@@ -11,7 +11,7 @@
 //! the time of the cap bounds the time of the rows that the frame can still give.
 
 use crate::bands::{BANDS, EDGES_US, band_of};
-use crate::page::{Direction, Order, Sort};
+use crate::cursor::{Direction, Order, Sort};
 
 /// A place in the walk of a page: a larger rank comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

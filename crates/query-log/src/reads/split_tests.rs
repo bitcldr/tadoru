@@ -11,8 +11,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use super::testing::{Asked, DAY, TestLog, read};
 use super::{Bounds, Busy, ReadError};
 use crate::Filter;
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Sort};
 
 const MINUTE: i64 = 60_000;
 

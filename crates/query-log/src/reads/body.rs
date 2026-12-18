@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::Lease;
 use super::page_json::PageWriter;
-use crate::page::{Order, Page};
+use crate::cursor::{Order, Page};
 
 /// The most bytes of one chunk of a body.
 pub const CHUNK_BYTES: usize = 16 * 1024;

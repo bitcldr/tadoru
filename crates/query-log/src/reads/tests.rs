@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use super::testing::{Asked, DAY, Keep, TestLog, client_of, read};
 use super::{Bounds, Busy, ReadError};
+use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Page, Sort};
 
 const NEWEST: Order = Order {
     sort: Sort::Time,
@@ -375,7 +375,7 @@ fn a_page_holds_the_ceiling_of_its_walk_and_a_ceiling_past_the_log_starts_again(
     assert!(ids(&next).iter().all(|id| *id <= 60));
     assert_eq!(next.rows.len(), 55);
     assert!(!next.caught_up);
-    let foreign = crate::page::Position {
+    let foreign = crate::cursor::Position {
         ceiling: 10_000,
         ..before
     };

@@ -11,12 +11,12 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::durable::Tree;
 use crate::flow::testing::{NOW, PATIENCE, Run, free, send, shown, taken, until};
 use crate::flow::{Cleared, Outcome, Ticket};
 use crate::frame::Kind;
 use crate::keep_out::KeepBackupsOut;
-use crate::page::{Cursor, Direction, Order, Sort};
 use crate::reads::{Ask, BodyChunk, Busy, CHUNK_BYTES, FaultKind, PageBody, ReadError};
 use crate::{Column, Filter, Privacy, QueryRow, Source};
 

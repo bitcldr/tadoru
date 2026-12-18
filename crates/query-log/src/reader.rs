@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::cursor::MAX_EXAMINED;
 use crate::error::StoreError;
 use crate::hour::Tally;
 use crate::kept::Kept;
 use crate::live::Live;
-use crate::page::MAX_EXAMINED;
 use crate::{
     BlockOrigin, HOUR_MS, Kind, OTHER, PolicyState, Source, StoredRow, Switches, address, codes_of,
     kept, live, mount, now_millis, transport_of,

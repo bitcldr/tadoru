@@ -15,10 +15,10 @@ use dns_proto::Name;
 use super::filter_tests::{HOUR, ORDERS};
 use super::testing::{Asked, DAY, TestLog, read, read_noting, row};
 use super::{Bounds, Busy, ReadError};
+use crate::cursor::{Cursor, Page};
 use crate::flow::testing::{NOW, Run, free, send, shown, taken};
 use crate::frame::{IndexEntry, Kind, Row};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Page};
 use crate::segment::name_bits;
 use crate::{Filter, NameFilter, NamePart};
 

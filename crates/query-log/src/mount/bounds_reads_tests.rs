@@ -7,9 +7,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::frame::Body;
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Sort};
 use crate::reads::testing::{Asked, DAY, TestLog, read, row};
 use crate::reads::{Busy, Published, ReadError};
 use crate::segment::{OpenSegment, Place, Rule, Sealed, segment_bytes};

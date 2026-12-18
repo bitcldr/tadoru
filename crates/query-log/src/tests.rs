@@ -1628,7 +1628,7 @@ fn a_group_is_written_and_read_back() {
     let between = reader.between(0, 2_000, None, 10).unwrap().rows;
     assert_eq!(between, std::slice::from_ref(&read));
     let page = reader
-        .page(0, 2_000, None, page::Cursor::Newest, 10)
+        .page(0, 2_000, None, cursor::Cursor::Newest, 10)
         .unwrap();
     assert_eq!(page.rows.len(), 1);
     assert_eq!(page.rows[0].row, read);

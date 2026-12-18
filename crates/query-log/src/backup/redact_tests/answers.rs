@@ -6,10 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::backup::TREE;
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::durable::Tree;
 use crate::flow::testing::{STATS_DAYS, free};
 use crate::index::Catalog;
-use crate::page::{Cursor, Direction, Order, Sort};
 use crate::reads::testing::{Asked, read};
 use crate::reads::{Published, Reads};
 use crate::rollup::OPEN_HOUR;

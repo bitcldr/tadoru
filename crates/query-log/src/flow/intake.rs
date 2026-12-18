@@ -24,7 +24,7 @@ use super::{
     FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, Item, PUBLISH_EVERY, PUBLISH_ROWS, TAKE_BOUND, What,
     micros,
 };
-use crate::writer::Loss;
+use crate::handle::Loss;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.

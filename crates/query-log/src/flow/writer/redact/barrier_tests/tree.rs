@@ -104,7 +104,7 @@ fn body_of(run: &Run) -> PageBody {
             from: i64::MIN,
             to: i64::MAX,
             order: NEWEST,
-            cursor: crate::page::Cursor::Newest,
+            cursor: crate::cursor::Cursor::Newest,
             limit: 1000,
             filter: &filter,
         })

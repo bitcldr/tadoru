@@ -11,8 +11,8 @@ use std::sync::{Arc, Barrier};
 
 use super::testing::{Asked, DAY, Keep, TestLog, read, start};
 use super::{Bounds, Busy, Page, READ_THREADS, ReadError};
+use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Sort};
 use crate::segment::MAX_INDEX_BYTES;
 
 const NEWEST: Order = Order {
@@ -347,7 +347,7 @@ fn on_disk(log: &TestLog) -> u64 {
 fn a_walk_that_holds_a_segment_through_its_delete_keeps_its_blocks_in_the_account() {
     const OLDEST: Order = Order {
         sort: Sort::Time,
-        direction: crate::page::Direction::Ascending,
+        direction: crate::cursor::Direction::Ascending,
     };
     let mut log = TestLog::new(INDEX_CACHE);
     let policy = crate::retention::Policy::of(64 << 20, 1 << 20);

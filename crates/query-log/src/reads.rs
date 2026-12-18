@@ -79,12 +79,12 @@ pub(crate) use threads::Point as ThreadPoint;
 pub use threads::Slot;
 
 use crate::Filter;
+use crate::cursor::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
 use crate::durable::Tree;
 use crate::frame::{IndexEntry, Position, Row};
 use crate::index::{
     Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD, OpenNames, SegmentEntry, Uncounted,
 };
-use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
 use crate::segment::{Damaged, First, Place, Reading, SegmentError, first};
 use threads::Threads;
 

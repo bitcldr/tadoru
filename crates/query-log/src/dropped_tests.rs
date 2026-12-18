@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::writer::{Dropped, Window};
+use crate::handle::{Dropped, Window};
 
 /// Wait, for real, until `holds`, or fail the test after a minute.
 fn until(what: &str, holds: impl Fn() -> bool) {

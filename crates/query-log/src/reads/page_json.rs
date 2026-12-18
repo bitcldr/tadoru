@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::body::Write;
 use crate::StoredRow;
-use crate::page::{Direction, Logged, Order, Page, Position, Sort};
+use crate::cursor::{Direction, Logged, Order, Page, Position, Sort};
 
 /// The writer of a page: the head, a part per row, and a tail with the cursors.
 pub(crate) struct PageWriter {

@@ -21,9 +21,9 @@ use super::owned::Owned;
 use super::rank::{Corners, Limits, Rank, place_in};
 use super::walk::{ChunkRef, Fault, FrameRef, Walk};
 use super::{Bounds, Busy, ReadError};
+use crate::cursor::{Cursor, Direction, Logged, Page, Position, Sort};
 use crate::frame::{IndexEntry, Row};
 use crate::index::SegmentEntry;
-use crate::page::{Cursor, Direction, Logged, Page, Position, Sort};
 
 /// What an item of the heap is.
 #[derive(Debug, Clone, Copy)]

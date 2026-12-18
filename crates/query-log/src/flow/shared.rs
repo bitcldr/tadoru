@@ -16,9 +16,9 @@ use super::held::Held;
 use crate::Switches;
 use crate::count::Span;
 use crate::frame::IndexEntry;
+use crate::handle::{Dropped, Loss};
 use crate::index::OpenNames;
 use crate::part::Ids;
-use crate::writer::{Dropped, Loss};
 
 /// The barrier of a flow whose start has not claimed its root yet: shut for good.
 static CLOSED: std::sync::LazyLock<Arc<crate::reads::Barrier>> =

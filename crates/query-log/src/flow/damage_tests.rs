@@ -16,10 +16,10 @@ use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusRecorder};
 
 use super::testing::{HOUR, NOW, Run, STATS_DAYS, free, put_seal, send, taken, until};
 use crate::Filter;
+use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::durable::Tree;
 use crate::frame::{self, Before, Body, HEADER_BYTES, Kind, Read};
 use crate::index::INDEX_CACHE;
-use crate::page::{Cursor, Direction, Order, Page, Sort};
 use crate::reads::testing::{Chunk, Snapshots, TestLog, catalog_of, row};
 use crate::reads::{Ask, Barrier, Published, Reads, View};
 use crate::retention::Policy;

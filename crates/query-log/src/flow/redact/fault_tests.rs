@@ -826,7 +826,7 @@ fn a_job_file_that_is_a_folder_stops_the_writes() {
 /// holds no name and no client of a row. Break: `Page` derives `Debug` again.
 #[test]
 fn the_debug_of_the_reads_and_the_stats_holds_no_row() {
-    use crate::page::Cursor;
+    use crate::cursor::Cursor;
     use crate::reads::testing::{Asked, DAY, TestLog, read};
     let mut log = TestLog::new(crate::index::INDEX_CACHE);
     log.open_at(DAY);
@@ -834,9 +834,9 @@ fn the_debug_of_the_reads_and_the_stats_holds_no_row() {
     log.flush();
     log.wait(&[DAY + 4_000], &[9]);
     log.publish();
-    let order = crate::page::Order {
-        sort: crate::page::Sort::Time,
-        direction: crate::page::Direction::Descending,
+    let order = crate::cursor::Order {
+        sort: crate::cursor::Sort::Time,
+        direction: crate::cursor::Direction::Descending,
     };
     let page = read(
         &log.reads,

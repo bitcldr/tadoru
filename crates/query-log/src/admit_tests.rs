@@ -16,12 +16,13 @@ use super::mount::{Figures, fake};
 use super::tests::Tally as Counters;
 use super::*;
 use crate::QueryFacts;
+use crate::handle::Window;
 use crate::prune::buckets::step_back;
 use crate::prune::rows::PRUNE_ROWS;
 use crate::testing as t;
 use crate::writer::opening::in_memory;
 use crate::writer::{
-    FoldTurnIn, Pass, PassState, Sink, Window, Work, close_pass, do_work_within, drain, fold_by,
+    FoldTurnIn, Pass, PassState, Sink, Work, close_pass, do_work_within, drain, fold_by,
     write_batch,
 };
 

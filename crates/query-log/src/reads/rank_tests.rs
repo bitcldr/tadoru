@@ -10,8 +10,8 @@ use rand::{Rng, SeedableRng};
 use super::rank::{Corners, Limits, Rank, place_in};
 use super::testing::row;
 use crate::bands::EDGES_US;
+use crate::cursor::{Direction, Order, Sort};
 use crate::frame::{self, Before, Body, IndexEntry, Read, Row};
-use crate::page::{Direction, Order, Sort};
 use crate::segment::entry;
 
 const ORDERS: [Order; 4] = [

@@ -14,8 +14,8 @@ use super::owned::Owned;
 use super::rank::Rank;
 use super::walk::{Fault, FrameRef, Walk};
 use super::{Busy, ReadError};
+use crate::cursor::{Logged, Page};
 use crate::frame::Row;
-use crate::page::{Logged, Page};
 
 impl<C> Walk<'_, C> {
     /// The page of the rows past `after`, up to `limit`, in the order of the page.

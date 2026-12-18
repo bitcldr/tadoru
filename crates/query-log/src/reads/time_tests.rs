@@ -14,8 +14,8 @@ use dns_proto::Name;
 use super::filter_tests::{HOUR, ORDERS, page, varied};
 use super::testing::{Asked, DAY, TestLog, read};
 use super::{Bounds, Busy, ReadError};
+use crate::cursor::Cursor;
 use crate::index::INDEX_CACHE;
-use crate::page::Cursor;
 use crate::{Filter, NameFilter};
 
 /// The bounds of a page whose time is up once it did any work.

@@ -9,11 +9,11 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{Ask, Bounds, Published, ReadError, Reads, View};
+use crate::cursor::{Cursor, Order, Page};
 use crate::durable::Tree;
 use crate::frame::{Body, Client, IndexEntry, Row};
 use crate::index::{Catalog, OpenNames, fresh_of};
 use crate::keep_out::{Hold, KeepBackupsOut};
-use crate::page::{Cursor, Order, Page};
 use crate::segment::{OpenSegment, Place, Rule, Sealed, remove_segment, segment_bytes};
 use crate::{Filter, Kind, PolicyState, Source};
 

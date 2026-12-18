@@ -65,6 +65,7 @@ use crate::frame::{
     Body, CountGroup, Counters, Gap, GapCause, HeadBound, MAX_HEADER, Position, Row, Run,
     Unwritable,
 };
+use crate::handle::{Loss, Window};
 use crate::index::{OpenNames, fresh_of};
 use crate::part::{Ids, Part};
 use crate::reads::Reads;
@@ -74,7 +75,6 @@ use crate::rollup::{
 };
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::telemetry;
-use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
 pub(crate) use redact::TICK;
 pub(crate) use retain::{Retain, not_in_full, uncounted};
