@@ -19,7 +19,7 @@ use super::rewrite_tests::{
 use super::step_one_tests::as_root;
 use crate::Column;
 use crate::durable::Step;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken};
+use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, step_shown, taken};
 use crate::frame::{self, Body, Mark};
 use crate::rollup::{month_of, month_path};
 
@@ -279,7 +279,7 @@ fn the_rollups_start_again_after_the_delete_of_a_month_file_with_a_settled_mark(
     run.recorder.fail(Step::SyncData, &month, Errno::IO);
     send(&run, 20, 2, NOW + 5_000);
     taken(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("the failed syncs", Duration::from_secs(120), |_| {
         failures(&run, Step::SyncData, &month) == 2
     });
@@ -308,7 +308,7 @@ fn the_rollups_start_again_after_the_delete_of_a_month_file_with_a_settled_mark(
     });
     send(&run, 30, 2, NOW + 6_000);
     taken(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until(
         "each question of the hour in the new file",
         Duration::from_secs(600),
