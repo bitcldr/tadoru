@@ -19,6 +19,7 @@ import {
   sentFor,
   startPending,
   withId,
+  withKind,
   withName,
   type ZonePending,
 } from "../../../features/zones/add.ts"
@@ -288,6 +289,7 @@ test("each field of the Add form that the user sees counts as a change", () => {
     { nameServer: "ns.home.arpa" },
     { addresses: "192.168.1.2" },
     { primaries: "192.168.1.2" },
+    { rootPrimaries: "192.0.32.132" },
     { source: "listed" },
     { records: "file" },
     { file },
@@ -371,4 +373,69 @@ test("a catalog zone sends its name, its id and its kind alone, whatever the hid
     serial: "date",
   }
   assert.deepEqual(addBody(draft), { name: "catalog.invalid", id: "catalog-invalid", kind: "catalog" })
+})
+
+// A local root is a copy of the root zone for the resolver of this server. Its name is always ".",
+// and it takes its sources alone: none for the built-in list, or 1 to 16 addresses.
+const ROOT: NewZoneKind = "local_root"
+
+test("a local root with no sources sends the root name, its id and its kind, and no primaries", () => {
+  const draft: AddDraft = {
+    ...withKind(withName(EMPTY_ADD, "home.arpa"), ROOT),
+    nameServer: "ns.example.net",
+    addresses: "192.0.2.1",
+    primaries: "192.0.2.9",
+    serial: "date",
+    source: "listed",
+    servers: [{ name: "dc1.home.arpa", addresses: "192.0.2.3" }],
+    rootPrimaries: " \n  ",
+  }
+  // The typed name, the fields of a primary and a stub stay out, and an empty list never goes,
+  // because the server refuses `primaries: []`.
+  assert.deepEqual(addBody(draft), { name: ".", id: "root", kind: "local_root" })
+})
+
+test("a local root sends the sources that the user wrote, trimmed, in their order", () => {
+  const draft: AddDraft = {
+    ...withKind(EMPTY_ADD, ROOT),
+    rootPrimaries: " 192.0.32.132\n\n[2620:0:2d0:202::132]:53 ",
+  }
+  assert.deepEqual(addBody(draft), {
+    name: ".",
+    id: "root",
+    kind: "local_root",
+    primaries: ["192.0.32.132", "[2620:0:2d0:202::132]:53"],
+  })
+})
+
+test("the sources of a local root and the primaries of a stub stay apart", () => {
+  const stub: AddDraft = { ...EMPTY_ADD, kind: STUB, primaries: "10.0.0.53" }
+  assert.deepEqual(addBody(withKind(stub, ROOT)), { name: ".", id: "root", kind: "local_root" })
+  const root: AddDraft = { ...withKind(EMPTY_ADD, ROOT), rootPrimaries: "192.0.32.132" }
+  assert.deepEqual(addBody({ ...withName(withKind(root, STUB), "corp.example") }), {
+    name: "corp.example",
+    id: "corp-example",
+    kind: "stub",
+    primaries: [],
+  })
+})
+
+test("a local root starts with the id root, and the id of the name comes back with another kind", () => {
+  const typed = withName(EMPTY_ADD, "home.arpa")
+  const root = withKind(typed, ROOT)
+  assert.equal(root.id, "root")
+  assert.equal(withKind(root, "primary").id, "home-arpa")
+  assert.equal(withKind(withKind(EMPTY_ADD, ROOT), "catalog").id, "")
+  // An id that the user typed stays through each change of kind.
+  const edited = withId(typed, "copy")
+  assert.equal(withKind(edited, ROOT).id, "copy")
+  assert.equal(withKind(withKind(edited, ROOT), STUB).id, "copy")
+})
+
+test("a local root and back is no change, and typed sources are one", () => {
+  assert.equal(addEdited(withKind(EMPTY_ADD, ROOT)), true)
+  assert.equal(addEdited(withKind(withKind(EMPTY_ADD, ROOT), "primary")), false)
+  // Sources typed under a local root, then another kind: the form keeps them, so a close asks.
+  const typed: AddDraft = { ...withKind(EMPTY_ADD, ROOT), rootPrimaries: "192.0.32.132" }
+  assert.equal(addEdited(withKind(typed, "primary")), true)
 })

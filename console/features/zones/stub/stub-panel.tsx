@@ -1,10 +1,10 @@
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
+import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
 import { STATE_CLASS } from "@/features/zones/state-class"
 import type { RefreshLine } from "@/features/zones/stub/refresh"
 import type { StubPanel as Panel } from "@/features/zones/stub/stub"
-import type { StateWord } from "@/features/zones/view"
 import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 
@@ -22,13 +22,13 @@ export function StubPanel({ panel, refresh }: { panel: Panel; refresh?: RefreshC
   return (
     <div className="flex flex-col gap-4 rounded-lg border p-4 text-sm">
       <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-[10rem_1fr]">
-        <Item label={t("zones.stub.source")}>{textOf(panel.source, t)}</Item>
+        <PanelItem label={t("zones.stub.source")}>{textOf(panel.source, t)}</PanelItem>
         {panel.primaries === null ? null : (
-          <Item label={t("zones.stub.primaries")}>
-            <List items={panel.primaries} />
-          </Item>
+          <PanelItem label={t("zones.stub.primaries")}>
+            <PanelList items={panel.primaries} />
+          </PanelItem>
         )}
-        <Item label={t("zones.stub.servers")}>
+        <PanelItem label={t("zones.stub.servers")}>
           {panel.servers.length === 0 ? (
             <span className="text-muted-foreground">{t("zones.stub.noServers")}</span>
           ) : (
@@ -46,48 +46,48 @@ export function StubPanel({ panel, refresh }: { panel: Panel; refresh?: RefreshC
               ))}
             </ul>
           )}
-        </Item>
+        </PanelItem>
         {panel.refreshes ? (
-          <Item label={t("zones.stub.refreshed")}>
+          <PanelItem label={t("zones.stub.refreshed")}>
             {panel.refreshed === null ? (
               <span className="text-muted-foreground">{t("zones.stub.notYet")}</span>
             ) : (
               <span className="font-mono tabular-nums">{panel.refreshed}</span>
             )}
-          </Item>
+          </PanelItem>
         ) : null}
         {panel.lastTry === null ? null : (
-          <Item label={t("zones.stub.lastTry")}>
+          <PanelItem label={t("zones.stub.lastTry")}>
             {panel.lastTry === "notYet" ? (
               <span className="text-muted-foreground">{t("zones.stub.lastTryNotYet")}</span>
             ) : (
               <>
                 <span className="font-mono tabular-nums">{panel.lastTry.at}</span>{" "}
-                <Setting word={panel.lastTry.outcome} />
+                <PanelWord word={panel.lastTry.outcome} />
                 <p className="text-muted-foreground mt-1 wrap-anywhere">{panel.lastTry.detail}</p>
               </>
             )}
-          </Item>
+          </PanelItem>
         )}
         {panel.running ? (
-          <Item label={t("zones.stub.running")}>
+          <PanelItem label={t("zones.stub.running")}>
             <span className="text-ochre">{t("zones.stub.runningNow")}</span>
-          </Item>
+          </PanelItem>
         ) : null}
         {panel.refreshFrom === null ? null : (
-          <Item label={t("zones.stub.refreshFrom")} note={t("zones.stub.refreshFromHelp")}>
+          <PanelItem label={t("zones.stub.refreshFrom")} note={t("zones.stub.refreshFromHelp")}>
             <span className="font-mono tabular-nums">{panel.refreshFrom}</span>
-          </Item>
+          </PanelItem>
         )}
         {state === null ? null : (
-          <Item label={t("zones.stub.state")}>
+          <PanelItem label={t("zones.stub.state")}>
             <span className={state.color === null ? "text-muted-foreground" : STATE_CLASS[state.color]}>
               {textOf(state.word, t)}
             </span>
-          </Item>
+          </PanelItem>
         )}
         {panel.timers === null ? null : (
-          <Item label={t("zones.stub.timers")}>
+          <PanelItem label={t("zones.stub.timers")}>
             <ul className="flex flex-col gap-1">
               {panel.timers.map((timer) => (
                 <li key={timer.label}>
@@ -95,14 +95,14 @@ export function StubPanel({ panel, refresh }: { panel: Panel; refresh?: RefreshC
                 </li>
               ))}
             </ul>
-          </Item>
+          </PanelItem>
         )}
-        <Item label={t("zones.stub.dnssec")} note={t("zones.stub.dnssecHelp")}>
-          <Setting word={panel.dnssec} />
-        </Item>
-        <Item label={t("zones.stub.rebind")} note={t("zones.stub.rebindHelp")}>
-          <Setting word={panel.rebind} />
-        </Item>
+        <PanelItem label={t("zones.stub.dnssec")} note={t("zones.stub.dnssecHelp")}>
+          <PanelWord word={panel.dnssec} />
+        </PanelItem>
+        <PanelItem label={t("zones.stub.rebind")} note={t("zones.stub.rebindHelp")}>
+          <PanelWord word={panel.rebind} />
+        </PanelItem>
       </dl>
       {refresh ? (
         <div className="flex flex-col items-start gap-2">
@@ -131,34 +131,5 @@ function RefreshWords({ line }: { line: RefreshLine | null }) {
     <p role="status" className={`text-sm ${line === null ? "" : STATE_CLASS[line.tone]}`}>
       {text}
     </p>
-  )
-}
-
-function Setting({ word }: { word: StateWord }) {
-  const { t } = useTranslation()
-  return <span className={word.color === null ? undefined : STATE_CLASS[word.color]}>{textOf(word.word, t)}</span>
-}
-
-function Item({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0">
-        {children}
-        {note === undefined ? null : <p className="text-muted-foreground mt-1">{note}</p>}
-      </dd>
-    </>
-  )
-}
-
-function List({ items }: { items: readonly string[] }) {
-  return (
-    <ul className="flex flex-col gap-1">
-      {items.map((item, index) => (
-        <li key={index} className="font-mono wrap-anywhere tabular-nums">
-          {item}
-        </li>
-      ))}
-    </ul>
   )
 }

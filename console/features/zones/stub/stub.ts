@@ -47,7 +47,7 @@ export type StubPanel = {
 export type StubRead = { enabled: boolean; at: number }
 
 // A state that a newer server sends shows as it comes, in ochre.
-function stateOf(prefix: string, known: Readonly<Record<string, StateWord["color"]>>, state: string): StateWord {
+export function stateOf(prefix: string, known: Readonly<Record<string, StateWord["color"]>>, state: string): StateWord {
   const color = known[state]
   if (color === undefined) return { word: { key: `${prefix}.other`, values: { state } }, color: "ochre" }
   return { word: { key: `${prefix}.${state}`, values: {} }, color }

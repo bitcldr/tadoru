@@ -32,6 +32,7 @@ import {
   startPending,
   withFile,
   withId,
+  withKind,
   withName,
   type ZonePending,
 } from "@/features/zones/add"
@@ -56,8 +57,9 @@ type AddZoneProps = {
 // "Add zone": the kind, the name, the id and, for a primary, the name server
 // and, where the server needs them, its addresses, or a zone file, and the
 // serial scheme. A stub takes its primaries or the servers that the user
-// lists. The form opens in the form drawer beside the list, and
-// lives inside it, so closing it drops what the user typed. With a change,
+// lists. A local root takes the name of the root zone and, where the user
+// writes them, its sources. The form opens in the form drawer beside the
+// list, and lives inside it, so closing it drops what the user typed. With a change,
 // the first Cancel asks for a second click. While the add is in flight,
 // nothing closes the drawer. An unknown outcome keeps the drawer and the key.
 //
@@ -126,6 +128,9 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     setDraftState(next)
   }
   const addressesId = useId()
+  const rootId = useId()
+  // A local root always takes the name of the root zone, so its form has no Name.
+  const root = draft.kind === "local_root"
   const idRef = useRef<HTMLInputElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState(0)
@@ -207,7 +212,9 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     const result = zoneOutcome("add", outcome, body.name)
     switch (result.kind) {
       case "field":
-        setFieldError({ field: result.field, text: result.problem.detail ?? result.problem.title })
+        // The form of a local root has no Name, so a refusal of the name shows above the fields.
+        if (root && result.field === "name") setProblem(result.problem)
+        else setFieldError({ field: result.field, text: result.problem.detail ?? result.problem.title })
         break
       case "form":
         setProblem(fromFile && draft.file ? importProblem(result.problem, draft.file.name) : result.problem)
@@ -238,19 +245,21 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
             value={draft.kind}
             onChange={(kind) => {
               setFileError(null)
-              setDraft({ ...draft, kind })
+              setDraft(withKind(draft, kind))
             }}
           />
-          <TextField
-            label="zones.name"
-            help={draft.kind === "catalog" ? "zones.catalog.nameHelp" : undefined}
-            value={draft.name}
-            onChange={(name) => setDraft(withName(draft, name))}
-            autoComplete="off"
-            required
-            error={nameError}
-            inputRef={nameRef}
-          />
+          {root ? null : (
+            <TextField
+              label="zones.name"
+              help={draft.kind === "catalog" ? "zones.catalog.nameHelp" : undefined}
+              value={draft.name}
+              onChange={(name) => setDraft(withName(draft, name))}
+              autoComplete="off"
+              required
+              error={nameError}
+              inputRef={nameRef}
+            />
+          )}
           <TextField
             label="zones.id"
             help="zones.idHelp"
@@ -263,6 +272,21 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
           />
           {draft.kind === "catalog" ? null : draft.kind === "stub" ? (
             <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
+          ) : root ? (
+            <Field>
+              <FieldLabel htmlFor={rootId}>{t("zones.localRoot.sources")}</FieldLabel>
+              <Textarea
+                id={rootId}
+                value={draft.rootPrimaries}
+                onChange={(event) => setDraft({ ...draft, rootPrimaries: event.target.value })}
+                rows={3}
+                spellCheck={false}
+                autoComplete="off"
+                className="font-mono"
+                aria-describedby={`${rootId}-help`}
+              />
+              <FieldDescription id={`${rootId}-help`}>{t("zones.localRoot.sourcesHelp")}</FieldDescription>
+            </Field>
           ) : (
             <>
               <RecordsChoice

@@ -13,7 +13,7 @@ import { useRemoveZone, useSavedToast } from "@/features/zones/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { zonesQuery } from "@/lib/api/zones"
 import { canWrite } from "@/lib/session/store"
-import type { ZonePending } from "@/features/zones/add"
+import { ROOT_NAME, type ZonePending } from "@/features/zones/add"
 import { zoneRows } from "@/features/zones/view"
 
 // The Zones page: the local zones of the server, with their kind,
@@ -83,7 +83,9 @@ export function Zones() {
             onOpenChange={setAdding}
             pendingRef={pending}
             signal={alive}
-            onAdded={(name, revision) => savedToast("zones.added", name, revision)}
+            onAdded={(name, revision) =>
+              savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision)
+            }
           />
           <Ask
             open={remove.open}

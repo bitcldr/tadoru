@@ -76,8 +76,8 @@ such as home.arpa."
 
 An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
 list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
-fields scroll above them. The panel starts with a "Kind" bar of three parts,
-"Primary", "Stub" and "Catalog". It starts on "Primary". Use the arrow keys to change the part. Then fill in
+fields scroll above them. The panel starts with a "Kind" bar of four parts,
+"Primary", "Stub", "Catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the part. Then fill in
 the fields of the kind that you chose. A field that the chosen kind hides keeps what you typed, but
 the panel does not send it.
 
@@ -170,8 +170,23 @@ A catalog zone has only "Name" and "Id". Under the bar, a gray line says: "The s
 records of a catalog zone from the zones that you add to it. A secondary that reads it copies
 each of those zones." The new catalog lists no zone. Open its page to add its members.
 
+A local root is a copy of the root zone for the resolver of this server ([A local root](#a-local-root)).
+Its panel has no "Name", because the name of a local root is always ".". It has these fields:
+
+- "Id": it starts as `root`. You can change it. If you typed an id before, the panel keeps it.
+- "Sources": the servers that the copy comes from, one address on each line, such as
+  `192.0.32.132` or `[2620:0:2d0:202::132]:53`. An address with no port uses port 53. Write 1 to
+  16 addresses, or leave the field empty. An empty field uses the built-in list: 16 addresses of
+  8 servers that offer the root zone to anybody.
+
+Under the bar, a gray line says: "A copy of the root zone for the resolver of this server. The
+resolver reads it in place of the root servers while it walks from the root and checks DNSSEC. Its
+name is always "."." A server holds one local root. If the server forwards its questions, or does
+not check DNSSEC, the new local root is idle, and its page says so.
+
 Click "Add zone" in the panel. The page then shows the toast "Zone home.arpa added" with "Show in
-History", closes the panel and reads the list again.
+History", closes the panel and reads the list again. For a local root, the toast says "Local root
+added".
 
 The field "Zone file" refuses these cases with a red line under it, and moves the focus to "Choose
 a file". The panel sends nothing:
@@ -188,7 +203,13 @@ file over a slow link can end in a time-out. Then run `tadoru zone import` on th
 
 If the id is in use or not valid, the words of the server show under "Id". If the name is not
 valid, such as a name with `*` or a name that is too long, its words show under "Name". If the
-server refuses something else, its words show above the fields. The panel stays open,
+server refuses something else, its words show above the fields.
+
+A server holds one local root, so the server refuses a second one. The server checks the id first.
+If the second local root also takes the id `root`, the words of the server show under "Id", because
+a zone holds that id. With another id, the words of the server show above the fields, and they name
+the local root that the server holds. A refusal of a source, such as an address that does not read,
+also shows above the fields. The panel stays open,
 and you can fix the field and click "Add zone" again.
 
 If the server does not say whether it added the zone, the panel stays open and says so. Click
@@ -257,8 +278,8 @@ A stub zone has the header, such as "Stub, learned from its primaries.", and the
 has no records and no download. An operator and an admin see the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY" and "NS
 records" under the header. A catalog zone has the panels "Members" and "Transfers and NOTIFY"
-([A catalog zone](#a-catalog-zone)). A local root has the header, the gray line of its kind, and
-"Read again" alone ([A local root](#a-local-root)).
+([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
+kind, and "Read again" alone ([A local root](#a-local-root)).
 
 ## A stub zone
 
@@ -475,8 +496,9 @@ zone on the server instead.
 A local root is a copy of the root zone, the zone at the top of DNS. The server copies it from the
 servers that offer it, and the resolver reads the copy in place of the root servers. So the root
 servers do not see the names that your network asks for. When the copy is not in use, the resolver
-asks the root servers, as it does with no local root. The page does not make a local root. The
-server manual says how to make one, in [A local copy of the root](../server/zones.md#a-local-copy-of-the-root).
+asks the root servers, as it does with no local root. "Add zone" makes a local root
+([Add a zone](#add-a-zone)). The server manual says more, in
+[A local copy of the root](../server/zones.md#a-local-copy-of-the-root).
 
 The name of a local root is ".". Its page shows the header, such as "Local root. In use. Serial 2026121801. 22541 records.", and the gray line "A copy of the root zone. The resolver reads it in
 place of the root servers, and asks the root servers while the copy is not in use. Its records do
@@ -505,6 +527,29 @@ The state of a local root, in the table and in the header, says whether the reso
 
 When the copy is out of use for more than 15 minutes for a fault, the status icon of the overview
 says "The resolver does not use its local copy of the root zone", with the words of the server.
+
+The panel under the header shows where the copy comes from, and how the last try to copy it went.
+Each role sees the same panel, and nobody can change it there. It shows these rows:
+
+- "Sources": "The built-in list: 16 addresses of 8 servers that offer the root zone to anybody", or
+  "The addresses that you list", for the `primaries` of `zone.toml`. Another word, in yellow-brown,
+  comes from a newer server.
+- "Addresses": the address of each source, with its port.
+- "Serial in the resolver": the serial of the copy that the resolver reads, or of the copy that it
+  withdrew. With neither, it is the serial of the copy that the server holds. With no copy, the row
+  says "No copy yet". The header gives the serial of the copy that the server holds, so the two
+  serials can differ.
+- "Withdrawn": the date and time when the resolver withdrew the copy, and under it the words of
+  the server. They name the set of the root that failed and why. The row is there only after a
+  withdraw, until a new copy loads.
+- "Last try": the date and time when the last try to copy the root zone ended, and how it ended.
+  "New copy loaded" and "Copy is current" show in green, and "Failed" in red. Under it are the words
+  of the server, such as the source that answered or why each source failed. Before the first try
+  after a start of the server, the row says "Not yet in this run of the server".
+- "Refresh runs": a try runs now. Click "Read again" a moment later for its result.
+
+The server keeps the tries in memory, so after a restart they start again. A local root that is off
+or idle, and one that waits for the refresh task, has no tries, so these two rows are not there.
 
 ## Transfers and NOTIFY
 

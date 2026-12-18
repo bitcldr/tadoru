@@ -18,6 +18,8 @@ import { RecordsTable, type RecordsEditing } from "@/features/zones/records/reco
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { MembersPanel } from "@/features/zones/catalog/members-panel"
 import { StubPanel } from "@/features/zones/stub/stub-panel"
+import { LocalRootPanel } from "@/features/zones/local-root/local-root-panel"
+import { localRootPanel } from "@/features/zones/local-root/local-root"
 import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/import/replace-dialog"
 import { RecordsImportDrawer } from "@/features/zones/import/records-import-form"
@@ -244,6 +246,8 @@ function ZoneBody({ id }: { id: string }) {
   const menu = zoneMenu(zone.data, role)
   const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind)
   const catalog = zone.data.kind === "catalog"
+  // A read of one zone gives the local root with its sources. A read with no sources draws no panel.
+  const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
   const { stub: stubRow, anames } = zone.data
   const apex = zone.data.name
   const edits = rowEdits(draft)
@@ -340,6 +344,7 @@ function ZoneBody({ id }: { id: string }) {
           }
         />
       ) : null}
+      {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
       {catalog ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" || catalog ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} tag={zone.etag} /> : null}

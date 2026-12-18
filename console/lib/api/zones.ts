@@ -58,6 +58,10 @@ export type Converted = Gen.Converted
 export type ConvertChecked = Gen.ConvertChecked
 export type RefreshAsked = Gen.RefreshAsked
 export type LastTryRow = Gen.LastTryRow
+export type LocalRootRow = Gen.LocalRootRow
+export type LocalRootSources = Gen.LocalRootSources
+export type SecondaryRow = Gen.SecondaryRow
+export type CopyTryOutcome = Gen.CopyTryOutcome
 export type CatalogRow = Gen.CatalogRow
 export type CatalogMemberRow = Gen.CatalogMemberRow
 

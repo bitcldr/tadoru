@@ -1,5 +1,6 @@
-// KindBar of the Add panel: one bar of three parts, Primary, Stub and Catalog. A catalog zone gets
-// the gray line that says what it holds, as the description of the radio group. Each assert
+// KindBar of the Add panel: one bar of four parts, Primary, Stub, Catalog and Local root. A catalog
+// zone and a local root each get the gray line that says what they hold, as the description of the
+// radio group. Each assert
 // compares a text or a count, never an element.
 import assert from "node:assert/strict"
 import { useState } from "react"
@@ -24,13 +25,15 @@ function Host() {
   return <KindBar value={kind} onChange={onChange} />
 }
 
-test("the bar offers three kinds, and Catalog gives the line of a catalog zone", async () => {
+test("the bar offers four kinds, and Catalog gives the line of a catalog zone", async () => {
   const user = userEvent.setup()
   render(<Host />)
   const group = screen.getByRole("radiogroup", { name: String(english("zones.kind")) })
   assert.deepEqual(
     screen.getAllByRole("radio").map((radio) => radio.closest("label")?.textContent),
-    ["zones.kindWord.primary", "zones.kindWord.stub", "zones.kindWord.catalog"].map((key) => english(key)),
+    ["zones.kindWord.primary", "zones.kindWord.stub", "zones.kindWord.catalog", "zones.kindWord.localRoot"].map((key) =>
+      english(key),
+    ),
   )
   const line = String(english("zones.catalog.addLine"))
   assert.equal(screen.queryByText(line), null)
@@ -41,4 +44,16 @@ test("the bar offers three kinds, and Catalog gives the line of a catalog zone",
   assert.deepEqual(kinds, ["catalog", "stub"])
   assert.equal(screen.queryByText(line), null)
   assert.equal(group.getAttribute("aria-describedby"), null)
+})
+
+test("Local root gives its own line, and the choice sends the kind local_root", async () => {
+  const user = userEvent.setup()
+  kinds.length = 0
+  render(<Host />)
+  const group = screen.getByRole("radiogroup", { name: String(english("zones.kind")) })
+  await user.click(screen.getByText(String(english("zones.kindWord.localRoot"))))
+  assert.deepEqual(kinds, ["local_root"])
+  const line = screen.getByText(String(english("zones.localRoot.addLine")))
+  assert.equal(line.id, group.getAttribute("aria-describedby"))
+  assert.equal(screen.queryAllByText(String(english("zones.catalog.addLine"))).length, 0)
 })

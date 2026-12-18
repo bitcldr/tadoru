@@ -50,6 +50,9 @@ export type AddDraft = {
   addresses: string
   // The primaries of a stub that learns its servers, one address on each line.
   primaries: string
+  // The sources of a local root, one address on each line. Empty takes the built-in list. It is
+  // apart from the primaries of a stub, which name other servers.
+  rootPrimaries: string
   source: StubSourceKind
   // The servers of a stub that lists them. It starts with one empty row.
   servers: ServerRow[]
@@ -69,11 +72,24 @@ export const EMPTY_ADD: AddDraft = {
   nameServer: "",
   addresses: "",
   primaries: "",
+  rootPrimaries: "",
   source: "learned",
   servers: [EMPTY_SERVER],
   records: "defaults",
   file: null,
   serial: "default",
+}
+
+// The name of the root zone, which a local root always takes, and the id that its form starts
+// with while the user has not typed one.
+export const ROOT_NAME = "."
+export const ROOT_ID = "root"
+
+// The draft after the user chose a kind. While the user has not typed an id, a local root takes
+// the id `root`, and another kind the id of the name again.
+export function withKind(draft: AddDraft, kind: NewZoneKind): AddDraft {
+  if (draft.idEdited) return { ...draft, kind }
+  return { ...draft, kind, id: kind === "local_root" ? ROOT_ID : idFromName(draft.name) }
 }
 
 // The draft after the user typed a name: Id follows until the user edits it.
@@ -133,6 +149,7 @@ const SHOWN_KEYS = [
   "nameServer",
   "addresses",
   "primaries",
+  "rootPrimaries",
   "source",
   "records",
   "file",
@@ -196,11 +213,16 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
 // not show, and the serial scheme of the DNS settings. A stub sends no serial,
 // which the server refuses. A catalog zone sends its name and its id alone,
 // because the server builds its records and refuses any other key. The server
-// checks the rest.
+// checks the rest. A local root sends the name of the root zone, and its sources only where the
+// user wrote some: without them, the server takes the built-in list, and it refuses an empty list.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
   const id = draft.id.trim()
   if (draft.kind === "catalog") return { name, id, kind: "catalog" }
+  if (draft.kind === "local_root") {
+    const primaries = lines(draft.rootPrimaries)
+    return { name: ROOT_NAME, id, kind: "local_root", ...(primaries.length === 0 ? {} : { primaries }) }
+  }
   if (draft.kind === "stub") {
     return draft.source === "listed"
       ? { name, id, kind: "stub", servers: serversBody(draft.servers, name) }
