@@ -97,6 +97,8 @@ pub(crate) struct Run {
     pub(crate) account: Option<Arc<Account>>,
     /// The write queue of the part, where a test gives one of its own.
     pub(crate) queue: Option<&'static sqlite_base::write::WriteQueue>,
+    /// The switches of privacy of each start.
+    pub(crate) privacy: Privacy,
 }
 
 /// Whether `/dev/shm` is a tmpfs, which gives each new file a new inode number.
@@ -143,6 +145,7 @@ impl Run {
             policy: None,
             account: None,
             queue: None,
+            privacy: Privacy::STORE_ALL,
         }
     }
 
@@ -168,7 +171,7 @@ impl Run {
             .unwrap_or_else(|| Policy::of(self.log_bytes, self.size_bound));
         self.account = Some(retention::bind(&tree, policy).unwrap());
         let settings = Settings {
-            privacy: Privacy::STORE_ALL,
+            privacy: self.privacy,
             size_bound: self.size_bound,
             stats_days: STATS_DAYS,
             log_bytes: self.log_bytes,

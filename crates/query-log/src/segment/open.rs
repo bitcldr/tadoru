@@ -592,12 +592,34 @@ impl OpenSegment {
     /// the segment, a body that cannot be written, or the write that failed: the segment then
     /// takes no more writes.
     pub fn append(&mut self, body: &Body<'_>) -> Result<Position, AppendError> {
+        #[cfg(test)]
+        let appended = self.append_with(body, || true, || {});
+        #[cfg(not(test))]
+        let appended = self.append_with(body, || true);
+        appended?.ok_or_else(|| AppendError::Segment(SegmentError::Broken(self.place.path())))
+    }
+
+    /// [`Self::append`], where `accept` says yes once the frame is encoded and the rules of the
+    /// seal let it in, before any room is taken or any byte is written. Where it says no, nothing
+    /// is written, and the answer is `None`. A test build runs `encoded` right after the encode.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::append`].
+    pub(crate) fn append_with(
+        &mut self,
+        body: &Body<'_>,
+        accept: impl FnOnce() -> bool,
+        #[cfg(test)] encoded: impl FnOnce(),
+    ) -> Result<Option<Position>, AppendError> {
         self.live()?;
         // The trailer takes numbers after the frames: a segment whose numbers run out seals.
         let Some(next) = self.next_frame.checked_add(1 + MAX_PARTS) else {
             return Err(AppendError::SealFirst(Rule::Index));
         };
         let bytes = frame::write(self.next_frame, body).map_err(SegmentError::from)?;
+        #[cfg(test)]
+        encoded();
         let len = bytes.len() as u64;
         if let Body::Rows(rows) = body {
             let least = rows.iter().map(|row| row.at).min().unwrap_or(0);
@@ -619,6 +641,9 @@ impl OpenSegment {
                 last,
             });
         }
+        if !accept() {
+            return Ok(None);
+        }
         self.grow(len)?;
         if let Err(error) = self.file.write_at(self.written_end, &bytes) {
             // A refusal for room wrote nothing, also one of the file system at the `fallocate` of
@@ -638,7 +663,7 @@ impl OpenSegment {
             frame: self.next_frame,
         };
         self.next_frame = next - MAX_PARTS;
-        Ok(position)
+        Ok(Some(position))
     }
 
     /// The room of `fallocate` for `len` bytes more, where the file system gives it.

@@ -58,6 +58,15 @@ impl QueryLog {
         }
     }
 
+    /// The count of the question that `facts` describe, holding only what `privacy` and the
+    /// switches of the log at this moment let the store hold, with the proof of the log. The query
+    /// path makes each count here, so a count that waits through a change of `store_clients` from
+    /// on to off loses its transport. Never waits.
+    #[must_use]
+    pub fn count_of(&self, facts: &crate::QueryFacts<'_>, privacy: crate::Privacy) -> QueryCount {
+        self.feed.count_of(facts, privacy)
+    }
+
     /// Count one question that is not kept as a row, or count it as dropped. Never waits, as
     /// [`QueryLog::record`] does not.
     pub fn count(&self, count: QueryCount) {

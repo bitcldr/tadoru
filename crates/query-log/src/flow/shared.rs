@@ -246,6 +246,9 @@ impl Marks {
     }
 }
 
+/// The flows made in the process, which give each its serial.
+static FLOWS: AtomicU64 = AtomicU64::new(0);
+
 /// What the query path, the intake, the writer and the readers share.
 pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
@@ -254,6 +257,9 @@ pub(crate) struct Shared {
     snapshot: Mutex<Arc<Snapshot>>,
     pub(crate) clock: Clock,
     pub(crate) switches: Switches,
+    /// The serial of the flow in the process, which the stamp of a count names: a count that
+    /// another flow made carries no proof here.
+    pub(crate) serial: std::num::NonZeroU64,
     /// The bytes of all that waits for a sync: the rows, the count groups and the frames of a
     /// retry. The intake takes no item past `PENDING_BYTES` less the room of the frames.
     pub(crate) pending: AtomicUsize,
@@ -430,6 +436,9 @@ pub(crate) struct Shared {
     /// What the intake runs once it took an item off the queue, before the shared state holds it.
     #[cfg(test)]
     pub(crate) in_take: Hook,
+    /// Right after the encode of a frame in the open segment, before its check, on the writer.
+    #[cfg(test)]
+    pub(crate) after_encode: Hook,
     /// What the writer runs after a panic, in the step on the disk that writes the first gap.
     #[cfg(test)]
     pub(crate) in_recovery: Hook,
@@ -636,6 +645,7 @@ impl Shared {
             snapshot: Mutex::new(Arc::new(Snapshot::default())),
             clock,
             switches: Switches::default(),
+            serial: std::num::NonZeroU64::MIN.saturating_add(FLOWS.fetch_add(1, Ordering::Relaxed)),
             pending: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
             queued_bytes: AtomicUsize::new(0),
@@ -730,6 +740,8 @@ impl Shared {
             after_mark: Hook::default(),
             #[cfg(test)]
             in_take: Hook::default(),
+            #[cfg(test)]
+            after_encode: Hook::default(),
             #[cfg(test)]
             in_recovery: Hook::default(),
             #[cfg(test)]

@@ -55,7 +55,7 @@ mod view;
 #[cfg(test)]
 mod view_tests;
 
-use super::counts::{frame_bound, merge_groups, split};
+use super::counts::{forget_transports, frame_bound, merge_checked, merge_groups, split};
 use super::held::Held;
 use super::shared::{Chunk, Shared, State};
 use super::{FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, PUBLISH_ROWS, RETRY_ROOM, TAKE_BOUND};
@@ -112,6 +112,25 @@ enum Fault {
     NoRoom,
 }
 
+/// How a pass of the counts frames ended.
+enum Pass {
+    /// Each frame went, or waits for the next turn for a reason of its own.
+    Written,
+    /// An off of `store_clients` came after the check of the pass: a frame went back with the
+    /// frames after it, for a pass that holds no transport.
+    Stale,
+}
+
+/// Whether `body` holds no transport of a count, so no off can make it wrong to write.
+fn holds_no_transport(body: &Body<'_>) -> bool {
+    match body {
+        Body::Counts(groups) => groups
+            .iter()
+            .all(|group| group.counters.transports.iter().all(|count| *count == 0)),
+        _ => true,
+    }
+}
+
 /// The turn that the writer takes next.
 enum Turn {
     Flush,
@@ -153,6 +172,9 @@ pub(crate) struct Writer {
     /// bytes of all that it took and no sync covers yet.
     counts: BTreeMap<i64, Counters>,
     counts_bytes: usize,
+    /// The count of the offs of `store_clients` at which the transports of `counts` were last
+    /// checked.
+    counts_offs: u64,
     /// The counts frames of the groups taken out of `counts` are being written: a seal in the
     /// middle frees none of their bytes.
     writing_counts: bool,
@@ -543,6 +565,7 @@ impl Writer {
             written: None,
             counts: BTreeMap::new(),
             counts_bytes: 0,
+            counts_offs: 0,
             writing_counts: false,
             dropped: None,
             last_flush,
@@ -817,8 +840,9 @@ impl Writer {
         let groups = std::mem::take(&mut self.counts)
             .into_iter()
             .map(|(hour, counters)| CountGroup { hour, counters })
-            .chain(std::mem::take(&mut self.appended));
-        self.shared.lock().counts.put_back(groups);
+            .chain(std::mem::take(&mut self.appended))
+            .collect();
+        self.shared.lock().counts.put_back(groups, self.counts_offs);
         if let Some(window) = self.dropped.take() {
             self.shared.dropped.put_back(window);
         }
@@ -1380,8 +1404,8 @@ impl Writer {
             .flat_map(|(least, most)| [least, most]);
         let span = span_of(rows.chain(hours).chain(drops).chain(held));
         self.shared.taken.set(span);
-        let (groups, bytes, oldest) = state.counts.take();
-        merge_groups(&mut self.counts, groups);
+        let (groups, bytes, oldest, offs) = state.counts.take();
+        merge_checked(&mut self.counts, &mut self.counts_offs, groups, offs);
         self.counts_bytes += bytes;
         state.in_flight = match (state.in_flight, oldest) {
             (Some(one), Some(two)) => Some(one.min(two)),
@@ -1510,9 +1534,25 @@ impl Writer {
     }
 
     /// The counts frames of the groups that the writer took, as [`Self::write_counts_within`]
-    /// writes them. The groups past the next hour of the rollups wait for the close of the hours
-    /// before them, and go at the next turn.
+    /// writes them. A second pass runs where an off of `store_clients` came after the check of the
+    /// first: it holds no transport, so its frames pass.
     fn write_counts(&mut self) -> Result<(), Fault> {
+        for _ in 0..2 {
+            if let Pass::Written = self.write_counts_pass()? {
+                return Ok(());
+            }
+        }
+        // A pass with no transport is always accepted, so this is not reached: the groups wait
+        // for the next turn.
+        self.more = true;
+        Ok(())
+    }
+
+    /// One pass of [`Self::write_counts`]: the check of the transports, then the frames. The
+    /// groups past the next hour of the rollups wait for the close of the hours before them, and
+    /// go at the next turn.
+    fn write_counts_pass(&mut self) -> Result<Pass, Fault> {
+        let checked = self.check_transports();
         let later = match self.split_hour() {
             Some(limit) => self.counts.split_off(&limit.saturating_add(1)),
             None => BTreeMap::new(),
@@ -1520,7 +1560,7 @@ impl Writer {
         if let Some(hour) = later.keys().next() {
             self.close_first(hour_of(*hour));
         }
-        let done = self.write_counts_within();
+        let done = self.write_counts_within(checked);
         merge_groups(
             &mut self.counts,
             later
@@ -1530,13 +1570,30 @@ impl Writer {
         done
     }
 
+    /// Zero the transports of every group that the writer holds where `store_clients` is off now,
+    /// or where an off came since they were checked, also one that is over. It runs before the
+    /// split, so it covers the groups of the later hours too. The count of the offs of the check.
+    fn check_transports(&mut self) -> u64 {
+        let reading = self.shared.switches.read();
+        if !reading.keeps_transport_of(self.counts_offs) {
+            self.counts.values_mut().for_each(forget_transports);
+        }
+        self.counts_offs = self.counts_offs.max(reading.offs);
+        reading.offs
+    }
+
     /// The counts frames of the groups that the writer took, split within the bounds of a frame,
     /// the hours of each rising. The groups of a frame that is appended wait for its sync. A frame
     /// that fails, and the frames after it, go back into the groups, each merged into the group of
     /// its hour, and go again at the next turn.
-    fn write_counts_within(&mut self) -> Result<(), Fault> {
+    ///
+    /// Each frame is accepted only where it holds no transport, or where no off of `store_clients`
+    /// came since the check at the count of the offs `checked`. The read of that look is ordered
+    /// with each set. A frame that is not accepted goes back with the frames after it, and the
+    /// pass is [`Pass::Stale`].
+    fn write_counts_within(&mut self, checked: u64) -> Result<Pass, Fault> {
         if self.counts.is_empty() {
-            return Ok(());
+            return Ok(Pass::Written);
         }
         let groups = std::mem::take(&mut self.counts)
             .into_iter()
@@ -1544,9 +1601,10 @@ impl Writer {
             .collect();
         let mut frames = split(groups).into_iter();
         self.writing_counts = true;
+        let shared = Arc::clone(&self.shared);
         let done = loop {
             let Some(groups) = frames.next() else {
-                break Ok(());
+                break Ok(Pass::Written);
             };
             #[cfg(test)]
             self.shared.in_counts.run();
@@ -1555,18 +1613,27 @@ impl Writer {
                 #[cfg(test)]
                 self.shared.splits.fetch_add(1, Ordering::AcqRel);
                 merge_groups(&mut self.counts, groups.into_iter().chain(frames.flatten()));
-                break Ok(());
+                break Ok(Pass::Written);
             }
             let body = Body::Counts(groups);
-            let appended = self.append(&body);
-            if appended.is_ok() {
+            let accept = |body: &Body<'_>| {
+                holds_no_transport(body) || shared.switches.read_in_order().offs == checked
+            };
+            let appended = self.append_with(&body, accept);
+            if matches!(appended, Ok(Some(_))) {
                 self.latest = self.latest.with(latest_of(&body));
             }
             let Body::Counts(groups) = body else {
-                break Ok(());
+                break Ok(Pass::Written);
             };
             match appended {
-                Ok(at) => {
+                // An off came after the check: nothing was written, and the groups go back for a
+                // pass that holds no transport.
+                Ok(None) => {
+                    merge_groups(&mut self.counts, groups.into_iter().chain(frames.flatten()));
+                    break Ok(Pass::Stale);
+                }
+                Ok(Some(at)) => {
                     if let Some(rollups) = self.rollups.as_mut() {
                         rollups.counting_mut().count_groups(at, &groups);
                     }
@@ -1635,6 +1702,17 @@ impl Writer {
     /// whose N, in `rows_one_in`, differs from the run of the open segment has a run frame before
     /// it, in the same segment. The position of the frame.
     fn append(&mut self, body: &Body<'_>) -> Result<Position, Fault> {
+        self.append_with(body, |_| true)?.ok_or(Fault::Again)
+    }
+
+    /// [`Self::append`], where `accept` says yes to each encode of the frame, in each segment that
+    /// it tries, before any room is taken or any byte written. Where it says no, nothing is
+    /// written, and the answer is `None`: the caller then touches nothing that a frame moves.
+    fn append_with(
+        &mut self,
+        body: &Body<'_>,
+        accept: impl Fn(&Body<'_>) -> bool,
+    ) -> Result<Option<Position>, Fault> {
         #[cfg(test)]
         if self.shared.unencodable(body.kind()) {
             return Err(Fault::Unwritable(Unwritable::Differs));
@@ -1685,15 +1763,23 @@ impl Writer {
             };
             let appended = match refused {
                 Some(error) => Err(error),
-                None => open.append(body),
+                None => {
+                    #[cfg(test)]
+                    let appended =
+                        open.append_with(body, || accept(body), || self.shared.after_encode.run());
+                    #[cfg(not(test))]
+                    let appended = open.append_with(body, || accept(body));
+                    appended
+                }
             };
             let error = match appended {
-                Ok(at) => {
+                Ok(Some(at)) => {
                     let grew = open.unsynced_bytes().saturating_sub(before);
                     self.shared.add_pending(grew);
                     self.unpublished_names.extend(fresh);
-                    return Ok(at);
+                    return Ok(Some(at));
                 }
+                Ok(None) => return Ok(None),
                 Err(AppendError::SealFirst(rule)) => {
                     self.roll(rule)?;
                     continue;

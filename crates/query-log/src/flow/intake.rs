@@ -231,7 +231,18 @@ impl Intake {
             }
             What::Count(count) => {
                 let mut state = shared.lock();
-                let grew = state.counts.add(&count, now);
+                // The switches are read under the lock, so a strip of the writer comes before the
+                // read or after the add. The count keeps its transport only with the proof of this
+                // flow, and where no off came since its construction.
+                let reading = shared.switches.read();
+                let proven = count.stamp.is_some_and(|stamp| {
+                    stamp.flow == shared.serial && reading.keeps_transport_of(stamp.offs)
+                });
+                let count = match proven {
+                    true => count,
+                    false => count.without_transport(),
+                };
+                let grew = state.counts.add(&count, now, reading.offs);
                 shared.add_pending(grew);
                 true
             }

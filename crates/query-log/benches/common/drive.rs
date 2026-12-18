@@ -225,7 +225,8 @@ impl Drive {
                 self.feed.record(row);
                 self.rows += 1;
             }
-            Item::Count(count) => self.feed.count(count),
+            // The stamp of the flow at the drive, as the query path makes each count.
+            Item::Count(count) => self.feed.count(self.feed.stamp(count)),
         }
     }
 

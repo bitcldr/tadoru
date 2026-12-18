@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::counts::{Counts, frame_bound, merge_groups, split};
+use super::counts::{Counts, forget_transports, frame_bound, merge_checked, merge_groups, split};
 use super::testing::{HOUR, NOW, count};
 use crate::QueryCount;
 use crate::frame::{
@@ -34,9 +34,9 @@ fn a_question_counts_into_the_counters_of_today() {
         of(NOW, 28, 5, Source::Blocked),
         of(NOW, 6, 0, Source::Local),
     ] {
-        counts.add(&one, Duration::ZERO);
+        counts.add(&one, Duration::ZERO, 0);
     }
-    let (groups, bytes, oldest) = counts.take();
+    let (groups, bytes, oldest, _) = counts.take();
     assert!(bytes > 0);
     assert_eq!(oldest, Some(Duration::ZERO));
     assert_eq!(groups.len(), 1);
@@ -70,9 +70,13 @@ fn only_a_local_answer_with_the_aa_bit_counts_as_authoritative() {
     ] {
         let mut facts = facts(NOW, 1, 0, source);
         facts.authoritative = Some(aa);
-        counts.add(&QueryCount::new(&facts, Privacy::STORE_ALL), Duration::ZERO);
+        counts.add(
+            &QueryCount::new(&facts, Privacy::STORE_ALL),
+            Duration::ZERO,
+            0,
+        );
     }
-    let (groups, _, _) = counts.take();
+    let (groups, _, _, _) = counts.take();
     assert_eq!(groups[0].counters.queries, 4);
     assert_eq!(groups[0].counters.authoritative, 1);
 }
@@ -82,12 +86,12 @@ fn keys_past_their_bound_count_in_the_rest_and_hours_rise() {
     let mut counts = Counts::default();
     let mut grew = 0;
     for qtype in 0..MAX_TYPES as u16 + 10 {
-        grew += counts.add(&count(NOW, qtype + 1), Duration::from_secs(5));
+        grew += counts.add(&count(NOW, qtype + 1), Duration::from_secs(5), 0);
     }
-    counts.add(&count(NOW - 3 * HOUR, 1), Duration::from_secs(2));
+    counts.add(&count(NOW - 3 * HOUR, 1), Duration::from_secs(2), 0);
     // A key that a group holds already adds no byte.
-    assert_eq!(counts.add(&count(NOW, 1), Duration::from_secs(9)), 0);
-    let (groups, bytes, oldest) = counts.take();
+    assert_eq!(counts.add(&count(NOW, 1), Duration::from_secs(9), 0), 0);
+    let (groups, bytes, oldest, _) = counts.take();
     assert!(bytes >= grew, "{bytes} {grew}");
     assert_eq!(oldest, Some(Duration::from_secs(2)));
     let hours: Vec<i64> = groups.iter().map(|group| group.hour).collect();
@@ -227,4 +231,84 @@ fn the_bound_of_a_counts_frame_holds_its_bytes_with_counters_that_barely_compres
             assert!(bytes.len() <= bound, "{} > {bound}", bytes.len());
         }
     }
+}
+
+/// The strip of the transports of the groups that the intake filled keeps every other counter
+/// and the bytes that the groups charge. Breaks: the strip zeroes the questions too, or the bytes.
+#[test]
+fn the_strip_of_the_transports_keeps_every_other_counter() {
+    let fill = || {
+        let mut counts = Counts::default();
+        counts.add(&of(NOW, 28, 0, Source::Forwarded), Duration::ZERO, 0);
+        counts.add(&of(NOW - HOUR, 1, 3, Source::Cache), Duration::ZERO, 0);
+        counts
+    };
+    let mut stripped = fill();
+    stripped.forget_transports();
+    assert_eq!(stripped.transports(), 0);
+    let (after, bytes, _, _) = stripped.take();
+    let (mut before, bytes_before, _, _) = fill().take();
+    assert!(bytes_before > 0);
+    assert_eq!(bytes, bytes_before, "the charge of the bytes");
+    // The expected groups by hand, not by the strip under test.
+    for group in &mut before {
+        assert_eq!(group.counters.queries, 1);
+        assert_eq!(group.counters.transports.iter().sum::<u64>(), 1);
+        group.counters.transports = Default::default();
+    }
+    assert_eq!(after, before);
+    let mut one = after[0].counters.clone();
+    *one.transport_mut(tadoru_core::Transport::Tls) = 4;
+    forget_transports(&mut one);
+    assert_eq!(one, after[0].counters);
+}
+
+/// A merge keeps only the transports of the side checked at the later count of the offs, in
+/// both directions, and every question of both. Break: the merge ignores the counts of the offs.
+#[test]
+fn a_merge_keeps_the_transports_of_the_later_side_alone() {
+    let group = |hour: i64, transport: tadoru_core::Transport| {
+        let mut counters = Counters {
+            queries: 1,
+            ..Counters::default()
+        };
+        *counters.transport_mut(transport) = 1;
+        CountGroup { hour, counters }
+    };
+    let udp = tadoru_core::Transport::Udp;
+    let tls = tadoru_core::Transport::Tls;
+    // The groups come checked later than the side they merge into.
+    let mut into = BTreeMap::from([(NOW, group(NOW, udp).counters)]);
+    let mut offs = 1;
+    merge_checked(&mut into, &mut offs, vec![group(NOW, tls)], 2);
+    assert_eq!(
+        (
+            into[&NOW].queries,
+            into[&NOW].transport(udp),
+            into[&NOW].transport(tls)
+        ),
+        (2, 0, 1)
+    );
+    assert_eq!(offs, 2);
+    // The groups come checked before the side they merge into.
+    let mut into = BTreeMap::from([(NOW, group(NOW, udp).counters)]);
+    let mut offs = 2;
+    merge_checked(&mut into, &mut offs, vec![group(NOW, tls)], 1);
+    assert_eq!(
+        (
+            into[&NOW].queries,
+            into[&NOW].transport(udp),
+            into[&NOW].transport(tls)
+        ),
+        (2, 1, 0)
+    );
+    assert_eq!(offs, 2);
+    // At the same count both keep theirs.
+    let mut into = BTreeMap::from([(NOW, group(NOW, udp).counters)]);
+    let mut offs = 2;
+    merge_checked(&mut into, &mut offs, vec![group(NOW, tls)], 2);
+    assert_eq!(
+        (into[&NOW].transport(udp), into[&NOW].transport(tls)),
+        (1, 1)
+    );
 }

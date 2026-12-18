@@ -57,6 +57,8 @@ mod stop_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
+mod transport_tests;
+#[cfg(test)]
 mod writer_tests;
 
 use std::sync::Arc;
@@ -199,6 +201,46 @@ impl Feed {
     pub fn record(&self, row: QueryRow) {
         let (at, bytes) = (row.at(), row.queue_bytes());
         self.send(What::Row(row), at, bytes);
+    }
+
+    /// The count of the question that `facts` describe, under `privacy` and under the switches of
+    /// the flow at this moment, with the stamp of the flow. It keeps its transport only where both
+    /// let it, and the intake keeps it only where no off of `store_clients` came since.
+    pub(crate) fn count_of(
+        &self,
+        facts: &crate::QueryFacts<'_>,
+        privacy: crate::Privacy,
+    ) -> QueryCount {
+        self.stamped(QueryCount::new(facts, privacy))
+    }
+
+    /// [`Self::count_of`] for a count that a bench made with [`QueryCount::new`] ahead of its
+    /// run: the stamp of the flow at the moment of the drive, so the bench measures the transports.
+    /// A count that holds a stamp keeps it.
+    #[must_use]
+    #[cfg(feature = "bench-internals")]
+    pub fn stamp(&self, count: QueryCount) -> QueryCount {
+        self.stamped(count)
+    }
+
+    /// `count` under the switches of the flow at this moment, with the stamp of the flow. A count
+    /// that holds a stamp keeps it: a new stamp would hide an off that it waited through.
+    pub(crate) fn stamped(&self, count: QueryCount) -> QueryCount {
+        if count.stamp.is_some() {
+            return count;
+        }
+        let reading = self.shared.switches.read();
+        let count = match reading.keeps_transport_of(reading.offs) {
+            true => count,
+            false => count.without_transport(),
+        };
+        QueryCount {
+            stamp: Some(crate::count::Stamp {
+                flow: self.shared.serial,
+                offs: reading.offs,
+            }),
+            ..count
+        }
     }
 
     /// Hand the count of a question that the log keeps no row of, or drop it and count it.

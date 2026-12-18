@@ -42,7 +42,7 @@ pub(crate) fn record_question(
         log.record(row.kept_one_in(one_in));
     } else {
         log.count(count_for(
-            request, response, ctx, settings, &outcome, waited,
+            log, request, response, ctx, settings, &outcome, waited,
         ));
     }
 }
@@ -50,6 +50,7 @@ pub(crate) fn record_question(
 /// The count of an answered question that the log keeps no row of: the figures of the statistics,
 /// with the transport under `store_clients`, as the row would hold them.
 fn count_for(
+    log: &query_log::QueryLog,
     request: &Message<'_>,
     response: &Message<'_>,
     ctx: &QueryContext,
@@ -69,7 +70,7 @@ fn count_for(
             outcome.source,
         )
     };
-    query_log::QueryCount::new(&facts, settings.privacy)
+    log.count_of(&facts, settings.privacy)
 }
 
 /// One answered query, as the log records it.

@@ -603,6 +603,9 @@ Each hour also says how the questions were answered and how they came:
 - `failures` counts the answers that `failure=true` finds. `failed` counts SERVFAIL alone.
 - `transports` counts the questions that came over `udp`, `tcp`, `tls`, `https`, `quic` and `h3`.
   A row written with `store_clients` off has no transport, so the sum can be less than `queries`.
+  When you turn `store_clients` off, a question with no row that waits has no transport either. It
+  waits until the writer accepts the encoded frame of its count. An on again before then does not
+  give the transport back.
 - `qtypes` counts the questions by record type, such as `A`, `AAAA` or `TYPE65280` for a type with
   no name. `rcodes` counts them by response code, such as `NOERROR` or `RCODE23`. Each hour holds
   its 32 most frequent types, or its 16 most frequent codes. `other` holds the rest, so each sums

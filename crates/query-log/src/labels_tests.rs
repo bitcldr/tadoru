@@ -137,6 +137,77 @@ fn the_switches_give_back_the_privacy_they_were_set_to() {
     }
 }
 
+/// The count of the offs moves at a change of `store_clients` from on to off alone, and the
+/// switches read the same at each step. Break: an off from off counts as an off too.
+#[test]
+fn the_count_of_the_offs_moves_at_a_change_from_on_to_off_alone() {
+    let switches = Switches::default();
+    let off = Privacy {
+        store_names: true,
+        store_clients: false,
+    };
+    for (privacy, offs) in [
+        (off, 0),
+        (Privacy::STORE_ALL, 0),
+        (off, 1),
+        (off, 1),
+        (Privacy::STORE_ALL, 1),
+        (off, 2),
+    ] {
+        switches.set(privacy);
+        assert_eq!(switches.read().offs, offs, "{privacy:?}");
+        assert_eq!(switches.reading(), privacy);
+        assert_eq!(switches.read().privacy, privacy);
+    }
+}
+
+/// An on that is set while an off comes in the middle of its update keeps the off in the
+/// count: the update runs again on the word of the off. Break: `set` loads the word and then
+/// stores it, with no update.
+#[test]
+fn an_on_beside_an_off_never_loses_the_off() {
+    let switches = std::sync::Arc::new(Switches::default());
+    switches.set(Privacy::STORE_ALL);
+    let (inside, entered) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let on = std::thread::spawn({
+        let switches = std::sync::Arc::clone(&switches);
+        move || {
+            IN_SET.with(|step| {
+                *step.borrow_mut() = Some(Box::new(move || {
+                    inside.send(()).unwrap();
+                    gone.recv_timeout(Duration::from_secs(60)).unwrap();
+                }));
+            });
+            switches.set(Privacy::STORE_ALL);
+        }
+    });
+    entered.recv_timeout(Duration::from_secs(60)).unwrap();
+    switches.set(Privacy {
+        store_names: true,
+        store_clients: false,
+    });
+    assert_eq!(switches.read().offs, 1);
+    go.send(()).unwrap();
+    on.join().unwrap();
+    assert_eq!(switches.read().offs, 1, "the on wrote an old count back");
+    assert_eq!(switches.reading(), Privacy::STORE_ALL);
+}
+
+/// The count of the offs stops at its limit. Break: it wraps to 0.
+#[test]
+fn the_count_of_the_offs_stops_at_its_limit() {
+    let switches = Switches::default();
+    switches.set(Privacy::STORE_ALL);
+    switches.set_offs(crate::OFFS_LIMIT);
+    switches.set(Privacy {
+        store_names: true,
+        store_clients: false,
+    });
+    assert_eq!(switches.read().offs, crate::OFFS_LIMIT);
+    assert!(!switches.read().keeps_transport_of(crate::OFFS_LIMIT));
+}
+
 /// A column label this build does not know is refused rather than guessed at.
 #[test]
 fn a_column_this_build_does_not_know_is_refused() {

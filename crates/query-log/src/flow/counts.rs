@@ -19,11 +19,20 @@ pub(crate) struct Counts {
     bytes: usize,
     /// When the intake took the oldest item of the groups, by the monotonic clock.
     oldest: Option<Duration>,
+    /// The count of the offs of `store_clients` at which the transports of the groups were last
+    /// checked. A later off finds them older, and they go.
+    offs: u64,
 }
 
 impl Counts {
-    /// Count `count`, which the intake took at `taken`. The bytes that the groups grew by.
-    pub(crate) fn add(&mut self, count: &QueryCount, taken: Duration) -> usize {
+    /// Count `count`, which the intake took at `taken` and checked at the count of the offs
+    /// `offs`. Where an off came since the groups were checked, their transports go first. The
+    /// bytes that the groups grew by.
+    pub(crate) fn add(&mut self, count: &QueryCount, taken: Duration, offs: u64) -> usize {
+        if offs > self.offs {
+            self.forget_transports();
+            self.offs = offs;
+        }
         let hour = count.at().div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
         let mut grew = 0;
         let counters = self.groups.entry(hour).or_insert_with(|| {
@@ -38,14 +47,14 @@ impl Counts {
         grew
     }
 
-    /// Every group, the hours rising, with their bytes, and when the oldest item was taken. The
-    /// counts are then empty.
-    pub(crate) fn take(&mut self) -> (Vec<CountGroup>, usize, Option<Duration>) {
+    /// Every group, the hours rising, with their bytes, when the oldest item was taken, and the
+    /// count of the offs at which their transports were checked. The counts are then empty.
+    pub(crate) fn take(&mut self) -> (Vec<CountGroup>, usize, Option<Duration>, u64) {
         let groups = std::mem::take(&mut self.groups)
             .into_iter()
             .map(|(hour, counters)| CountGroup { hour, counters })
             .collect();
-        let taken = (groups, self.bytes, self.oldest);
+        let taken = (groups, self.bytes, self.oldest, self.offs);
         self.bytes = 0;
         self.oldest = None;
         taken
@@ -55,10 +64,25 @@ impl Counts {
         self.groups.is_empty()
     }
 
-    /// Put `groups` back, each merged into the group of its hour, as the writer hands back what
-    /// it did not write. Their bytes stay where the writer counted them.
-    pub(crate) fn put_back(&mut self, groups: impl IntoIterator<Item = CountGroup>) {
-        merge_groups(&mut self.groups, groups);
+    /// Put `groups`, checked at the count of the offs `offs`, back, each merged into the group of
+    /// its hour, as the writer hands back what it did not write. Their bytes stay where the writer
+    /// counted them.
+    pub(crate) fn put_back(&mut self, groups: Vec<CountGroup>, offs: u64) {
+        merge_checked(&mut self.groups, &mut self.offs, groups, offs);
+    }
+
+    /// Zero the transports of every group. Every other counter stays.
+    pub(crate) fn forget_transports(&mut self) {
+        self.groups.values_mut().for_each(forget_transports);
+    }
+
+    /// The questions of every group by transport, summed, for the tests.
+    #[cfg(test)]
+    pub(crate) fn transports(&self) -> u64 {
+        self.groups
+            .values()
+            .flat_map(|counters| counters.transports)
+            .sum()
     }
 
     /// The questions of every group, by its hour.
@@ -130,6 +154,31 @@ fn bump_by(keys: &mut Vec<(u16, u64)>, rest: &mut u64, key: u16, by: u64, most: 
         Err(_) if keys.len() >= most => *rest = rest.saturating_add(by),
         Err(at) => keys.insert(at, (key, by)),
     }
+}
+
+/// Zero the transports of `counters`. Every other counter stays, so the question still counts.
+pub(crate) fn forget_transports(counters: &mut Counters) {
+    counters.transports = Default::default();
+}
+
+/// Merge `groups`, checked at the count of the offs `offs`, into `into`, checked at `into_offs`.
+/// The transports of the side checked before an off that the other side saw go first, and
+/// `into_offs` takes the later count.
+pub(crate) fn merge_checked(
+    into: &mut BTreeMap<i64, Counters>,
+    into_offs: &mut u64,
+    mut groups: Vec<CountGroup>,
+    offs: u64,
+) {
+    if offs < *into_offs {
+        for group in &mut groups {
+            forget_transports(&mut group.counters);
+        }
+    } else if offs > *into_offs {
+        into.values_mut().for_each(forget_transports);
+        *into_offs = offs;
+    }
+    merge_groups(into, groups);
 }
 
 /// Merge `groups` into `into`, each into the group of its hour, so the hours of `into` stay

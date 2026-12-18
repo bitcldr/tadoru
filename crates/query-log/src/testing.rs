@@ -239,6 +239,31 @@ pub fn questions(store: &crate::LogStore, from: i64, to: i64) -> u64 {
         .sum()
 }
 
+/// The questions of the hours from `from` to `to` by transport, summed, read as [`questions`]
+/// reads them.
+///
+/// # Panics
+///
+/// Where the run of `store` has no ids, or the read fails.
+pub fn transports(store: &crate::LogStore, from: i64, to: i64) -> crate::Transports {
+    let flow = store.flow().expect("a run with its ids");
+    flow.hourly_of_tests(from, to)
+        .expect("a read of the hours")
+        .iter()
+        .filter_map(|hour| hour.hourly.breakdown)
+        .fold(crate::Transports::default(), |sum, hour| {
+            let hour = hour.transports;
+            crate::Transports {
+                udp: sum.udp + hour.udp,
+                tcp: sum.tcp + hour.tcp,
+                tls: sum.tls + hour.tls,
+                https: sum.https + hour.https,
+                quic: sum.quic + hour.quic,
+                h3: sum.h3 + hour.h3,
+            }
+        })
+}
+
 /// The rows of each synced frame of rows of `store`, in the order of the log. The writer starts a
 /// new frame where the `OneIn` of a row differs from that of the rows of the frame, so the count
 /// of the frames tells where the sample of the rows changed.

@@ -141,6 +141,27 @@ fn one_question_in_n_is_a_row_and_every_one_is_counted() {
     }
 }
 
+/// With `store_clients` on, a question that the log keeps no row of counts its transport in its
+/// hour, as a row does: ten questions over UDP at one in 3 give 10 in `udp`, from 4 rows and 6
+/// counts. Break: the pipeline makes the count with `QueryCount::new`, and the hours give 4.
+#[test]
+fn a_counted_question_keeps_its_transport_in_its_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, telemetry, clock) = service(dir.path(), 3);
+    ask(&service, 1, 10);
+    assert_eq!(rows_and_questions(&telemetry, &clock), (4, 10));
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let transports =
+        query_log::testing::transports(&telemetry.store, now - 2 * 3_600_000, now + 3_600_000);
+    assert_eq!((transports.udp, transports.tls), (10, 0), "{transports:?}");
+}
+
 /// A transfer asked over the query path, an AXFR or an IXFR, is always a row, whatever the sample,
 /// and it does not move the counter: at one in 10, three AXFR and two IXFR, then an A question,
 /// which is the first that the counter sees, and is kept. Breaks: sample transfers as other

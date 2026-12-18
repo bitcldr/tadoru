@@ -30,7 +30,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use sqlite_base::error;
@@ -254,8 +254,50 @@ pub(crate) struct Switches {
     /// allowed and a client refused when the operator had turned both off, which is
     /// a configuration that never existed. Found by review, and it is the same
     /// mistake the retention pair made.
-    switches: AtomicU8,
+    ///
+    /// Above the three bits, the count of the changes of `store_clients` from on to off since the
+    /// flow began: a count that waited through one of them loses its transport, also where the
+    /// switch is on again by the next step.
+    switches: AtomicU64,
 }
+
+#[cfg(test)]
+thread_local! {
+    /// What a set on this thread runs inside its update, once, for the tests of a set beside
+    /// another.
+    pub(crate) static IN_SET: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run the step of [`IN_SET`] of this thread, where a test gave one.
+#[cfg(test)]
+fn in_set() {
+    if let Some(step) = IN_SET.with(|step| step.borrow_mut().take()) {
+        step();
+    }
+}
+
+/// The switches and the count of the offs of `store_clients`, from one read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Switched {
+    pub(crate) privacy: Privacy,
+    pub(crate) offs: u64,
+}
+
+impl Switched {
+    /// Whether a count checked at `offs` may still hold its transport: the switch is on, no off
+    /// came since, and the count of the offs is not at its limit.
+    pub(crate) const fn keeps_transport_of(self, offs: u64) -> bool {
+        self.privacy.store_clients && self.offs == offs && self.offs < OFFS_LIMIT
+    }
+}
+
+/// The count of the offs stops here, and a flow there keeps no transport of a count: no count can
+/// then meet a stale stamp by a wrap.
+pub(crate) const OFFS_LIMIT: u64 = u64::MAX >> OFFS_SHIFT;
+
+/// The place of the count of the offs above the bits.
+const OFFS_SHIFT: u32 = 3;
 
 /// Which facts a row of the query log may hold: the settings `store_names` and `store_clients`,
 /// read together.
@@ -281,10 +323,10 @@ impl Privacy {
 }
 
 /// The bit that says a name may be written.
-const NAMES: u8 = 0b001;
+const NAMES: u64 = 0b001;
 
 /// The bit that says a client address may be written.
-const CLIENTS: u8 = 0b010;
+const CLIENTS: u64 = 0b010;
 
 /// The bit that says a generation has spoken.
 ///
@@ -292,7 +334,7 @@ const CLIENTS: u8 = 0b010;
 /// does not know what may be written. Nothing sensitive is written in it, and no
 /// aggregate is built from what is already there: a top list built in that moment
 /// would carry names the running configuration had turned off. Found by review.
-const KNOWN: u8 = 0b100;
+const KNOWN: u64 = 0b100;
 
 impl Default for Switches {
     /// Nothing, until a generation says otherwise.
@@ -303,22 +345,66 @@ impl Default for Switches {
     /// turned off. Found by review.
     fn default() -> Self {
         Self {
-            switches: AtomicU8::new(0),
+            switches: AtomicU64::new(0),
         }
     }
 }
 
 impl Switches {
-    /// Write these from the next row on.
+    /// Write these from the next row on. A change of `store_clients` from on to off adds one to
+    /// the count of the offs, up to its limit. One update of the word, for an on as for an off, so
+    /// a set never writes an old count back over an off that came meanwhile.
     pub(crate) fn set(&self, privacy: Privacy) {
-        let mut switches = KNOWN;
+        let mut bits = KNOWN;
         if privacy.store_names {
-            switches |= NAMES;
+            bits |= NAMES;
         }
         if privacy.store_clients {
-            switches |= CLIENTS;
+            bits |= CLIENTS;
         }
-        self.switches.store(switches, Ordering::Relaxed);
+        let _ = self
+            .switches
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                #[cfg(test)]
+                in_set();
+                let offs = word >> OFFS_SHIFT;
+                let went_off = word & CLIENTS != 0 && !privacy.store_clients;
+                let offs = match went_off {
+                    true => offs.saturating_add(1).min(OFFS_LIMIT),
+                    false => offs,
+                };
+                Some(offs << OFFS_SHIFT | bits)
+            });
+    }
+
+    /// The switches and the count of the offs, from one load.
+    pub(crate) fn read(&self) -> Switched {
+        Self::reading_of(self.switches.load(Ordering::Acquire))
+    }
+
+    /// [`Self::read`] by a no-op update, so the read takes its place in the order of the sets: an
+    /// off that a set made before it is never missed. The check that accepts a counts frame reads
+    /// so.
+    pub(crate) fn read_in_order(&self) -> Switched {
+        Self::reading_of(self.switches.fetch_or(0, Ordering::Relaxed))
+    }
+
+    fn reading_of(word: u64) -> Switched {
+        Switched {
+            privacy: Privacy {
+                store_names: word & NAMES != 0,
+                store_clients: word & CLIENTS != 0,
+            },
+            offs: word >> OFFS_SHIFT,
+        }
+    }
+
+    /// Put the count of the offs at `offs`, for the tests of its limit.
+    #[cfg(test)]
+    pub(crate) fn set_offs(&self, offs: u64) {
+        let bits = self.switches.load(Ordering::Acquire) & ((1 << OFFS_SHIFT) - 1);
+        self.switches
+            .store(offs << OFFS_SHIFT | bits, Ordering::Release);
     }
 
     /// Both switches from one read.
@@ -327,11 +413,7 @@ impl Switches {
     /// columns, so two reads wrote a row that held the address of a client and dropped
     /// its name. Found by review.
     pub(crate) fn reading(&self) -> Privacy {
-        let switches = self.switches.load(Ordering::Relaxed);
-        Privacy {
-            store_names: switches & NAMES != 0,
-            store_clients: switches & CLIENTS != 0,
-        }
+        Self::reading_of(self.switches.load(Ordering::Relaxed)).privacy
     }
 
     /// Whether a generation has said what may be written.
