@@ -346,6 +346,10 @@ fn the_change_over_carries_the_record_into_the_next_job() {
     });
     open_gate(&run);
     until_done(&run, first);
+    // The writer publishes the end of the job before it runs the hook.
+    crate::flow::testing::until("the hook after the publish", || {
+        seen.lock().unwrap().is_some()
+    });
     let (id, gone) = seen.lock().unwrap().clone().unwrap();
     assert_eq!(id, next.job);
     assert_eq!(gone, want);
