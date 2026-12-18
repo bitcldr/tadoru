@@ -65,11 +65,13 @@ pub enum Freed {
     Left,
     /// Zeroed where that costs no write of its own (`PRAGMA secure_delete = FAST`): what a delete
     /// or an update frees inside a page that stays in use. A page that goes to the free list keeps
-    /// its bytes. The query log, whose redaction zeroes those too (`scrub.rs` of `query-log`), and
-    /// the parts that hold no secret: `control`, `serials` and `record_times`.
+    /// its bytes. No store asks for it now: each part of the state file sets `secure_delete = ON`
+    /// itself, in `set_connection` of `part/file.rs`. The test
+    /// `only_a_store_that_asks_zeroes_what_it_deletes` holds it.
     ZeroedInPlace,
     /// Zeroed whatever it costs (`PRAGMA secure_delete = ON`): the cells that a delete drops, and
-    /// each page that it frees, at one more write for each freed page. The part `auth`.
+    /// each page that it frees, at one more write for each freed page. No store asks for it here
+    /// now: each part of the state file sets it itself, in `set_connection` of `part/file.rs`.
     Zeroed,
 }
 
@@ -415,91 +417,44 @@ pub fn open_versioned(
             prepare: &|_, _| Ok(()),
             commit: &|commit| commit(),
         },
-        None,
     )
 }
 
-/// How a step of a migration commits: `commit_step` is given the `COMMIT` of the step, and runs
-/// it or answers an error instead. An error rolls the step back, and the open answers
-/// `MigrationFailed`.
-pub type CommitStep<'a> = &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()>;
+/// How a step of a migration commits: it is given the `COMMIT` of the step, and runs it.
+type CommitStep<'a> = &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()>;
 
-/// What a store does before a step of a migration begins, given the version that the step makes.
-/// It runs before the `BEGIN` of the step, so it can fold the write-ahead log in. An error stops
-/// the open there, with nothing of the step written, and the open answers that error as it is.
-pub type PrepareStep<'a> = &'a dyn Fn(&Connection, u32) -> Result<(), StoreError>;
+/// What runs before a step of a migration begins, given the version that the step makes. An
+/// error stops the open there, with nothing of the step written.
+type PrepareStep<'a> = &'a dyn Fn(&Connection, u32) -> Result<(), StoreError>;
 
-/// The hooks of the steps of an open. [`open`] and [`open_versioned`] give a prepare that does
-/// nothing and a commit that commits, so the ledger, the accounts and the serial witness
-/// migrate as they always did.
-pub struct Steps<'a> {
-    pub prepare: PrepareStep<'a>,
-    pub commit: CommitStep<'a>,
+/// The hooks of the steps of an open. [`open_versioned`] gives a prepare that does nothing and a
+/// commit that commits. Only the tests of this file give others, as the hook of
+/// `a_step_that_its_prepare_refuses_writes_nothing`.
+struct Steps<'a> {
+    prepare: PrepareStep<'a>,
+    commit: CommitStep<'a>,
 }
 
-/// [`open`], with each step of a migration prepared by `steps.prepare` and its `COMMIT` run
-/// through `steps.commit`. For the query log. Its prepare checks what a step that copies a table
-/// needs before the copy begins. Its stop can give up on an open that still runs, so it commits a
-/// step under the lock that the stop takes to give up, and each step commits before the give-up or
-/// not at all.
-pub fn open_committing_with(
-    path: &Path,
-    durability: Durability,
-    freed: Freed,
-    migrations: &[Migration],
-    steps: &Steps<'_>,
-) -> Result<Connection, StoreError> {
-    open_with(path, durability, freed, migrations, steps, None).map(|(connection, _)| connection)
-}
-
-/// What an open with no create checks right after SQLite opened the file, before any statement
-/// reads or writes it. It borrows the connection mutably, so it can put a handler on it.
-pub type Opened<'a> = &'a dyn Fn(&mut Connection) -> Result<(), StoreError>;
-
-/// [`open_committing_with`] for a file that exists already, which SQLite opens with no create:
-/// `opened` runs right after the open, before any statement, so it can refuse a file that SQLite
-/// found in another directory before anything is written to it (`telemetry::mount`).
-pub fn open_committing_within(
-    path: &Path,
-    durability: Durability,
-    freed: Freed,
-    migrations: &[Migration],
-    steps: &Steps<'_>,
-    opened: Opened<'_>,
-) -> Result<Connection, StoreError> {
-    open_with(path, durability, freed, migrations, steps, Some(opened))
-        .map(|(connection, _)| connection)
-}
-
-/// The open behind [`open_versioned`] and [`open_committing_with`]: the connection, and the schema
-/// version that the database held before this open migrated it.
+/// The open behind [`open_versioned`]: the connection, and the schema version that the database
+/// held before this open migrated it.
 fn open_with(
     path: &Path,
     durability: Durability,
     freed: Freed,
     migrations: &[Migration],
     steps: &Steps<'_>,
-    within: Option<Opened<'_>>,
 ) -> Result<(Connection, u32), StoreError> {
-    // A file opened with no create is held under a path with no link already, which is the path
-    // that it is checked by (`telemetry::mount`).
-    let (opened, flags) = match within {
-        Some(_) => (path.to_path_buf(), flags() - OpenFlags::SQLITE_OPEN_CREATE),
-        None => (resolved(path)?, flags()),
-    };
-    let mut connection = Connection::open_with_flags(&opened, flags)
+    let opened = resolved(path)?;
+    let connection = Connection::open_with_flags(&opened, flags())
         .map_err(|error| StoreError::unopenable(path, &error))?;
-    if let Some(within) = within {
-        within(&mut connection)?;
-    }
 
     narrow_mode(path, &opened)?;
 
     // Space a deletion frees goes back to the filesystem rather than staying in
     // the file as free pages. It only takes effect on a database with no tables
-    // yet, which is why it is here and not where the pruning is: the query log
-    // prunes by file size, and without this the file never shrinks and the
-    // pruning deletes every row trying to make it. Found by review.
+    // yet, which is why it is here and not where a store deletes: a store that
+    // pruned by file size without it would never see the file shrink, and would
+    // delete every row trying to make it. Found by review.
     //
     // `execute_batch`, because this pragma returns nothing. Only where the file holds another
     // mode: SQLite writes each set of it as a change of the header of the file, its change counter
@@ -750,9 +705,8 @@ fn apply_steps(
             (hooks.commit)(&|| connection.execute_batch("COMMIT"))?;
             Ok(applied)
         };
-        // Before the transaction, so a store can fold its write-ahead log in and measure what the
-        // step needs. A refusal writes nothing of the step, and the database stays at the version
-        // before it.
+        // Before the transaction: a refusal writes nothing of the step, and the database stays at
+        // the version before it.
         (hooks.prepare)(connection, migration.version)?;
         // A step can read every row of a table, so a first start after an upgrade can take a
         // while on a large database, and this line says what it waits for.
@@ -931,9 +885,9 @@ mod tests {
             .unwrap()
     }
 
-    /// The query log asks for `secure_delete = FAST`, and gets it before its migrations; the other
-    /// stores open as SQLite leaves them. Break: no pragma, and the log reads 0;
-    /// the pragma on every store, and the other reads 2.
+    /// A store that asks for `secure_delete = FAST` gets it before its migrations, and a store
+    /// that asks for nothing opens as SQLite leaves it. Breaks: no pragma, and the store that asks
+    /// reads 0; the pragma on every store, and the other reads 2.
     #[test]
     fn only_a_store_that_asks_zeroes_what_it_deletes() {
         for (freed, expected) in [(Freed::Left, 0), (Freed::ZeroedInPlace, 2)] {
@@ -959,7 +913,6 @@ mod tests {
                     },
                     commit: &|commit| commit(),
                 },
-                None,
             )
             .unwrap();
             let set: i64 = connection
@@ -1000,7 +953,6 @@ mod tests {
                 },
                 commit: &|commit| commit(),
             },
-            None,
         );
         assert!(
             matches!(&refused, Err(StoreError::Refused { problem }) if problem == "not step 2"),

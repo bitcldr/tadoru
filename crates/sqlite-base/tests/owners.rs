@@ -605,12 +605,10 @@ const MODULES: [(&str, &str); 2] = [
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
 /// crate. An attach of a database in the text of a statement opens one too ([`attaches`]).
-const OPENS: [&str; 13] = [
+const OPENS: [&str; 11] = [
     "Connection::open",
     "open_as(",
     "open_versioned(",
-    "open_committing_with(",
-    "open_committing_within(",
     "online_backup(",
     "open::open(",
     "open_part(",

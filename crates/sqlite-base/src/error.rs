@@ -86,49 +86,6 @@ pub enum StoreError {
         schema: bool,
     },
 
-    /// A migration of the query log that rewrites its rows found too little free space for it,
-    /// and did not begin: the copy of migration 10, or the fold of the names of migration 11.
-    /// Nothing of the step is written, and the query log stays at the version before it.
-    #[error(
-        "{path}: the upgrade of the query log rewrites it, and needs {needed} bytes free on its \
-         file system, where {free} are free. Free some space and start the server again, or move \
-         the file away to start an empty log"
-    )]
-    NoRoom {
-        path: PathBuf,
-        needed: u64,
-        free: u64,
-    },
-
-    /// A redaction of the query log found too little free space on the file system of the log for
-    /// what it can write, and wrote nothing.
-    #[error(
-        "{path}: a redaction of {column} can write up to {needed} bytes on the disk of the query \
-         log, where {free} are free. Nothing was cleared. Free some space on that disk, and ask \
-         again"
-    )]
-    NoRoomToRedact {
-        path: PathBuf,
-        column: &'static str,
-        needed: u64,
-        free: u64,
-    },
-
-    /// A redaction of the query log found too little free space for its temporary files in the
-    /// temporary directory of SQLite, on another file system than the log, and wrote nothing.
-    #[error(
-        "a redaction of {column} can write up to {needed} bytes of temporary files in \
-         {directory}, where {free} are free. Nothing was cleared. Free some space there, or set \
-         SQLITE_TMPDIR to a directory with room, and ask again",
-        directory = directory.display()
-    )]
-    NoTempRoomToRedact {
-        directory: PathBuf,
-        column: &'static str,
-        needed: u64,
-        free: u64,
-    },
-
     /// A statement failed.
     #[error("{operation}: {problem}")]
     Failed {
@@ -176,25 +133,6 @@ pub enum StoreError {
     /// route answers 503 `recovery-owed` for it.
     #[error("an earlier change with the key {key} waits for the server to start again")]
     RecoveryOwed { key: String },
-
-    /// The query log is still opening its database, which takes a while after an upgrade. A
-    /// read and a piece of work answer this rather than wait behind the migration.
-    #[error("the query log is opening its database. It takes a while after an upgrade")]
-    Starting,
-
-    /// The query log is not running: its database did not open, and the log says why.
-    #[error("the query log is not running: its database did not open, and the log says why")]
-    Off,
-
-    /// A redaction of `client` came before the first reload of the privacy switches, and wrote
-    /// nothing. It keeps the counts of each hour from the rows that wait first, and that fold
-    /// needs the switches. The route answers 503 `privacy-not-read` for it. The server reloads the
-    /// switches before it serves the API, so this is a guard.
-    #[error(
-        "the query log has not read the privacy settings yet, and a redaction of client folds \
-         the rows that wait with them first. Nothing was cleared"
-    )]
-    PrivacyNotRead,
 
     /// A row of the serial witness holds a last serial at or past 2^31 from its first serial.
     /// No write makes such a row, so the file is damaged. It never reads as a row that
