@@ -11,7 +11,8 @@ validates, the zones read as one set, and every question reads.
 
 ## Run it
 
-You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`.
+You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`, and the
+forms of catalog zones need `curl`.
 
 ```bash
 cargo build --release --bin tadoru
@@ -20,7 +21,8 @@ cargo build --release --bin tadoru
 
 The script starts this server on 127.0.0.1:5300 and BIND on 127.0.0.1:5301, asks both every
 question over UDP, prints one line per question, and stops both. It refuses to start where
-something already answers on either port, so it never compares one server with itself. The exit status is 0 where every answer
+something already answers on either port, so it never compares one server with itself, and it refuses two forms in one
+run. The exit status is 0 where every answer
 agrees. `--ours` and `--theirs` move the ports, `--binary` names another build, and `--base`
 names another image to install BIND on.
 
@@ -190,6 +192,45 @@ Then this server runs with that BIND as the one source of its local root, and th
   root servers, which logged the question, and `dns_local_root_fallbacks_total` with the reason
   `expired` rises.
 
+## BIND as a consumer of a catalog
+
+```bash
+./tools/differential/run.sh --catalog-consumer
+./tools/differential/run.sh --catalog-control
+```
+
+`--catalog-consumer` makes this server the producer of two catalog zones (RFC 9432), `catalog.invalid` and
+`catalog2.invalid`, and BIND their consumer. `example.test` and `sub.example.test` are the members of the first, and the
+`named.conf` of BIND names no member: it has the two catalogs as secondaries of 127.0.0.1, and a `catalog-zones` block with
+`default-primaries` of this server and `in-memory yes`. BIND runs in the network of the host with `-d 3`, because it logs
+the change of ownership of a member at the debug level 3 alone. This server starts first, and BIND when this server
+answers. Each catalog notifies BIND from 127.0.0.1. `curl` changes this server over its API socket with `PATCH
+/api/zones/{id}`. A run takes about 2 and a half minutes, and the control half a minute.
+
+This server gives one address two places for its NOTIFY, and a round that a reply ended holds one of them for 30 seconds,
+with one round each 15 seconds past a burst of two. So each step waits 33 seconds after the last change, or after the start
+of BIND, before its first change, and its NOTIFY goes out at once. The move makes three changes, and two of them send a
+NOTIFY, which the burst of two takes.
+
+- The members. Within 30 seconds, BIND answers the SOA of each member with AA set, and logs its transfer from this server.
+- The join. `joined.test` joins the first catalog. Within 10 seconds, BIND answers its SOA with AA set, and logs the
+  NOTIFY of the new serial of the catalog. The REFRESH of a catalog is longer than the run, so the NOTIFY brought it.
+- The leave. `joined.test` leaves the catalog. Within 10 seconds, BIND answers its SOA with REFUSED, while its container
+  runs, and logs the delete of the zone.
+- The move. `example.test` moves to the second catalog with `catalog_leaving`, so the first lists it with a `coo`. The
+  second catalog notifies nobody until BIND has merged the serial of the first that holds the `coo`, so BIND reads the two
+  in that order. Then the second gets its notify list back, and its start round brings its new serial. The run asks for
+  these lines of BIND, in this order: the change of ownership, the delete of the zone from the first catalog, its add from
+  the second, and its transfer from this server. So BIND 9.20 serves no copy for a moment, and the run asks for the answer
+  with AA at the end of the step.
+- The epoch. A new `catalog_epoch` gives `sub.example.test` a new label. The run asks for these lines of BIND, in
+  this order: the reset of the zone because its label changed, its delete, its add, and its transfer from this server.
+  Then BIND answers its SOA with AA.
+- Both servers listen on loopback alone.
+
+`--catalog-control` gives the first catalog no transfer rule. BIND must log the refusal of its transfer, and answer the
+SOA of each member with REFUSED for 30 seconds. The exit status is 0 where it does, and no question is asked.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -212,8 +253,9 @@ records file, and holds it to what the zone reader finds.
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
-| `sockets.py`    | Reads where a server listens, for `--secondary` and `--bind-primary`, and refuses beyond loopback |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary` and `--catalog-consumer`, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 
 ## The policy of both servers

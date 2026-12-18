@@ -59,6 +59,19 @@
 #                   has each step. It needs curl too.
 #   --replies PATH  the reply tool of --local-root. Default target/debug/examples/local_root_replies,
 #                   which `cargo build -p tadoru --example local_root_replies` builds
+#   --catalog-consumer
+#                   This server is the producer of two catalog zones, and BIND, on 127.0.0.1:THEIRS,
+#                   is their consumer with no member in its named.conf. BIND must make each member;
+#                   follow a zone that joins and one that leaves, brought by the NOTIFY of the
+#                   catalog within 10 seconds; move a member to the other catalog by its coo; and
+#                   make a member again after a new catalog_epoch. It takes about 3 minutes, and
+#                   needs curl. tools/differential/README.md has each step.
+#   --catalog-control
+#                   The control of --catalog-consumer: the first catalog has no transfer rule, and
+#                   BIND must log the refusal and make none of its members. The exit status is 0
+#                   where it does.
+#
+# One run takes one form: a second, other form stops the parse.
 #
 # A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
 # transfer carries one. As a primary, BIND leaves it out of named.conf. compare.py leaves its names
@@ -80,6 +93,8 @@ QUIET=""
 BINDPRIMARY=""
 BIND_RUN=""
 LOCALROOT=""
+CATALOG=""
+CATALOG_RUN=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
 # The fake root servers of --local-root, and their network once it is made.
@@ -103,6 +118,14 @@ die() {
 	exit 2
 }
 
+# The form of the run. Each option of a form names it, and a second, other form stops the parse, so
+# no pair of forms runs as one of them.
+FORM=""
+form() {
+	[ -z "$FORM" ] || [ "$FORM" = "$1" ] || die "$FORM and $1 are two forms of the run, so not both"
+	FORM=$1
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-h | --help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -111,14 +134,16 @@ while [ $# -gt 0 ]; do
 	--theirs) THEIRS="$2"; shift 2 ;;
 	--second) SECOND="$2"; shift 2 ;;
 	--base) BASE="$2"; shift 2 ;;
-	--exports) EXPORTS=1; shift ;;
-	--secondary) SECONDARY=1; shift ;;
-	--control) SECONDARY=1; CONTROL=1; shift ;;
-	--notify-control) SECONDARY=1; QUIET=1; shift ;;
-	--bind-primary) BINDPRIMARY=1; shift ;;
-	--bind-notify-control) BINDPRIMARY=1; BIND_RUN=notify; shift ;;
-	--bind-control) BINDPRIMARY=1; BIND_RUN=refused; shift ;;
-	--local-root) LOCALROOT=1; shift ;;
+	--exports) form "$1"; EXPORTS=1; shift ;;
+	--secondary) form "$1"; SECONDARY=1; shift ;;
+	--control) form "$1"; SECONDARY=1; CONTROL=1; shift ;;
+	--notify-control) form "$1"; SECONDARY=1; QUIET=1; shift ;;
+	--bind-primary) form "$1"; BINDPRIMARY=1; shift ;;
+	--bind-notify-control) form "$1"; BINDPRIMARY=1; BIND_RUN=notify; shift ;;
+	--bind-control) form "$1"; BINDPRIMARY=1; BIND_RUN=refused; shift ;;
+	--local-root) form "$1"; LOCALROOT=1; shift ;;
+	--catalog-consumer) form "$1"; CATALOG=1; shift ;;
+	--catalog-control) form "$1"; CATALOG=1; CATALOG_RUN=refused; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -129,14 +154,6 @@ done
 command -v dig >/dev/null || die "dig is needed to ask both servers"
 command -v docker >/dev/null || die "docker is needed to run BIND"
 command -v python3 >/dev/null || die "python3 is needed to compare the answers"
-[ -z "$EXPORTS" ] || [ -z "$SECONDARY" ] ||
-	die "--exports serves BIND files, and --secondary has it transfer the zones, so not both"
-[ -z "$CONTROL" ] || [ -z "$QUIET" ] ||
-	die "--control stops before the change that --notify-control watches, so not both"
-[ -z "$BINDPRIMARY" ] || { [ -z "$EXPORTS" ] && [ -z "$SECONDARY" ]; } ||
-	die "--bind-primary has BIND serve the zones, and --exports and --secondary have it serve other things, so not together"
-[ -z "$LOCALROOT" ] || { [ -z "$EXPORTS" ] && [ -z "$SECONDARY" ] && [ -z "$BINDPRIMARY" ]; } ||
-	die "--local-root has BIND serve a root of its own, so it goes with no other form"
 
 # Whether a records file holds an ANAME, on a line that is not a comment.
 holds_aname() {
@@ -201,6 +218,17 @@ stop() {
 }
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
+
+# BIND as the consumer of the catalogs of this server: a run of its own, in catalog-consumer.sh,
+# which takes the helpers of bind-primary.sh.
+if [ -n "$CATALOG" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/catalog-consumer.sh
+	. "$here/catalog-consumer.sh"
+	catalog_consumer
+	exit 0
+fi
 
 # The local root: a run of its own, in local-root.sh, which takes the helpers of bind-primary.sh.
 if [ -n "$LOCALROOT" ]; then

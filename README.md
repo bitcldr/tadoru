@@ -50,7 +50,7 @@ Not built yet: TSIG, and the changes of a zone kept across a restart. After a re
 
 ## Supported RFCs
 
-Tadoru implements 101 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
+Tadoru implements 102 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation

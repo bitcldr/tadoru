@@ -1070,8 +1070,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The forms with BIND as the primary add about 12 minutes of runs to the earlier forms. The local
     # root adds a run of about 2 minutes, and the dev build of its reply tool, 92 seconds on the 32
-    # cores of the machine it was measured on and more on a runner.
-    timeout-minutes: 45
+    # cores of the machine it was measured on and more on a runner. The forms of catalog zones add
+    # about 3 minutes: each change of a catalog waits 33 seconds for the pacing of NOTIFY. No log of a
+    # run gave the margin of 45 minutes with all of them, so the limit is 60.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1130,6 +1132,12 @@ jobs:
 
       - name: Ask a local copy of the root and BIND as its authority
         run: ./tools/differential/run.sh --local-root
+
+      - name: Have BIND consume the catalog zones of this server
+        run: ./tools/differential/run.sh --catalog-consumer
+
+      - name: Check that BIND makes no member of a catalog that it cannot transfer
+        run: ./tools/differential/run.sh --catalog-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
