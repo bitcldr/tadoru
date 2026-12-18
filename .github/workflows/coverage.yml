@@ -22,7 +22,7 @@ jobs:
   rust:
     name: rust coverage
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       # Less debug info, because the disk of a hosted runner is small. The same setting as the
       # test job of ci.yml.
