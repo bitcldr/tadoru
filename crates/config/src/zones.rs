@@ -67,6 +67,10 @@ mod secondary_catalog_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
+pub mod update_forward;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod update_forward_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod update_key_tests;
@@ -1570,11 +1574,14 @@ fn overrides_with(
         .as_deref()
         .map(|text| crate::notify::key_of_text(meta, "notify_key", text))
         .transpose()?;
+    // `validate_meta` refused the rules on every kind but a secondary.
+    let update_forward = update_forward::rules_of(meta, raw.update.as_ref())?;
     let overrides = zone::Overrides::new(default_ttl, serial, query_from)
         .with_ns_ttl(ns_ttl)
         .with_transfer(transfer)
         .with_notify(notify)
-        .with_notify_key(notify_key);
+        .with_notify_key(notify_key)
+        .with_update_forward(update_forward);
     Ok(match default_query_from {
         true => overrides.with_default_query_from(),
         false => overrides,
@@ -1645,6 +1652,7 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
     }
 
     let word = raw.kind.as_deref().unwrap_or(KIND);
+    update_forward::refuse_off_secondary(raw, meta, word)?;
     let kind = match word {
         KIND => {
             // The keys of a stub on a primary say something that nothing reads.
@@ -1756,8 +1764,10 @@ fn refuse_primary_keys(
         || format!("Delete it, or set kind = {KIND:?}"),
         String::from,
     );
+    // A secondary takes `[update]` with `forward` alone, so `allow` or `aging` beside it is named.
+    let update = raw.update.as_ref().and_then(update_forward::primary_place);
     let primary_keys = [
-        raw.update.is_some(),
+        update.is_some(),
         raw.default_ttl.is_some(),
         raw.ns_ttl.is_some(),
         raw.serial.is_some(),
@@ -1765,6 +1775,10 @@ fn refuse_primary_keys(
     ];
     for (key, set) in PRIMARY_KEYS.iter().zip(primary_keys) {
         if set {
+            let key: &str = match *key {
+                "update" => update.unwrap_or("update"),
+                other => other,
+            };
             return Err(ConfigError::invalid(
                 meta,
                 key,
@@ -2144,7 +2158,12 @@ pub fn policy_of(
     meta: &Path,
     apex: &Name<'static>,
 ) -> Result<Option<UpdatePolicy>, ConfigError> {
-    let Some(update) = &raw.update else {
+    // A table of `forward` alone is the table of a secondary, which `validate_meta` judged.
+    let Some(update) = raw
+        .update
+        .as_ref()
+        .filter(|update| !update_forward::forward_alone(update))
+    else {
         return Ok(None);
     };
     let rules = update.allow.as_deref().unwrap_or_default();

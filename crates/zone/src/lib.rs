@@ -119,7 +119,7 @@ pub use stub_set::{
     LastTry, MAX_STUBS, MAX_TRY_DETAIL, REFRESH_FLOOR, RefreshAsk, RefreshAsked, StubInForce,
     StubSetError, StubSource, StubTries, StubTry, StubZone, Stubs, StubsInForce, TryOutcome,
 };
-pub use transfer::{Requester, TransferRule, TransferRules};
+pub use transfer::{Requester, TransferRule, TransferRules, UpdateForward};
 pub use update::{
     Applied, Change, Ignored, MAX_UPDATE_RECORDS, NotesError, TimeChangeError, Times, TimesError,
     UpdateError,
@@ -1521,6 +1521,8 @@ pub struct Overrides {
     notify_taken: bool,
     /// Whether `transfer` comes from the catalog of a member, which its `zone.toml` does not write.
     transfer_taken: bool,
+    /// Who can have the zone forward a signed update to its primaries, on a secondary alone.
+    update_forward: Option<UpdateForward>,
 }
 
 impl Overrides {
@@ -1533,18 +1535,9 @@ impl Overrides {
     ) -> Self {
         Self {
             default_ttl,
-            ns_ttl: None,
             serial,
             query_from,
-            transfer: None,
-            notify: None,
-            notify_key: None,
-            notifiers: None,
-            member: None,
-            query_from_default: false,
-            consumer: None,
-            notify_taken: false,
-            transfer_taken: false,
+            ..Self::default()
         }
     }
 

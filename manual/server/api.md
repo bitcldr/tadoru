@@ -6275,6 +6275,21 @@ names it handed out, and this server holds nothing about them.
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `home.lan` or `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because that is what `forwarders` already means, and so are `localhost` and `invalid`. |
 | `to` | array of string | no | Where to send a query for a name inside the suffix. Each destination takes a form of `forwarders`. A plain address takes a port after it, or defaults to 53, and so does `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://`, `quic://` or `h3://` entry holds its addresses in parentheses. One destination is required, and 8 addresses in all. One forward holds plain destinations or encrypted ones, not both. A wildcard address and a port of zero are refused. So is one of this machine's own listeners, because a query to it comes back here and waits for itself. |
 
+<a id="schema-forwardrulerow"></a>
+
+### ForwardRuleRow
+
+One `[[update.forward]]` rule of a secondary zone. A signed update that matches each condition
+of the rule forwards. A rule has `from`, `key` or both. An update signed by a key that this
+server holds forwards only by a rule that names the key, signed again by the key of the
+primaries. An update signed by a key that this server does not hold forwards as it came, only by
+a rule with `from`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | array of string | no | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. Absent where the rule names no network. |
+| `key` | array of string | no | The TSIG keys that sign the update, in the order of the file: 1 to 8 names, each in lower case without its last dot. Absent where the rule names no key. |
+
 <a id="schema-forwardercatalogentry"></a>
 
 ### ForwarderCatalogEntry
@@ -8133,6 +8148,7 @@ Where a secondary zone copies its records from, and where its copy and its tries
 | `running` | boolean | no | Whether a try of the zone runs. Absent where the task does not follow the zone. |
 | `state` | [`SecondaryState`](#schema-secondarystate) | no | Where the copy stands, from the report of the refresh task. `pending` where the task does not follow the zone yet, as for a moment after a revision, or where no task reports. Absent for a zone that `zone.toml` turns off: the task does not follow it. `idle` for a local root while the resolver forwards or does not check its answers by DNSSEC. |
 | `timers` | [`CopyTimersRow`](#schema-copytimersrow) | no | The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is. |
+| `update_forward` | array of [`ForwardRuleRow`](#schema-forwardrulerow) or `null` | yes | The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose signed updates the zone forwards to its primaries. `null` where the file names none, and an empty list where it writes `forward = []`; either way the zone forwards no update. A member of a secondary catalog zone shows the rules of its own file. This build reads and checks the rules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not take this key. `null` for the local root. |
 | `verification` | [`ZonemdVerificationRow`](#schema-zonemdverificationrow) | no | The last ZONEMD verification of a copy, by a try or by the start, from the report of the refresh task. Absent before the first verification of this run of the server, where the `zonemd` in force is `off`, and where the task does not follow the zone. |
 | `zonemd` | [`ZonemdPolicy`](#schema-zonemdpolicy) | no | The `zonemd` of `zone.toml`: what a copy needs of its ZONEMD record to load. `null` where the file names none, so the zone takes `zones.zonemd` of `server.toml`. Absent where `bounds` is: the read of the `zone.toml` of the revision failed, did not end within 2 seconds, or did not start. |
 

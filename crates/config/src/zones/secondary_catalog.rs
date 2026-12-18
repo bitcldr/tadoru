@@ -331,6 +331,20 @@ fn settings_of(
                 secondary. Delete it";
     let group = "is a key of a [[group]] profile, and [member] holds the settings of every member. \
                  Delete it, or move it into a [[group]]";
+    // A member is a secondary, so `[[update.forward]]` is no key of a primary here.
+    let forwards = table
+        .update
+        .as_ref()
+        .and_then(toml::Value::as_table)
+        .is_some_and(|update| update.contains_key("forward"));
+    if forwards {
+        return Err(ConfigError::invalid(
+            meta,
+            &format!("{place}.update.forward"),
+            "names who forwards updates, and a member names no rule from its catalog in this \
+             build. Write [[update.forward]] in the zone.toml of the member",
+        ));
+    }
     let refused = [
         ("update", table.update.is_some(), primary),
         ("default_ttl", table.default_ttl.is_some(), primary),

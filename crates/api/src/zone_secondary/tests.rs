@@ -366,6 +366,7 @@ async fn one_secondary_with_a_copy_gives_each_field() {
         json!({
             "primaries": ["192.0.2.53:53", "[2001:db8::53]:5300"],
             "notify_from": ["198.51.100.0/24"],
+            "update_forward": null,
             "bounds": {"min_refresh": 600, "max_refresh": 86400, "min_retry": 60, "max_retry": 1800},
             "zonemd": null,
             "state": "fresh",
@@ -992,7 +993,11 @@ fn the_values_of_a_secondary_are_named_by_literal() {
         .iter()
         .map(|key| key.as_str().unwrap())
         .collect();
-    assert_eq!(required, ["primaries", "notify_from"], "{row}");
+    assert_eq!(
+        required,
+        ["primaries", "notify_from", "update_forward"],
+        "{row}"
+    );
     assert_eq!(
         schemas["CopyRow"]["required"],
         json!(["serial"]),
@@ -1001,5 +1006,6 @@ fn the_values_of_a_secondary_are_named_by_literal() {
     );
 }
 
+mod forward;
 mod stamp;
 mod zonemd;

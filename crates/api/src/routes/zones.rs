@@ -126,6 +126,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zones::StubTimersRow,
         crate::zones::StubServerRow,
         crate::zone_secondary::SecondaryRow,
+        crate::zone_secondary::ForwardRuleRow,
         crate::zone_secondary::CopyBoundsRow,
         crate::zone_secondary::CopyRow,
         crate::zone_secondary::CopyTimersRow,

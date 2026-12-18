@@ -3428,6 +3428,56 @@ While those tries fail, no check of the serial moves the deadline of the copy, s
 at its deadline. That happens, for example, where the primary gives
 this server no AXFR, or where the zone of the primary does not meet the value.
 
+### Forwarding updates: `[[update.forward]]`
+
+A secondary can name the clients whose signed updates it forwards to its primaries (RFC 2136
+section 6). Each `[[update.forward]]` is one rule: the networks a client comes from, the TSIG keys
+that sign its updates, or both. Every condition of a rule must match, and one rule that matches is
+enough. An unsigned update never forwards.
+
+This release reads and checks the rules, and does not forward yet. Until a later release forwards,
+each update of a secondary keeps its answer. A sender inside the `query_from` of the zone gets
+REFUSED for the apex, with Extended DNS Error 18 over TCP or an encrypted transport and with no
+such code over UDP, and NOTAUTH for a name below the apex. A sender outside `query_from` gets a
+plain REFUSED, at the apex and below it. The answer is signed where a key of this server signed
+the update. An update signed by a key that this server does not hold gets BADKEY.
+
+```toml
+# zones/corp-example/zone.toml
+name = "corp.example"
+kind = "secondary"
+primaries = ["10.0.0.53"]
+
+[[update.forward]]
+from = ["10.0.1.0/24"]             # DHCP servers with keys of their own, which the primary holds
+
+[[update.forward]]
+key = ["admin.corp.example"]       # a key of this server, from any address
+```
+
+| Key              | Default | Range                             | What it does                                 |
+| ---------------- | ------- | --------------------------------- | -------------------------------------------- |
+| `update.forward` |         | 0 to 8 rules                      | The rules, one `[[update.forward]]` each     |
+| `from`           |         | Addresses or ranges, 1 to 64      | The networks a client comes from             |
+| `key`            |         | 1 to 8 names of TSIG keys         | The keys that sign the update                |
+
+- An update signed by a key that this server does not hold is forwarded as it came, and the
+  primary checks the key. The name of such a key proves nothing here, so only a rule with `from`
+  forwards it, where `from` holds the client and the rule names no `key` or names that key.
+- An update signed by a key that this server holds is forwarded only by a rule that names the key,
+  and its `from` where it has one. It goes to the primary signed by the key of the primaries in
+  place of the key of the client. So the primary sees every such client as one, and its policy for
+  that key is the policy of all of them. The revision warns of each such key. Give each client that
+  needs its own policy on the primary a key that this server does not hold.
+- A rule of `key` alone whose key the server does not hold forwards nobody, and the revision warns.
+- A refusal names its place, such as `update.forward[1].key[0]`. A rule with neither `from` nor
+  `key`, `from = []` and `key = []` are refused. `forward = []` under `[update]` names no rule.
+- `[[update.forward]]` is a key of a secondary alone. A primary, a stub, a catalog zone, a local root
+  and a secondary catalog zone refuse it with the words of a key of a secondary. A secondary keeps
+  refusing `[[update.allow]]` and `[update.aging]` beside it, with the words of a key of a primary.
+- `GET /api/zones/{id}` shows the rules in `secondary.update_forward`, and `PATCH` does not take
+  them. A key that a rule names is in use, so `DELETE /api/tsig-keys/{name}` refuses it.
+
 ### A local root
 
 A `local_root` zone is a copy of the root zone for the walk of this server (RFC 8806). The walk of
@@ -3598,7 +3648,7 @@ take = false
 
 A secondary catalog zone takes every key of a [secondary zone](#a-secondary-zone), with the same
 ranges, for its own copy: `primaries`, `enabled`, `query_from`, `notify`, `[[transfer.allow]]`,
-`notify_from`, the four bounds of its timers and `zonemd`. Without `query_from`, it answers
+`notify_from`, the four bounds of its timers and `zonemd`. It refuses `[[update.forward]]`. Without `query_from`, it answers
 loopback alone, `127.0.0.0/8` and `::1/128`, as a catalog zone does. It holds `zone.toml` alone,
 and refuses the keys of a primary and of a stub as a secondary does. It refuses the keys of a
 member of a catalog zone, because a catalog lists a primary or a secondary. It counts toward the
@@ -3639,6 +3689,8 @@ member turns off in its own `zone.toml`, and `zonemd`, because a member takes it
 `zone.toml` or from `[zones]`. A rule of `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
 names no TSIG key in this release, and `key` there is refused at its place, such as
 `member.transfer.allow[0].key`. Write a rule with a key in the `zone.toml` of the member.
+`[[member.update.forward]]` and `[[group.update.forward]]` are refused the same way: write the rules
+in the `zone.toml` of the member.
 
 Each `[[group]]` is a profile for one value of the `group` property of the members:
 

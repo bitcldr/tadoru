@@ -130,7 +130,7 @@ fn the_cap_leaves_the_notify_warnings_the_room_that_the_transfers_leave() {
         [
             "WARN config::transfer: zone p0 notifies 192.0.2.53:53, and its transfer rules or its \
              query_from refuse it path=server.toml",
-            "WARN config::transfer: 2 more warnings about zone transfers, catalog zones and NOTIFY \
+            "WARN config::transfer: 2 more warnings about zone transfers, catalog zones, NOTIFY and forwarded updates \
              are not logged one by one. Fix the ones above first path=\"server.toml\"",
         ]
     );
@@ -167,7 +167,7 @@ fn the_cap_does_not_count_the_exposures_of_the_node() {
     assert_eq!(logged.len(), 65, "{logged:#?}");
     assert!(
         logged[64].contains(
-            "6 more warnings about zone transfers, catalog zones and NOTIFY are not logged one \
+            "6 more warnings about zone transfers, catalog zones, NOTIFY and forwarded updates are not logged one \
              by one"
         ),
         "{logged:#?}"

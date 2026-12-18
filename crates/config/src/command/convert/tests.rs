@@ -646,6 +646,28 @@ fn a_member_of_a_produced_catalog_converts_between_a_primary_and_a_secondary() {
     }
 }
 
+/// A secondary that forwards updates and becomes a primary drops `[update]` with its rules, so the
+/// primary holds no key of a secondary, and its text reads as a primary. Break: `goes_over` keeps
+/// `update` from a secondary to a primary.
+#[test]
+fn a_secondary_that_forwards_updates_drops_its_rules_as_a_primary() {
+    let text = "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n\n\
+                [[update.forward]]\nfrom = [\"192.0.2.0/24\"]\nkey = [\"client.test\"]\n";
+    let table: toml::Table = text.parse().unwrap();
+    let (written, lists) = converted_text(
+        Path::new("zone.toml"),
+        text,
+        &table,
+        Source::Secondary,
+        &Target::Primary { serial: None },
+    )
+    .unwrap();
+    assert!(lists.dropped.contains(&String::from("update")), "{lists:?}");
+    assert!(!written.contains("update"), "{written}");
+    let raw: crate::raw::Zone = toml::from_str(&written).unwrap();
+    crate::zones::validate_meta(&raw, Path::new("zone.toml")).expect("a primary that reads");
+}
+
 /// The removal of a table alone, in each form, gives the text with the lines of the item and the
 /// comment lines inside it taken out, and every other line byte for byte: a comment above, a
 /// comment after, one between dotted keys and a key that stays, a byte order mark, and CRLF line

@@ -1322,7 +1322,7 @@ pub struct Zone {
     /// `[[forward]]`. On unless set. On a stub alone.
     pub rebind_protection: Option<bool>,
     /// Who can change the zone with an RFC 2136 update. Without it, the zone takes no update. On a
-    /// primary alone.
+    /// primary, and on a secondary with `forward` alone.
     pub update: Option<ZoneUpdate>,
     /// The lifetime of a record that the API adds to this zone without one, in seconds, in place
     /// of `default_ttl` of `[zones]` in `server.toml`. Between 0 and 2147483647. On a primary
@@ -1486,15 +1486,39 @@ pub struct MemberSettings {
     pub transfer: Option<ZoneTransfer>,
 }
 
-/// `[update]` of `zone.toml`: the rules of the update policy of a zone.
+/// `[update]` of `zone.toml`: the rules of the update policy of a primary, or the rules of the
+/// forwarding of a secondary.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneUpdate {
-    /// The rules, each one `[[update.allow]]`. An update must be covered by them.
+    /// The rules, each one `[[update.allow]]`. An update must be covered by them. On a primary
+    /// alone.
     pub allow: Option<Vec<UpdateAllow>>,
     /// How the records that updates add age, `[update.aging]`. Without it, they never age. This
-    /// release reads and checks it, and a later release acts on it.
+    /// release reads and checks it, and a later release acts on it. On a primary alone.
     pub aging: Option<UpdateAging>,
+    /// The clients whose signed updates a secondary forwards to its primaries, each one
+    /// `[[update.forward]]`, 8 at most. On a secondary alone. This release reads and checks the
+    /// rules, and a later release forwards: until then each update of a secondary keeps its answer.
+    pub forward: Option<Vec<UpdateForward>>,
+}
+
+/// One `[[update.forward]]` of the `zone.toml` of a secondary: the clients whose signed updates
+/// go to the primaries. A rule names `from`, `key` or both, and every condition must match. An
+/// unsigned update never forwards.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateForward {
+    /// The networks a client comes from, 1 to 64 addresses or ranges, such as `192.168.1.0/24`. An
+    /// update signed by a key that this server does not hold forwards as it came, and only by a
+    /// rule with `from`: the name of such a key proves nothing, so `from` decides.
+    pub from: Option<Vec<String>>,
+    /// The TSIG keys that sign the update: the names of 1 to 8 keys, in the form of `key` of
+    /// `[[update.allow]]`. An update signed by a key that this server holds forwards only by a
+    /// rule that names the key, signed again by `primary_key`, so the primary sees every such
+    /// client as one. A rule of `key` alone whose key the server does not hold forwards nobody,
+    /// and the revision warns.
+    pub key: Option<Vec<String>>,
 }
 
 /// `[update.aging]` of `zone.toml`: the two intervals of aging. Each is a time with the
@@ -1842,6 +1866,7 @@ mod tests {
             update: Some(ZoneUpdate {
                 allow: None,
                 aging: None,
+                forward: None,
             }),
             default_ttl: Some(3600),
             ns_ttl: Some(86400),
@@ -1903,6 +1928,11 @@ mod tests {
         out.extend(settings(&rule));
         out.push(String::from("update.aging"));
         out.extend(settings(&aging));
+        out.push(String::from("update.forward"));
+        out.extend(settings(&UpdateForward {
+            from: Some(vec![String::from("192.168.1.0/24")]),
+            key: Some(vec![String::from("client.example.com")]),
+        }));
         out.push(String::from("transfer.allow"));
         out.extend(settings(&TransferAllow {
             from: Some(vec![String::from("192.0.2.53")]),

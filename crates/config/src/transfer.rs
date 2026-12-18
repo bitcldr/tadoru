@@ -452,7 +452,8 @@ pub fn unheld_notify(id: Option<&ZoneId>, key: &Name<'_>) -> String {
 /// The warnings of each key that a rule of `defaults` or of a zone of `zones` names and `keys` does
 /// not hold: those of `server.toml` first, then each zone of an operator in the order of the set,
 /// a zone turned off included. Each name once for each file, in the order of its first rule: the
-/// rules of transfers, then those of updates. The `notify_key` of a file comes after its rules,
+/// rules of transfers, then those of updates, then the rules of `[[update.forward]]` of `key`
+/// alone, which forward nobody without the key. The `notify_key` of a file comes after its rules,
 /// with words of its own, also where a rule of the file names the same key: the NOTIFY stops.
 pub fn key_warnings(
     defaults: &ZoneDefaults,
@@ -508,6 +509,9 @@ pub fn key_warnings(
         if let Some(policy) = zone.policy() {
             named.extend(policy.rules().iter().flat_map(zone::UpdateRule::keys));
         }
+        if let Some(rules) = zone.overrides().update_forward() {
+            named.extend(crate::zones::update_forward::keys_alone(rules));
+        }
         let notify_key = zone.overrides().notify_key();
         if !named.is_empty() || notify_key.is_some() {
             let path = Path::new(crate::zones::DIR)
@@ -547,6 +551,7 @@ pub fn log_warnings(snapshot: &crate::Snapshot) {
 ///
 /// The warnings of a key that `keys` does not hold come first ([`key_warnings`]): a missing key
 /// fails closed with no other sign, so the cap never drops its line for the sake of another. The
+/// warnings of a key that a rule of `[[update.forward]]` names and `keys` holds come last. The
 /// list is [`crate::revision_warnings::revision_warnings`], which the answers of the API read too.
 pub fn log_revision_warnings(
     before: Option<&crate::Snapshot>,
@@ -568,8 +573,8 @@ pub(crate) fn log_capped(capped: &crate::revision_warnings::CappedWarnings) {
     if rest > 0 {
         tracing::warn!(
             path = crate::server::FILE,
-            "{rest} more warnings about zone transfers, catalog zones and NOTIFY are not logged \
-             one by one. Fix the ones above first"
+            "{rest} more warnings about zone transfers, catalog zones, NOTIFY and forwarded \
+             updates are not logged one by one. Fix the ones above first"
         );
     }
 }

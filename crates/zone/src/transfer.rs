@@ -11,6 +11,10 @@ use dns_proto::{IpNet, Name, Record, RecordType};
 
 use crate::{Origin, Zone, Zones};
 
+mod forward;
+
+pub use forward::UpdateForward;
+
 #[cfg(test)]
 mod tests;
 
@@ -52,8 +56,8 @@ impl Requester {
     }
 }
 
-/// One `[[transfer.allow]]` table: the conditions that a client must all match. A rule has `from`,
-/// `key` or both, and never neither.
+/// One `[[transfer.allow]]` table, or one `[[update.forward]]`: the conditions that a client must
+/// all match. A rule has `from`, `key` or both, and never neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferRule {
     /// Empty where the rule has no `from`.

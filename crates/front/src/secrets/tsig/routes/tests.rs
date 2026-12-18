@@ -1274,6 +1274,106 @@ fn a_remove_of_a_key_that_no_rule_names_warns_nothing() {
     assert!(!text.contains("names the key free.example"), "{text}");
 }
 
+/// A snapshot of revision `revision` whose secondary `home` names the key `key` in a rule of
+/// `[[update.forward]]` of `key` alone and in one with `from`, whose secondary `relay` names it in a
+/// rule with `from` alone, and whose zone `xfer` names it in a rule of transfers.
+fn forwarding(revision: u64, key: &str) -> config::Snapshot {
+    let name = Name::from_text(key).unwrap();
+    let with_from = || {
+        zone::TransferRule::with_keys(
+            vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
+            vec![name.clone()],
+        )
+        .unwrap()
+    };
+    let secondary = |id: &str, rules: Vec<zone::TransferRule>| {
+        zone::Zone::unloaded(
+            zone::ZoneId::new(id).unwrap(),
+            Name::from_text(&format!("{id}.example")).unwrap(),
+        )
+        .with_overrides(
+            zone::Overrides::default().with_update_forward(zone::UpdateForward::new(rules)),
+        )
+    };
+    let home = secondary(
+        "home",
+        vec![
+            zone::TransferRule::with_keys(Vec::new(), vec![name.clone()]).unwrap(),
+            with_from(),
+        ],
+    );
+    let relay = secondary("relay", vec![with_from()]);
+    let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.example.\n";
+    let rules = zone::TransferRules::new(vec![
+        zone::TransferRule::with_keys(Vec::new(), vec![name]).unwrap(),
+    ]);
+    let xfer = zone::Zone::read(
+        zone::ZoneId::new("xfer").unwrap(),
+        Name::from_text("xfer.example").unwrap(),
+        records,
+    )
+    .unwrap()
+    .with_overrides(zone::Overrides::default().with_transfer(rules));
+    config::Snapshot::new(
+        revision,
+        config::Node::default(),
+        config::Server::default(),
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::new(zone::Zones::new(vec![home, relay, xfer], zone::Served::Upstream).unwrap()),
+    )
+}
+
+/// A remove held at its rename, and a revision landed meanwhile that names the key in rules of
+/// `[[update.forward]]` and in a rule of transfers: after the remove, the zone of the transfer
+/// warns, and so does `home`, whose rule of `key` alone then forwards nobody. `relay`, whose one
+/// rule has `from`, does not warn, since its rule then reads the name as a key that the server
+/// does not hold. Breaks: the filter of the forward places taken out (`relay` warns), and the
+/// filter of every forward place (`home` does not warn).
+#[test]
+fn a_remove_of_a_key_of_a_forward_warns_of_the_other_rules_alone() {
+    let text = traced(false, |kept| async move {
+        let rig = Arc::new(rig().await);
+        let key = "forward.example";
+        let (status, body) = rig.add(serde_json::json!({"name": key})).await;
+        assert_eq!(status, 201, "{body}");
+        let (reached, release) = rig.files.faults.hold(Step::Rename);
+        let removing = tokio::spawn({
+            let rig = Arc::clone(&rig);
+            async move { rig.remove(key).await }
+        });
+        tokio::time::timeout(DEADLINE, reached)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.live.publish(forwarding(2, key));
+        release.send(()).unwrap();
+        logged_within(
+            &kept,
+            "zone xfer names the key forward.example, which this server does not hold",
+        )
+        .await;
+        logged_within(&kept, &unheld("forward.example")).await;
+        let (status, body) = tokio::time::timeout(DEADLINE, removing)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 200, "{body}");
+        Arc::into_inner(rig).unwrap().stop().await;
+    });
+    assert!(
+        !text.contains("zone relay names the key forward.example"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches(&unheld("forward.example")).count(),
+        1,
+        "{text}"
+    );
+}
+
 /// The stop with a remove held at its rename and a revision that names the key landed meanwhile:
 /// the stop joins the change, so its read of the revision and its warning come before the stop
 /// returns. Break: the read in a task spawned outside the set that the stop joins.

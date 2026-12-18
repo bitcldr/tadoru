@@ -846,7 +846,7 @@ fn the_log_of_a_revision_caps_the_warnings_of_its_catalog_zones() {
     assert_eq!(logged.matches("is a member of catalog catalog").count(), 63);
     assert!(
         logged.contains(
-            "7 more warnings about zone transfers, catalog zones and NOTIFY are not logged one \
+            "7 more warnings about zone transfers, catalog zones, NOTIFY and forwarded updates are not logged one \
              by one"
         ),
         "{logged}"

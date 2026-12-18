@@ -22,7 +22,7 @@ pub struct KeyUse {
     /// The zone whose `zone.toml` names the key, or `None` for `server.toml`.
     pub zone: Option<ZoneId>,
     /// The setting, as it is spelled in its file: the rule that names the key, such as
-    /// `transfer.allow[0].key` or `update.allow[0].key`, or `zones.transfer.allow[0].key` in
+    /// `transfer.allow[0].key`, `update.allow[0].key` or `update.forward[0].key`, or `zones.transfer.allow[0].key` in
     /// `server.toml`, or the key of a NOTIFY, `notify_key` or `zones.notify_key`.
     pub setting: String,
 }
@@ -31,6 +31,41 @@ impl KeyUse {
     /// Whether the setting is the key of a NOTIFY, `notify_key` or `zones.notify_key`.
     pub fn signs_notify(&self) -> bool {
         self.setting == ZONE_NOTIFY || self.setting == SERVER_NOTIFY
+    }
+
+    /// Whether the setting is a rule of `[[update.forward]]`, such as `update.forward[0].key`.
+    pub fn forwards_updates(&self) -> bool {
+        self.forward_rule().is_some()
+    }
+
+    /// Whether the setting is the key of a rule of `[[update.forward]]` that has `from` in
+    /// `snapshot`. Without the key in the set, such a rule still forwards the updates that claim
+    /// the name from inside `from`, as those of a key that the server does not hold. A rule of
+    /// `key` alone then forwards nobody.
+    pub fn forwards_by_from(&self, snapshot: &crate::Snapshot) -> bool {
+        let (Some(at), Some(id)) = (self.forward_rule(), self.zone.as_ref()) else {
+            return false;
+        };
+        snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator)
+            .find(|zone| zone.id() == id)
+            .and_then(|zone| zone.overrides().update_forward())
+            .and_then(|rules| rules.rules().get(at))
+            .is_some_and(|rule| !rule.networks().is_empty())
+    }
+
+    /// The index of the rule of `[[update.forward]]` that the setting names, such as 0 for
+    /// `update.forward[0].key`.
+    fn forward_rule(&self) -> Option<usize> {
+        let rest = self
+            .setting
+            .strip_prefix(FORWARD_RULES)?
+            .strip_prefix('[')?;
+        let (at, rest) = rest.split_once(']')?;
+        (rest == ".key").then_some(())?;
+        at.parse().ok()
     }
 }
 
@@ -45,6 +80,8 @@ const SERVER_RULES: &str = "zones.transfer.allow";
 const ZONE_RULES: &str = "transfer.allow";
 /// The setting of the rules of updates of a `zone.toml`.
 const UPDATE_RULES: &str = "update.allow";
+/// The setting of the rules of the forwarding of updates of the `zone.toml` of a secondary.
+const FORWARD_RULES: &str = crate::zones::update_forward::SETTING;
 /// The setting of the key of the NOTIFY of `server.toml`, and of a `zone.toml`.
 const SERVER_NOTIFY: &str = "zones.notify_key";
 const ZONE_NOTIFY: &str = "notify_key";
@@ -52,7 +89,8 @@ const ZONE_NOTIFY: &str = "notify_key";
 impl KeyUses {
     /// The places of `snapshot`: `server.toml` first, then the zones of an operator in the order of
     /// their ids, a zone turned off too. Inside a file come the rules of transfers in their order,
-    /// then the rules of updates in theirs, then the key of the NOTIFY.
+    /// then the rules of updates in theirs, then those of `[[update.forward]]`, then the key of the
+    /// NOTIFY.
     pub fn of(snapshot: &crate::Snapshot) -> Self {
         let mut uses = Self::default();
         let defaults = snapshot.server.zone_defaults();
@@ -71,6 +109,10 @@ impl KeyUses {
             if let Some(policy) = zone.policy() {
                 let keys = policy.rules().iter().map(zone::UpdateRule::keys);
                 uses.add_keys(Some(zone.id()), UPDATE_RULES, keys);
+            }
+            if let Some(rules) = zone.overrides().update_forward() {
+                let keys = rules.rules().iter().map(TransferRule::keys);
+                uses.add_keys(Some(zone.id()), FORWARD_RULES, keys);
             }
             uses.add_notify(Some(zone.id()), ZONE_NOTIFY, zone.overrides().notify_key());
         }
@@ -114,6 +156,10 @@ impl KeyUses {
             }
             let keys = update_keys_in(&path, table.get("update"))?;
             uses.add_keys(Some(&id), UPDATE_RULES, keys.iter().map(Vec::as_slice));
+            if let Some(rules) = forward_rules_in(&path, table.get("update"))? {
+                let keys = rules.rules().iter().map(TransferRule::keys);
+                uses.add_keys(Some(&id), FORWARD_RULES, keys);
+            }
             let key = notify_key_in(&path, ZONE_NOTIFY, table.get("notify_key"))?;
             uses.add_notify(Some(&id), ZONE_NOTIFY, key.as_ref());
         }
@@ -269,6 +315,33 @@ fn update_keys_in(
         out.push(keys);
     }
     Ok(out)
+}
+
+/// The checked rules of `[[update.forward]]` of the `[update]` table `update` of the `zone.toml` at
+/// `path`, by the reader of the file, or `None` where it writes no `forward`. Only the table is
+/// read.
+fn forward_rules_in(
+    path: &Path,
+    update: Option<&toml::Value>,
+) -> Result<Option<zone::UpdateForward>, ConfigError> {
+    let Some(update) = update else {
+        return Ok(None);
+    };
+    let table: raw::ZoneUpdate = update
+        .clone()
+        .try_into()
+        .map_err(|error: toml::de::Error| {
+            ConfigError::invalid(path, FORWARD_RULES, error.to_string())
+        })?;
+    crate::zones::update_forward::rules_of(path, Some(&table))
+}
+
+/// [`forward_rules_in`] of a `zone.toml`, for a test of a table that does not read.
+#[cfg(test)]
+pub(crate) fn forward_rules_for_tests(
+    update: Option<&toml::Value>,
+) -> Result<Option<zone::UpdateForward>, ConfigError> {
+    forward_rules_in(Path::new("zones/home/zone.toml"), update)
 }
 
 /// [`update_keys_in`] of a `zone.toml`, for a test of a table that does not read.

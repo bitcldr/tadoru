@@ -426,10 +426,11 @@ fn each_setting_that_used_by_writes_reads() {
 }
 
 /// The bound of the uses counts each setting of a key that the configuration can hold: the rules
-/// of transfers in `server.toml` and in each zone, the rules of updates in each zone, and the
-/// `notify_key` of each file. The test of the largest list below reads `MOST_USES`, so it cannot
-/// see a term left out of it. Breaks: the term of the rules of updates, and the term of
-/// `notify_key`, each left out of `MOST_USES`.
+/// of transfers in `server.toml` and in each zone, the rules of updates in each zone, the rules of
+/// `[[update.forward]]` in each zone, and the `notify_key` of each file. The test of the largest
+/// list below reads `MOST_USES`, so it cannot see a term left out of it. Breaks: the term of the
+/// rules of updates, the term of the rules of forwards, and the term of `notify_key`, each left
+/// out of `MOST_USES`.
 #[test]
 fn the_bound_of_the_uses_counts_the_rules_of_updates() {
     use super::super::online::MOST_USES;
@@ -437,9 +438,10 @@ fn the_bound_of_the_uses_counts_the_rules_of_updates() {
         (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS;
     let updates =
         zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS;
+    let forwards = zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS;
     let notify_keys = zone::MAX_ZONES + 1;
-    assert_eq!(MOST_USES, transfers + updates + notify_keys);
-    assert_eq!(MOST_USES, 51_529);
+    assert_eq!(MOST_USES, transfers + updates + forwards + notify_keys);
+    assert_eq!(MOST_USES, 64_329);
 }
 
 /// The largest list that the constants allow reads within the bound of the answer and of its

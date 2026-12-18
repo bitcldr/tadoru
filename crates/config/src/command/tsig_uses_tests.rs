@@ -142,6 +142,49 @@ fn the_rules_of_updates_name_their_keys_in_both_reads() {
     );
 }
 
+/// The rules of `[[update.forward]]` of a secondary name a key at `update.forward[N].key`, after
+/// the rules of transfers of the same file, and each such place says so. The snapshot in force and
+/// the files of its generation give the same places. Breaks: the read of the snapshot that skips
+/// the rules, or the read of the generation that skips them.
+#[test]
+fn the_rules_of_a_forward_name_their_keys_in_both_reads() {
+    let (_dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager.with_live(Arc::clone(&live));
+    let batch = Payload::Batch(vec![created(
+        "zones/corp/zone.toml",
+        "name = \"corp.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n\n\
+         [[transfer.allow]]\nkey = [\"xfr.example\"]\n\n\
+         [[update.forward]]\nfrom = [\"192.0.2.0/24\"]\n\n\
+         [[update.forward]]\nfrom = [\"192.0.2.0/24\"]\nkey = [\"CLIENT.example\", \"xfr.example\"]\n",
+    )]);
+    let applied = manager.submit(command("forwards", batch), 100).unwrap();
+    let of_snapshot = KeyUses::of(&live.snapshot());
+    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    assert_eq!(of_snapshot, of_files);
+    let places = of_files.of_key(&named("xfr.example"));
+    assert_eq!(
+        places,
+        [
+            at(Some("corp"), "transfer.allow[0].key"),
+            at(Some("corp"), "update.forward[1].key"),
+        ]
+    );
+    assert!(!places[0].forwards_updates());
+    assert!(places[1].forwards_updates());
+    // The rule of the place has `from`, so the name still forwards as a key of a client.
+    assert!(places[1].forwards_by_from(&live.snapshot()));
+    assert!(!places[0].forwards_by_from(&live.snapshot()));
+    assert_eq!(
+        of_files.of_key(&named("client.example")),
+        [at(Some("corp"), "update.forward[1].key")]
+    );
+    // A generation whose rules do not read is an error, never no use.
+    let table: toml::Table = toml::from_str("[update]\nforward = [{ key = [] }]\n").unwrap();
+    let read = super::super::tsig_uses::forward_rules_for_tests(table.get("update"));
+    assert!(read.is_err(), "{read:?}");
+}
+
 /// A `zone.toml` of the generation whose `[update]` does not read, or whose keys break a rule, is
 /// an error, never no use. Break: a table that does not read taken for one with no rule.
 #[test]

@@ -237,11 +237,19 @@ fn may_be_gone(answer: &KeyAnswer) -> bool {
 /// key, and a revision that names a removed key always warns.
 ///
 /// A file warns once for its rules and once for the key of its NOTIFY, each in the words of the
-/// warning of a revision, so the words of a NOTIFY say that it stops.
+/// warning of a revision, so the words of a NOTIFY say that it stops. A rule of `[[update.forward]]`
+/// with `from` gives no warning here: without the key in the set, it forwards the updates of the
+/// name as those of a key that the server does not hold. A rule of `key` alone then forwards
+/// nobody, so it warns as any rule does.
 fn named_after_remove(live: &config::Live, name: &Name<'static>) {
-    let uses = config::tsig_uses::KeyUses::of(&live.snapshot());
+    let snapshot = live.snapshot();
+    let uses = config::tsig_uses::KeyUses::of(&snapshot);
     let mut files: Vec<(Option<&zone::ZoneId>, bool)> = Vec::new();
-    for place in uses.of_key(name) {
+    for place in uses
+        .of_key(name)
+        .iter()
+        .filter(|place| !place.forwards_by_from(&snapshot))
+    {
         let file = (place.zone.as_ref(), place.signs_notify());
         if !files.contains(&file) {
             files.push(file);

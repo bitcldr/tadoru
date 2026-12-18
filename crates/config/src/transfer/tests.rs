@@ -924,7 +924,7 @@ mod warnings {
         );
         assert!(
             logged.contains(
-                "6 more warnings about zone transfers, catalog zones and NOTIFY are not logged one by one"
+                "6 more warnings about zone transfers, catalog zones, NOTIFY and forwarded updates are not logged one by one"
             ),
             "{logged}"
         );

@@ -199,6 +199,14 @@ pub struct SecondaryRow {
     /// shows the list in force: its own, else that of its profile or of `[member]`.
     #[schema(required = true)]
     pub notify_from: Option<Vec<String>>,
+    /// The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose
+    /// signed updates the zone forwards to its primaries. `null` where the file names none, and an
+    /// empty list where it writes `forward = []`; either way the zone forwards no update. A member
+    /// of a secondary catalog zone shows the rules of its own file. This build reads and checks the
+    /// rules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not
+    /// take this key. `null` for the local root.
+    #[schema(required = true)]
+    pub update_forward: Option<Vec<ForwardRuleRow>>,
     /// The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of
     /// `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end
     /// within 2 seconds, and where the server already reads as many files at once as it lets
@@ -257,6 +265,26 @@ pub struct SecondaryRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<u64>, nullable = false)]
     pub next_refresh_at: Option<UnixSeconds>,
+}
+
+/// One `[[update.forward]]` rule of a secondary zone. A signed update that matches each condition
+/// of the rule forwards. A rule has `from`, `key` or both. An update signed by a key that this
+/// server holds forwards only by a rule that names the key, signed again by the key of the
+/// primaries. An update signed by a key that this server does not hold forwards as it came, only by
+/// a rule with `from`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ForwardRuleRow {
+    /// The networks that a client comes from, in the order of the file: 1 to 64, each an address
+    /// alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
+    /// Absent where the rule names no network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub from: Option<Vec<String>>,
+    /// The TSIG keys that sign the update, in the order of the file: 1 to 8 names, each in lower
+    /// case without its last dot. Absent where the rule names no key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub key: Option<Vec<String>>,
 }
 
 /// The bounds of the timers of a secondary zone, in seconds.
@@ -435,6 +463,7 @@ pub(crate) fn row_of(
     let notify_from = notifiers
         .and_then(zone::Notifiers::from)
         .map(|nets| nets.iter().map(ToString::to_string).collect());
+    let update_forward = zone.overrides().update_forward().map(forward_rows);
     let bounds = settings.map(config::zones::SecondaryZone::bounds);
     let zonemd = settings.map(|settings| settings.written_zonemd().map(ZonemdPolicy::from));
     // The report can hold a verification of the value before a revision to `off` for a moment, so
@@ -471,6 +500,7 @@ pub(crate) fn row_of(
     let mut row = SecondaryRow {
         primaries,
         notify_from,
+        update_forward,
         bounds: bounds.map(bounds_row),
         zonemd,
         verification: None,
@@ -493,6 +523,24 @@ pub(crate) fn row_of(
             .map(zonemd::verification_row);
     }
     row
+}
+
+/// The rules of `rules`, each with its networks and the names of its keys.
+fn forward_rows(rules: &zone::UpdateForward) -> Vec<ForwardRuleRow> {
+    rules
+        .rules()
+        .iter()
+        .map(|rule| ForwardRuleRow {
+            from: (!rule.networks().is_empty())
+                .then(|| rule.networks().iter().map(ToString::to_string).collect()),
+            key: (!rule.keys().is_empty()).then(|| {
+                rule.keys()
+                    .iter()
+                    .map(|key| config::transfer::shown_key(key))
+                    .collect()
+            }),
+        })
+        .collect()
 }
 
 /// The tries of `tried` into `row`, with the time of the next refresh judged at `now`.

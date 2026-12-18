@@ -6,10 +6,13 @@
 //! ([`crate::transfer::log_revision_warnings`]), and the answers of a check and of a save list
 //! them. Both read the list of [`revision_warnings`], so the two cannot say different things.
 //!
-//! The list has two parts. The warnings of a TSIG key that the key set does not hold come first,
+//! The list has three parts. The warnings of a TSIG key that the key set does not hold come first,
 //! because a missing key fails closed with no other sign, and a cap must never drop them for the
-//! sake of another line. They depend on the key set of the moment, which changes with no new
-//! revision. The other warnings depend on the revision alone.
+//! sake of another line. The warnings that depend on the revision alone come next. The warnings of
+//! a key that a rule of `[[update.forward]]` names and the set holds come last: they tell of a
+//! policy that the primary cannot split, and nothing fails closed, so they never push another line
+//! out of the cap. The first and the last parts depend on the key set of the moment, which changes
+//! with no new revision.
 
 use std::path::PathBuf;
 
@@ -34,7 +37,7 @@ pub struct RevisionWarning {
 }
 
 /// The kind of a warning of a revision. The list is closed: one code for each case of the
-/// warnings of transfers, of catalog zones and of NOTIFY.
+/// warnings of transfers, of catalog zones, of NOTIFY and of the forwarding of updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
@@ -70,6 +73,9 @@ pub enum WarningCode {
     NotifyNoSource,
     /// `notify_from` of a secondary holds a wide network.
     NotifyWide,
+    /// A rule of `[[update.forward]]` names a TSIG key that this server holds, so the primary sees
+    /// every client of that key as one.
+    ForwardHeldKey,
 }
 
 impl RevisionWarning {
@@ -98,6 +104,21 @@ pub fn key_revision_warnings(
         .collect()
 }
 
+/// The warnings of `snapshot` about each TSIG key that a rule of `[[update.forward]]` names and
+/// `keys` holds ([`crate::zones::update_forward::warnings`]). None where no key set is given.
+pub fn held_revision_warnings(
+    snapshot: &crate::Snapshot,
+    keys: Option<&tadoru_core::TsigKeys>,
+) -> Vec<RevisionWarning> {
+    let Some(keys) = keys else {
+        return Vec::new();
+    };
+    crate::zones::update_forward::warnings(&snapshot.zones, keys)
+        .into_iter()
+        .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning))
+        .collect()
+}
+
 /// The warnings of `snapshot` that name no key: those of its transfers, then of its catalog zones,
 /// then of its NOTIFY. `before` is the revision in force before it, where there is one, which a
 /// catalog zone with another name reads.
@@ -119,8 +140,9 @@ pub fn unkeyed_revision_warnings(
 }
 
 /// The warnings of `snapshot` after `before`, in the order of the log: those of a key that `keys`
-/// does not hold first ([`key_revision_warnings`]), then the others
-/// ([`unkeyed_revision_warnings`]).
+/// does not hold first ([`key_revision_warnings`]), then those that name no key
+/// ([`unkeyed_revision_warnings`]), then those of a key of a forward that `keys` holds
+/// ([`held_revision_warnings`]).
 pub fn revision_warnings(
     before: Option<&crate::Snapshot>,
     snapshot: &crate::Snapshot,
@@ -128,6 +150,7 @@ pub fn revision_warnings(
 ) -> Vec<RevisionWarning> {
     let mut out = key_revision_warnings(snapshot, keys);
     out.extend(unkeyed_revision_warnings(before, snapshot));
+    out.extend(held_revision_warnings(snapshot, keys));
     out
 }
 

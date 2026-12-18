@@ -156,13 +156,18 @@ fn each_case_has_its_code_and_its_word() {
     said.extend(transfers.iter().map(|(case, w)| (word(case.code()), *w)));
     said.extend(catalogs.iter().map(|(case, w)| (word(case.code()), *w)));
     said.extend(notifies.iter().map(|(case, w)| (word(case.code()), *w)));
+    let forward = crate::zones::update_forward::ForwardWarning::HeldKey {
+        id: id("home"),
+        key: name("admin.example."),
+    };
+    said.push((word(forward.code()), "forward_held_key"));
     for (got, want) in &said {
         assert_eq!(got, want);
     }
     let mut words: Vec<&String> = said.iter().map(|(got, _)| got).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 16, "each code once");
+    assert_eq!(words.len(), 17, "each code once");
 }
 
 /// A cut list keeps the first 64 in their order and counts the whole list, and a list of 64 or

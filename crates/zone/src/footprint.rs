@@ -158,8 +158,12 @@ fn overrides(overrides: &Overrides) -> usize {
         .as_ref()
         .map_or(0, crate::Consumer::heap_bound);
     let notify_key = overrides.notify_key.as_ref().map_or(0, Name::heap_bound);
+    let forward = overrides
+        .update_forward
+        .as_ref()
+        .map_or(0, crate::UpdateForward::heap_bound);
     sum([
-        networks, transfer, notify, notify_key, notifiers, member, consumer,
+        networks, transfer, notify, notify_key, notifiers, member, consumer, forward,
     ])
 }
 
