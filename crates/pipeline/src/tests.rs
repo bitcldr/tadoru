@@ -1852,17 +1852,21 @@ impl Drop for StepsHeld {
 /// so this is a static of the process, keyed by the store, which is the test's own.
 static STEP_CLOCKS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
 
-/// The moments of the clocks that the blocking steps of the chases that validate with `chain` took
-/// so far.
-pub(crate) fn step_clocks(chain: &resolver::Chain) -> Vec<usize> {
+/// Take the moments of the clocks that the blocking steps of the chases that validate with `chain`
+/// took so far. The key is the address of the store, and a later store of the same test can get the
+/// address of a dropped one, so a test takes the moments before its own chase too.
+pub(crate) fn take_step_clocks(chain: &resolver::Chain) -> Vec<usize> {
     let key = std::ptr::from_ref(chain) as usize;
-    STEP_CLOCKS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(held, _)| *held == key)
-        .map(|(_, moment)| *moment)
-        .collect()
+    let mut held = STEP_CLOCKS.lock().unwrap();
+    let mut taken = Vec::new();
+    held.retain(|(of, moment)| {
+        let ours = *of == key;
+        if ours {
+            taken.push(*moment);
+        }
+        !ours
+    });
+    taken
 }
 
 /// Called by the blocking step of a chase that validates with `chain`, with the clock of the step.

@@ -424,6 +424,7 @@ async fn one_query_reads_the_clock_once_across_its_blocking_steps() {
             let validator = forwarder.validator.as_ref().expect("a validator");
             Arc::clone(&validator.chain)
         };
+        crate::tests::take_step_clocks(&chain);
         fixture.held.release(1);
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let clock = Clock::of_wall(crate::stop::Wall::Counted {
@@ -437,7 +438,7 @@ async fn one_query_reads_the_clock_once_across_its_blocking_steps() {
             1,
             "{says:?}: one read of the wall"
         );
-        let steps = crate::tests::step_clocks(&chain);
+        let steps = crate::tests::take_step_clocks(&chain);
         assert!(!steps.is_empty(), "{says:?}: the chase took its steps");
         assert!(
             steps.iter().all(|step| *step == moment),
