@@ -82,6 +82,9 @@ BIND_RUN=""
 LOCALROOT=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
+# The fake root servers of --local-root, and their network once it is made.
+ROOT_CONTAINERS=("tadoru-differential-root-a-$$" "tadoru-differential-root-b-$$")
+ROOT_NETWORK=""
 # The zone whose transfer rule the control drops, and how long BIND has to load each zone.
 DROPPED="sub-example-test"
 WAIT=30
@@ -182,8 +185,8 @@ done
 SCRATCH=$(mktemp -d)
 PID=""
 
-# The processes first, then the containers, then the scratch directory, each part even where the
-# one before it failed.
+# The processes first, then the containers, then the network of the fake root servers, then the
+# scratch directory, each part even where the one before it failed.
 stop() {
 	local pid
 	for pid in "$PID" "$REPLIES_PID"; do
@@ -192,7 +195,8 @@ stop() {
 			wait "$pid" 2>/dev/null || true
 		fi
 	done
-	docker rm -f "$CONTAINER" "$SECOND_CONTAINER" >/dev/null 2>&1 || true
+	docker rm -f "$CONTAINER" "$SECOND_CONTAINER" "${ROOT_CONTAINERS[@]}" >/dev/null 2>&1 || true
+	[ -z "$ROOT_NETWORK" ] || docker network rm "$ROOT_NETWORK" >/dev/null 2>&1 || true
 	rm -rf "${SCRATCH:?}"
 }
 trap stop EXIT

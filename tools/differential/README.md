@@ -164,6 +164,32 @@ BIND serves each NSEC at the lifetime that the zone holds. A copy gives an NSEC 
 lifetime of the SOA of a denial (RFC 9077 section 3), so a root signed with longer NSEC sets would
 differ. The fixture is signed as RFC 9077 asks, so the two agree.
 
+Then this server runs with that BIND as the one source of its local root, and the copy expires:
+
+- The fake root servers are two more containers of the image of BIND, at 192.0.2.1 and 192.0.2.2,
+  the addresses of the glue of the two root servers. Each serves the same root and logs each query.
+  The walk asks a root server only at an address that is not loopback, on port 53, so they run on
+  a Docker network of their own, `--internal`, with no port published: only this host and that
+  network reach them. The run stops where a network of Docker already holds 192.0.2.0/24, and
+  where this host gets no answer from either of them. It counts only the `query:` lines of a log.
+- This server gets `resolution = "recurse"`, the two fake root servers as `root_hints`, the key
+  of the scratch root as its one trust anchor, a local root whose `primaries` is BIND, the least
+  timers of `[zones]` (`min_refresh = 60`, `min_retry = 10`), and its metrics on 127.0.0.1:5303.
+- The copy goes in force within 30 seconds, at the serial of BIND. One query of the run to
+  192.0.2.1 must raise its count by one, which shows that a count can move. The run then waits
+  until no try of the copy runs and the next is 15 seconds away at least, and checks afterwards
+  that no try ended in the window. In that window a TLD that does not exist gets NXDOMAIN with AD, and
+  `com. DS` gets its DS set with AD, each asked once, because a second time the cache answers.
+  Neither count moves, nor do `dns_upstream_queries_total` and `dns_local_root_fallbacks_total`,
+  which counts each question of the root that the walk sends to the root servers.
+  `dns_local_root_answers_total` rises by two at least. No counter counts a question of the walk
+  below the root, such as one to the server of a TLD, so the run cannot show that there was none.
+- BIND stops. The SOA has a refresh of 60, a retry of 10 and an expire of 70, so the copy expires
+  within 120 seconds, and its row says `in_use` false with the reason `expired`. After
+  `POST /api/cache/flush`, another TLD that does not exist gets NXDOMAIN with AD, now from the fake
+  root servers, which logged the question, and `dns_local_root_fallbacks_total` with the reason
+  `expired` rises.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
