@@ -1,10 +1,8 @@
-//! The shapes of the answers of the stats routes, which the routes of `api` serialize: the hours,
-//! the top lists and the response time of a range.
+//! The shapes of the answers of the stats routes, which the log of segments gives and the routes
+//! of `api` serialize: the hours, the top lists and the response time of a range.
 
 use crate::Kept;
 use crate::bands::Band;
-#[cfg(doc)]
-use crate::{LIVE_EVERY, LIVE_HOURS, LIVE_ROWS, LIVE_WAIT, Reader};
 
 /// The key the remainder of a bucket is written under.
 ///
@@ -38,33 +36,28 @@ pub struct Hourly {
     pub p95_us: u64,
     pub p99_us: u64,
     /// The distinct devices that asked: a name of `clients.toml` once, and an address with no name
-    /// once. `None` where no question of the hour names a client, for an hour first folded with
-    /// `store_clients` off, and for a bucket from before migration 15. A fold with the switch off
-    /// keeps the count, and so does a redaction of `client`.
+    /// once. `None` where no question of the hour names a client, as with `store_clients` off. A
+    /// redaction of `client` keeps the count.
     pub devices: Option<u64>,
-    /// How the questions of the hour were answered and how they came. `None` for a bucket from
-    /// before migration 15 that no new row has reached.
+    /// How the questions of the hour were answered and how they came. The log of segments always
+    /// gives it.
     pub breakdown: Option<Breakdown>,
     /// The record types of the questions of the hour, the most frequent first, with the rest
-    /// under [`REMAINDER`]. The rows sum to `queries`. `None` for an hour that a build before
-    /// migration 16 folded and that no new row has reached: a folded hour with a question always
-    /// has a row.
+    /// under [`REMAINDER`]. The rows sum to `queries`. The log of segments always gives them.
     pub qtypes: Option<Vec<Tallied>>,
     /// The response codes the same way.
     pub rcodes: Option<Vec<Tallied>>,
-    /// Whether the hour is still being counted: it is the hour that holds now, or one of the two
-    /// clock hours of [`LIVE_HOURS`] with rows past the watermark. Such an hour comes from its
-    /// rows, or from its bucket where the read did not count them: past [`LIVE_ROWS`], or after a
-    /// wait of [`LIVE_WAIT`]. An hour that reads `false` can still change, where a later fold or a
-    /// row written late into it moves its counts.
+    /// Whether the hour is still being counted: the open hour of the log, the hour after it, or
+    /// the hour of the clock. An hour that reads `false` can still change, where a question that
+    /// comes late into it moves its counts.
     pub counting: bool,
-    /// Whether the hour answers its bucket though rows of it wait that the read did not count:
-    /// past [`LIVE_ROWS`], or after a wait of [`LIVE_WAIT`]. Such an hour is `counting` too, and
-    /// can be minutes behind its rows, where an hour counted from its rows is [`LIVE_EVERY`]
-    /// behind them at most. `false` for every other hour, the hour that holds now included where
-    /// the folding has reached all of its rows. One exception: after a restart, until the fold
-    /// passes the first row that this process wrote, `Live` does not know which rows wait, so a
-    /// clock hour past [`LIVE_ROWS`] can read `true` though the folding has reached all of it.
+    /// Always `false`: the log of segments counts each hour from its seals and from the view of
+    /// its open hour, so no hour answers behind rows that wait. The writer builds the view again at
+    /// once where a seal committed or the open hour moved. Else a counted frame waits for the next
+    /// build, no sooner than [`VIEW_EVERY`](crate::stats::VIEW_EVERY) after the last one, and a
+    /// build while a seal waits keeps the view of before. So the counts of the open hour can lag
+    /// until a newer view is published, and `behind` stays `false` then too. The field keeps the
+    /// shape of the answer.
     pub behind: bool,
     /// What the rows that `devices` and the percentiles rest on were kept as. The counts of the
     /// hour count every question, so this says nothing of them.
@@ -96,8 +89,7 @@ pub struct Transports {
     pub tls: u64,
     pub https: u64,
     pub quic: u64,
-    /// DNS over HTTPS on HTTP/3. An hour that a build before migration 19 counted holds 0 here,
-    /// and its questions over HTTP/3 in `https`.
+    /// DNS over HTTPS on HTTP/3.
     pub h3: u64,
 }
 
@@ -147,13 +139,15 @@ pub struct Tallied {
 pub struct RankedTop {
     /// The busiest first, then one [`OTHER`] row for the rest, where something is left out.
     pub ranked: Vec<Ranked>,
-    /// The oldest hour of the range whose list holds a key, as [`Reader::top`] says.
+    /// The oldest hour of the range whose list holds a key, clamped to the range. Where the list
+    /// of a day stands in for its hours, the oldest key can be older than the range, and the clamp
+    /// gives the first hour of the range, which can itself name no key.
     pub names_since: Option<i64>,
     /// Whether an hour of the range after [`Self::names_since`] had questions and its list names
-    /// no key, as [`Reader::top`] says. False where `names_since` is `None`.
+    /// no key. Where the clamp moved `names_since`, the hour at that edge counts too. False where
+    /// `names_since` is `None`.
     pub names_missing: bool,
-    /// What the rows that the list rests on were kept as, over the range, as
-    /// [`crate::Reader::top`] says.
+    /// What the rows that the list rests on were kept as, over the range.
     pub kept: Kept,
 }
 
@@ -163,15 +157,18 @@ pub struct RankedTop {
 pub struct BlockedTop {
     /// The most blocked first, then one [`OTHER`] row for the rest, where something is left out.
     pub names: Vec<BlockedRanked>,
-    /// Whether every folded hour of the range held its whole list.
+    /// Whether the list is the whole truth: every hour of the range held its whole list, and the
+    /// merge of the lists of the range stayed within its bound. A merge past its bound gives
+    /// `false` also where each list of an hour is whole.
     pub exact: bool,
-    /// The oldest hour of the range whose list holds a name, as [`Reader::top`] says.
+    /// The oldest hour of the range whose list holds a name, clamped to the range, as
+    /// [`RankedTop::names_since`] is.
     pub names_since: Option<i64>,
     /// Whether an hour of the range after [`Self::names_since`] had blocked questions and its list
-    /// names no name, as [`Reader::top_blocked`] says. False where `names_since` is `None`.
+    /// names no name, with the hour at the edge of a clamp, as [`RankedTop::names_missing`] counts
+    /// it. False where `names_since` is `None`.
     pub names_missing: bool,
-    /// What the rows that the list rests on were kept as, over the range, as
-    /// [`crate::Reader::top`] says.
+    /// What the rows that the list rests on were kept as, over the range.
     pub kept: Kept,
 }
 
@@ -192,23 +189,15 @@ pub struct BlockedRanked {
 pub struct Latency {
     /// The questions that the figures count: those of the hours of the range that keep bands.
     pub answers: u64,
-    /// Every question of the range, as [`Reader::hourly`] sums them. More than `answers` where an
-    /// hour keeps no bands: an hour that a build before migration 18 counted and that no new row
-    /// has reached, an hour of 2^31 questions or more, or an hour whose blob does not read.
+    /// Every question of the range, as the hourly read sums them. More than `answers` where an
+    /// hour of the range keeps no bands.
     pub queries: u64,
     /// The start of the oldest hour of the range that keeps bands. A later hour can keep none.
     pub since: Option<i64>,
-    /// Whether an hour of the range is still being counted: the hour that holds now where it has
-    /// questions, or a clock hour with rows past the watermark. Such an hour is counted from its
-    /// rows, up to [`super::LIVE_EVERY`] behind them, or, past [`super::LIVE_ROWS`] or after a wait
-    /// of [`super::LIVE_WAIT`], answers what was folded of it, which is nothing before its first
-    /// fold. `hourly` marks only the hours that it answers, so this is true also where the hour is
-    /// absent there.
+    /// Whether an hour of the range is still being counted: the open hour of the log, the hour
+    /// after it, or the hour of the clock, where it has questions.
     pub counting: bool,
-    /// Whether an hour of the range answers what was folded of it, though rows of it wait that
-    /// the read did not count: past [`super::LIVE_ROWS`], or after a wait of [`super::LIVE_WAIT`].
-    /// The figures can then be minutes behind the rows, and they hold none of the questions of
-    /// such an hour before its first fold. `counting` is true then too.
+    /// Always `false`, as [`Hourly::behind`] is.
     pub behind: bool,
     /// The band of each share, or `None` where no answer is counted.
     pub p50: Option<Band>,

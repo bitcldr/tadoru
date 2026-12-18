@@ -7,10 +7,8 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::count::Span;
-use crate::live::Live;
 use crate::row::QueryRow;
-use crate::writer::Work;
-use crate::{OneIn, QueryCount, Stage, telemetry};
+use crate::{OneIn, QueryCount, telemetry};
 
 /// The bounded handle the query path holds.
 ///
@@ -18,31 +16,18 @@ use crate::{OneIn, QueryCount, Stage, telemetry};
 /// path without changing how that path is written.
 #[derive(Debug, Clone)]
 pub struct QueryLog {
-    pub(crate) rows: std::sync::mpsc::SyncSender<Work>,
-    pub(crate) dropped: Arc<Dropped>,
-    pub(crate) stage: Arc<Stage>,
-    /// The live state of the store, whose count a redaction voids.
-    pub(crate) live: Arc<Live>,
     /// The questions that [`QueryLog::keeps`] was asked about, shared by every clone.
     pub(crate) seen: Arc<AtomicU64>,
-    /// The feed of the log of segments, where the store that runs is that log: each row and each
-    /// count goes there, and nothing goes to the queue of the database.
-    pub(crate) feed: Option<crate::flow::Feed>,
+    /// The feed of the log of segments: each row and each count goes there.
+    pub(crate) feed: crate::flow::Feed,
 }
 
 impl QueryLog {
-    /// The handle of the query path of the log of segments, whose items go to `feed`. The ways of
-    /// the database answer that the log is off: no fold and no redaction runs through it.
+    /// The handle of the query path of the log of segments, whose items go to `feed`.
     pub(crate) fn of_feed(feed: crate::flow::Feed) -> Self {
-        let (rows, _) = std::sync::mpsc::sync_channel(0);
-        let stage = Arc::new(Stage::new(crate::Lifecycle::Failed));
         Self {
-            rows,
-            dropped: Arc::default(),
-            stage,
-            live: Arc::default(),
             seen: Arc::default(),
-            feed: Some(feed),
+            feed,
         }
     }
 }
@@ -53,13 +38,7 @@ impl QueryLog {
     /// Never waits. This is the most important sentence in this file: the log
     /// exists to explain the server, not to stop it.
     pub fn record(&self, row: QueryRow) {
-        if let Some(feed) = &self.feed {
-            return feed.record(row);
-        }
-        // The queue bounds rows, and the bounds of the texts that `QueryRow::new` cuts make it
-        // bound memory as well.
-        let at = row.at();
-        self.send_or_lose(Work::Row(row), at);
+        self.feed.record(row);
     }
 }
 
@@ -82,10 +61,7 @@ impl QueryLog {
     /// Count one question that is not kept as a row, or count it as dropped. Never waits, as
     /// [`QueryLog::record`] does not.
     pub fn count(&self, count: QueryCount) {
-        if let Some(feed) = &self.feed {
-            return feed.count(count);
-        }
-        self.send_or_lose(crate::writer::Work::Count(count), count.at());
+        self.feed.count(count);
     }
 }
 
@@ -108,8 +84,6 @@ pub(crate) enum Loss {
     WriteFailed,
     /// A store in memory had no room for the batch.
     StoreFull,
-    /// A store in memory could not measure its room.
-    StoreUnmeasured,
 }
 
 impl Loss {
@@ -119,7 +93,6 @@ impl Loss {
             Self::LogOff => telemetry::LOG_OFF,
             Self::WriteFailed => telemetry::WRITE_FAILED,
             Self::StoreFull => telemetry::STORE_FULL,
-            Self::StoreUnmeasured => telemetry::STORE_UNMEASURED,
         }
     }
 
@@ -157,9 +130,8 @@ pub(crate) struct Dropped {
     pub(crate) mid_record: Pause,
     #[cfg(test)]
     pub(crate) take_waited: AtomicBool,
-    /// Every row that a full queue lost since the start, which only goes up: the line of a slow
-    /// turn and of the open say how many rows waited past the queue. A batch that did not commit is
-    /// not one of them.
+    /// Every row that a full queue of the flow lost since the start, which only goes up. Only the
+    /// tests read it, to tell a loss to a full queue from the other losses of [`Self::record`].
     queue_full: AtomicU64,
 }
 
@@ -357,12 +329,13 @@ impl Dropped {
     }
 
     /// Every row that a full queue lost since the start.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn lost_to_a_full_queue(&self) -> u64 {
         self.queue_full.load(Ordering::Relaxed)
     }
 }
 
-impl super::Dropped {
+impl Dropped {
     /// Count `span.questions` lost questions over the times of `span`, as [`Self::record`] counts
     /// one.
     pub(crate) fn record_many(&self, span: &Span) {

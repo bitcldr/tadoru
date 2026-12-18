@@ -628,7 +628,7 @@ fn days_of(age: Duration) -> u32 {
 /// the copy of a rewrite and its side files, and the copies that a start moved aside.
 pub(crate) fn is_old_store_name(name: &str) -> bool {
     crate::old_copy::is_store_name(name)
-        || name.starts_with(&format!("{}{}", crate::FILE, crate::damage::DAMAGED))
+        || name.starts_with(&format!("{}{}", crate::FILE, crate::old_copy::DAMAGED))
 }
 
 /// Step 0 of the start: warn of each file of the store of before in the state root, and in the

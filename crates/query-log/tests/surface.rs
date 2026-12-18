@@ -1266,7 +1266,6 @@ fn a_test_file(relative: &str) -> bool {
     name.ends_with("_tests.rs")
         || name == "tests.rs"
         || name == "testing.rs"
-        || name == "test_pages.rs"
         || name == "gate.rs"
         || name == "gate_off.rs"
         || name == "hooks.rs"
@@ -1848,6 +1847,37 @@ fn types_inside(sources: &[(String, String)], closed: &[String]) -> BTreeSet<Str
     found
 }
 
+/// The types inside the closed trees whose public methods and trait impls the manifest tracks by
+/// name, such as `rollup::Counting` and `durable::Removal`, which the benches use. The scan found
+/// each of them once through a type of the same name that the store of before declared outside the
+/// closed trees: these are all 22 of those names that the closed trees still declare. That store
+/// is gone, so they are named here, and a new public method of one of them fails the check of the
+/// manifest, also of one that has no row yet.
+const TRACKED: &[&str] = &[
+    "Begin",
+    "Bound",
+    "Counted",
+    "Counting",
+    "Hour",
+    "Key",
+    "Known",
+    "Limits",
+    "Live",
+    "Measure",
+    "Pruned",
+    "Published",
+    "Reached",
+    "Removal",
+    "Room",
+    "Seen",
+    "SetAside",
+    "Shape",
+    "Stall",
+    "Taken",
+    "Tally",
+    "Written",
+];
+
 /// The names of the types that the files outside the closed trees declare.
 fn types_outside(sources: &[(String, String)], closed: &[String]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
@@ -1876,6 +1906,7 @@ fn api_now() -> (BTreeSet<ApiRow>, Vec<String>) {
     let mut types = types_outside(&sources, &closed);
     let closed_types = types_inside(&sources, &closed);
     types.extend(EXPORTS.iter().map(|(_, _, local)| (*local).to_owned()));
+    types.extend(TRACKED.iter().map(|name| (*name).to_owned()));
     let mut rows = BTreeSet::new();
     let mut refused = Vec::new();
     for (file, source) in &sources {
@@ -1892,8 +1923,9 @@ fn api_now() -> (BTreeSet<ApiRow>, Vec<String>) {
 /// The manifest of the public surface, `tests/surface_api.txt`.
 const MANIFEST: &str = "tests/surface_api.txt";
 
-/// Each public function outside the closed trees, each public method of an approved export or
-/// of a type of outside them in an `impl` inside, and each public const and static are in the
+/// Each public function outside the closed trees, each public method of an approved export, of a
+/// type of outside them or of a type of [`TRACKED`] in an `impl` inside, and each public const
+/// and static are in the
 /// manifest, and no const or static holds a function. So a wrapper that reads a closed module and
 /// gives plain data out fails here, whatever its name, until a review adds its row. Set
 /// `TADORU_WRITE_SURFACE_API=1` to write the manifest again. Breaks: `Flow::names_now` in an `impl
@@ -2085,7 +2117,6 @@ fn no_public_module_gives_a_closed_name() {
 /// item of that name: a `use` of it gives `E0603`. Each other pair gives `E0432`, as the module
 /// holds no such name.
 const PRIVATE_HERE: &[(&str, &str)] = &[
-    ("", "prune"),
     ("backup", "Part"),
     ("part", "Part"),
     ("part", "Started"),

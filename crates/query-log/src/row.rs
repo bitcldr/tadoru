@@ -357,38 +357,6 @@ impl QueryRow {
         )
     }
 
-    /// The octets of the texts that the row writes, for the bound of a store in memory: the names,
-    /// the name of the question and the upstream as their columns write them, the word of the
-    /// state, and the texts of a block. The writer calls it, so the text of the name is counted
-    /// there, with no buffer, and not on the query path.
-    pub(crate) fn text_bytes(&self) -> u64 {
-        let mut bytes = self.dnssec.map_or(0, |state| state.word().len())
-            + self.block_list.as_deref().map_or(0, str::len);
-        if let Some(names) = &self.names {
-            bytes += [
-                names.block_rule.as_deref(),
-                names.block_name.as_deref(),
-                names.chain.as_deref(),
-                names.path.as_deref(),
-            ]
-            .iter()
-            .flatten()
-            .map(|text| text.len())
-            .sum::<usize>()
-                + names.name.as_ref().map_or(0, written_len)
-                + names.upstream.as_ref().map_or(0, written_len);
-        }
-        if let Some(clients) = &self.clients {
-            bytes += clients.name.as_ref().map_or(0, |name| name.as_str().len())
-                + [clients.group.as_ref(), clients.block_group.as_ref()]
-                    .iter()
-                    .flatten()
-                    .map(|group| group.as_str().len())
-                    .sum::<usize>();
-        }
-        bytes as u64
-    }
-
     /// An upper bound of the bytes of the row in memory, for the bound of the queue. On the query
     /// path, so it formats nothing: a name and a host of an upstream count their longest text.
     pub(crate) fn queue_bytes(&self) -> usize {
@@ -456,20 +424,6 @@ fn bounded_codes(codes: Vec<InfoCode>) -> Vec<InfoCode> {
         true => codes[..MAX_ROW_CODES].to_vec(),
         false => codes,
     }
-}
-
-/// The length of the text of `value`, counted as it is written, with no buffer.
-fn written_len(value: &impl fmt::Display) -> usize {
-    struct Count(usize);
-    impl fmt::Write for Count {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.0 += text.len();
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    let _ = fmt::write(&mut count, format_args!("{value}"));
-    count.0
 }
 
 /// Whether a fact that a switch covers is there, for a `Debug` that never shows the fact.

@@ -6,9 +6,6 @@
 //! crate `state`, which depends on this crate, so the server gives the hold through this trait, as a
 //! call into a crate above is given at its seam.
 
-use std::sync::Arc;
-
-use super::mount::Asked;
 use crate::error::StoreError;
 
 /// A held hold: whatever keeps a backup out, until it drops.
@@ -32,10 +29,4 @@ where
     fn try_hold(&self) -> Result<Option<Hold>, StoreError> {
         self()
     }
-}
-
-/// The place of the store that the writer waits for, with the hold where the server gives one.
-pub(crate) struct Placing {
-    pub(crate) asked: Asked,
-    pub(crate) keep_out: Option<Arc<dyn KeepBackupsOut>>,
 }

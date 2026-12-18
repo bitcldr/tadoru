@@ -1,4 +1,5 @@
-//! The store that the server runs: a start makes the tree and turns ready, a stop does not wait
+//! The store that the server runs: a start makes the tree and turns ready, a read of the reports
+//! never waits for a change of the stage, a stop does not wait
 //! for a start that hangs and counts its queue at once, a stop that comes after the second phase
 //! stops the flow it made and publishes nothing, one deadline holds every wait of a stop, the
 //! privacy of the place holds from the first row, a second place does nothing, a busy root turns
@@ -152,7 +153,11 @@ impl Gate {
 }
 
 /// A store placed on a state root makes `telemetry/`, turns `Ready`, and a row that came
-/// before the place reads back. Break: skip the second phase, and the store never turns ready.
+/// before the place reads back. A change of the stage holds the lock of the stage while it
+/// changes and publishes the reports: a read of the reports then gives the value of before, with
+/// no wait for that lock, and the new value once it is published. Breaks: skip the second phase,
+/// and the store never turns ready; read the reports under the lock of the stage, and the read
+/// with the lock held waits.
 #[test]
 fn a_placed_store_makes_its_tree_and_reads_back_a_row() {
     let root = tempfile::tempdir().unwrap();
@@ -162,12 +167,36 @@ fn a_placed_store_makes_its_tree_and_reads_back_a_row() {
     crate::testing::place_on_disk(&mut running.placer, root.path(), Privacy::STORE_ALL);
     crate::testing::until_ready(&running.store);
     assert!(root.path().join("telemetry").is_dir());
-    assert_eq!(running.store.lifecycle(), Lifecycle::Ready);
+    // The ids of the run can come before the start publishes `Ready`.
+    until("the store is ready", || {
+        running.store.lifecycle() == Lifecycle::Ready
+    });
     crate::testing::until_rows(&running.store, 1);
     assert_eq!(
         names(&running.store),
         [Some(String::from("host-1.example."))]
     );
+    // A change of the stage, held between its change and its publication.
+    assert_eq!(running.store.old_copy(), None);
+    let copy = crate::OldCopy::Unknown {
+        problem: String::from("a change that a test holds"),
+    };
+    let stage = &running.store.inner.stage;
+    let now = stage.locked();
+    *stage.old_copy.lock().unwrap() = Some(copy.clone());
+    let (done, read) = std::sync::mpsc::channel();
+    let store = running.store.clone();
+    let reader = std::thread::spawn(move || {
+        let _ = done.send(store.reports().0);
+    });
+    let held = read.recv_timeout(Duration::from_secs(10));
+    stage.publish_at(*now);
+    drop(now);
+    let held = held.expect("a read of the reports waited for the lock of the stage");
+    assert_eq!(held.lifecycle, Lifecycle::Ready, "{held:?}");
+    assert_eq!(held.old_copy, None, "{held:?}");
+    reader.join().unwrap();
+    assert_eq!(running.store.old_copy(), Some(copy));
     // From the stop, the store gives no flow and reports no ready log, also to a clone.
     let Running { store, placer, .. } = running;
     drop(placer);

@@ -1,8 +1,6 @@
 //! The cursor of the reads of the log: where a page starts, the order of its walk, and what one
 //! page answered.
 
-#[cfg(doc)]
-use crate::Reader;
 use crate::{Filter, StoredRow};
 
 /// The most rows that one page holds. A larger `limit` reads as this.
@@ -57,7 +55,7 @@ pub struct Order {
 }
 
 impl Order {
-    /// The order of [`Reader::filtered`] and of every page before the sort.
+    /// The order of every page before the sort: the newest first.
     pub const NEWEST_FIRST: Self = Self {
         sort: Sort::Time,
         direction: Direction::Descending,
@@ -115,7 +113,8 @@ pub struct Page {
     pub caught_up: bool,
     /// The `limit` that the read used, from 1 to [`MAX_PAGE`].
     pub limit: usize,
-    /// How many rows were dropped inside `from..=to`, as [`Reader::between`] counts them.
+    /// How many rows were dropped inside `from..=to`. The log of segments gives 0, and says what
+    /// it lost in the gaps of its frames.
     pub dropped_in_range: u64,
     /// How many rows this page passed over because this build cannot read them, such as a row of
     /// a kind that a newer build wrote. The cursors still move past them.

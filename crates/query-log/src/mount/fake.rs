@@ -17,8 +17,6 @@ pub(crate) enum AfterMake {
     /// Another process moves the new directory aside, to its name with `.made` after it, and puts
     /// in its place one that others can write.
     Replace,
-    /// The step panics, as a fault of the writer would.
-    Panic,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -96,7 +94,6 @@ pub(super) fn after_make(
             )
             .map_err(|error| error.to_string())
         }
-        Some(AfterMake::Panic) => panic!("a test made the writer panic"),
         Some(AfterMake::Nothing) | None => Ok(()),
     }
 }

@@ -313,17 +313,11 @@ jobs:
       # The service runs with the listener that the port 53 step set. The test stops it, changes
       # its files, and puts them back, and it starts the service again. It needs the marker of a
       # disposable host, which this step makes.
-      #
-      # The test refuses a store on the disk that holds counts, and the queries of the steps above
-      # wrote some. So the step first stops the service and removes the store (the state root of
-      # install.sh is /var/lib/tadoru), starts it again, and sends no query before the test.
       - name: The packaged service keeps the query log in memory
         timeout-minutes: 10
         run: |
           set -euo pipefail
           sudo systemctl stop tadoru
-          sudo rm -f /var/lib/tadoru/telemetry.sqlite /var/lib/tadoru/telemetry.sqlite-wal \
-            /var/lib/tadoru/telemetry.sqlite-shm
           sudo systemctl start tadoru
           for _ in $(seq 1 30); do
             if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
@@ -404,7 +398,7 @@ jobs:
               archive_head part_copy
           - crate: query-log
             targets: >-
-              bands_decode log_frame_read frame_body trailer_read
+              log_frame_read frame_body trailer_read
           - crate: outbound
             targets: >-
               proxy_head proxy_reply
@@ -620,7 +614,7 @@ jobs:
         crates/server:tcp_frames
         crates/blocklist:read_line crates/blocklist:artifact_decode crates/blocklist:list_compile
         crates/cache:snapshot_decode
-        crates/query-log:bands_decode crates/query-log:log_frame_read crates/query-log:frame_body
+        crates/query-log:log_frame_read crates/query-log:frame_body
         crates/query-log:trailer_read crates/state:archive_head crates/state:part_copy
         crates/outbound:proxy_head crates/outbound:proxy_reply
         crates/zone:zone_read crates/zone:zone_update crates/zone:journal_read crates/zone:zone_rewrite

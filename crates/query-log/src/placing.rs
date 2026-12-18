@@ -23,7 +23,7 @@
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use super::mount::{Asked, IdFrom, Off, Placed};
+use super::mount::{Asked, IdFrom, Off};
 use super::old_copy::{self, OldCopy, Watch};
 use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritten, Recorded};
 use super::{Place, Root, Storage, StoreId};
@@ -40,17 +40,6 @@ pub(crate) struct At<'a> {
     pub(crate) held: Option<&'a super::mount::Held>,
     pub(crate) directory: &'a Path,
     pub(crate) made: bool,
-}
-
-impl Placed {
-    /// The view of the place for [`record`].
-    pub(crate) fn at(&self) -> At<'_> {
-        At {
-            held: self.file.held(),
-            directory: self.file.directory(),
-            made: self.made,
-        }
-    }
 }
 
 /// What the start read of the file, for the write after the open.

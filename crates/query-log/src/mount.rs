@@ -1,34 +1,24 @@
-//! The start of the telemetry store at its place: the checks of a memory mount, the directory
-//! `telemetry-<id>`, and the held directory that every open of the store goes through.
+//! The start of the log of segments at its place: the checks of a memory mount, the directory
+//! `telemetry-<id>`, and the held directory that the tree of the log is made in.
 //!
-//! SQLite cannot open a file under a descriptor: its unix VFS rebuilds the text of the path and
-//! reads each link in it itself, and under `SQLITE_OPEN_NOFOLLOW` it refuses one. So the
-//! directory is held the other way round. [`settle`] keeps a descriptor of the directory of the
-//! store, and its identity, for as long as the store lives. The path to the runtime root must be
-//! a trusted path, which only root or the account of the server can change. Each open is checked
-//! against the descriptor before and after it, and the first open of the writer can create nothing
-//! in another directory ([`Held::make_file`], [`Held::holds_file`]).
+//! In memory, [`settle_tree`] checks the directory of the tree and keeps a descriptor of it, with
+//! its identity, in a [`Held`]. The [`PlacedTree`] of the start holds it until the start ends. The
+//! path to the runtime root must be a trusted path, which only root or the account of the server
+//! can change. [`PlacedTree::make`] checks that the name is still the held directory before the
+//! make, and that the root that the make opened is that directory after it.
 //!
-//! What the checks do not hold against. The runtime root is trusted to the account
-//! of the server and to root, as the state root is. Between a check and the open of SQLite, either
-//! can swap the directory of the store or its file, and SQLite opens what it finds then: a hard
-//! link to another file, or a foreign store that a swap back hides from the second check of a
-//! reader. SQLite opens `-wal` and `-shm` by path at the first
-//! statement, after the checks, so the same accounts can put those elsewhere.
-//! The checks catch a mistake, such as a remount or a directory moved by hand. They are no wall
-//! against those two accounts, and no open of SQLite of its own is built for it.
+//! What the checks do not hold against. The runtime root is trusted to the account of the server
+//! and to root, as the state root is. Between the first check and the make, either can swap the
+//! directory, and the make can then leave an empty folder at the name before it refuses. The
+//! checks catch a mistake, such as a remount or a directory moved by hand. They are no wall
+//! against those two accounts.
 
 use std::fmt;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rusqlite::Connection;
-use rustix::fs::{AtFlags, OFlags};
-
-use super::guard::{self, Guard};
-use super::{FILE, Retention, Room, Storage, StoreId, Unfit};
-use crate::error::StoreError;
+use super::{Retention, Room, Storage, StoreId, Unfit};
 pub(crate) use crate::open::identity_of;
 
 #[cfg(test)]
@@ -38,7 +28,9 @@ mod memory;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use memory::fake::AfterMake;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use memory::{Entry, Figures, MOST_ENTRIES, credit, fake, untrusted};
+pub(crate) use memory::untrusted;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use memory::{Figures, MOST_ENTRIES, fake};
 #[cfg(all(test, target_os = "linux"))]
 mod tree_tests;
 
@@ -79,9 +71,7 @@ pub enum IdFrom {
     PlaceFile,
     /// An id that the caller gives, with no file: the tests of a store in memory.
     Given(StoreId),
-    /// No id and no file: a store on the disk, as [`TelemetryStore::start`] opens one.
-    ///
-    /// [`TelemetryStore::start`]: crate::TelemetryStore::start
+    /// No id and no file: a store on the disk, whose place is the state root ([`Asked::disk`]).
     None,
 }
 
@@ -250,60 +240,25 @@ impl fmt::Display for Off {
     }
 }
 
-/// The directory of a store in memory, held from its checks for as long as the store lives.
+/// The directory of a store in memory, held from its checks to the end of the start.
 #[derive(Debug)]
 pub(crate) struct Held {
+    /// The descriptor of the checked directory, held while the start runs, so that its inode
+    /// cannot go back to the system and come again at its name: the identity checks of the make of
+    /// the tree compare with it.
+    #[expect(dead_code, reason = "held, never read: the hold is what it gives")]
     directory: OwnedFd,
-    /// The canonical path of the directory, with no link in it, which SQLite opens under.
+    /// The canonical path of the directory, with no link in it, which the tree of the log is made
+    /// in.
     path: PathBuf,
     identity: (u64, u64),
     /// The device and the inode of the runtime root, from the descriptor that the checks held.
     runtime_root: (u64, u64),
     /// The room of the store, `telemetry_memory_mib`.
     room: Room,
-    /// The places of its readers (`telemetry::guard`).
-    readers: Arc<guard::Readers>,
 }
 
 impl Held {
-    /// Whether the path still names the held directory, with no link, and whether the name of
-    /// the store under it names what the descriptor holds under that name.
-    pub(crate) fn check(&self) -> Result<(), String> {
-        let moved = || {
-            format!(
-                "{} is no longer the directory that the start checked",
-                self.path.display()
-            )
-        };
-        match rustix::fs::lstat(&self.path) {
-            Ok(stat) if is_directory(&stat) && identity_of(&stat) == self.identity => {}
-            _ => return Err(moved()),
-        }
-        let by_path = rustix::fs::lstat(self.path.join(FILE))
-            .ok()
-            .map(|stat| identity_of(&stat));
-        let held = rustix::fs::statat(&self.directory, FILE, AtFlags::SYMLINK_NOFOLLOW)
-            .ok()
-            .map(|stat| identity_of(&stat));
-        match by_path == held {
-            true => Ok(()),
-            false => Err(moved()),
-        }
-    }
-
-    /// Make `telemetry.sqlite` through the descriptor where it is missing, so the open of SQLite
-    /// that follows needs no create, and can make nothing in a directory that was swapped in.
-    pub(crate) fn make_file(&self) -> Result<(), String> {
-        rustix::fs::openat(
-            &self.directory,
-            FILE,
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            crate::open::rustix_mode(crate::open::DATABASE_MODE),
-        )
-        .map(drop)
-        .map_err(|error| format!("making {FILE}: {}", std::io::Error::from(error)))
-    }
-
     /// The device and the inode of the directory, as the checks saw it.
     pub(crate) fn identity(&self) -> (u64, u64) {
         self.identity
@@ -319,221 +274,10 @@ impl Held {
         self.room
     }
 
-    /// The held descriptor of the directory.
-    pub(crate) fn directory(&self) -> &OwnedFd {
-        &self.directory
-    }
-
     /// The canonical path of the directory.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
-
-    /// Whether this process holds open the file `telemetry.sqlite` of the held directory, and
-    /// the path still names it. Right after the first open of SQLite, and before any statement,
-    /// no other connection holds it, so this proves that SQLite opened the file of the directory
-    /// that the start checked.
-    pub(crate) fn holds_file(&self) -> Result<(), String> {
-        self.check()?;
-        let stat = rustix::fs::statat(&self.directory, FILE, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|error| format!("{FILE}: {}", std::io::Error::from(error)))?;
-        match crate::open::process_holds(identity_of(&stat))? {
-            true => Ok(()),
-            false => Err(format!(
-                "the store that SQLite opened is not {FILE} of {}",
-                self.path.display()
-            )),
-        }
-    }
-}
-
-/// The file of a store and, in memory, the directory held for it: what the writer, the readers,
-/// the fold and the recount open.
-#[derive(Debug, Clone)]
-pub(crate) struct StoreFile {
-    path: PathBuf,
-    held: Option<Arc<Held>>,
-}
-
-impl StoreFile {
-    /// A store at `path`, with no directory held: on the disk, as before a store could live in
-    /// memory.
-    pub(crate) fn at(path: PathBuf) -> Self {
-        Self { path, held: None }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub(crate) fn held(&self) -> Option<&Held> {
-        self.held.as_deref()
-    }
-
-    /// The held directory, shared, for the steps of the writer (`telemetry::admit::steps`).
-    pub(crate) fn held_shared(&self) -> Option<Arc<Held>> {
-        self.held.clone()
-    }
-
-    /// The directory of the store, as its place records it: the state root on the disk, or the
-    /// held directory in memory.
-    pub(crate) fn directory(&self) -> &Path {
-        match &self.held {
-            Some(held) => &held.path,
-            None => self.path.parent().unwrap_or(&self.path),
-        }
-    }
-
-    /// Where the store runs, for the health once it is ready.
-    pub(crate) fn effective(&self) -> super::Effective {
-        let directory = self.directory().to_path_buf();
-        match &self.held {
-            Some(held) => super::Effective::Memory {
-                directory,
-                room: held.room,
-            },
-            None => super::Effective::Disk { directory },
-        }
-    }
-
-    /// The guard of the memory of its statements, where the store is in memory.
-    pub(crate) fn guard(&self) -> Option<Guard> {
-        self.held.as_ref().map(|held| Guard::of(held.room))
-    }
-
-    /// Whether the held directory is still the one checked. A store on the disk passes.
-    pub(crate) fn check(&self) -> Result<(), StoreError> {
-        match &self.held {
-            Some(held) => held.check().map_err(|problem| StoreError::Unopenable {
-                path: self.path.clone(),
-                problem,
-            }),
-            None => Ok(()),
-        }
-    }
-
-    /// A read-only connection with the wait of every connection, checked before and after the
-    /// open where a directory is held. A read-only open creates no file of the store.
-    ///
-    /// In memory it takes the place of a reader first, and its connection has `temp_store =
-    /// MEMORY` and the guard of its memory (`telemetry::guard`).
-    pub(crate) fn read_only(&self) -> Result<ReadOnly, StoreError> {
-        let place = match &self.held {
-            Some(held) => Some(guard::Readers::take(&held.readers)?),
-            None => None,
-        };
-        self.check()?;
-        let opened = match &self.held {
-            Some(_) => self.path.clone(),
-            None => crate::open::resolved(&self.path)?,
-        };
-        let mut connection = Connection::open_with_flags(
-            opened,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|error| StoreError::unopenable(&self.path, &error))?;
-        self.check()?;
-        connection
-            .busy_timeout(crate::open::BUSY_TIMEOUT)
-            .map_err(|error| StoreError::unopenable(&self.path, &error))?;
-        if let Some(guard) = self.guard() {
-            in_memory(&connection, &self.path)?;
-            guard
-                .watch()
-                .install(&mut connection)
-                .map_err(|error| StoreError::unopenable(&self.path, &error))?;
-        }
-        Ok(ReadOnly {
-            connection,
-            _place: place,
-        })
-    }
-}
-
-/// A read-only connection of a store, with the place of its reader in memory, which it gives back
-/// after the connection closed.
-#[derive(Debug)]
-pub(crate) struct ReadOnly {
-    connection: Connection,
-    _place: Option<guard::Place>,
-}
-
-/// A connection that a test opened itself, as a reader with no place.
-#[cfg(test)]
-impl From<Connection> for ReadOnly {
-    fn from(connection: Connection) -> Self {
-        Self {
-            connection,
-            _place: None,
-        }
-    }
-}
-
-impl std::ops::Deref for ReadOnly {
-    type Target = Connection;
-
-    fn deref(&self) -> &Connection {
-        &self.connection
-    }
-}
-
-/// A progress handler is put on the connection through a mutable borrow.
-impl std::ops::DerefMut for ReadOnly {
-    fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.connection
-    }
-}
-
-/// `temp_store = MEMORY` on a connection of a store in memory, so SQLite writes no temporary file
-/// on a disk: a sort of a migration, of a read or of a redaction takes memory of the process, which
-/// the guard bounds.
-pub(crate) fn in_memory(connection: &Connection, path: &Path) -> Result<(), StoreError> {
-    connection
-        .execute_batch("PRAGMA temp_store = MEMORY")
-        .map_err(|error| StoreError::unopenable(path, &error))
-}
-
-/// A place that passed its checks: the file of the store, and in memory the room that bounds its
-/// data.
-#[derive(Debug)]
-pub(crate) struct Placed {
-    pub(crate) file: StoreFile,
-    pub(crate) room: Option<Room>,
-    /// Whether this start made the directory of the store in memory: after a reboot, or at the
-    /// first start in memory.
-    pub(crate) made: bool,
-}
-
-/// Settle where the store runs, as [`Asked`] says, or why telemetry is off.
-///
-/// On the disk, the state root, with no check: the start that every build had before a store could
-/// live in memory. In memory, the checks of the memory mount, in order: the system, the id, the
-/// counts, both roots held, the kind and the size limit of the mount, the identities and the
-/// trusted path, the directory of the store and its files, the room, and the directory made last. A
-/// refusal before the make makes nothing. The room is a measure and not a reservation: another
-/// writer of the mount can take it after.
-pub(crate) fn settle(asked: &Asked) -> Result<Placed, Off> {
-    match asked.storage {
-        Storage::Disk => Ok(Placed {
-            file: StoreFile::at(asked.state_root.join(FILE)),
-            room: None,
-            made: false,
-        }),
-        Storage::Memory => settle_memory(asked),
-    }
-}
-
-/// Memory mode needs the tmpfs of Linux, so elsewhere it is refused before any call.
-#[cfg(not(target_os = "linux"))]
-fn settle_memory(_: &Asked) -> Result<Placed, Off> {
-    Err(Off::NotLinux)
-}
-
-#[cfg(target_os = "linux")]
-fn settle_memory(asked: &Asked) -> Result<Placed, Off> {
-    memory::settle(asked)
 }
 
 /// The name of the tree of the segment log in the state root.
@@ -654,7 +398,7 @@ pub(crate) enum TreeOff {
     /// The room of memory mode is under [`Room::LEAST_IN_MEMORY`], which the half of the log needs
     /// for its reserve and two segments of rows. Nothing was called or made.
     BelowLeast { room: Room },
-    /// A check of the place refused, as it refuses the store of `telemetry.sqlite`.
+    /// A check of the place refused.
     Off(Off),
 }
 

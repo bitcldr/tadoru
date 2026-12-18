@@ -28,143 +28,12 @@ pub const EDGES_US: [i64; BANDS - 1] = [
     10_000_000,
 ];
 
-/// A count of a band, and the questions of an hour that keeps bands, are under this. An hour of
-/// more questions, 596,000 a second for a whole hour, keeps none, so a blob holds 176 bytes at most
-/// and the counts of an hour stay within their budget (`budget_tests.rs`).
-pub const LIMIT: u64 = 1 << 31;
-
-/// The version of the blob that this build writes.
-const VERSION: u8 = 1;
-
-/// The most bytes of one count: 2^31 - 1 takes five groups of seven bits.
-const MOST_BYTES: usize = 5;
-
-/// The questions of one hour, or of a range of hours, in each band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Bands {
-    counts: [u64; BANDS],
-}
-
-/// Why a blob is not the bands of an hour. The read leaves such an hour out of a range, as an hour
-/// with no bands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unreadable {
-    /// No byte at all.
-    Empty,
-    /// A version that this build does not write.
-    Version(u8),
-    /// More counts than [`BANDS`].
-    TooMany,
-    /// A count that ends before its last byte.
-    Truncated,
-    /// A count of more bytes than [`LIMIT`] needs, or not in its shortest form.
-    NotShortest,
-    /// A count of [`LIMIT`] or more.
-    TooLarge,
-    /// A 0 as the last count, which the encoder leaves out.
-    TrailingZero,
-}
-
 /// One band, by its edges in microseconds: `from_us <= elapsed_us < to_us`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Band {
     pub from_us: u64,
     /// `None` for the last band, 10 s and more.
     pub to_us: Option<u64>,
-}
-
-impl Bands {
-    /// No question in any band.
-    pub const EMPTY: Self = Self { counts: [0; BANDS] };
-
-    /// The bands of an hour of `questions` questions, as the fold counts them. `None` where the
-    /// hour has [`LIMIT`] questions or more, or where the counts do not sum to `questions`, which
-    /// one snapshot of the rows never gives.
-    pub fn of_hour(counts: [u64; BANDS], questions: i64) -> Option<Self> {
-        let questions = u64::try_from(questions).ok().filter(|n| *n < LIMIT)?;
-        Self::new(counts).filter(|bands| bands.total() == questions)
-    }
-
-    /// The bands of `counts`, or `None` where a count is [`LIMIT`] or more.
-    pub fn new(counts: [u64; BANDS]) -> Option<Self> {
-        counts
-            .iter()
-            .all(|count| *count < LIMIT)
-            .then_some(Self { counts })
-    }
-
-    pub const fn counts(&self) -> &[u64; BANDS] {
-        &self.counts
-    }
-
-    /// The questions in every band together.
-    pub fn total(&self) -> u64 {
-        self.counts.iter().sum()
-    }
-
-    /// The blob of the file.
-    pub fn encode(&self) -> Vec<u8> {
-        let used = self
-            .counts
-            .iter()
-            .rposition(|count| *count != 0)
-            .map_or(0, |last| last + 1);
-        let mut bytes = Vec::with_capacity(1 + used * MOST_BYTES);
-        bytes.push(VERSION);
-        for &count in &self.counts[..used] {
-            let mut left = count;
-            loop {
-                let low = u8::try_from(left & 0x7f).unwrap_or(0);
-                left >>= 7;
-                if left == 0 {
-                    bytes.push(low);
-                    break;
-                }
-                bytes.push(low | 0x80);
-            }
-        }
-        bytes
-    }
-
-    /// The bands of a blob of the file, strictly: only a blob that [`Bands::encode`] writes.
-    pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
-        let (&version, mut rest) = bytes.split_first().ok_or(Unreadable::Empty)?;
-        if version != VERSION {
-            return Err(Unreadable::Version(version));
-        }
-        let mut counts = [0; BANDS];
-        let mut band = 0;
-        while !rest.is_empty() {
-            let slot = counts.get_mut(band).ok_or(Unreadable::TooMany)?;
-            let mut count: u64 = 0;
-            let mut read = 0;
-            loop {
-                let (&byte, after) = rest.split_first().ok_or(Unreadable::Truncated)?;
-                rest = after;
-                if read == MOST_BYTES {
-                    return Err(Unreadable::NotShortest);
-                }
-                count |= u64::from(byte & 0x7f) << (7 * read);
-                read += 1;
-                if byte & 0x80 == 0 {
-                    // A last group of 0 after another adds nothing: a longer form of a shorter count.
-                    if byte == 0 && read > 1 {
-                        return Err(Unreadable::NotShortest);
-                    }
-                    break;
-                }
-            }
-            if count >= LIMIT {
-                return Err(Unreadable::TooLarge);
-            }
-            *slot = count;
-            band += 1;
-        }
-        if band > 0 && counts[band - 1] == 0 {
-            return Err(Unreadable::TrailingZero);
-        }
-        Ok(Self { counts })
-    }
 }
 
 /// The bands of a range of hours: the sum of the bands of each hour that keeps them.
@@ -180,18 +49,6 @@ impl Default for Sums {
 }
 
 impl Sums {
-    /// Add the bands of one more hour. A count of an hour is under [`LIMIT`], so the sums of
-    /// 87,600 hours, ten years, stay far from the end of a `u64`; a sum saturates rather than wraps.
-    pub fn add(&mut self, hour: &Bands) {
-        for (count, more) in self.counts.iter_mut().zip(hour.counts.iter()) {
-            *count = count.saturating_add(*more);
-        }
-    }
-
-    pub const fn counts(&self) -> &[u64; BANDS] {
-        &self.counts
-    }
-
     /// The questions in every band together.
     pub fn total(&self) -> u128 {
         self.counts.iter().map(|count| u128::from(*count)).sum()

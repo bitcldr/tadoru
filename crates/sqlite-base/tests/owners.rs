@@ -1,11 +1,12 @@
 //! Who opens each SQLite store, and who gets a raw connection.
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
-//! crate whose type opens it for writes: `state` owns the ledger file of an older build, and
-//! `query-log` owns `telemetry.sqlite`. The parts `auth`, `control`, `record_times`, `serials` and
-//! `query_log` of the state file are opened by their owner types alone. The backup, the restore, the rewrite
-//! and the open of the state file at a start reach every store as an administrator. And no
-//! production path of either crate hands a connection to another crate.
+//! crate whose type opens it for writes: `state` owns the ledger file of an older build. No build
+//! opens `telemetry.sqlite`, the query log of an older build, now. The parts `auth`, `control`,
+//! `record_times`, `serials` and `query_log` of the state file are opened by their owner types
+//! alone. The backup, the restore, the rewrite and the open of the state file at a start reach
+//! every store as an administrator. And no production path of either crate hands a connection
+//! to another crate.
 //!
 //! The test reads the sources of the two crates as text, with the code of the tests left out, and
 //! holds two lists to them. Where it cannot resolve a form, it refuses the form rather than let it
@@ -16,16 +17,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The only items that hand out a connection: four hooks and fixtures of the tests, each behind
+/// The only items that hand out a connection: three hooks and fixtures of the tests, each behind
 /// the feature `test-support` and debug assertions, each in the crate that owns its store. By the
-/// file and the item: the lock of the command log and of the serial witness, an older ledger for
-/// the tests of a restore, and a held read of the query log, for a restore and for a table that no
-/// reader of the log shows.
-const EXPOSED: [(&str, &str); 4] = [
+/// file and the item: the lock of the command log and of the serial witness, and an older ledger for
+/// the tests of a restore.
+const EXPOSED: [(&str, &str); 3] = [
     ("crates/state/src/control.rs", "lock_for_tests"),
     ("crates/state/src/control.rs", "open_through"),
     ("crates/state/src/witness.rs", "lock_for_tests"),
-    ("crates/query-log/src/lib.rs", "hold_read"),
 ];
 
 /// Who may open a store.
@@ -569,61 +568,6 @@ const SITES: &[(&str, &str, Role)] = &[
         "attach",
         Role::Administrator,
     ),
-    (
-        "crates/query-log/src/lib.rs",
-        "write_old_log",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/lib.rs",
-        "open",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/writer/opening.rs",
-        "open_in_thread",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/lib.rs",
-        "settle",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/lib.rs",
-        "alter_log",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/lib.rs",
-        "hold_read",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/open.rs",
-        "open_committing_with",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/open.rs",
-        "open_committing_within",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/open.rs",
-        "open",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/gate.rs",
-        "version",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    (
-        "crates/query-log/src/mount.rs",
-        "read_only",
-        Role::Owner("telemetry.sqlite"),
-    ),
     // The open of the part of the query log in the state file, which the step of a start made.
     (
         "crates/query-log/src/part.rs",
@@ -651,27 +595,12 @@ const SITES: &[(&str, &str, Role)] = &[
         "state_file",
         Role::Administrator,
     ),
-    // The probe of the move aside of a damaged query log: a connection that folds the write-ahead
-    // log in and closes, so the start can tell whether another process holds the file.
-    (
-        "crates/query-log/src/damage.rs",
-        "unheld",
-        Role::Owner("telemetry.sqlite"),
-    ),
-    // A fixture of the tests behind `test-support` and debug assertions: a whole query log at
-    // version 19, which the damage of the tests then writes over.
-    (
-        "crates/query-log/src/testing.rs",
-        "whole_at_nineteen",
-        Role::Owner("telemetry.sqlite"),
-    ),
 ];
 
 /// The module of each store: the files whose path starts so may own it.
-const MODULES: [(&str, &str); 3] = [
+const MODULES: [(&str, &str); 2] = [
     ("accounts file of an older build", "crates/state/src/auth"),
     ("ledger file of an older build", "crates/state/src/control"),
-    ("telemetry.sqlite", "crates/query-log/src/"),
 ];
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
@@ -1079,7 +1008,7 @@ fn opening_sites(text: &str) -> Vec<String> {
     found
 }
 
-/// Only the four hooks of the tests hand out a connection, and each is found. Break: give
+/// Only the three hooks of the tests hand out a connection, and each is found. Break: give
 /// `ControlStore` a `pub fn connection(&self) -> &Connection`, and this fails.
 #[test]
 fn only_the_hooks_of_the_tests_hand_out_a_connection() {
@@ -2132,7 +2061,7 @@ fn a_site_that_breaks_a_rule_of_the_parts_fails() {
         "use rusqlite::{Connection as Db, Result};",
         "use rusqlite::Connection as Db;",
     ] {
-        for file in [other, "crates/query-log/src/open.rs"] {
+        for file in [other, "crates/query-log/src/part.rs"] {
             fails(file, &format!("{renamed}\n"), "with `as`");
         }
     }

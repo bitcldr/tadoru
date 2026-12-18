@@ -1,14 +1,12 @@
 //! The filters of a page of the query log.
 //!
-//! Each filter is one fixed fragment of SQL, and each value of it a bound parameter. No text of a
-//! request goes into a statement.
+//! Each filter is a value that the route checked, and [`Filter::matches`] holds a row to it.
 
 use std::net::IpAddr;
 
 use dns_proto::Name;
-use rusqlite::types::Value;
 
-use super::{Kind, PolicyState, Source};
+use super::{PolicyState, Source};
 
 /// The most values that one filter takes.
 pub const MAX_VALUES: usize = 16;
@@ -101,10 +99,6 @@ impl NamePart {
     }
 }
 
-/// The index that the walk to older rows reads along: the time. No index holds a filter, so the
-/// walk checks every filter on each row that it reads, and the bound of a page bounds that read.
-pub(super) const TIME_INDEX: &str = "queries_by_time";
-
 impl Filter {
     /// Whether a condition of the filter is outside the key of the index of the walk, so the walk
     /// along time checks it on each row that it reads. The walk reads `queries_by_time`, so that
@@ -133,130 +127,6 @@ impl Filter {
             || policy.is_some()
             || group.is_some()
             || client_name.is_some()
-    }
-
-    /// Every filter, as fixed fragments joined by AND, with their values in order.
-    pub(super) fn conditions(&self, sql: &mut Sql) {
-        if let Some(name) = &self.name {
-            let text = Value::Text(name.name.clone());
-            if name.zone.is_some() {
-                // An exact comparison of the end: `_` and `%` are characters here, and the dot in
-                // front keeps `xexample.com.` out. `keeps` checks the boundary after.
-                let suffix = Value::Text(format!(".{}", name.name));
-                sql.and(
-                    "(name = ? OR substr(name, -length(?)) = ?)",
-                    [text, suffix.clone(), suffix],
-                );
-            } else {
-                sql.and("name = ?", [text]);
-            }
-        }
-        if let Some(part) = &self.name_contains {
-            // `instr` reads no character as a wildcard, so the text needs no escape. A row with no
-            // name gives NULL, and does not match.
-            sql.and("instr(name, ?) > 0", [Value::Text(part.0.clone())]);
-        }
-        if let Some(client) = self.client {
-            // The bytes of the address, as the row holds it.
-            sql.and(
-                "client = ?",
-                [Value::Blob(
-                    crate::address::Packed::of(client).bytes().to_vec(),
-                )],
-            );
-        }
-        if let Some(qtype) = &self.qtype {
-            sql.any_of("qtype", qtype.0.iter().map(|&code| Value::from(code)));
-        }
-        if let Some(rcode) = &self.rcode {
-            sql.any_of("rcode", rcode.0.iter().map(|&code| Value::from(code)));
-        }
-        if let Some(failure) = self.failure {
-            // The "Failed" of the console. The three columns are NOT NULL, so `NOT` is the rest.
-            let failed = if failure {
-                "(kind = ? AND source <> ? AND rcode NOT IN (0, 3))"
-            } else {
-                "NOT (kind = ? AND source <> ? AND rcode NOT IN (0, 3))"
-            };
-            sql.and(
-                failed,
-                [Kind::Query.label(), Source::Blocked.label()]
-                    .map(|word| Value::from(word.to_string())),
-            );
-        }
-        if let Some(source) = &self.source {
-            sql.any_of(
-                "source",
-                source
-                    .0
-                    .iter()
-                    .map(|source| Value::from(source.label().to_string())),
-            );
-        }
-        if let Some(policy) = &self.policy {
-            sql.any_of(
-                "policy",
-                policy
-                    .0
-                    .iter()
-                    .map(|policy| Value::from(policy.label().to_string())),
-            );
-        }
-        if let Some(group) = &self.group {
-            sql.and("client_group = ?", [Value::Text(group.clone())]);
-        }
-        if let Some(client_name) = &self.client_name {
-            sql.and("client_name = ?", [Value::Text(client_name.clone())]);
-        }
-    }
-
-    /// Whether a row that the SQL kept matches. Only `subtree` needs the check, which SQL cannot
-    /// make: an escaped dot ends no label. The name is column 2 of the row, as `read_query_row`
-    /// reads it. A name that does not read as a name is under no zone.
-    pub(super) fn keeps(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<bool> {
-        match self.name.as_ref().and_then(|name| name.zone.as_ref()) {
-            Some(zone) => {
-                let name: Option<String> = row.get(2)?;
-                Ok(name
-                    .and_then(|name| Name::from_text(&name))
-                    .is_some_and(|name| name.is_subdomain_of(zone)))
-            }
-            None => Ok(true),
-        }
-    }
-}
-
-/// A statement built from fixed fragments, and the values of its parameters in order.
-#[derive(Debug, Default)]
-pub(super) struct Sql {
-    pub(super) text: String,
-    pub(super) values: Vec<Value>,
-}
-
-impl Sql {
-    pub(super) fn new(text: &str) -> Self {
-        Self {
-            text: text.to_string(),
-            values: Vec::new(),
-        }
-    }
-
-    /// Text with no parameter, such as the end of a statement.
-    pub(super) fn push(&mut self, text: &str) {
-        self.text.push_str(text);
-    }
-
-    /// A fragment, and the values of its `?` in order.
-    pub(super) fn and(&mut self, fragment: &str, values: impl IntoIterator<Item = Value>) {
-        self.text.push_str(" AND ");
-        self.text.push_str(fragment);
-        self.values.extend(values);
-    }
-
-    /// `column IN (?, ...)`, with one parameter for each value. `column` is a name of this code.
-    fn any_of(&mut self, column: &str, values: impl ExactSizeIterator<Item = Value>) {
-        let marks = vec!["?"; values.len()].join(", ");
-        self.and(&format!("{column} IN ({marks})"), values);
     }
 }
 

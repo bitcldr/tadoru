@@ -53,9 +53,18 @@ const STORE_FILES: [&str; 4] = [
     "telemetry.sqlite-journal",
 ];
 
-/// Whether `name` in the state root belongs to the telemetry store: one of [`STORE_FILES`], the
-/// copy of a rewrite, its side files, or a file that a rewrite held aside. The start sweeps those
-/// only at the effective place, so at an old place they are part of the copy.
+/// The suffix of the name of a damaged file of the store of before that a start of an older build
+/// moved aside: `telemetry.sqlite.damaged-<time>`, and `.<n>` past it.
+pub(crate) const DAMAGED: &str = ".damaged-";
+
+/// The name of the marker of the reset of a store in memory of an older build, in its directory.
+/// No build of the log of segments writes it, and no archive may hold it.
+pub const RESET_MARKER: &str = "telemetry.reset";
+
+/// Whether `name` in the state root belongs to the query log of an older build: one of
+/// [`STORE_FILES`], the copy of a rewrite, its side files, or a file that a rewrite held aside. No
+/// start sweeps them, at the effective place or at an old one: a start leaves each of them as it
+/// is, and the look counts them as part of an old copy.
 pub(crate) fn is_store_name(name: &str) -> bool {
     let rewrite = format!("{}{}", super::FILE, crate::open::COPY_SUFFIX);
     STORE_FILES.contains(&name)

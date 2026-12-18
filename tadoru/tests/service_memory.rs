@@ -12,8 +12,7 @@
 //!   never reads it;
 //! - `packaging/install.sh` installed the unit, the service runs, and no `bootstrap.toml` moves
 //!   its roots;
-//! - the query log runs on the disk, no store in memory is in `/run/tadoru`, and the store on the
-//!   disk holds no counts.
+//! - the query log runs on the disk, and no store in memory is in `/run/tadoru`.
 //!
 //! ```text
 //! sudo packaging/install.sh --binary target/release/tadoru
@@ -28,7 +27,7 @@
 //! 30 days of counts, which fit the default room of 64 MiB. A stopped server leaves the write to
 //! the command, and the command runs as the user of the service, so the files, the lock and the
 //! generation stay that user's. No running server sees 30 days of counts on the
-//! store on the disk, and that store holds no counts in any case. It makes a
+//! store on the disk. It makes a
 //! viewer account with a name of its own, as that user.
 //!
 //! What it puts back, in this order: the account that it made, if it made one. Then it stops the
@@ -440,59 +439,6 @@ fn recorded_store(old: Option<Root>) -> Result<(Root, PathBuf), String> {
     }
 }
 
-/// The tables of counts of the store on the disk that hold a row. The service is stopped: the test
-/// copies the store and its write-ahead log, and reads the copy, so it writes nothing beside the
-/// store of the service.
-fn counts_on_the_disk(scratch: &Scratch) -> Result<Vec<String>, String> {
-    counts_in_state_root(Path::new(STATE_ROOT), &scratch.0)
-}
-
-/// The tables of counts that hold a row in the store of `state_root`, read from a copy in `scratch`.
-///
-/// A table of counts is a `stats_` table that is not bookkeeping. A store that was just made holds
-/// the row of `stats_lists_pages` and the one of `stats_watermark`, with no count in them. The
-/// exclusion list names the bookkeeping, and not the tables of counts, so that a migration that
-/// adds a table of either kind fails safe: a new table of counts is seen, and a new bookkeeping
-/// table makes the test refuse a fresh store until it is named here (the test of this function
-/// says so).
-fn counts_in_state_root(state_root: &Path, scratch: &Path) -> Result<Vec<String>, String> {
-    let store = state_root.join("telemetry.sqlite");
-    if !store.exists() {
-        return Ok(Vec::new());
-    }
-    let copy = scratch.join("telemetry.sqlite");
-    std::fs::copy(&store, &copy).map_err(|error| format!("{}: {error}", store.display()))?;
-    let wal = state_root.join("telemetry.sqlite-wal");
-    if wal.exists() {
-        std::fs::copy(&wal, scratch.join("telemetry.sqlite-wal"))
-            .map_err(|error| format!("{}: {error}", wal.display()))?;
-    }
-    let read = || -> rusqlite::Result<Vec<String>> {
-        let connection = rusqlite::Connection::open(&copy)?;
-        let tables: Vec<String> = connection
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'stats\\_%' \
-                 ESCAPE '\\' \
-                 AND name NOT IN ('stats_watermark', 'stats_lists_pages')",
-            )?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut held = Vec::new();
-        for table in tables {
-            let rows: bool = connection.query_row(
-                &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\")"),
-                [],
-                |row| row.get(0),
-            )?;
-            if rows {
-                held.push(table);
-            }
-        }
-        Ok(held)
-    };
-    read().map_err(|error| format!("the copy of {}: {error}", store.display()))
-}
-
 /// `text` with the lines that set `keys` taken out, and `lines` put first, before any table.
 fn with_lines(text: &str, keys: &[&str], lines: &str) -> String {
     let kept: Vec<&str> = text
@@ -661,17 +607,7 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
     let node = std::fs::read_to_string(config.join("node.toml")).expect("node.toml");
     let server = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
 
-    // The counts on the disk, read with the service stopped. Where it holds any, the test starts
-    // the service again and refuses, with nothing else changed.
     stop().unwrap_or_else(|problem| panic!("{problem}"));
-    let counts = counts_on_the_disk(&scratch);
-    if !matches!(&counts, Ok(held) if held.is_empty()) {
-        let started = systemctl("start");
-        panic!(
-            "this test needs a store on the disk with no counts, and it found {counts:?}. The \
-             service started again: {started:?}"
-        );
-    }
 
     let mut put_back = PutBack {
         scratch,
@@ -796,33 +732,4 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
         "the health asks for the storage of before the test"
     );
     assert!(!store.exists(), "the store of the test went");
-}
-
-/// The precondition reads the counts, not the bookkeeping rows that a store is born with: a store
-/// that `TelemetryStore::open` just made passes, and a store with one count row does not.
-#[test]
-fn a_fresh_store_holds_no_counts_and_a_store_with_a_count_does() {
-    use query_log::{Retention, TelemetryStore};
-
-    let root = tempfile::tempdir().expect("a state root");
-    let scratch = tempfile::tempdir().expect("a scratch directory");
-    drop(TelemetryStore::open(root.path(), Retention::default()).expect("a fresh store"));
-    assert_eq!(
-        counts_in_state_root(root.path(), scratch.path()),
-        Ok(Vec::new()),
-        "a fresh store holds only bookkeeping rows"
-    );
-
-    let store = rusqlite::Connection::open(root.path().join("telemetry.sqlite")).expect("store");
-    store
-        .execute(
-            "INSERT INTO stats_clients (hour, client, queries, blocked) VALUES (1, 'a', 1, 0)",
-            [],
-        )
-        .expect("one count row");
-    drop(store);
-    assert_eq!(
-        counts_in_state_root(root.path(), scratch.path()),
-        Ok(vec!["stats_clients".to_owned()])
-    );
 }

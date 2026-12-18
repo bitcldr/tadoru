@@ -56,11 +56,6 @@ rusqlite = { workspace = true, features = ["limits", "hooks"] }
 # share of the lease of the read until the response drops it.
 bytes.workspace = true
 
-# The rate that the writer keeps up with, built without the constants of the tests.
-[[bench]]
-name = "writer"
-harness = false
-
 # The life of a row in the segment log, on the manual clock of a build with debug assertions.
 [[bench]]
 name = "life"

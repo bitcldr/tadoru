@@ -56,9 +56,8 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
     (
         "crates/query-log/src/lib.rs",
         "any(test, feature = \"test-support\")",
-        2,
-        "`testing`, which builds the rows of a test, and `test_pages`, which reads the pages of a \
-         database file for a test. No path of production calls either",
+        1,
+        "`testing`, which builds the rows of a test. No path of production calls it",
     ),
     (
         "crates/tasks/src/aname.rs",

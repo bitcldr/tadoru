@@ -150,8 +150,7 @@ impl Place {
         self.id
     }
 
-    /// The directory that holds `telemetry.sqlite`: the state root itself, or
-    /// `runtime_root/telemetry-<id>`.
+    /// The directory of the place: the state root itself, or `runtime_root/telemetry-<id>`.
     pub fn directory(self, state_root: &Path, runtime_root: &Path) -> PathBuf {
         match self.root {
             Root::State => state_root.to_path_buf(),
@@ -160,10 +159,11 @@ impl Place {
     }
 }
 
-/// Where the store that reached `Ready` runs at this start: the health gives it as the effective
-/// place. It is set in the
-/// same step as `Ready`, so a store that never got there has none, and it stays after the store
-/// turns off at a prune. A store in memory keeps its room, which only a restart changes.
+/// Where the store runs at this start: the health gives it as the effective place. The start sets
+/// it once the place is recorded and the flow is published, as [`crate::Reports::effective`]
+/// says, so the flow can still be `Opening` then, and a run that ends before its ids leaves it set
+/// beside `Failed`. A start that never got that far has none, and it stays once set. A store in
+/// memory keeps its room, which only a restart changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effective {
     /// In the state root, `directory`.
@@ -181,7 +181,7 @@ impl Effective {
         }
     }
 
-    /// The directory of `telemetry.sqlite`.
+    /// The folder of the tree of the log.
     pub fn directory(&self) -> &Path {
         match self {
             Self::Disk { directory } | Self::Memory { directory, .. } => directory,

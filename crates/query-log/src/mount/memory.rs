@@ -1,22 +1,13 @@
-//! The checks of a store in memory, on Linux alone. [`settle`] runs them in order and makes
-//! `telemetry-<id>` last. [`settle_tree`] runs the same checks for a tree of the segment log, and
-//! counts the files of the tree in place of the files of `telemetry.sqlite`.
+//! The checks of a tree of the log in memory, on Linux alone. [`settle_tree`] runs them in order,
+//! makes `telemetry-<id>` last, and counts the files of the tree.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 
-use super::{Asked, FILE, Held, Off, Placed, Room, Storage, StoreFile, identity_of};
-
-/// The files of a store that the room counts, and that a store in memory may hold.
-const STORE_FILES: [&str; 4] = [
-    FILE,
-    "telemetry.sqlite-wal",
-    "telemetry.sqlite-shm",
-    "telemetry.sqlite-journal",
-];
+use super::{Asked, Held, Off, Room, identity_of};
 
 /// The mode of the directory of a store in memory.
 const DIRECTORY_MODE: u32 = 0o700;
@@ -25,16 +16,10 @@ const DIRECTORY_MODE: u32 = 0o700;
 const TMPFS_MAGIC: u64 = 0x0102_1994;
 const RAMFS_MAGIC: u64 = 0x8584_58f6;
 
-/// The checks of a store in memory, in order, and its directory made last.
-pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
-    let (found, path, runtime) = checked(asked, Files::Store)?;
-    Ok(placed(found, &path, &runtime, asked.room))
-}
-
-/// The checks of [`settle`], in its order, for a tree of the segment log: the directory held, the
-/// canonical path of the runtime root, its name in it, and whether this start made it.
+/// The checks of a tree of the segment log, in order: the directory held, the canonical path of
+/// the runtime root, its name in it, and whether this start made it.
 pub(super) fn settle_tree(asked: &Asked) -> Result<(Arc<Held>, PathBuf, String, bool), Off> {
-    let (found, path, runtime) = checked(asked, Files::Tree)?;
+    let (found, path, runtime) = checked(asked)?;
     let made = found.made;
     let name = path
         .file_name()
@@ -44,29 +29,12 @@ pub(super) fn settle_tree(asked: &Asked) -> Result<(Arc<Held>, PathBuf, String, 
     Ok((Arc::new(held), runtime.path, name, made))
 }
 
-/// The files of the directory that the room counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Files {
-    /// `telemetry.sqlite` and the files beside it.
-    Store,
-    /// The files of a tree of the segment log, by a walk of the tree.
-    Tree,
-}
-
 /// The checks, in order, and the directory made last: the directory found or made, its path, and
 /// the runtime root.
-fn checked(asked: &Asked, files: Files) -> Result<(Found, PathBuf, Root), Off> {
+fn checked(asked: &Asked) -> Result<(Found, PathBuf, Root), Off> {
     let super::IdFrom::Given(id) = asked.id else {
         return Err(Off::NoStoreId);
     };
-    // The counts rule is of the database alone: the rollups of a tree keep to their own half of
-    // the room.
-    if files == Files::Store {
-        asked
-            .retention
-            .at(Storage::Memory, asked.room)
-            .map_err(Off::Unfit)?;
-    }
     let state = hold_root(&asked.state_root)?;
     let runtime = hold_root(&asked.runtime_root)?;
     let fake = fake::of(&runtime.path);
@@ -96,7 +64,6 @@ fn checked(asked: &Asked, files: Files) -> Result<(Found, PathBuf, Root), Off> {
         path: &path,
         euid,
         room: asked.room,
-        files,
         fake: fake.as_ref(),
     };
     // A directory that a race made between the look and the make is checked as one that was
@@ -260,7 +227,6 @@ struct Checks<'a> {
     path: &'a Path,
     euid: u32,
     room: Room,
-    files: Files,
     fake: Option<&'a fake::Faked>,
 }
 
@@ -322,37 +288,13 @@ impl Checks<'_> {
             return Err(self.refused("it is a mount of its own, apart from the runtime root"));
         }
         memory_kind(&fd, self.path, self.fake)?;
-        let bytes = match self.files {
-            Files::Store => self.held_bytes(&fd, device_of(&stat))?,
-            Files::Tree => tree::held_bytes(&fd, self.path, device_of(&stat), self.euid)?,
-        };
+        let bytes = tree::held_bytes(&fd, self.path, device_of(&stat), self.euid)?;
         Ok(Some(Found {
             fd,
             identity,
             bytes,
             made: false,
         }))
-    }
-
-    /// The octets that the files of the store take on the mount. A file is counted only where it
-    /// is a regular file of this user with one link, on the device of the directory. Anything
-    /// else refuses, rather than read as missing.
-    fn held_bytes(&self, directory: &OwnedFd, device: u64) -> Result<u64, Off> {
-        let mut total: u64 = 0;
-        for name in STORE_FILES {
-            let refused = |problem: String| Off::StoreFile {
-                path: self.path.join(name),
-                problem,
-            };
-            let stat = match rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => stat,
-                Err(rustix::io::Errno::NOENT) => continue,
-                Err(error) => return Err(refused(std::io::Error::from(error).to_string())),
-            };
-            let bytes = credit(&Entry::of(&stat), device, self.euid).map_err(refused)?;
-            total = total.saturating_add(bytes);
-        }
-        Ok(total)
     }
 
     /// Refuse a mount whose free room and the store it holds do not reach the room asked. An
@@ -397,18 +339,6 @@ impl Checks<'_> {
     }
 }
 
-fn placed(found: Found, path: &Path, runtime: &Root, room: Room) -> Placed {
-    let made = found.made;
-    Placed {
-        file: StoreFile {
-            path: path.join(FILE),
-            held: Some(Arc::new(held(found, path, runtime, room))),
-        },
-        room: Some(room),
-        made,
-    }
-}
-
 fn held(found: Found, path: &Path, runtime: &Root, room: Room) -> Held {
     Held {
         directory: found.fd,
@@ -416,7 +346,6 @@ fn held(found: Found, path: &Path, runtime: &Root, room: Room) -> Held {
         identity: found.identity,
         runtime_root: runtime.identity,
         room,
-        readers: Arc::default(),
     }
 }
 
@@ -447,19 +376,6 @@ impl Entry {
             links: stat.st_nlink as u64,
             blocks: stat.st_blocks.max(0) as u64,
         }
-    }
-}
-
-/// The octets that a file of the store takes, where it is one that the room may count: a regular
-/// file of `euid`, with one link, on `device`. A link to another store, or a second name of one
-/// file, would lend room that is not this store's.
-pub(crate) fn credit(entry: &Entry, device: u64, euid: u32) -> Result<u64, String> {
-    let bytes = owned_bytes(entry, device, euid)?;
-    match entry.links {
-        1 => Ok(bytes),
-        links => Err(format!(
-            "it has {links} names, so its room may be another file's"
-        )),
     }
 }
 
