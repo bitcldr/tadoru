@@ -261,7 +261,7 @@ fn started(
         .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
             match refuses.load(std::sync::atomic::Ordering::SeqCst) {
                 true => Err(crate::MachineRefusal::Bind(
-                    "the port is in use".to_string(),
+                    crate::command::SettingRefusal::new("listen", "the port is in use"),
                 )),
                 false => Ok(()),
             }
@@ -2031,7 +2031,7 @@ fn a_refused_edit_gives_no_warning_of_its_serial() {
             .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
                 if failing.load(std::sync::atomic::Ordering::SeqCst) {
                     Err(crate::MachineRefusal::Bind(
-                        "refused for a test".to_string(),
+                        crate::command::SettingRefusal::new("listen", "refused for a test"),
                     ))
                 } else {
                     Ok(())

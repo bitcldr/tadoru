@@ -143,8 +143,113 @@ async fn a_port_that_is_held_is_refused_by_the_preflight() {
     let problem = listeners
         .bind_for(&wanted, None)
         .expect_err("the address is held by this test");
-    assert!(problem.contains(&address.to_string()), "{problem}");
+    assert!(problem.words().contains(&address.to_string()), "{problem}");
+    assert_eq!(problem.setting(), "listen", "{problem}");
     assert_eq!(listeners.serving(), 0);
+}
+
+/// A bind that something else holds names the setting that asked for it, for each list and door
+/// past `listen` and `tls_listen`: `https_listen`, `http_listen`, `quic_listen`, `http3_listen`,
+/// `api_listen`, `http_socket`, and the HTTP/3 door of `console_listen`. Break: swap two
+/// `ListenList` values in `bind_checked`.
+#[tokio::test]
+async fn a_held_bind_names_the_setting_of_its_entry() {
+    /// The text of `node.toml` that names the entry at an address.
+    type Entry = fn(SocketAddr) -> String;
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = placed_pair(dir.path(), 0);
+    let cases: [(&str, &str, Entry, bool); 7] = [
+        (
+            "https_listen",
+            "tcp",
+            |a| format!("https_listen = [\"{a}\"]\n"),
+            false,
+        ),
+        (
+            "http_listen",
+            "tcp",
+            |a| format!("http_listen = [\"{a}\"]\nhttp_trust = [\"127.0.0.1\"]\n"),
+            false,
+        ),
+        (
+            "quic_listen",
+            "udp",
+            |a| format!("quic_listen = [\"{a}\"]\n"),
+            false,
+        ),
+        (
+            "http3_listen",
+            "udp",
+            |a| format!("http3_listen = [\"{a}\"]\n"),
+            false,
+        ),
+        (
+            "api_listen",
+            "tcp",
+            |a| format!("api_listen = [\"{a}\"]\n"),
+            false,
+        ),
+        (
+            "http_socket",
+            "socket",
+            |_| String::from("http_socket = true\nhttp_trust = [\"127.0.0.1\"]\n"),
+            true,
+        ),
+        (
+            "console_listen",
+            "udp",
+            |a| format!("console_listen = [\"{a}\"]\nconsole_http3 = true\n"),
+            false,
+        ),
+    ];
+    for (setting, kind, entry, names_path) in cases {
+        // A short directory, because macOS caps the path of a socket near 104 octets.
+        let runtime_dir = tempfile::Builder::new()
+            .prefix("rt")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            runtime_dir.path().to_path_buf(),
+            crate::secrets::SecretBook::unset(),
+        );
+        let address = free_address();
+        let socket = runtime_dir.path().join(server::https::SOCKET);
+        // What the test holds so that the bind of the entry fails: a TCP port, a UDP port, or the
+        // socket of `http_socket` at its path.
+        let _held: Box<dyn std::any::Any> = match kind {
+            "tcp" => Box::new(std::net::TcpListener::bind(address).unwrap()),
+            "udp" => Box::new(std::net::UdpSocket::bind(address).unwrap()),
+            _ => Box::new(std::os::unix::net::UnixListener::bind(&socket).unwrap()),
+        };
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n{}{}",
+            free_address(),
+            entry(address),
+            files(&chain, &key),
+        ))
+        .unwrap();
+        let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let snapshot = Snapshot::new(
+            1,
+            node,
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        let refused = listeners
+            .bind_for(&snapshot, loaded(&snapshot))
+            .expect_err(setting);
+        assert_eq!(refused.setting(), setting, "{refused}");
+        let named = match names_path {
+            true => socket.display().to_string(),
+            false => address.to_string(),
+        };
+        assert!(refused.words().contains(&named), "{setting}: {refused}");
+    }
 }
 
 /// Sockets bound for a change that was refused are given back at the next
@@ -2199,8 +2304,9 @@ async fn the_http01_responder_follows_the_revision() {
         ),
     );
     let refused = listeners.bind_for(&blocked, None).unwrap_err();
-    assert!(refused.contains("http-01"), "{refused}");
-    assert!(refused.contains(&taken.to_string()), "{refused}");
+    assert!(refused.words().contains("http-01"), "{refused}");
+    assert!(refused.words().contains(&taken.to_string()), "{refused}");
+    assert_eq!(refused.setting(), "acme_http_listen", "{refused}");
 }
 
 /// The three modes of one plain HTTP address, in TOML, with a proxy of `http_trust` on
@@ -3075,7 +3181,8 @@ async fn an_address_moves_between_the_lists_in_two_revisions() {
     let refusal = listeners
         .bind_for(&at_once, loaded(&at_once))
         .expect_err("the plain listener holds the port");
-    assert!(refusal.contains("over TLS"), "{refusal}");
+    assert!(refusal.words().contains("over TLS"), "{refusal}");
+    assert_eq!(refusal.setting(), "tls_listen", "{refusal}");
     assert!(
         answers(moved).await,
         "the refused revision stopped the address"
@@ -3826,9 +3933,10 @@ async fn a_door_moved_to_the_console_in_one_revision_is_refused() {
     let refusal = listeners
         .bind_for(&moved, loaded(&moved))
         .expect_err("the door of the API holds the port");
-    assert!(refusal.contains(&door.to_string()), "{refusal}");
-    assert!(refusal.contains("for the console"), "{refusal}");
-    assert!(refusal.contains("in use"), "{refusal}");
+    assert!(refusal.words().contains(&door.to_string()), "{refusal}");
+    assert!(refusal.words().contains("for the console"), "{refusal}");
+    assert!(refusal.words().contains("in use"), "{refusal}");
+    assert_eq!(refusal.setting(), "console_listen", "{refusal}");
     assert_eq!(
         read_server(door).await.map(|(status, _)| status),
         Some(http::StatusCode::OK),

@@ -29,7 +29,10 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
             }
             if refusing.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(crate::MachineRefusal::Certificate(
-                    "the certificate does not read".to_string(),
+                    crate::command::SettingRefusal::new(
+                        "tls_certificate_file",
+                        "the certificate does not read",
+                    ),
                 ));
             }
             Ok(())
@@ -79,7 +82,10 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
     match error {
         CommandError::Invalid(error) => {
             let text = error.to_string();
-            assert!(text.contains("configuration"), "{text}");
+            assert!(
+                text.contains("node.toml, setting tls_certificate_file: "),
+                "{text}"
+            );
             assert!(text.contains("the certificate does not read"), "{text}");
         }
         other => panic!("not a refusal of the configuration: {other:?}"),

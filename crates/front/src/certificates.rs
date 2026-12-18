@@ -184,6 +184,31 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
+    /// The setting of `node.toml` that names the file of the refusal. A key that does not serve
+    /// names the key file, and a key that is not the key of the leaf names the certificate file,
+    /// whose first certificate must be the leaf.
+    pub(crate) fn setting(&self) -> &'static str {
+        match self {
+            Self::Unopened { setting, .. }
+            | Self::NotAFile { setting, .. }
+            | Self::Owner { setting, .. }
+            | Self::Mode { setting, .. }
+            | Self::TooLarge { setting, .. }
+            | Self::NotPem { setting, .. } => setting,
+            Self::NoCertificate { .. } | Self::BadLeaf { .. } | Self::Mismatch { .. } => {
+                "tls_certificate_file"
+            }
+            Self::NoKey { .. }
+            | Self::ManyKeys { .. }
+            | Self::Unsupported { .. }
+            | Self::ShortRsa { .. } => "tls_private_key_file",
+            Self::Pkcs12TooLarge { .. }
+            | Self::SecretUnreadable { .. }
+            | Self::Pkcs12Unopened { .. }
+            | Self::Pkcs12Judged { .. } => PKCS12_SETTING,
+        }
+    }
+
     /// Whether the password can be the cause: the MAC of a PKCS #12 file, or a safe or a key under
     /// a second password. An unreadable password is not tried, so it is not this.
     pub(crate) fn by_password(&self) -> bool {
@@ -282,6 +307,15 @@ impl<'a> Source<'a> {
     /// Whether this is a PKCS #12 file, whose read takes the gate of one read at a time.
     pub(crate) fn is_pkcs12(self) -> bool {
         matches!(self, Self::Pkcs12(_))
+    }
+
+    /// The setting of the file that the health report names: `tls_certificate_file`, or
+    /// `tls_pkcs12_file`.
+    pub(crate) fn setting(self) -> &'static str {
+        match self {
+            Self::Pem(_) => "tls_certificate_file",
+            Self::Pkcs12(_) => PKCS12_SETTING,
+        }
     }
 
     /// The file that the health report names: the chain of the PEM files, or the PKCS #12 file.

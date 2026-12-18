@@ -27,15 +27,19 @@ fn refusing_manager() -> (tempfile::TempDir, ConfigManager, Arc<AtomicBool>) {
         .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
             refused(
                 &saves,
-                crate::MachineRefusal::Bind("the port is in use".to_string()),
+                crate::MachineRefusal::Bind(crate::command::SettingRefusal::new(
+                    "listen",
+                    "the port is in use",
+                )),
             )
         }))
         .with_check(Box::new(move |_snapshot: &crate::Snapshot| {
             refused(
                 &checks,
-                crate::MachineRefusal::Certificate(
-                    "the certificate file is not there yet".to_string(),
-                ),
+                crate::MachineRefusal::Certificate(crate::command::SettingRefusal::new(
+                    "tls_certificate_file",
+                    "the certificate file is not there yet",
+                )),
             )
         }));
     assert_eq!(manager.adopt(100).unwrap(), Some(1));

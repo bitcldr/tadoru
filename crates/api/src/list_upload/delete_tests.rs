@@ -13,7 +13,9 @@ use tadoru_core::Role;
 
 use super::deletion;
 use crate::list_upload::route::hooks;
-use crate::list_upload::testing::{Server, call, get, revise, server, server_as, server_holding};
+use crate::list_upload::testing::{
+    Server, call, get, revise, server, server_as, server_holding, server_holding_under,
+};
 
 const TWO: &str = "ads.example.com\ntracker.example.net\n";
 
@@ -611,9 +613,10 @@ async fn reconciled_to(server: &Server, after: u64, list: &Path) {
     assert!(!list.exists(), "the checkout lost the list file");
 }
 
-/// A refusal of the check of the server names the config root as its file, and its words can name
-/// any file. The answer, and the answer of its keyed repeat, name neither: the file is
-/// `configuration`, and the words say that the log says why.
+/// A refusal of the check of the server for a certificate file names `node.toml` under the config
+/// root as its file, and its words can name any file. The answer, and the answer of its keyed
+/// repeat, name neither the root nor the words: the file is `node.toml`, the setting is that of
+/// the certificate file, and the words say that the log says why.
 #[tokio::test]
 async fn a_refusal_of_the_check_names_no_path_first_or_again() {
     let hold = std::sync::Arc::new(crate::testing::Hold::default());
@@ -629,7 +632,8 @@ async fn a_refusal_of_the_check_names_no_path_first_or_again() {
     let key = [("idempotency-key", "delete-checked")];
     let (status, first) = call(&server.router, delete("checked", &key)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{first}");
-    assert_eq!(first["file"], "configuration", "{first}");
+    assert_eq!(first["file"], "node.toml", "{first}");
+    assert_eq!(first["setting"], "tls_certificate_file", "{first}");
     assert!(
         first["detail"]
             .as_str()
@@ -637,12 +641,47 @@ async fn a_refusal_of_the_check_names_no_path_first_or_again() {
             .contains("GET /api/revisions shows why"),
         "{first}"
     );
-    assert!(!first.to_string().contains("certificate"), "{first}");
+    assert!(!first.to_string().contains("does not read"), "{first}");
     names_no_root(&server, &first);
     let (status, again) = call(&server.router, delete("checked", &key)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
-    assert!(!again.to_string().contains("certificate"), "{again}");
+    assert!(!again.to_string().contains("does not read"), "{again}");
+    names_no_root(&server, &again);
+    assert_eq!(current(&server), base);
+}
+
+/// A refusal of the check of the server for a rule of the node names the config root as its file,
+/// with roots written relative to the current directory, as `--data ./data` writes them. The
+/// answer names the file and the setting `configuration`, with the words of a refused check, and
+/// the keyed repeat says only that it was refused before. Neither names a root. Break: drop the
+/// case of the root itself in `without_roots`, so a relative root stays in the answer.
+#[tokio::test]
+async fn a_refusal_of_a_rule_of_the_node_names_configuration_first_and_again() {
+    let hold = std::sync::Arc::new(crate::testing::Hold::default());
+    let place = "blocklists/ruled.txt";
+    let server = server_holding_under(
+        std::sync::Arc::clone(&hold),
+        &format!("min_rules = 1\n{}", source("ruled", place)),
+        &[(place, TWO), ("server.toml", "max_retries = 8\n")],
+        true,
+    );
+    assert!(server.manager.roots().config.path.is_relative());
+    let base = current(&server);
+    hold.refusing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let key = [("idempotency-key", "delete-ruled")];
+    let (status, first) = call(&server.router, delete("ruled", &key)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{first}");
+    assert_eq!(first["file"], "configuration", "{first}");
+    assert_eq!(first["setting"], "configuration", "{first}");
+    assert_eq!(first["detail"], super::CHECK_REFUSED, "{first}");
+    names_no_root(&server, &first);
+    let (status, again) = call(&server.router, delete("ruled", &key)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{again}");
+    assert_eq!(again["type"], "/problems/already-refused", "{again}");
+    assert_eq!(again["detail"], super::REFUSED_BEFORE, "{again}");
+    assert!(!again.to_string().contains("points back"), "{again}");
     names_no_root(&server, &again);
     assert_eq!(current(&server), base);
 }

@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use config::command::SettingRefusal;
 use config::{Node, Server, Snapshot};
 use pipeline::DnsService;
 
@@ -55,8 +56,17 @@ fn snapshot(revision: u64, text: &str) -> Snapshot {
     )
 }
 
+/// A refusal of an entry of `listen` with `words`.
+fn listed(words: String) -> SettingRefusal {
+    SettingRefusal::new("listen", words)
+}
+
 /// The probe and the bind of a revision, in the order of `Reload::bind_for`, and its commit.
-fn apply(listeners: &Listeners, snapshot: &Snapshot, service: &DnsService) -> Result<(), String> {
+fn apply(
+    listeners: &Listeners,
+    snapshot: &Snapshot,
+    service: &DnsService,
+) -> Result<(), SettingRefusal> {
     listeners.probe_devices(&snapshot.node)?;
     listeners.bind_for(snapshot, None)?;
     listeners.commit(snapshot, service);
@@ -380,16 +390,18 @@ async fn a_device_that_does_not_exist_refuses_the_revision() {
     let moved = snapshot(2, &format!("listen = [\"{served}@tdr-absent0\"]"));
     assert_eq!(
         listeners.probe_devices(&moved.node),
-        Err(format!(
+        Err(listed(format!(
             "cannot listen on {served}@tdr-absent0 over UDP, in place of {served} that is served: \
              {absent}"
-        ))
+        )))
     );
     let added = snapshot(
         2,
         &format!("listen = [\"{served}\", \"{new}@tdr-absent0\"]"),
     );
-    let refused = format!("cannot listen on {new}@tdr-absent0 over UDP: {absent}");
+    let refused = listed(format!(
+        "cannot listen on {new}@tdr-absent0 over UDP: {absent}"
+    ));
     assert_eq!(listeners.probe_devices(&added.node), Err(refused.clone()));
     assert_eq!(
         listeners.bind_for(&added, None),
@@ -521,31 +533,31 @@ fn a_probe_in_a_namespace_refuses_what_the_kernel_refuses() {
             );
             assert_eq!(
                 listeners.probe_devices(&moved.node),
-                Err(format!(
+                Err(listed(format!(
                     "cannot listen on {served}@tdr-vrf over UDP, in place of {served} that is \
                      served: {}",
                     unavailable(served)
-                ))
+                )))
             );
             let added = snapshot(
                 2,
                 &format!("listen = [\"{served}\", \"{link}@tdr-ll\", \"{new}@tdr-vrf\"]"),
             );
-            let refused = format!(
+            let refused = listed(format!(
                 "cannot listen on {new}@tdr-vrf over UDP: {}",
                 unavailable(new)
-            );
+            ));
             assert_eq!(listeners.probe_devices(&added.node), Err(refused.clone()));
             assert_eq!(listeners.bind_for(&added, None), Err(refused), "the bind");
 
             let removed = snapshot(2, &format!("listen = [\"{served}\", \"{link}\"]"));
             assert_eq!(
                 listeners.probe_devices(&removed.node),
-                Err(format!(
+                Err(listed(format!(
                     "cannot listen on {link} over UDP, in place of {link}@tdr-ll that is served: \
                      fe80::2 is a link-local address, which binds only with a device or a scope \
                      (Invalid argument (os error 22))"
-                ))
+                )))
             );
             // The served listeners still answer, each on the socket and the device of its bind.
             assert_eq!(read_back(&listeners), before, "a served socket changed");
@@ -630,11 +642,11 @@ fn a_device_that_waits_is_not_probed_again() {
             let other = snapshot(4, &format!("listen = [\"{served}@tdr-absent0\"]"));
             assert_eq!(
                 listeners.probe_devices(&other.node),
-                Err(format!(
+                Err(listed(format!(
                     "cannot listen on {served}@tdr-absent0 over UDP, in place of {served} that \
                      is served: no device named \"tdr-absent0\" exists on this host (No such \
                      device (os error 19))"
-                ))
+                )))
             );
             assert!(answers(&over_udp(served).unwrap()), "{served} stopped");
         },

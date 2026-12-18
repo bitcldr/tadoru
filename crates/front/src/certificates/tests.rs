@@ -336,6 +336,82 @@ fn a_file_that_another_account_owns_is_refused() {
     ));
 }
 
+/// Each refusal names the setting of its file, so the refusal of a revision names it beside its
+/// words. A file of another owner names the setting that named it, `tls_pkcs12_file` for a PKCS #12
+/// file, and a refusal of what a file holds names the file that holds it. Break: give `Owner` the
+/// setting `tls_certificate_file` in `Refusal::setting`.
+#[test]
+fn each_refusal_names_the_setting_of_its_file() {
+    let owned = |setting: &'static str| {
+        Named::new(setting, Path::new("/f"))
+            .permit(1000, 0o600, KEY_MODE, 501)
+            .unwrap_err()
+    };
+    assert_eq!(owned(PKCS12_SETTING).setting(), "tls_pkcs12_file");
+    assert_eq!(
+        owned("tls_private_key_file").setting(),
+        "tls_private_key_file"
+    );
+    let path = || PathBuf::from("/f");
+    for (refusal, setting) in [
+        (
+            Refusal::NoCertificate { path: path() },
+            "tls_certificate_file",
+        ),
+        (
+            Refusal::BadLeaf {
+                path: path(),
+                reason: String::new(),
+            },
+            "tls_certificate_file",
+        ),
+        (
+            Refusal::Mismatch {
+                key: path(),
+                certificate: path(),
+            },
+            "tls_certificate_file",
+        ),
+        (Refusal::NoKey { path: path() }, "tls_private_key_file"),
+        (
+            Refusal::ManyKeys {
+                path: path(),
+                count: 2,
+            },
+            "tls_private_key_file",
+        ),
+        (
+            Refusal::Unsupported { path: path() },
+            "tls_private_key_file",
+        ),
+        (
+            Refusal::ShortRsa {
+                path: path(),
+                bits: 1024,
+            },
+            "tls_private_key_file",
+        ),
+        (Refusal::Pkcs12TooLarge { path: path() }, "tls_pkcs12_file"),
+        (
+            Refusal::Pkcs12Unopened {
+                path: path(),
+                unopened: Unopened::Refused,
+            },
+            "tls_pkcs12_file",
+        ),
+        (
+            Refusal::Pkcs12Judged {
+                path: path(),
+                leaf: 1,
+                judgment: Judgment::Mismatch,
+            },
+            "tls_pkcs12_file",
+        ),
+    ] {
+        assert_eq!(refusal.setting(), setting, "{refusal}");
+    }
+}
+
 /// Refusal 5: a key ring refuses, and the RSA floor at the bit.
 #[test]
 fn a_key_ring_refuses_or_a_short_rsa_key_is_refused() {

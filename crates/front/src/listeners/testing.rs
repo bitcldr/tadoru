@@ -23,7 +23,7 @@ impl Listeners {
         &self,
         snapshot: &Snapshot,
         loaded: Option<certificates::Loaded>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SettingRefusal> {
         let seen = loaded.map(|loaded| certificates::Seen {
             observed: certificates::Source::of(&snapshot.node)
                 .map(certificates::Observed::of_source)

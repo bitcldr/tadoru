@@ -470,7 +470,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
     let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
         if failing.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err(crate::MachineRefusal::Bind(
-                "a preflight that fails once".to_string(),
+                crate::command::SettingRefusal::new("listen", "a preflight that fails once"),
             ));
         }
         Ok(())
@@ -963,7 +963,7 @@ fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
         .with_live(Arc::clone(&live))
         .with_preflight(Box::new(|_: &crate::Snapshot| {
             Err(crate::MachineRefusal::Bind(
-                "no listener binds here".to_string(),
+                crate::command::SettingRefusal::new("listen", "no listener binds here"),
             ))
         }));
     let before = manager.generations.current().unwrap();

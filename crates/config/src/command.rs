@@ -456,7 +456,9 @@ pub use prune::prune_rounds::{
     RoundsEnd,
 };
 pub use prune::record_prune::WINDOW_BATCH;
-pub use seams::{Check, Committed, MachineRefusal, Preflight, UpdatesWaiting, ZonesCommitted};
+pub use seams::{
+    Check, Committed, MachineRefusal, Preflight, SettingRefusal, UpdatesWaiting, ZonesCommitted,
+};
 pub use set_names::check_set_names;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;
@@ -2472,9 +2474,9 @@ impl ConfigManager {
     /// The words that the ledger keeps of a refusal, `error`, with no root of the server in them. A
     /// route answers a keyed repeat with them, also after the data directory moved to another
     /// place, and the history of the revisions shows them. So a file under the config root is named
-    /// by its path inside it, and a refusal of the check of the binary
-    /// ([`ConfigManager::hook_refusal`]), whose file is the config root itself, is named
-    /// `configuration`. Every other path under a root loses the root. The words of the check stay,
+    /// by its path inside it, such as `node.toml` for a bind that the check of the binary
+    /// ([`ConfigManager::hook_refusal`]) refused, and a refusal of that check whose file is the
+    /// config root itself is named `configuration`. Every other path under a root loses the root. The words of the check stay,
     /// so the history keeps the reason, and nothing is logged: a log line never quotes them. A
     /// route that must not show them, such as the delete of a list file, puts its own words in its
     /// answer.
@@ -2513,13 +2515,15 @@ impl ConfigManager {
     }
 
     /// The refusal of a change by the problem that a hook of the binary gave, the preflight or the
-    /// check.
+    /// check. A refusal of a certificate file, of a device or of a bind names `node.toml` and its
+    /// setting. A rule of the node or across the files, and the trust store, name the config root
+    /// and `configuration`.
     fn hook_refusal(&self, problem: &MachineRefusal) -> CommandError {
-        CommandError::Invalid(ConfigError::invalid(
-            &self.roots.config.path,
-            "configuration",
-            problem.to_string(),
-        ))
+        let (file, setting) = match problem.setting() {
+            Some(setting) => (self.roots.config.path.join(crate::node::FILE), setting),
+            None => (self.roots.config.path.clone(), "configuration"),
+        };
+        CommandError::Invalid(ConfigError::invalid(&file, setting, problem.to_string()))
     }
 }
 

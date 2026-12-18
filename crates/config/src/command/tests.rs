@@ -418,7 +418,10 @@ fn a_preflight_that_fails_refuses_the_command_before_anything_moves() {
         .with_live(Arc::clone(&live))
         .with_preflight(Box::new(|_snapshot: &crate::Snapshot| {
             Err(crate::MachineRefusal::Bind(
-                "127.0.0.1:53 is held by something else".to_string(),
+                crate::command::SettingRefusal::new(
+                    "listen",
+                    "127.0.0.1:53 is held by something else",
+                ),
             ))
         }));
 
@@ -583,7 +586,7 @@ fn a_root_spelled_with_doubled_slashes_comes_out_of_the_stored_words() {
         .unwrap()
         .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
             match snapshot.server.max_retries() == 7 {
-                true => Err(crate::MachineRefusal::Certificate(words.clone())),
+                true => Err(crate::MachineRefusal::Node(words.clone())),
                 false => Ok(()),
             }
         }));
@@ -654,7 +657,7 @@ fn a_root_spelled_with_a_dot_comes_out_of_the_stored_words() {
         .unwrap()
         .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
             match snapshot.server.max_retries() == 7 {
-                true => Err(crate::MachineRefusal::Certificate(words.clone())),
+                true => Err(crate::MachineRefusal::Node(words.clone())),
                 false => Ok(()),
             }
         }));
@@ -697,7 +700,7 @@ fn a_root_spelled_with_a_slash_at_its_end_comes_out_of_the_stored_words() {
         .unwrap()
         .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
             match snapshot.server.max_retries() == 7 {
-                true => Err(crate::MachineRefusal::Certificate(words.clone())),
+                true => Err(crate::MachineRefusal::Node(words.clone())),
                 false => Ok(()),
             }
         }));
@@ -756,10 +759,10 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
             .unwrap()
             .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
                 match snapshot.server.max_retries() {
-                    7 => Err(crate::MachineRefusal::Certificate(String::from(
+                    7 => Err(crate::MachineRefusal::Node(String::from(
                         "the certificate file /etc/tadoru/cert.pem does not read",
                     ))),
-                    8 => Err(crate::MachineRefusal::Certificate(words.clone())),
+                    8 => Err(crate::MachineRefusal::Node(words.clone())),
                     _ => Ok(()),
                 }
             }));
@@ -2609,7 +2612,9 @@ fn a_command_staged_after_its_flip_skips_the_preflight() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_preflight(Box::new(|_snapshot: &crate::Snapshot| {
-            Err(crate::MachineRefusal::Bind("the port is taken".to_string()))
+            Err(crate::MachineRefusal::Bind(
+                crate::command::SettingRefusal::new("listen", "the port is taken"),
+            ))
         }));
     let recovered = manager.recover(300).unwrap();
     assert_eq!(recovered.finished, vec![id("c2")]);
@@ -5747,7 +5752,7 @@ fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
     // down looks like.
     let manager = manager.with_preflight(Box::new(|_: &Snapshot| {
         Err(crate::MachineRefusal::Bind(
-            "127.0.0.1:5300 is already in use".to_string(),
+            crate::command::SettingRefusal::new("listen", "127.0.0.1:5300 is already in use"),
         ))
     }));
     let recovered = manager.recover(300).unwrap();

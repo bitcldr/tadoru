@@ -22,8 +22,9 @@ use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use config::Snapshot;
+use config::command::SettingRefusal;
 use pipeline::DnsService;
-use tadoru_core::Transport;
+use tadoru_core::{ListenList, Transport};
 use tokio::task::JoinHandle;
 
 use crate::certificates;
@@ -129,6 +130,14 @@ impl TcpDoor {
         match self {
             Self::Api => "API",
             Self::Console => "console",
+        }
+    }
+
+    /// The list of `node.toml` that names the addresses of this door.
+    fn setting(self) -> &'static str {
+        match self {
+            Self::Api => "api_listen",
+            Self::Console => "console_listen",
         }
     }
 }
@@ -907,13 +916,18 @@ impl Listeners {
     ///
     /// This is the bind half of the preflight. It runs on the thread that submits the command,
     /// with the configuration lock held and no async runtime, which is why the binds are
-    /// synchronous. It refuses only a bind.
+    /// synchronous. It refuses only a bind, and names the setting of `node.toml` that asked for it:
+    /// the list of the entry, `http_socket`, or `tls_self_signed`.
     ///
     /// An address that is already served is not rebound. `SO_REUSEPORT` would
     /// allow it, and binding a second set of sockets for an address that is
     /// already answering would spread that address's traffic across sockets
     /// nobody is going to serve.
-    pub fn bind_checked(&self, snapshot: &Snapshot, certificate: Built) -> Result<(), String> {
+    pub fn bind_checked(
+        &self,
+        snapshot: &Snapshot,
+        certificate: Built,
+    ) -> Result<(), SettingRefusal> {
         // Whatever a previous preflight left belonged to a command that was
         // refused, and its sockets are still bound. They go **before** anything
         // is bound here, or this bind fails against our own leftovers when the
@@ -938,6 +952,8 @@ impl Listeners {
         let options = SocketOptions::of(&snapshot.node);
 
         let mut prepared = Vec::new();
+        let refused =
+            |list: ListenList| move |words: String| SettingRefusal::new(list.setting(), words);
         // Each list is keyed by the address of its entries.
         for entry in snapshot.node.listen() {
             let address = entry.address();
@@ -945,9 +961,11 @@ impl Listeners {
                 continue;
             }
             let udp = server::udp::bind_all_with(entry, workers, options.buffers)
-                .map_err(|error| format!("cannot listen on {entry} over UDP: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over UDP: {error}"))
+                .map_err(refused(ListenList::Listen))?;
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {entry} over TCP: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over TCP: {error}"))
+                .map_err(refused(ListenList::Listen))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Plain { udp, tcp, workers },
@@ -964,7 +982,8 @@ impl Listeners {
             }
             // The bind of `tls.rs` is this one, under the name of its transport.
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {entry} over TLS: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over TLS: {error}"))
+                .map_err(refused(ListenList::TlsListen))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Tls(tcp),
@@ -977,7 +996,8 @@ impl Listeners {
                 continue;
             }
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {entry} over HTTPS: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over HTTPS: {error}"))
+                .map_err(refused(ListenList::HttpsListen))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Https(tcp),
@@ -994,7 +1014,8 @@ impl Listeners {
                 continue;
             }
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {entry} over HTTP: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over HTTP: {error}"))
+                .map_err(refused(ListenList::HttpListen))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Http(tcp),
@@ -1009,7 +1030,10 @@ impl Listeners {
             }
             let entry = tadoru_core::ListenEntry::new(*address, None);
             let tcp = server::tcp::bind_with(&entry, options.backlog).map_err(|error| {
-                format!("cannot listen on {address} for the ACME http-01 challenge: {error}")
+                SettingRefusal::new(
+                    "acme_http_listen",
+                    format!("cannot listen on {address} for the ACME http-01 challenge: {error}"),
+                )
             })?;
             prepared.push(Prepared {
                 address: *address,
@@ -1019,17 +1043,28 @@ impl Listeners {
         }
         // UDP, so an address and port here can also be in a TCP list. The configuration refuses one
         // that `listen` holds, because `listen` binds UDP as well.
-        for (kind, list, name) in [
-            (Kind::Quic, snapshot.node.quic_listen(), "QUIC"),
-            (Kind::Http3, snapshot.node.http3_listen(), "HTTP/3"),
+        for (kind, list, entries, name) in [
+            (
+                Kind::Quic,
+                ListenList::QuicListen,
+                snapshot.node.quic_listen(),
+                "QUIC",
+            ),
+            (
+                Kind::Http3,
+                ListenList::Http3Listen,
+                snapshot.node.http3_listen(),
+                "HTTP/3",
+            ),
         ] {
-            for entry in list {
+            for entry in entries {
                 let address = entry.address();
                 if served.contains(&(kind, address)) {
                     continue;
                 }
                 let udp = server::quic::bind_with(entry, options.buffers)
-                    .map_err(|error| format!("cannot listen on {entry} over {name}: {error}"))?;
+                    .map_err(|error| format!("cannot listen on {entry} over {name}: {error}"))
+                    .map_err(refused(list))?;
                 prepared.push(Prepared {
                     address,
                     sockets: match kind {
@@ -1051,9 +1086,12 @@ impl Listeners {
                     continue;
                 }
                 let tcp = api::tcp::bind(*address).map_err(|error| {
-                    format!(
-                        "cannot listen on {address} for the {}: {error}",
-                        door.name()
+                    SettingRefusal::new(
+                        door.setting(),
+                        format!(
+                            "cannot listen on {address} for the {}: {error}",
+                            door.name()
+                        ),
                     )
                 })?;
                 prepared.push(Prepared {
@@ -1071,7 +1109,10 @@ impl Listeners {
                     continue;
                 }
                 let udp = api::quic::bind(*address).map_err(|error| {
-                    format!("cannot listen on {address} over HTTP/3 for the console: {error}")
+                    SettingRefusal::new(
+                        TcpDoor::Console.setting(),
+                        format!("cannot listen on {address} over HTTP/3 for the console: {error}"),
+                    )
                 })?;
                 prepared.push(Prepared {
                     address: *address,
@@ -1082,8 +1123,12 @@ impl Listeners {
         }
         if snapshot.node.http_socket() && !served.contains(&(Kind::Socket, SOCKET_KEY)) {
             let path = self.runtime_dir.join(server::https::SOCKET);
-            let socket = server::https::bind_socket(&path)
-                .map_err(|error| format!("cannot listen on {}: {error}", path.display()))?;
+            let socket = server::https::bind_socket(&path).map_err(|error| {
+                SettingRefusal::new(
+                    "http_socket",
+                    format!("cannot listen on {}: {error}", path.display()),
+                )
+            })?;
             prepared.push(Prepared {
                 address: SOCKET_KEY,
                 sockets: Sockets::Socket(socket),
@@ -1095,7 +1140,10 @@ impl Listeners {
         // refused bind writes no generation.
         let certificate = match certificate {
             Certificate::SelfSigned(self_signed::Plan::Wanted(names)) => {
-                Certificate::SelfSigned(self.prepare_self_signed(names, snapshot.revision)?)
+                let plan = self
+                    .prepare_self_signed(names, snapshot.revision)
+                    .map_err(|words| SettingRefusal::new("tls_self_signed", words))?;
+                Certificate::SelfSigned(plan)
             }
             certificate => certificate,
         };
@@ -1119,8 +1167,9 @@ impl Listeners {
     /// A read that the files refuse refuses the revision, so a bad file is a refused revision
     /// rather than a failed handshake. The judgement of a file belongs to `certificates`, and this
     /// set only serves what passed. The read notes the metadata of what it opened, which the watch
-    /// compares with the paths from the commit on.
-    pub fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
+    /// compares with the paths from the commit on. A refusal names the setting of the file that
+    /// failed, such as `tls_pkcs12_file`.
+    pub fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, SettingRefusal> {
         let seen = certificates::Source::of(&snapshot.node).map(|source| {
             // The preflight waits for a read of the file in progress.
             let entered = source.is_pkcs12().then(|| self.pkcs12.enter());
@@ -1156,7 +1205,7 @@ impl Listeners {
         &self,
         snapshot: &Snapshot,
         seen: Option<certificates::Seen>,
-    ) -> Result<Built, String> {
+    ) -> Result<Built, SettingRefusal> {
         self.certificate_of(snapshot, seen).map(Built)
     }
 
@@ -1164,7 +1213,7 @@ impl Listeners {
         &self,
         snapshot: &Snapshot,
         seen: Option<certificates::Seen>,
-    ) -> Result<Certificate, String> {
+    ) -> Result<Certificate, SettingRefusal> {
         if snapshot.node.tls_self_signed() {
             return Ok(Certificate::SelfSigned(self_signed::Plan::Wanted(
                 crate::self_signed::names::Names::of_node(&snapshot.node),
@@ -1185,7 +1234,8 @@ impl Listeners {
         else {
             return Ok(Certificate::Unnamed);
         };
-        let loaded = loaded.map_err(|refused| refused.to_string())?;
+        let loaded = loaded
+            .map_err(|refused| SettingRefusal::new(refused.setting(), refused.to_string()))?;
         let read = watch::FilesRead {
             observed,
             content: loaded.content,
@@ -1198,7 +1248,13 @@ impl Listeners {
                 validity: loaded.validity,
                 leaf: loaded.leaf(),
                 notes: loaded.notes,
-                configurations: Configurations::of(loaded.key)?,
+                // A key that rustls does not take names the file that the health report names: the
+                // chain of the PEM files, or the PKCS #12 file.
+                configurations: Configurations::of(loaded.key).map_err(|words| {
+                    let setting = certificates::Source::of(&snapshot.node)
+                        .map_or("tls_certificate_file", certificates::Source::setting);
+                    SettingRefusal::new(setting, words)
+                })?,
             }),
         })
     }

@@ -614,8 +614,8 @@ impl Listeners {
     /// Probe each entry of the six lists of `node` whose device the binds of now do not hold: a
     /// new address that names a device, and a served address whose device the revision changes,
     /// removes included. Each transport of its list is probed on port 0, and
-    /// the first that fails refuses the revision with its words. Nothing is bound that stays, and
-    /// what an earlier preflight bound is left as it is.
+    /// the first that fails refuses the revision with its words and the name of its list. Nothing
+    /// is bound that stays, and what an earlier preflight bound is left as it is.
     ///
     /// A new address with no device is not probed: its bind in the preflight is the test, as
     /// before, and a dry run tests no port.
@@ -623,7 +623,10 @@ impl Listeners {
     /// A change of the device of a served address that the revision in force asks for already
     /// passed its probe, and waits for a restart. It is not probed again, so a later revision, such
     /// as an edit of a zone, is not refused for a device that went down since.
-    pub fn probe_devices(&self, node: &config::Node) -> Result<(), String> {
+    pub fn probe_devices(
+        &self,
+        node: &config::Node,
+    ) -> Result<(), config::command::SettingRefusal> {
         let served = self.devices();
         let asked = match self.asked.lock() {
             Ok(asked) => asked.clone(),
@@ -646,13 +649,16 @@ impl Listeners {
                     continue;
                 }
                 for (transport, probe) in probes(list) {
-                    probe(entry).map_err(|error| match held {
-                        Some(device) => format!(
-                            "cannot listen on {entry} over {transport}, in place of {} that is \
-                             served: {error}",
-                            ListenEntry::new(entry.address(), device.clone())
-                        ),
-                        None => format!("cannot listen on {entry} over {transport}: {error}"),
+                    probe(entry).map_err(|error| {
+                        let words = match held {
+                            Some(device) => format!(
+                                "cannot listen on {entry} over {transport}, in place of {} that \
+                                 is served: {error}",
+                                ListenEntry::new(entry.address(), device.clone())
+                            ),
+                            None => format!("cannot listen on {entry} over {transport}: {error}"),
+                        };
+                        config::command::SettingRefusal::new(list.setting(), words)
                     })?;
                 }
             }

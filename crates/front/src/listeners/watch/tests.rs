@@ -760,12 +760,13 @@ mod pkcs12 {
             .expect("an unreadable password refuses the revision");
         drop(hook);
         assert!(
-            refused.contains(
+            refused.words().contains(
                 "its password secrets/node/tls_pkcs12_password is unreadable: the mode of the \
                  file is not 0600"
             ),
             "{refused}"
         );
+        assert_eq!(refused.setting(), "tls_pkcs12_file", "{refused}");
         assert_eq!(opens.get(), 0, "the file was opened");
     }
 

@@ -38,8 +38,18 @@ pub(crate) fn server_holding(
     text: &str,
     files: &[(&str, &str)],
 ) -> Server {
+    server_holding_under(hold, text, files, false)
+}
+
+/// [`server_holding`], with roots relative to the current directory where `relative` is set.
+pub(crate) fn server_holding_under(
+    hold: Arc<crate::testing::Hold>,
+    text: &str,
+    files: &[(&str, &str)],
+    relative: bool,
+) -> Server {
     let (dir, state, manager, _token, writer) =
-        crate::testing::served_holding(tadoru_core::Role::Admin, hold);
+        crate::testing::served_holding_under(tadoru_core::Role::Admin, hold, relative);
     drop(writer);
     served(dir, state, manager, text, files)
 }

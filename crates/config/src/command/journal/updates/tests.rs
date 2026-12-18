@@ -432,7 +432,7 @@ fn failing() -> (
     let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
         if failing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(crate::MachineRefusal::Bind(
-                "a preflight that fails".to_string(),
+                crate::command::SettingRefusal::new("listen", "a preflight that fails"),
             ));
         }
         Ok(())

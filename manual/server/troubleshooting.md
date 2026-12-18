@@ -2773,8 +2773,12 @@ the next start reads them, and a wrong file stops that start with the same line.
 setting and the file:
 
 ```
-tadoru: ./data/config, setting configuration: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
+tadoru: ./data/config/node.toml, setting tls_private_key_file: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
 ```
+
+The refusal of the change names `node.toml` as its `file`, and the setting of the file that is
+wrong as its `setting`: `tls_certificate_file` or `tls_private_key_file`. A key that is not the key
+of the first certificate names `tls_certificate_file`, because the leaf goes first in that file.
 
 The server also looks at both files every 30 seconds, and reads them where one changed. A file that
 is wrong then leaves the old certificate serving. The log shows the warning `the TLS certificate
@@ -2811,8 +2815,11 @@ health report reads `reload_failed` with no `expires_at` until a read serves. Th
 setting and the file:
 
 ```
-tadoru: ./data/config, setting configuration: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with tadoru secret set tls_pkcs12_password, which asks the server while it runs and writes the file with it stopped
+tadoru: ./data/config/node.toml, setting tls_pkcs12_file: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with tadoru secret set tls_pkcs12_password, which asks the server while it runs and writes the file with it stopped
 ```
+
+Each refusal of the file or of its password names `node.toml` as its `file` and `tls_pkcs12_file`
+as its `setting`.
 
 The file takes the rules of a key file: root or the account that runs the server owns it, it gives
 nothing to other users and no write to its group, and it holds 64 KiB at most. The refusals of
@@ -3293,8 +3300,13 @@ cannot listen on 10.8.0.1:53@wg0 over UDP: the kernel refused to bind the socket
   `CAP_NET_RAW`. The service does not hold it. Run Linux 5.7 or later, or check the security
   policy of the host where the kernel is newer.
 
-The revision is refused, and the one before it keeps serving. At a start, the same message stops
-the start: `the configuration that is running cannot be served: cannot listen on ...`.
+The revision is refused, and the one before it keeps serving. The refusal names `node.toml` as its
+`file` and the list of the entry as its `setting`, such as `listen` or `tls_listen`, so the history
+of the revisions reads `node.toml, setting listen: cannot listen on ...`. A bind that fails, as
+below, names its list the same way: `listen`, `tls_listen`, `https_listen`, `http_listen`,
+`quic_listen`, `http3_listen`, `acme_http_listen`, `console_listen` or `api_listen`, and the
+socket of the proxy names `http_socket`. At a start, the same message stops the start: `the
+configuration that is running cannot be served: cannot listen on ...`.
 
 ## A listener on a device that answers nothing
 
@@ -3384,7 +3396,7 @@ cannot listen on 192.168.1.2:853 over QUIC: Address already in use (os error 98)
 ```
 
 Find the program with `sudo ss -ulpn 'sport = :853'`, or `lsof -iUDP:853` on macOS. The revision is
-refused, and the one before it keeps serving.
+refused, and the one before it keeps serving. The refusal names `node.toml` and `quic_listen`.
 
 The three numbers are refused outside their ranges, as any setting is. For example:
 
@@ -4108,7 +4120,8 @@ certificate whose files the copy holds. This rests on the server alone writing `
 ## A self-signed certificate that does not serve
 
 With `tls_self_signed = true`, the server keeps its certificate in `pki/self-signed/` of the state
-root. Each line below starts with `tls_self_signed:`.
+root. Each line below starts with `tls_self_signed:`. A revision that one of them refuses names
+`node.toml` as its `file` and `tls_self_signed` as its `setting`.
 
 | The line says | What it means, and what to do |
 | ------------- | ----------------------------- |
@@ -4725,8 +4738,10 @@ The words of a refused change name no root of the server. The record of the chan
 `GET /api/revisions` shows them, and a retry with its key answers them in `already-refused`.
 They name a file of the configuration by its path inside the config root, such as
 `clients.toml`, and a root itself by its name, such as `the state root`. Where the check of the
-server refused the change, such as for a certificate file that does not read, the file is
-`configuration` and the words are those of the check.
+server refused the change for a certificate file, a device or a bind, the file is `node.toml`, the
+setting is the setting of the file or the list of the entry, and the words are those of the check.
+Where it refused the change for another reason, such as a forwarder that points back at this
+server, the file and the setting are `configuration`.
 
 The delete of a list file quotes none of those words. Where the check refused it, the answer says
 so and names the `setting`, and `GET /api/revisions` shows why. A retry with its key answers the

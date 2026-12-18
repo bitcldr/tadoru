@@ -401,7 +401,10 @@ fn a_dry_run_says_what_the_save_says() {
     crate::command::hand_edit::uncheck_hand_edits();
     let refuses = |snapshot: &crate::live::Snapshot| match snapshot.server.max_retries() {
         7 => Err(crate::MachineRefusal::Certificate(
-            "the certificate does not read".to_string(),
+            crate::command::SettingRefusal::new(
+                "tls_certificate_file",
+                "the certificate does not read",
+            ),
         )),
         _ => Ok(()),
     };

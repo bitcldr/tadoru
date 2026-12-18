@@ -1459,7 +1459,9 @@ pub(crate) mod testing {
     /// a change holds the lock of the applier, rather than on time.
     ///
     /// While `refusing` is set, both halves of the preflight refuse a set with `max_retries = 7`,
-    /// as the binary refuses a certificate file that does not read, for a test of the dry run.
+    /// as the binary refuses a certificate file that does not read, for a test of the dry run. A
+    /// set with `max_retries = 8` they refuse as a rule of the node, which names no setting of
+    /// `node.toml`.
     #[derive(Debug, Default)]
     pub(crate) struct Hold {
         pub(crate) held: std::sync::atomic::AtomicBool,
@@ -1489,8 +1491,18 @@ pub(crate) mod testing {
             if self.refusing.load(std::sync::atomic::Ordering::SeqCst)
                 && snapshot.server.max_retries() == 7
             {
-                return Err(config::MachineRefusal::Certificate(String::from(
-                    "the certificate file does not read",
+                return Err(config::MachineRefusal::Certificate(
+                    config::command::SettingRefusal::new(
+                        "tls_certificate_file",
+                        "the certificate file does not read",
+                    ),
+                ));
+            }
+            if self.refusing.load(std::sync::atomic::Ordering::SeqCst)
+                && snapshot.server.max_retries() == 8
+            {
+                return Err(config::MachineRefusal::Node(String::from(
+                    "server.toml: a forwarder points back at this server",
                 )));
             }
             Ok(())
@@ -1509,9 +1521,36 @@ pub(crate) mod testing {
         String,
         LogHold,
     ) {
+        served_holding_under(role, hold, false)
+    }
+
+    /// [`served_holding`], with the roots written relative to the current directory where
+    /// `relative` is set, as a root of `--data ./data` is.
+    pub(crate) fn served_holding_under(
+        role: tadoru_core::Role,
+        hold: Arc<Hold>,
+        relative: bool,
+    ) -> (
+        tempfile::TempDir,
+        ApiState,
+        Arc<ConfigManager>,
+        String,
+        LogHold,
+    ) {
         let dir = tempfile::tempdir().unwrap();
+        // The path of the temporary directory from the current one: up to `/`, then down.
+        let base = match relative {
+            true => std::env::current_dir()
+                .unwrap()
+                .components()
+                .skip(1)
+                .map(|_| std::path::Component::ParentDir)
+                .collect::<std::path::PathBuf>()
+                .join(dir.path().strip_prefix("/").unwrap()),
+            false => dir.path().to_path_buf(),
+        };
         let decided = |name: &str| config::Decided {
-            path: dir.path().join(name),
+            path: base.join(name),
             source: config::Source::Flag,
         };
         let roots = config::Roots {

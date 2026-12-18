@@ -106,8 +106,17 @@ fn snapshot(revision: u64, text: &str) -> config::Snapshot {
 }
 
 impl Node {
-    /// The two halves of the preflight.
+    /// The two halves of the preflight, with the words of a refusal.
     fn prepare(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+        self.refusal_of(snapshot)
+            .map_err(|refused| refused.words().to_owned())
+    }
+
+    /// The two halves of the preflight, with the refusal and its setting.
+    fn refusal_of(
+        &self,
+        snapshot: &config::Snapshot,
+    ) -> Result<(), config::command::SettingRefusal> {
         let built = self.listeners.certificate_for(snapshot)?;
         self.listeners.bind_checked(snapshot, built)
     }
@@ -1112,7 +1121,9 @@ async fn a_busy_store_at_its_open_is_busy_and_not_damaged() {
     let node = node(root.path(), &trusted());
     let (plain, tls) = (free_address(), free_address());
     let hold = backup_hold(root.path());
-    let refused = node.prepare(&signed(1, plain, &[tls], "")).unwrap_err();
+    let refused = node.refusal_of(&signed(1, plain, &[tls], "")).unwrap_err();
+    assert_eq!(refused.setting(), "tls_self_signed", "{refused}");
+    let refused = refused.words();
     assert!(refused.starts_with("tls_self_signed: "), "{refused}");
     assert!(refused.contains("is busy"), "{refused}");
     assert!(!refused.contains("start again"), "{refused}");

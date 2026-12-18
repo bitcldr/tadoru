@@ -31,15 +31,62 @@ pub enum MachineRefusal {
     /// An encrypted forwarder where the trust store of the machine gave no root.
     #[error("{0}")]
     TrustStore(String),
-    /// The certificate files of the TLS listeners do not read, or are not safe to serve.
+    /// The certificate files of the TLS listeners do not read, or are not safe to serve. The
+    /// setting is that of the file, such as `tls_pkcs12_file`.
     #[error("{0}")]
-    Certificate(String),
-    /// A device that a listen entry names does not take the probe.
+    Certificate(SettingRefusal),
+    /// A device that a listen entry names does not take the probe. The setting is the list of the
+    /// entry, such as `listen`.
     #[error("{0}")]
-    Device(String),
-    /// A listener does not bind. Only a preflight gives it, because a check binds nothing.
+    Device(SettingRefusal),
+    /// A listener does not bind. Only a preflight gives it, because a check binds nothing. The
+    /// setting is the list of the entry, such as `tls_listen`, or `http_socket` or
+    /// `tls_self_signed`.
     #[error("{0}")]
-    Bind(String),
+    Bind(SettingRefusal),
+}
+
+impl MachineRefusal {
+    /// The setting of `node.toml` that this refusal is about, or `None` where it is about the
+    /// configuration as a whole: a rule of `node.toml` or across the files, or the trust store.
+    pub fn setting(&self) -> Option<&'static str> {
+        match self {
+            Self::Node(_) | Self::TrustStore(_) => None,
+            Self::Certificate(refused) | Self::Device(refused) | Self::Bind(refused) => {
+                Some(refused.setting)
+            }
+        }
+    }
+}
+
+/// The words of a refusal of this machine, with the setting of `node.toml` that they are about: a
+/// listen list, or the setting of a certificate file. It shows its words alone, which name the
+/// entry or the file.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{words}")]
+pub struct SettingRefusal {
+    setting: &'static str,
+    words: String,
+}
+
+impl SettingRefusal {
+    /// The refusal of `setting` with `words`.
+    pub fn new(setting: &'static str, words: impl Into<String>) -> Self {
+        Self {
+            setting,
+            words: words.into(),
+        }
+    }
+
+    /// The setting of `node.toml` that the refusal is about.
+    pub fn setting(&self) -> &'static str {
+        self.setting
+    }
+
+    /// The words of the refusal.
+    pub fn words(&self) -> &str {
+        &self.words
+    }
 }
 
 /// What has to succeed before a generation becomes current.
@@ -146,29 +193,48 @@ pub trait UpdatesWaiting: Send + Sync {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::MachineRefusal;
+    use super::{MachineRefusal, SettingRefusal};
     use crate::command::CommandError;
     use crate::command::tests::{command, id, manager, replace};
 
     /// How a stage makes its refusal from its words.
     type Stage = fn(String) -> MachineRefusal;
 
+    /// The five stages, each with its words, and the file and the setting that its refusal names:
+    /// the config root and `configuration` for a rule of the node and the trust store, and
+    /// `node.toml` and its setting for a certificate file, a device and a bind.
+    fn stages() -> [(Stage, &'static str, Option<&'static str>); 5] {
+        [
+            (MachineRefusal::Node, "node.toml: the node refuses it", None),
+            (
+                MachineRefusal::TrustStore,
+                "server.toml: no root checks it",
+                None,
+            ),
+            (
+                |words| MachineRefusal::Certificate(SettingRefusal::new("tls_pkcs12_file", words)),
+                "the certificate file does not read",
+                Some("tls_pkcs12_file"),
+            ),
+            (
+                |words| MachineRefusal::Device(SettingRefusal::new("listen", words)),
+                "no device named it exists",
+                Some("listen"),
+            ),
+            (
+                |words| MachineRefusal::Bind(SettingRefusal::new("tls_listen", words)),
+                "the port is in use",
+                Some("tls_listen"),
+            ),
+        ]
+    }
+
     /// A save that a preflight refuses keeps the words of the refusal alone, whatever its stage, in
     /// the error of the save and in the row of the ledger. So the stage of a refusal never shows in
     /// what the operator reads. Break: give one variant a prefix, such as `#[error("bind: {0}")]`.
     #[test]
     fn a_refusal_reads_as_its_words_alone_at_every_stage() {
-        let cases: [(Stage, &str); 5] = [
-            (MachineRefusal::Node, "node.toml: the node refuses it"),
-            (MachineRefusal::TrustStore, "server.toml: no root checks it"),
-            (
-                MachineRefusal::Certificate,
-                "the certificate file does not read",
-            ),
-            (MachineRefusal::Device, "no device named it exists"),
-            (MachineRefusal::Bind, "the port is in use"),
-        ];
-        for (stage, words) in cases {
+        for (stage, words, setting) in stages() {
             let (_dir, manager) = manager();
             let manager =
                 manager.with_preflight(Box::new(move |snapshot: &crate::Snapshot| match snapshot
@@ -194,10 +260,47 @@ mod tests {
             else {
                 panic!("a refusal in the ledger: {words}");
             };
-            assert_eq!(
-                problem,
-                format!("configuration, setting configuration: {words}")
-            );
+            let named = match setting {
+                Some(setting) => format!("node.toml, setting {setting}"),
+                None => String::from("configuration, setting configuration"),
+            };
+            assert_eq!(problem, format!("{named}: {words}"));
+        }
+    }
+
+    /// A refusal of a certificate file, of a device or of a bind names `node.toml` under the config
+    /// root and the setting that the binary gave, in the save and in the dry run alike. A rule of
+    /// the node and the trust store name the config root and `configuration`. Break: name the
+    /// config root and `configuration` for every stage in `hook_refusal`.
+    #[test]
+    fn a_refusal_of_the_machine_names_the_setting_of_node_toml() {
+        for (stage, words, setting) in stages() {
+            let (_dir, manager) = manager();
+            let refuses = move |snapshot: &crate::Snapshot| match snapshot.server.max_retries() {
+                7 => Err(stage(words.to_string())),
+                _ => Ok(()),
+            };
+            let manager = manager
+                .with_preflight(Box::new(refuses))
+                .with_check(Box::new(refuses));
+            manager.adopt(100).unwrap();
+            let root = manager.roots().config.path.clone();
+            let (file, named) = match setting {
+                Some(setting) => (root.join(crate::node::FILE), setting),
+                None => (root, "configuration"),
+            };
+            let change = command("refused", replace("server.toml", "max_retries = 7\n"));
+            let checked = manager.check(&change, true, 200).outcome.map(drop);
+            let saved = manager.submit(change, 200).map(drop);
+            for answer in [checked, saved] {
+                let Err(CommandError::Invalid(invalid)) = answer else {
+                    panic!("not a refusal of the configuration: {answer:?}");
+                };
+                assert_eq!(invalid.file, file, "{words}");
+                assert_eq!(invalid.setting.as_deref(), Some(named), "{words}");
+                assert_eq!(invalid.problem, words);
+                assert_eq!(invalid.line, None);
+            }
         }
     }
 }
