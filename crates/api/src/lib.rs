@@ -2306,7 +2306,13 @@ mod tests {
         let key = &schemas["TransferAllow"]["properties"]["key"];
         assert_eq!(key["minItems"], 1, "{key}");
         assert_eq!(key["maxItems"], 8, "{key}");
-        // A rule names `from`, `key` or both, so neither is required alone.
+        let pins = &schemas["TransferAllow"]["properties"]["client_certificate"];
+        assert_eq!(pins["minItems"], 1, "{pins}");
+        assert_eq!(pins["maxItems"], 8, "{pins}");
+        let encrypted = &schemas["TransferAllow"]["properties"]["encrypted"];
+        assert_eq!(encrypted["default"], false, "{encrypted}");
+        // A rule names `from`, `key`, `client_certificate`, or more than one, so none is required
+        // alone.
         assert!(
             schemas["TransferAllow"]["required"]
                 .as_array()
@@ -2314,12 +2320,12 @@ mod tests {
             "{}",
             schemas["TransferAllow"]
         );
+        // The row of a rule holds `encrypted` always, and each condition where the rule names it.
         let row = &schemas["TransferRuleRow"];
-        assert!(
-            row["required"].as_array().is_none_or(Vec::is_empty),
-            "{row}"
-        );
+        assert_eq!(row["required"], serde_json::json!(["encrypted"]), "{row}");
         assert!(row["properties"]["key"].is_object(), "{row}");
+        assert!(row["properties"]["client_certificate"].is_object(), "{row}");
+        assert!(row["properties"]["encrypted"].is_object(), "{row}");
     }
 
     /// The socket is served, answers, and carries the mode that keeps it to the

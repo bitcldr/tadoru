@@ -1,7 +1,7 @@
 //! Who can have a secondary forward a signed update to its primaries: the `[[update.forward]]`
 //! rules of its `zone.toml`.
 //!
-//! A rule names `from`, `key` or both, as a rule of a transfer does. Two kinds of signed update
+//! A rule names `from`, `key` or both, and never a channel or a pin. Two kinds of signed update
 //! meet the rules, and each has its own judge, which takes another type: a caller builds the
 //! [`Requester`] of the first from a TSIG check that passed, and gives the second an address and
 //! the name that the update claims.
@@ -36,9 +36,11 @@ impl UpdateForward {
     /// The most rules that one `zone.toml` holds.
     pub const MAX_RULES: usize = 8;
 
-    /// These rules, or `None` past [`UpdateForward::MAX_RULES`].
+    /// These rules, or `None` past [`UpdateForward::MAX_RULES`], or where a rule asks for an
+    /// encrypted channel: an update has no channel that a rule of a forward judges, so such a rule
+    /// would forward from a plain one.
     pub fn new(rules: Vec<TransferRule>) -> Option<Self> {
-        if rules.len() > Self::MAX_RULES {
+        if rules.len() > Self::MAX_RULES || rules.iter().any(TransferRule::encrypted_only) {
             return None;
         }
         TransferRules::new(rules).map(|rules| Self { rules })

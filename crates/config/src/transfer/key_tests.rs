@@ -115,7 +115,7 @@ fn each_refusal_of_a_key_names_its_place() {
     for (file, head, table) in FILES {
         let refused = |lines: &str| check(file, &text(head, table, &[lines])).unwrap_err();
         let cases: [(&str, String, &str); 7] = [
-            ("", String::new(), "names no network and no key"),
+            ("", String::new(), "names no network, no key and no pin"),
             ("key = []\n", String::from(".key"), "names no key"),
             (
                 "key = [\"a.example\", \"b.example\", \"c.example\", \"d.example\", \"e.example\", \

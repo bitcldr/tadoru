@@ -817,8 +817,8 @@ pub struct ZoneTransfer {
 #[serde(deny_unknown_fields)]
 pub struct TransferAllow {
     /// The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
-    /// `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key` or
-    /// both.
+    /// `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key`,
+    /// `client_certificate`, or more than one of them.
     pub from: Option<Vec<String>>,
     /// The TSIG keys that sign the request: the names of 1 to 8 keys, each a domain name of at most
     /// 128 octets in wire format, with or without its last dot, in any case. A request signed by
@@ -827,6 +827,21 @@ pub struct TransferAllow {
     /// nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and
     /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
     pub key: Option<Vec<String>>,
+    /// `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`
+    /// by default, which takes any channel, and a block that a route writes leaves it out at
+    /// `false`. It is never a rule alone: a rule with it names `from`,
+    /// `key` or `client_certificate` too. In this build no transfer runs over TLS or QUIC yet, so
+    /// a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+    /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+    pub encrypted: Option<bool>,
+    /// The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each
+    /// the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44
+    /// characters. A request matches where it comes over TLS or QUIC with a certificate whose key
+    /// is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says. In
+    /// this build no transfer runs over TLS or QUIC yet, and no listener asks for a certificate,
+    /// so a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+    /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+    pub client_certificate: Option<Vec<String>>,
 }
 
 /// One `[[forward]]`: a suffix, and where the names inside it go.
@@ -1937,6 +1952,10 @@ mod tests {
         out.extend(settings(&TransferAllow {
             from: Some(vec![String::from("192.0.2.53")]),
             key: Some(vec![String::from("xfr.example.com")]),
+            encrypted: Some(true),
+            client_certificate: Some(vec![String::from(
+                "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+            )]),
         }));
         out
     }

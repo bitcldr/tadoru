@@ -42,6 +42,11 @@ fn open_zones_allow_a() -> String {
 /// - `closed.example`, with `[transfer]` and no rule;
 /// - `narrow.example`, with no rule of its own and a `query_from` that leaves A out.
 fn service_of(server: &str) -> (tempfile::TempDir, DnsService) {
+    service_with(server, "[[transfer.allow]]\nfrom = [\"198.51.100.0/24\"]\n")
+}
+
+/// [`service_of`] where the rules of `own.example` are `own` in place of the one that allows B.
+fn service_with(server: &str, own: &str) -> (tempfile::TempDir, DnsService) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
         path: dir.path().join(name),
@@ -57,11 +62,7 @@ fn service_of(server: &str) -> (tempfile::TempDir, DnsService) {
     config::prepare(&roots).unwrap();
     for (id, apex, keys) in [
         ("open", "open.example", ""),
-        (
-            "own",
-            "own.example",
-            "[[transfer.allow]]\nfrom = [\"198.51.100.0/24\"]\n",
-        ),
+        ("own", "own.example", own),
         ("closed", "closed.example", "[transfer]\nallow = []\n"),
         (
             "narrow",
@@ -275,4 +276,36 @@ async fn an_allowed_client_reads_the_zone_back_whole() {
             ("open.example.".to_owned(), RecordType::NS),
         ]
     );
+}
+
+/// A rule that needs TLS or QUIC never lets a plain TCP transfer in, in `[zones]` and in a zone of
+/// its own, though the address is in its `from`: `encrypted = true`, and a pin. No transfer runs
+/// over TLS or QUIC in this build, so such a rule allows nobody. The control is each rule without
+/// the key, which transfers. Break: `allows` that drops the condition of the channel.
+#[tokio::test]
+async fn a_rule_that_needs_an_encrypted_channel_refuses_plain_tcp() {
+    let pin = format!(
+        "client_certificate = [{:?}]\n",
+        dns_proto::KeyPin::new([7; 32]).to_string()
+    );
+    let open = "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\n";
+    for (channel, wanted) in [
+        ("", Verdict::Transfer),
+        ("encrypted = true\n", Verdict::Refused),
+        (pin.as_str(), Verdict::Refused),
+    ] {
+        let server = format!("{open}{ZONES_ALLOW_A}{channel}");
+        let own = format!("[[transfer.allow]]\nfrom = [\"198.51.100.0/24\"]\n{channel}");
+        let (_dir, service) = service_with(&server, &own);
+        assert_eq!(
+            verdict(&service, "open.example", A).await,
+            wanted,
+            "[zones] with {channel:?}"
+        );
+        assert_eq!(
+            verdict(&service, "own.example", B).await,
+            wanted,
+            "the zone with {channel:?}"
+        );
+    }
 }

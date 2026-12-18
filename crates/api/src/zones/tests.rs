@@ -1063,8 +1063,8 @@ async fn one_zone_gives_the_rules_of_transfers_of_its_own_file() {
     assert_eq!(
         own["transfer"],
         serde_json::json!({"allow": [
-            {"from": ["198.51.100.0/28"]},
-            {"from": ["192.0.2.53", "2001:db8::53"]},
+            {"from": ["198.51.100.0/28"], "encrypted": false},
+            {"from": ["192.0.2.53", "2001:db8::53"], "encrypted": false},
         ]}),
         "{own}"
     );
@@ -1692,8 +1692,9 @@ fn the_optional_fields_of_a_row_are_never_null() {
 
 /// Each field of `replication` is required and nullable in the structure of the schema, so a
 /// client generated from it tells `null`, which takes what `[zones]` names, from a value. The
-/// table holds `allow`, never null, and a rule holds `from`, `key` or both, so neither is
-/// required alone. Control: `#[schema(nullable = false)]` on a field fails it.
+/// table holds `allow`, never null, and a rule holds `from`, `key`, `client_certificate`, or more
+/// than one, so none of them is required alone, and `encrypted` is always there. Control:
+/// `#[schema(nullable = false)]` on a field fails it.
 #[test]
 fn the_fields_of_replication_are_required_and_nullable() {
     use utoipa::OpenApi as _;
@@ -1717,16 +1718,22 @@ fn the_fields_of_replication_are_required_and_nullable() {
     assert_eq!(required(table), ["allow"]);
     assert!(!crate::reference::nullable(&table["properties"]["allow"]));
     let rule = &schemas["TransferRuleRow"];
-    assert!(
-        rule["required"].as_array().is_none_or(Vec::is_empty),
-        "{rule}"
-    );
-    for field in ["from", "key"] {
+    // `encrypted` is always in the answer, and the conditions are there where the rule names them.
+    assert_eq!(required(rule), ["encrypted"], "{rule}");
+    for field in ["from", "key", "encrypted", "client_certificate"] {
         assert!(
             !crate::reference::nullable(&rule["properties"][field]),
             "{field}: {rule}"
         );
     }
+    // A rule of a profile has neither of the two until a profile takes them.
+    let profile = &schemas["ProfileRuleRow"];
+    assert!(
+        profile["required"].as_array().is_none_or(Vec::is_empty),
+        "{profile}"
+    );
+    let fields: Vec<&String> = profile["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["from", "key"], "{profile}");
 }
 
 /// `set` of `ns_ttl` is required and nullable in the schema, so a client tells an inherited

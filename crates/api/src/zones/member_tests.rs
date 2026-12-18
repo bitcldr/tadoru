@@ -51,7 +51,7 @@ async fn a_member_that_takes_member_notify_shows_no_replication_notify() {
     assert_eq!(row["notify"], serde_json::json!(["192.0.2.81:53"]), "{row}");
     assert_eq!(
         row["transfer"],
-        serde_json::json!({"allow": [{"from": ["10.2.0.0/16"]}]}),
+        serde_json::json!({"allow": [{"from": ["10.2.0.0/16"], "encrypted": false}]}),
         "{row}"
     );
 }

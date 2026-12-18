@@ -419,6 +419,23 @@ fn settings_of(
              zone.toml of the member",
         ));
     }
+    // The channel of a rule of a profile waits for the catalogs over TLS, so `encrypted` and
+    // `client_certificate` are refused there, `encrypted = false` included. The `zone.toml` of
+    // the member takes both.
+    for (at, rule) in written.unwrap_or_default().iter().enumerate() {
+        let channel = [
+            ("encrypted", rule.encrypted.is_some()),
+            ("client_certificate", rule.client_certificate.is_some()),
+        ];
+        if let Some((key, _)) = channel.iter().find(|(_, written)| *written) {
+            return Err(ConfigError::invalid(
+                meta,
+                &setting(&format!("transfer.allow[{at}].{key}")),
+                "a rule of a member names no channel and no client certificate in this build. \
+                 Write the rule in the zone.toml of the member",
+            ));
+        }
+    }
     let transfer =
         crate::transfer::rules_of(meta, &setting("transfer.allow"), table.transfer.as_ref())?;
     let notify_from = table

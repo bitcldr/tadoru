@@ -932,7 +932,8 @@ fn a_component_requires_what_its_rules_mark() {
     assert_eq!(held("Blocking"), every);
     assert_eq!(held("ClientsClient"), ["name"]);
     assert_eq!(held("ClientsGroup"), ["name", "sources"]);
-    // A rule names `from`, `key` or both, so neither is required alone.
+    // A rule names `from`, `key`, `client_certificate`, or more than one, so none is required
+    // alone.
     assert!(held("TransferAllow").is_empty());
     assert!(held("Clients").is_empty());
 }

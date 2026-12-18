@@ -487,8 +487,9 @@ pub fn warnings(
 
 /// Whether a client at `address` can transfer `zone` by its own rules and its own `query_from`:
 /// those of the zone where it names them, and else those of `[zones]`, as the query path reads
-/// them. A target is a secondary, which signs where a rule asks for a key, so a rule with `key`
-/// reaches each address of its `from`, or every address where it has none.
+/// them. A target is a secondary, which signs where a rule asks for a key and comes over TLS or
+/// QUIC where a rule asks for that, so a rule with `key`, `encrypted` or a pin reaches each address
+/// of its `from`, or every address where it has none.
 fn reaches(zone: &Zone, defaults: &ZoneDefaults, address: IpAddr) -> bool {
     let rules = zone.overrides().transfer().unwrap_or(defaults.transfer());
     let query_from = zone

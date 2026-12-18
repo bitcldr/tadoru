@@ -17,8 +17,11 @@ use crate::rules::{Limit, Rule};
 use crate::zone_defaults::ZoneDefaults;
 
 mod catalog;
+mod channel;
 
 pub use catalog::{CatalogWarning, catalog_warnings};
+pub(crate) use channel::pins_of;
+pub use channel::{ChannelWarning, channel_warnings};
 
 // The count of a rule is checked here before `client_ranges` reads the entries, so the bound that a
 // client list of the file carries must not be below the bound of a rule.
@@ -37,8 +40,8 @@ impl raw::ZoneTransfer {
 }
 
 impl raw::TransferAllow {
-    /// The rule of each key of one `[[transfer.allow]]`. Neither is required alone: a rule names
-    /// `from`, `key` or both, which [`rules_of`] checks.
+    /// The rule of each key of one `[[transfer.allow]]`. None is required alone: a rule names
+    /// `from`, `key`, `client_certificate`, or more than one, which [`rules_of`] checks.
     pub const RULES: &'static [Rule] = &[
         Rule::of(
             "from",
@@ -52,6 +55,18 @@ impl raw::TransferAllow {
             &[
                 Limit::LeastItems(1),
                 Limit::MostItems(TransferRule::MAX_KEYS),
+            ],
+        ),
+        // Left out at `false` even where the file wrote it, as `private` of a `[[source]]`, so a
+        // file that a route writes back keeps no key that an older build refuses.
+        Rule::of("encrypted", &[])
+            .with_default("false")
+            .left_out_at_default(),
+        Rule::of(
+            "client_certificate",
+            &[
+                Limit::LeastItems(1),
+                Limit::MostItems(TransferRule::MAX_CLIENT_KEYS),
             ],
         ),
     ];
@@ -88,12 +103,25 @@ pub(crate) fn rules_of(
     }
     let mut rules = Vec::with_capacity(written.len());
     for (at, rule) in written.iter().enumerate() {
-        if rule.from.is_none() && rule.key.is_none() {
+        if rule.from.is_none() && rule.key.is_none() && rule.client_certificate.is_none() {
+            // `encrypted` alone would allow every client of an encrypted channel.
+            let words = match rule.encrypted {
+                Some(true) => {
+                    "names `encrypted` and no network, no key and no pin, so it would allow every \
+                     client over TLS or QUIC. A rule names who can transfer the zone: the \
+                     networks of `from`, the TSIG keys of `key`, the pins of \
+                     `client_certificate`, or more than one"
+                }
+                _ => {
+                    "names no network, no key and no pin. A rule names who can transfer the zone: \
+                     the networks of `from`, the TSIG keys of `key`, the pins of \
+                     `client_certificate`, or more than one"
+                }
+            };
             return Err(ConfigError::invalid(
                 file,
                 &format!("{setting}[{at}]"),
-                "names no network and no key. A rule names who can transfer the zone: the \
-                 networks of `from`, the TSIG keys of `key`, or both",
+                words,
             ));
         }
         let networks = match rule.from.as_deref() {
@@ -104,16 +132,27 @@ pub(crate) fn rules_of(
             None => Vec::new(),
             Some(names) => keys_of_rule(file, &format!("{setting}[{at}].key"), names)?,
         };
-        // The checks above leave `TransferRule::with_keys` nothing to refuse. Its guard stays, so
-        // a rule of no condition, which would allow every client, cannot be built anywhere else.
-        let checked = TransferRule::with_keys(networks, keys).ok_or_else(|| {
+        let pins = match rule.client_certificate.as_deref() {
+            None => Vec::new(),
+            Some(texts) => pins_of(
+                file,
+                &format!("{setting}[{at}].client_certificate"),
+                "client_certificate",
+                texts,
+            )?,
+        };
+        // The checks above leave `TransferRule::with_client_keys` nothing to refuse. Its guard
+        // stays, so a rule of no condition, which would allow every client, cannot be built
+        // anywhere else.
+        let checked = TransferRule::with_client_keys(networks, keys, pins).ok_or_else(|| {
             ConfigError::invalid(
                 file,
                 &format!("{setting}[{at}]"),
-                "is not a rule: a rule holds 1 to 64 networks, 1 to 8 keys, or both",
+                "is not a rule: a rule holds 1 to 64 networks, 1 to 8 keys, 1 to 8 pins, or more \
+                 than one of them",
             )
         })?;
-        rules.push(checked);
+        rules.push(checked.with_encrypted(rule.encrypted.unwrap_or(false)));
     }
     TransferRules::new(rules)
         .map(Some)
@@ -627,9 +666,10 @@ pub(crate) fn warnings_with(
                 .join(crate::zones::META),
             None => PathBuf::from(crate::server::FILE),
         };
-        // A rule with `key` reaches the holders of a key alone, whatever its `from`, so the reach of
-        // a family counts the rules without `key`.
-        for warning in family_warnings(id, &unkeyed_networks_of(rules)) {
+        // A rule with `key` reaches the holders of a key alone, whatever its `from`, and a rule
+        // with a pin the holders of a client key alone, so the reach of a family counts the rules
+        // with neither.
+        for warning in family_warnings(id, &channel::open_networks_of(rules)) {
             out.push((path.clone(), warning));
         }
         // The networks that each list refuses in part, by the list, for the zone and the zones
@@ -771,7 +811,7 @@ fn sorted<'r>(rules: impl Iterator<Item = &'r TransferRule>) -> Vec<IpNet> {
 /// The warnings of a family that the rules reach whole or nearly: the whole family where the
 /// networks together hold it, and else the first network wider than the floor of its family. One at
 /// most per family. The rules are OR'd, so their reach is the union of their networks. The caller
-/// gives the networks of the rules without `key`.
+/// gives the networks of the rules without `key` and without a pin.
 fn family_warnings(id: &ZoneId, networks: &[IpNet]) -> Vec<TransferWarning> {
     let reach = Coverage::of(networks);
     let mut out = Vec::new();

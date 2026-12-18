@@ -7,7 +7,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use dns_proto::{IpNet, Name, Record, RecordType};
+use dns_proto::{IpNet, KeyPin, Name, Record, RecordType};
 
 use crate::{Origin, Zone, Zones};
 
@@ -18,13 +18,34 @@ pub use forward::UpdateForward;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod channel_tests;
+
+/// The channel that a request for a transfer came on, which the rules of `encrypted` and
+/// `client_certificate` judge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Channel {
+    /// UDP or plain TCP, or anything that is not a TLS session that this server ended. A PROXY
+    /// header that says a relay saw TLS gives a plain channel too.
+    #[default]
+    Plain,
+    /// DNS over TLS on TLS 1.3 with the ALPN `dot`, or DNS over QUIC.
+    Encrypted {
+        /// The pin of the public key of the leaf certificate that the client showed, or `None`
+        /// where it showed none.
+        client_key: Option<KeyPin>,
+    },
+}
+
 /// The client that asks for a transfer. The address is the one that `query_from` judges: the peer
 /// of the connection, or the client that a trusted PROXY header names. The key is the one whose
-/// TSIG record passed every check of the request, and `None` for a request with no record.
+/// TSIG record passed every check of the request, and `None` for a request with no record. The
+/// channel is [`Channel::Plain`] unless the caller names another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requester {
     address: IpAddr,
     key: Option<Name<'static>>,
+    channel: Channel,
 }
 
 impl Requester {
@@ -34,6 +55,7 @@ impl Requester {
         Self {
             address: address.to_canonical(),
             key: None,
+            channel: Channel::Plain,
         }
     }
 
@@ -54,16 +76,33 @@ impl Requester {
     pub fn key(&self) -> Option<&Name<'static>> {
         self.key.as_ref()
     }
+
+    /// The same client, on the channel `channel`.
+    #[must_use]
+    pub fn with_channel(self, channel: Channel) -> Self {
+        Self { channel, ..self }
+    }
+
+    /// The channel that the request came on.
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
 }
 
 /// One `[[transfer.allow]]` table, or one `[[update.forward]]`: the conditions that a client must
-/// all match. A rule has `from`, `key` or both, and never neither.
+/// all match. A rule has `from`, `key`, `client_certificate`, or more than one of them, and never
+/// none. `encrypted` is never a rule alone, because it would allow every client over TLS or QUIC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferRule {
     /// Empty where the rule has no `from`.
     networks: Vec<IpNet>,
     /// Empty where the rule has no `key`. Each once, in the order of the file.
     keys: Vec<Name<'static>>,
+    /// Whether the request must come on an encrypted channel.
+    encrypted: bool,
+    /// The pins of `client_certificate`, each once, in the order of the file. Empty where the rule
+    /// has none.
+    client_keys: Vec<KeyPin>,
 }
 
 impl TransferRule {
@@ -72,6 +111,9 @@ impl TransferRule {
 
     /// The most names of keys that the `key` of one rule holds.
     pub const MAX_KEYS: usize = 8;
+
+    /// The most pins that the `client_certificate` of one rule holds.
+    pub const MAX_CLIENT_KEYS: usize = 8;
 
     /// A rule of `from` alone, or `None` where `from` names no network, which would allow nobody,
     /// or more than [`TransferRule::MAX_NETWORKS`].
@@ -85,9 +127,35 @@ impl TransferRule {
     /// keys, and at least one of the two. `None` for a rule with neither, because a rule with no
     /// condition would allow every client.
     pub fn with_keys(networks: Vec<IpNet>, keys: Vec<Name<'static>>) -> Option<Self> {
-        let fits = networks.len() <= Self::MAX_NETWORKS && keys.len() <= Self::MAX_KEYS;
-        let holds = !networks.is_empty() || !keys.is_empty();
-        (fits && holds).then_some(Self { networks, keys })
+        Self::with_client_keys(networks, keys, Vec::new())
+    }
+
+    /// A rule of 0 to [`TransferRule::MAX_NETWORKS`] networks, 0 to [`TransferRule::MAX_KEYS`]
+    /// keys and 0 to [`TransferRule::MAX_CLIENT_KEYS`] pins of client keys, and at least one of the
+    /// three. `None` for a rule with none, because a rule with no condition would allow every
+    /// client. A rule with pins asks for an encrypted channel whatever [`TransferRule::encrypted`]
+    /// says, because a client key exists on an encrypted channel alone.
+    pub fn with_client_keys(
+        networks: Vec<IpNet>,
+        keys: Vec<Name<'static>>,
+        client_keys: Vec<KeyPin>,
+    ) -> Option<Self> {
+        let fits = networks.len() <= Self::MAX_NETWORKS
+            && keys.len() <= Self::MAX_KEYS
+            && client_keys.len() <= Self::MAX_CLIENT_KEYS;
+        let holds = !networks.is_empty() || !keys.is_empty() || !client_keys.is_empty();
+        (fits && holds).then_some(Self {
+            networks,
+            keys,
+            encrypted: false,
+            client_keys,
+        })
+    }
+
+    /// The same rule, which asks for an encrypted channel where `encrypted` is true.
+    #[must_use]
+    pub fn with_encrypted(self, encrypted: bool) -> Self {
+        Self { encrypted, ..self }
     }
 
     /// The networks of `from`, which a client comes from. Empty where the rule has no `from`.
@@ -100,6 +168,22 @@ impl TransferRule {
         &self.keys
     }
 
+    /// Whether the rule says `encrypted = true`.
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    /// The pins of `client_certificate`, in the order of the file. Empty where the rule has none.
+    pub fn client_keys(&self) -> &[KeyPin] {
+        &self.client_keys
+    }
+
+    /// Whether the rule matches a request on an encrypted channel alone: it says `encrypted =
+    /// true`, or it names a pin.
+    pub fn encrypted_only(&self) -> bool {
+        self.encrypted || !self.client_keys.is_empty()
+    }
+
     /// Whether the rule names the key `name`, in any case.
     pub fn names_key(&self, name: &Name<'_>) -> bool {
         self.keys.iter().any(|key| key == name)
@@ -107,7 +191,9 @@ impl TransferRule {
 
     /// Whether every condition of the rule matches `requester`. Where the rule has `from`, a
     /// network holds its address. Where it has `key`, one of the keys signed the request, so an
-    /// unsigned request never matches it.
+    /// unsigned request never matches it. Where it says `encrypted`, the request came on an
+    /// encrypted channel. Where it names pins, the request came on an encrypted channel with the
+    /// key of one of them, so a plain request, or one with no client certificate, never matches.
     pub fn allows(&self, requester: &Requester) -> bool {
         let from = self.networks.is_empty()
             || self
@@ -115,12 +201,20 @@ impl TransferRule {
                 .iter()
                 .any(|net| net.contains(requester.address));
         let key = self.keys.is_empty() || requester.key().is_some_and(|key| self.names_key(key));
-        from && key
+        let encrypted = !self.encrypted || matches!(requester.channel(), Channel::Encrypted { .. });
+        let client_key = self.client_keys.is_empty()
+            || matches!(
+                requester.channel(),
+                Channel::Encrypted { client_key: Some(pin) } if self.client_keys.contains(&pin)
+            );
+        from && key && encrypted && client_key
     }
 
-    /// Whether the rule can allow a client at `address` that holds the right key: it has no
-    /// `from`, or a network of it holds the address. For the warnings of NOTIFY, whose targets are
-    /// secondaries that sign where a rule asks for a key.
+    /// Whether the rule can allow a client at `address` that holds the right key and comes on the
+    /// right channel: it has no `from`, or a network of it holds the address. `key`, `encrypted`
+    /// and the pins count as able to match, because nothing knows the key or the channel of a
+    /// later request. For the warnings of NOTIFY, whose targets are secondaries that sign where a
+    /// rule asks for a key.
     pub fn reaches(&self, address: IpAddr) -> bool {
         let address = address.to_canonical();
         self.networks.is_empty() || self.networks.iter().any(|net| net.contains(address))
@@ -154,8 +248,8 @@ impl TransferRules {
         self.rules.iter().any(|rule| rule.allows(requester))
     }
 
-    /// Whether one of the rules can allow a client at `address` that holds its key
-    /// ([`TransferRule::reaches`]).
+    /// Whether one of the rules can allow a client at `address` that holds its key and comes on
+    /// its channel ([`TransferRule::reaches`]).
     pub fn reach(&self, address: IpAddr) -> bool {
         self.rules.iter().any(|rule| rule.reaches(address))
     }
@@ -168,6 +262,7 @@ impl TransferRules {
                 items::<IpNet>(rule.networks.capacity()),
                 items::<Name<'static>>(rule.keys.capacity()),
                 sum(rule.keys.iter().map(Name::heap_bound)),
+                items::<KeyPin>(rule.client_keys.capacity()),
             ])
         });
         sum([items::<TransferRule>(self.rules.capacity()), sum(networks)])

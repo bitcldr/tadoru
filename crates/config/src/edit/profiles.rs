@@ -65,8 +65,10 @@ const KEYS: &[&str] = &[
     "serial",
 ];
 
-/// The keys of one transfer rule, in the order of `raw::TransferAllow`.
-const RULE_KEYS: &[&str] = &["from", "key"];
+/// The keys of one transfer rule, in the order of `raw::TransferAllow`. A profile refuses
+/// `encrypted` and `client_certificate` in this build, so they are written for the check of the
+/// file to refuse at their place, as `key` is.
+const RULE_KEYS: &[&str] = &["from", "key", "encrypted", "client_certificate"];
 
 /// The table that `setting` names in the file at `path`, where it is `member` or `group` of
 /// `zone.toml`, read as a TOML key path.

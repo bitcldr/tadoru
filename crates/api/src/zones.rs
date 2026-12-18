@@ -440,7 +440,9 @@ pub struct TransferRow {
 }
 
 /// One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
-/// transfer the zone. A rule has `from`, `key` or both.
+/// transfer the zone. A rule has `from`, `key`, `client_certificate`, or more than one of them.
+/// Send it back as it reads, `encrypted` and `client_certificate` included, and the rule stays as
+/// it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TransferRuleRow {
     /// The networks that a client comes from, in the order of the file: 1 to 64, each an address
@@ -455,6 +457,17 @@ pub struct TransferRuleRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub key: Option<Vec<String>>,
+    /// Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always
+    /// present. In this build no transfer runs over TLS or QUIC yet, so a rule with `true` allows
+    /// nobody.
+    pub encrypted: bool,
+    /// The pins of the client certificates that the rule takes, in the order of the file: 1 to 8,
+    /// each the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64.
+    /// Absent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted`
+    /// says, so in this build it allows nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub client_certificate: Option<Vec<String>>,
 }
 
 /// One ANAME owner of a zone, and where its set stands.
@@ -1125,7 +1138,8 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
     }
 }
 
-/// The `[transfer]` table of `rules`, each rule with its networks and the names of its keys.
+/// The `[transfer]` table of `rules`, each rule with its networks, the names of its keys, its
+/// channel and its pins.
 pub(crate) fn transfer_row(rules: &zone::TransferRules) -> TransferRow {
     TransferRow {
         allow: rules
@@ -1140,6 +1154,9 @@ pub(crate) fn transfer_row(rules: &zone::TransferRules) -> TransferRow {
                         .map(|key| config::transfer::shown_key(key))
                         .collect()
                 }),
+                encrypted: rule.encrypted(),
+                client_certificate: (!rule.client_keys().is_empty())
+                    .then(|| rule.client_keys().iter().map(ToString::to_string).collect()),
             })
             .collect(),
     }

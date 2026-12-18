@@ -70,7 +70,8 @@ impl std::fmt::Display for Reach {
             (Some(network), None) => write!(out, "{network}"),
             (Some(network), Some(key)) => write!(out, "{network} with the key {}", shown_key(key)),
             (None, Some(key)) => write!(out, "any address with the key {}", shown_key(key)),
-            // No rule gives it, since a rule has `from`, `key` or both.
+            // No rule gives it: a rule with no `from` reaches any address with a key alone, and a
+            // rule of pins alone gives no reach here.
             (None, None) => out.write_str("any address"),
         }
     }

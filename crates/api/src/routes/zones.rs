@@ -147,6 +147,8 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zones::NsTtlRow,
         crate::zones::TransferRow,
         crate::zones::TransferRuleRow,
+        crate::zone_consumer::ProfileTransferRow,
+        crate::zone_consumer::ProfileRuleRow,
         crate::zones::AnameRow,
         crate::zones::AnameState,
         crate::zones::RecordsPage,

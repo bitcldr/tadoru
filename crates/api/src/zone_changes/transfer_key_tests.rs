@@ -60,8 +60,8 @@ async fn a_rule_of_a_key_goes_into_both_files_and_reads_back() {
     assert_eq!(
         row["replication"]["transfer"]["allow"],
         serde_json::json!([
-            {"key": ["xfr.example.com"]},
-            {"from": ["198.51.100.0/28"], "key": ["b.example"]},
+            {"key": ["xfr.example.com"], "encrypted": false},
+            {"from": ["198.51.100.0/28"], "key": ["b.example"], "encrypted": false},
         ]),
         "{row}"
     );
@@ -85,8 +85,10 @@ async fn a_rule_of_a_key_goes_into_both_files_and_reads_back() {
     assert_eq!(
         read_server["zones"]["transfer"]["allow"],
         serde_json::json!([
-            {"from": null, "key": ["xfr.example.com"]},
-            {"from": ["198.51.100.0/28"], "key": ["b.example"]},
+            {"from": null, "key": ["xfr.example.com"], "encrypted": false,
+             "client_certificate": null},
+            {"from": ["198.51.100.0/28"], "key": ["b.example"], "encrypted": false,
+             "client_certificate": null},
         ]),
         "{read_server}"
     );
@@ -111,7 +113,7 @@ async fn a_bad_key_name_is_refused_at_its_place_on_both_routes() {
             (
                 r#"[{"from": ["192.0.2.53"]}, {}]"#,
                 "[1]",
-                "names no network and no key",
+                "names no network, no key and no pin",
             ),
         ] {
             let before = revision(&manager);
@@ -167,7 +169,7 @@ async fn a_viewer_reads_the_same_rules_as_an_operator() {
     assert_eq!(rows[0], rows[1]);
     assert_eq!(
         rows[1].0,
-        serde_json::json!({"allow": [{"key": ["xfr.example.com"]}]})
+        serde_json::json!({"allow": [{"key": ["xfr.example.com"], "encrypted": false}]})
     );
     assert_eq!(
         rows[1].1["allow"][0]["key"],

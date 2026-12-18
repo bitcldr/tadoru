@@ -119,7 +119,7 @@ pub use stub_set::{
     LastTry, MAX_STUBS, MAX_TRY_DETAIL, REFRESH_FLOOR, RefreshAsk, RefreshAsked, StubInForce,
     StubSetError, StubSource, StubTries, StubTry, StubZone, Stubs, StubsInForce, TryOutcome,
 };
-pub use transfer::{Requester, TransferRule, TransferRules, UpdateForward};
+pub use transfer::{Channel, Requester, TransferRule, TransferRules, UpdateForward};
 pub use update::{
     Applied, Change, Ignored, MAX_UPDATE_RECORDS, NotesError, TimeChangeError, Times, TimesError,
     UpdateError,

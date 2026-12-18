@@ -69,7 +69,9 @@ fn each_refusal_of_a_rule_names_its_place() {
             "{file}"
         );
         assert!(
-            refused.problem.contains("names no network and no key"),
+            refused
+                .problem
+                .contains("names no network, no key and no pin"),
             "{refused}"
         );
         let refused = check(file, &text(head, table, &[from(&[])])).unwrap_err();
@@ -212,8 +214,10 @@ fn the_server_settings_answer_the_rules() {
     assert_eq!(
         answer["zones"]["transfer"],
         serde_json::json!({"allow": [
-            {"from": ["192.0.2.53", "2001:db8::53"], "key": null},
-            {"from": ["198.51.100.0/28"], "key": null},
+            {"from": ["192.0.2.53", "2001:db8::53"], "key": null, "encrypted": false,
+             "client_certificate": null},
+            {"from": ["198.51.100.0/28"], "key": null, "encrypted": false,
+             "client_certificate": null},
         ]})
     );
     let again = toml::to_string(&crate::raw::Server::from(&server)).unwrap();

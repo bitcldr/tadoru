@@ -223,7 +223,7 @@ async fn a_save_with_no_fault_answers_an_empty_list() {
         );
     }
     let codes = &document["components"]["schemas"]["WarningCode"]["enum"];
-    assert_eq!(codes.as_array().map(Vec::len), Some(21), "{codes}");
+    assert_eq!(codes.as_array().map(Vec::len), Some(24), "{codes}");
 }
 
 /// The ids of 70 zones.

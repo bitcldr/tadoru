@@ -880,6 +880,11 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
                                     .map(|key| crate::transfer::shown_key(key))
                                     .collect()
                             }),
+                            // Always, so a read sent back keeps a rule that needs TLS or QUIC.
+                            encrypted: Some(rule.encrypted()),
+                            client_certificate: (!rule.client_keys().is_empty()).then(|| {
+                                rule.client_keys().iter().map(ToString::to_string).collect()
+                            }),
                         })
                         .collect(),
                 ),

@@ -23,8 +23,8 @@ pub struct Rule {
     /// `id` of a `[[source]]`. A setting of the file is never required.
     pub required: bool,
     /// Whether a block that a `PATCH` writes leaves the key out at its default even where the block
-    /// of the file wrote it. Only `action` of a `[[source]]`, so a file written back never carries
-    /// `action = "block"`, which an older build refuses.
+    /// of the file wrote it: `action` and `private` of a `[[source]]`, and `encrypted` of a transfer
+    /// rule, so a file written back never carries a key that an older build refuses.
     pub left_out_at_default: bool,
 }
 
@@ -781,6 +781,10 @@ mod tests {
             | "subnets"
             | "from" => format!("\"10.{at}.0.0/16\""),
             "key" => format!("\"k{at}.example\""),
+            "client_certificate" => format!(
+                "\"{}\"",
+                dns_proto::KeyPin::new([u8::try_from(at).unwrap(); 32])
+            ),
             "addresses" => format!("\"192.0.2.{}\"", at + 1),
             "arrived_on" => format!("\"198.51.100.{}\"", at + 1),
             "client" => format!(
@@ -1149,7 +1153,6 @@ mod tests {
             Table::Clients,
             Table::Client,
             Table::ZoneTransfer,
-            Table::TransferAllow,
         ] {
             for rule in table.rules() {
                 assert_eq!(
@@ -1172,6 +1175,7 @@ mod tests {
             Table::Source,
             Table::Regex,
             Table::Group,
+            Table::TransferAllow,
         ] {
             let without = checked(table, &table.file("")).expect("the entry needs no more keys");
             for rule in table.rules() {
@@ -1190,9 +1194,10 @@ mod tests {
             }
         }
         assert_eq!(
-            defaults, 11,
+            defaults, 12,
             "dnssec, rebind_protection, probe, private, action and subtree, exceptions and format \
-             of a source, action and invert of a pattern, and blocking have defaults"
+             of a source, action and invert of a pattern, blocking, and encrypted of a rule of \
+             transfers have defaults"
         );
     }
 

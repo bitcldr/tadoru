@@ -2401,8 +2401,8 @@ transfer sends, and how to test one with `dig`.
 
 No address can transfer a zone until a rule names it, loopback included. A rule is one block. A
 client that one rule allows can transfer the zone. Inside one rule, every condition must match. A
-rule has two conditions, `from` and `key`, and names one of them at least. Write the blocks after
-every other key of `[zones]`.
+rule has four conditions, `from`, `key`, `encrypted` and `client_certificate`. It names `from`,
+`key` or `client_certificate` at least. Write the blocks after every other key of `[zones]`.
 In TOML, a key written below a `[[zones.transfer.allow]]` block belongs to that rule, and the server
 refuses the file:
 
@@ -2424,10 +2424,12 @@ from = ["203.0.113.0/24"]
 key = ["backup.example.com"]             # an address of the range, signed by the key
 ```
 
-| Key    | Default | Range                       | What it does                                  |
-| ------ | ------- | --------------------------- | --------------------------------------------- |
-| `from` |         | 1 to 64 addresses or ranges | The networks a client comes from              |
-| `key`  |         | 1 to 8 names of TSIG keys   | The keys that sign the request of a client    |
+| Key                  | Default | Range                       | What it does                                         |
+| -------------------- | ------- | --------------------------- | ---------------------------------------------------- |
+| `from`               |         | 1 to 64 addresses or ranges | The networks a client comes from                     |
+| `key`                |         | 1 to 8 names of TSIG keys   | The keys that sign the request of a client           |
+| `encrypted`          | `false` | `true` or `false`           | `true`: the request must come over TLS or QUIC       |
+| `client_certificate` |         | 1 to 8 pins                 | The public keys of the client certificates it takes  |
 
 - `from` takes the forms of `query_from`: an address, or a range such as `198.51.100.0/28`. An
   entry named twice is refused, and so is an IPv4 address or range written in IPv6 form. Unlike
@@ -2443,6 +2445,19 @@ key = ["backup.example.com"]             # an address of the range, signed by th
   rule names is refused while the rule is there.
 - A viewer reads the names of the keys of the rules, as it reads their networks. The list of the
   keys stays for an operator or an admin.
+- `encrypted = true` asks for DNS over TLS on TLS 1.3, or DNS over QUIC. It is never a rule alone,
+  because it would let in every client over TLS or QUIC: a rule with it names `from`, `key` or
+  `client_certificate` too. RFC 9103 counts a transfer as protected where the secondary checks the
+  certificate of the primary by its name or a pin, and the rule names a client certificate, or both
+  `from` and `key`.
+- `client_certificate` names the client certificates that the rule takes, by the pin of each
+  public key: the SHA-256 of its SubjectPublicKeyInfo in padded standard base64, 44 characters, as
+  `openssl x509 -pubkey -noout -in client.pem | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`
+  prints it. A pin that does not read, a pin named twice, and more than 8 are refused. A rule with
+  pins needs TLS or QUIC whatever `encrypted` says.
+- In this build no zone transfer runs over TLS or QUIC yet, and no listener asks for a client
+  certificate. So a rule with `encrypted = true` or `client_certificate` allows nobody: it never
+  matches a transfer over plain TCP or UDP.
 - A key that a rule does not take is refused.
 - These rules cover every zone whose `zone.toml` names no rules of its own
   ([Transfers: `[[transfer.allow]]`](#transfers-transferallow)).
@@ -2461,6 +2476,9 @@ a record, also where a file that it includes holds the record.
 | What it means                                                       | Warning                                                                                 |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | A rule names a key that the server does not hold, which allows nobody | `zone home names the key xfr.example.com, which this server does not hold`            |
+| A rule needs TLS or QUIC, and another takes plain TCP, which permits transfers in clear text, subject to the other checks of a transfer | `zone home has a transfer rule that needs TLS or QUIC and a transfer rule that takes ...` |
+| A rule needs TLS or QUIC, with no pin and not both `from` and `key`  | `zone home has a transfer rule that needs TLS or QUIC and proves no client: ...`        |
+| A rule needs TLS or QUIC, and the node has no `tls_listen` or `quic_listen` | `zone home has a transfer rule that needs TLS or QUIC, and this node has no TLS ...` |
 | The rules together hold the whole family                            | `zone home can be transferred by every address of IPv4`                                 |
 | One network holds more than a `/8` of IPv4, or a `/16` of IPv6      | `zone home can be transferred by 10.0.0.0/7, a network wider than a /8 of IPv4`         |
 | A client there is refused, because `query_from` leaves it out       | `zone home transfers to 10.0.0.0/8, and query_from refuses part of it`                  |
@@ -2468,8 +2486,9 @@ a record, also where a file that it includes holds the record.
 | The zone is refused to every client                                 | `zone home holds an ANAME, and no transfer carries it`                                  |
 | No message holds the record, so a transfer ends with SERVFAIL there | `zone home holds a TXT record at big.home.arpa. too large for a transfer`               |
 
-A rule with `key` reaches only the holders of the key, so the two warnings of a family count the
-rules without `key` alone. The warnings of `query_from` and of the zones below count every rule with
+A rule with `key` reaches only the holders of the key, and a rule with `client_certificate` only the
+holders of a pinned key. So the two warnings of a family count the rules with neither. The warning
+of a node with no listener names `node.toml`. The warnings of `query_from` and of the zones below count every rule with
 `from`, keyed or not, and leave out a rule of a key alone, which names no network. A rule of
 `[[zones.transfer.allow]]` that names a key that the server does not hold warns once, as
 `[[zones.transfer.allow]] names the key ...`. A `zone.toml` warns once for each such name that its
@@ -2487,7 +2506,8 @@ becomes one `[[zones.transfer.allow]]` block after every other key of `[zones]`,
 lines above each block stay by place. `[]` and `null` both take every block out, and leave the same
 text, because no rule is the default here. A list that checks to the rules of the file changes
 nothing. `zones.transfer`, the table by its own name, is refused with 400: send the list.
-`GET /api/server` answers the rules as `zones.transfer.allow`, and `null` for `zones.transfer`
+`GET /api/server` answers the rules as `zones.transfer.allow`, each with `encrypted` always and
+`null` for a condition that it does not name, and `null` for `zones.transfer`
 where there is none.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
@@ -3674,7 +3694,7 @@ name of a secondary:
 | `primaries`   | 1 to 8 addresses, port 53 when left out                 | Where a member copies its records from       |
 | `query_from`  | Up to 64 entries                                        | The networks whose clients get answers there |
 | `notify`      | Up to 16 entries                                        | The secondaries that a member notifies       |
-| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `key` | Who can transfer a member |
+| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `key`, `encrypted` or `client_certificate` in this build | Who can transfer a member |
 | `notify_from` | Up to 64 entries                                        | Who, beside its primaries, can notify it     |
 | `min_refresh` | 60 to 2147483647 seconds                                | The least time between two checks of a copy  |
 | `max_refresh` | `min_refresh` to 2147483647 seconds                     | The most time between two checks of a copy   |
@@ -3860,7 +3880,12 @@ key = ["xfr.example.com"]
   zone that writes no `[transfer]` takes the rules of `[zones]`.
 - A `[transfer]` table with no rule closes the zone, whatever `[zones]` says. Write it as
   `[transfer]` with `allow = []`, or as `[transfer]` alone.
-- The rules stand on a primary alone. A stub zone refuses them.
+- A primary, a secondary, a catalog zone and a secondary catalog zone take the rules. A stub zone
+  and the local root refuse them.
+- A rule takes `encrypted` and `client_certificate` as a rule of `[zones]` does. A rule of
+  `[[member.transfer.allow]]` or `[[group.transfer.allow]]` of a secondary catalog zone refuses
+  both in this build, `encrypted = false` included, at their place, such as
+  `member.transfer.allow[0].encrypted`. Write such a rule in the `zone.toml` of the member.
 
 `PATCH /api/zones/{id}` changes the rules of the zone as one list, such as
 `{"transfer.allow": [{"from": ["192.0.2.53"]}, {"key": ["xfr.example.com"]}]}`, written as
@@ -3872,8 +3897,9 @@ takes the rules of `[zones]` again. A list that checks to the rules of the file 
 and `[]` are refused with 422 as a key of a primary zone, and `null` changes nothing.
 
 `GET /api/zones/{id}` answers the rules of the zone in `replication.transfer`. `{"allow": [...]}`
-holds the rules of `zone.toml`, in the order of the file. A rule leaves out `from` or `key` where it
-names none, and names each key in lower case without its last dot. `null` means that the zone writes no
+holds the rules of `zone.toml`, in the order of the file. A rule always holds `encrypted`, leaves out
+`from`, `key` or `client_certificate` where it names none, and names each key in lower case without
+its last dot. `null` means that the zone writes no
 `[transfer]`, so it takes the rules of `[zones]`, which `GET /api/server` answers. `{"allow": []}`
 means that the zone is closed. Send `allow` back as `transfer.allow`, or `null` where
 `replication.transfer` is `null`, and the `PATCH` changes nothing.

@@ -16,7 +16,6 @@ use tadoru_core::UnixSeconds;
 use zone::catalog::{CatalogReport, CatalogReports, CatalogState, Held, LastSync, SyncOutcome};
 
 use crate::Published;
-use crate::zones::TransferRow;
 
 pub mod release;
 
@@ -240,10 +239,11 @@ pub struct MemberSettingsRow {
     #[schema(nullable = false)]
     pub notify: Option<Vec<String>>,
     /// Who can transfer a member, as `replication.transfer` shows rules: each with its networks
-    /// and the names of its keys.
+    /// and the names of its keys. A rule of a profile names no channel and no client certificate
+    /// in this build, so its row has neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub transfer: Option<TransferRow>,
+    pub transfer: Option<ProfileTransferRow>,
     /// Who, beside its primaries, can notify a member.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -278,12 +278,56 @@ impl MemberSettingsRow {
             notify: settings
                 .notify()
                 .map(|list| list.targets().iter().map(ToString::to_string).collect()),
-            transfer: settings.transfer().map(crate::zones::transfer_row),
+            transfer: settings.transfer().map(ProfileTransferRow::of),
             notify_from: settings.notify_from().map(strings),
             min_refresh,
             max_refresh,
             min_retry,
             max_retry,
+        }
+    }
+}
+
+/// The `[transfer]` table of `[member]` or of a `[[group]]`: who can transfer a member that takes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ProfileTransferRow {
+    /// The `[[transfer.allow]]` rules of the profile, in the order of the file. An empty list where
+    /// the table holds no rule, which closes each member that takes it.
+    pub allow: Vec<ProfileRuleRow>,
+}
+
+/// One `[[transfer.allow]]` rule of `[member]` or of a `[[group]]`: `from`, `key` or both. Unlike
+/// the rule of a zone, it has no `encrypted` and no `client_certificate`, which a profile refuses
+/// in this build, so a profile sent back as it reads is taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ProfileRuleRow {
+    /// The networks that a client comes from, in the order of the file. Absent where the rule names
+    /// no network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub from: Option<Vec<String>>,
+    /// The TSIG keys that sign the request, in lower case without the last dot. Absent where the
+    /// rule names no key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub key: Option<Vec<String>>,
+}
+
+impl ProfileTransferRow {
+    /// The rules of a profile. A profile refuses `encrypted` and `client_certificate` in this
+    /// build, so no rule here carries either.
+    fn of(rules: &zone::TransferRules) -> Self {
+        let full = crate::zones::transfer_row(rules);
+        Self {
+            allow: full
+                .allow
+                .into_iter()
+                .map(|rule| ProfileRuleRow {
+                    from: rule.from,
+                    key: rule.key,
+                })
+                .collect(),
         }
     }
 }
@@ -668,6 +712,9 @@ pub(crate) fn health_of(
 
 // The tests make a manager that takes a secondary, through the server of the tests of the
 // secondary zones, which a build with debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod channel_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod patch_tests;

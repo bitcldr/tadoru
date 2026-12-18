@@ -84,6 +84,13 @@ pub enum WarningCode {
     /// A rule of `[[update.forward]]` names a TSIG key that this server holds, so the primary sees
     /// every client of that key as one.
     ForwardHeldKey,
+    /// A transfer rule of the zone needs TLS or QUIC, and another takes plain TCP.
+    TransferMixedChannels,
+    /// A transfer rule of the zone needs TLS or QUIC, names no client certificate, and not both an
+    /// address and a key.
+    TransferUnprovenClient,
+    /// A transfer rule of the zone needs TLS or QUIC, and this node has no TLS or QUIC listener.
+    TransferNoEncryptedListener,
     /// `allow_recursion` allows a range that is not global, and a listener is at a global address.
     ExposurePrivateRange,
     /// `allow_recursion` holds every public address of a family, and a listener of that family is
@@ -147,9 +154,9 @@ pub fn held_revision_warnings(
         .collect()
 }
 
-/// The warnings of `snapshot` that name no key: those of its transfers, then of its catalog zones,
-/// then of its NOTIFY. `before` is the revision in force before it, where there is one, which a
-/// catalog zone with another name reads.
+/// The warnings of `snapshot` that name no key: those of its transfers, then of the channel of its
+/// transfers, then of its catalog zones, then of its NOTIFY. `before` is the revision in force
+/// before it, where there is one, which a catalog zone with another name reads.
 pub fn unkeyed_revision_warnings(
     before: Option<&crate::Snapshot>,
     snapshot: &crate::Snapshot,
@@ -158,13 +165,20 @@ pub fn unkeyed_revision_warnings(
     let transfers = crate::transfer::warnings(defaults, &snapshot.zones)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
+    let channels = crate::transfer::channel_warnings(defaults, &snapshot.node, &snapshot.zones)
+        .into_iter()
+        .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
     let catalogs = crate::transfer::catalog_warnings(snapshot, before)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
     let notifies = crate::notify::warnings(defaults, &snapshot.node, &snapshot.zones)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
-    transfers.chain(catalogs).chain(notifies).collect()
+    transfers
+        .chain(channels)
+        .chain(catalogs)
+        .chain(notifies)
+        .collect()
 }
 
 /// The warnings of `snapshot` after `before`, in the order of the log: those of a key that `keys`

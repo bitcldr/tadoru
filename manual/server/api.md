@@ -7124,7 +7124,7 @@ the table writes none, in the shape that `PATCH /api/zones/{id}` takes.
 | `notify_from` | array of string | no | Who, beside its primaries, can notify a member. |
 | `primaries` | array of string | no | The primaries of a member, each an address with its port. |
 | `query_from` | array of string | no | The networks whose clients get answers from a member. |
-| `transfer` | [`TransferRow`](#schema-transferrow) | no | Who can transfer a member, as `replication.transfer` shows rules: each with its networks and the names of its keys. |
+| `transfer` | [`ProfileTransferRow`](#schema-profiletransferrow) | no | Who can transfer a member, as `replication.transfer` shows rules: each with its networks and the names of its keys. A rule of a profile names no channel and no client certificate in this build, so its row has neither. |
 
 <a id="schema-namedenied"></a>
 
@@ -7614,9 +7614,33 @@ One `[[group]]` profile of a secondary catalog zone.
 | `notify_from` | array of string | no | Who, beside its primaries, can notify a member. |
 | `primaries` | array of string | no | The primaries of a member, each an address with its port. |
 | `query_from` | array of string | no | The networks whose clients get answers from a member. |
-| `transfer` | [`TransferRow`](#schema-transferrow) | no | Who can transfer a member, as `replication.transfer` shows rules: each with its networks and the names of its keys. |
+| `transfer` | [`ProfileTransferRow`](#schema-profiletransferrow) | no | Who can transfer a member, as `replication.transfer` shows rules: each with its networks and the names of its keys. A rule of a profile names no channel and no client certificate in this build, so its row has neither. |
 | `name` | string | yes | The value of `group` that the profile is for. |
 | `take` | boolean | yes | Whether a member of the group is made. |
+
+<a id="schema-profilerulerow"></a>
+
+### ProfileRuleRow
+
+One `[[transfer.allow]]` rule of `[member]` or of a `[[group]]`: `from`, `key` or both. Unlike
+the rule of a zone, it has no `encrypted` and no `client_certificate`, which a profile refuses
+in this build, so a profile sent back as it reads is taken.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | array of string | no | The networks that a client comes from, in the order of the file. Absent where the rule names no network. |
+| `key` | array of string | no | The TSIG keys that sign the request, in lower case without the last dot. Absent where the rule names no key. |
+
+<a id="schema-profiletransferrow"></a>
+
+### ProfileTransferRow
+
+The `[transfer]` table of `[member]` or of a `[[group]]`: who can transfer a member that takes
+it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allow` | array of [`ProfileRuleRow`](#schema-profilerulerow) | yes | The `[[transfer.allow]]` rules of the profile, in the order of the file. An empty list where the table holds no rule, which closes each member that takes it. |
 
 <a id="schema-queries"></a>
 
@@ -9009,7 +9033,9 @@ One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `from` | array of string | no | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key` or both. |
+| `client_certificate` | array of string | no | The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44 characters. A request matches where it comes over TLS or QUIC with a certificate whose key is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says. In this build no transfer runs over TLS or QUIC yet, and no listener asks for a certificate, so a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and `[[group.transfer.allow]]` of a secondary catalog zone refuse it. |
+| `encrypted` | boolean | no | `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false` by default, which takes any channel, and a block that a route writes leaves it out at `false`. It is never a rule alone: a rule with it names `from`, `key` or `client_certificate` too. In this build no transfer runs over TLS or QUIC yet, so a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and `[[group.transfer.allow]]` of a secondary catalog zone refuse it. |
+| `from` | array of string | no | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key`, `client_certificate`, or more than one of them. |
 | `key` | array of string | no | The TSIG keys that sign the request: the names of 1 to 8 keys, each a domain name of at most 128 octets in wire format, with or without its last dot, in any case. A request signed by one of them matches, from any address unless `from` names the networks too. An unsigned request never matches a rule with `key`. A name that the server holds no key of allows nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and `[[group.transfer.allow]]` of a secondary catalog zone refuse it. |
 
 <a id="schema-transferrow"></a>
@@ -9028,10 +9054,14 @@ of `[zones]` whole.
 ### TransferRuleRow
 
 One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
-transfer the zone. A rule has `from`, `key` or both.
+transfer the zone. A rule has `from`, `key`, `client_certificate`, or more than one of them.
+Send it back as it reads, `encrypted` and `client_certificate` included, and the rule stays as
+it is.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `client_certificate` | array of string | no | The pins of the client certificates that the rule takes, in the order of the file: 1 to 8, each the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64. Absent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted` says, so in this build it allows nobody. |
+| `encrypted` | boolean | yes | Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always present. In this build no transfer runs over TLS or QUIC yet, so a rule with `true` allows nobody. |
 | `from` | array of string | no | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. Absent where the rule names no network, so a client of any address matches it. |
 | `key` | array of string | no | The TSIG keys that sign the request, in the order of the file: 1 to 8 names, each in lower case without its last dot. Absent where the rule names no key, so an unsigned request matches it. |
 
@@ -9331,7 +9361,7 @@ The kind of a warning of a revision. The list is closed: one code for each case 
 warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
 exposures of the node, and one for the entry that counts the warnings past the cap.
 
-One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
+One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `transfer_mixed_channels`, `transfer_unproven_client`, `transfer_no_encrypted_listener`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
 
 <a id="schema-witnessstopcode"></a>
 

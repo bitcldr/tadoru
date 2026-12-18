@@ -1797,3 +1797,8 @@ mod zonemd_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_changes/local_root_tests.rs"]
 mod local_root_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/transfer_channel_tests.rs"]
+mod transfer_channel_tests;
