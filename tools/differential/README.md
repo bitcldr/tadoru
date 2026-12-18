@@ -125,6 +125,45 @@ seconds and log no NOTIFY. `--bind-control` is the control of the run. BIND does
 transfer `sub.example.test`. The copy must stay unloaded with its last try naming the refusal, the
 other zone must load, and BIND must log the denial. Neither control asks a question.
 
+## The local root
+
+```bash
+cargo build -p tadoru --example local_root_replies
+cargo build --release --bin tadoru
+./tools/differential/run.sh --local-root
+```
+
+The tool builds in the dev profile. The release profile of the workspace has thin LTO and one
+codegen unit, which costs minutes, and the tool needs none of its speed. From an empty target
+folder the dev build took 92 seconds here, on 32 cores.
+
+`--local-root` holds the replies that the walk reads from a local copy of the root (RFC 8806) to
+those of BIND as the authority of the same root. The walk never puts those replies on the wire, so
+the example `local_root_replies` of the binary crate does it for the run. It makes a scratch root
+signed by a new key of `test-signing`, with a ZONEMD record of SIMPLE and SHA-384. It writes the
+zone for BIND, one record to a line, and the trust anchor file of a state root that trusts the key.
+Then it answers on 127.0.0.1:5300 from the index of a copy of the same records, with the reply of
+`RootIndex::reply` and the ID of the query. No reader of a zone file stands between the two sides.
+`--replies` names another build of the tool.
+
+The scratch root holds the apex with two root servers, `com` with a DS set, and `net` without one.
+The SOA set has a lifetime of 7,200 seconds and a MINIMUM of 3,600, so the SOA of each denial shows
+the lesser of the two (RFC 2308 section 3). Each NSEC set has 3,600, as RFC 9077 asks of a signer.
+The glue of the root servers is 192.0.2.1 and 192.0.2.2, and every other address is in
+192.0.2.0/24 or 2001:db8::/32.
+
+- Before BIND serves the root, `dnssec-verify -z` of the image of BIND checks its signatures and its
+  NSEC chain. `-z` lets the one key with the SEP bit sign every set.
+- BIND runs in the network of the host, on 127.0.0.1:5301 alone, as a primary of `.` that lets
+  127.0.0.1 transfer it. `sockets.py` holds BIND and the tool to loopback.
+- `compare.py --local-root` asks both the questions of `local-root/questions.txt`, each over TCP with
+  DO set, so no reply is cut to a size. Every record is compared with its lifetime, the SOA of each
+  denial too.
+
+BIND serves each NSEC at the lifetime that the zone holds. A copy gives an NSEC no more than the
+lifetime of the SOA of a denial (RFC 9077 section 3), so a root signed with longer NSEC sets would
+differ. The fixture is signed as RFC 9077 asks, so the two agree.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -148,6 +187,8 @@ records file, and holds it to what the zone reader finds.
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
 | `sockets.py`    | Reads where a server listens, for `--secondary` and `--bind-primary`, and refuses beyond loopback |
+| `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 
 ## The policy of both servers
 
@@ -156,10 +197,10 @@ so it resolves nothing either. A positive answer then carries no NS set in its a
 and the additional section keeps the addresses of the servers that an answer names. That is the
 policy of this server, so the two answers can agree.
 
-## The two differences allowed
+## The differences allowed
 
-Both differences are choices of this server, each for a text of an RFC, and `compare.py` allows
-each one only in its narrow shape. The report names each question it allowed and why. Any other
+The first two differences are choices of this server, each for a text of an RFC, and `compare.py`
+allows each one only in its narrow shape. The report names each question it allowed and why. Any other
 difference fails.
 
 In a referral, with or without aliases in front of it, this server also adds the addresses of a
@@ -174,6 +215,14 @@ set TC. This server does. BIND puts one address per server, leaves the rest out,
 `compare.py` allows that where both answers carry the same code and NS set, BIND's answer lacks
 in-domain glue, and the two agree when the question is asked again over TCP. The question
 `www.big A noedns` holds it, with thirteen servers in both families in 512 bytes.
+
+The third difference is a choice of BIND, and only `compare.py --local-root` allows it. For RRSIG at
+a cut of the root, BIND 9.20 answers with the referral to the cut. The copy answers with AA and the
+RRSIG records that the parent holds at the cut, over its DS and NSEC sets (RFC 4035 section 3.1.4).
+`compare.py` reads both shapes from the same two servers in the same run. The answer of the copy
+must hold exactly the RRSIG records of the cut that its own answers to DS and NSEC there carry. The
+answer of BIND must be exactly its answer to NS at the cut. Any other pair fails, and no allowance
+covers a lifetime.
 
 ## Why Debian's BIND
 

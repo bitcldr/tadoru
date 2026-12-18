@@ -51,6 +51,14 @@
 #   --bind-control  The control of the run of --bind-primary: BIND does not let this server transfer
 #                   sub.example.test. The copy must stay unloaded, last_try must name the refusal,
 #                   and the other zone must load. The exit status is 0 where it does.
+#   --local-root    BIND serves a signed scratch root with ZONEMD on 127.0.0.1:THEIRS, and the reply
+#                   tool answers on 127.0.0.1:OURS as a local copy of the same root answers the walk.
+#                   The answers to local-root/questions.txt must agree, over TCP with DO set. Then
+#                   this server takes the root from BIND as its local root, and after BIND stops,
+#                   the copy expires and the walk asks the fake root servers. tools/differential/README.md
+#                   has each step. It needs curl too.
+#   --replies PATH  the reply tool of --local-root. Default target/debug/examples/local_root_replies,
+#                   which `cargo build -p tadoru --example local_root_replies` builds
 #
 # A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
 # transfer carries one. As a primary, BIND leaves it out of named.conf. compare.py leaves its names
@@ -71,6 +79,9 @@ CONTROL=""
 QUIET=""
 BINDPRIMARY=""
 BIND_RUN=""
+LOCALROOT=""
+REPLIES="$repo/target/debug/examples/local_root_replies"
+REPLIES_PID=""
 # The zone whose transfer rule the control drops, and how long BIND has to load each zone.
 DROPPED="sub-example-test"
 WAIT=30
@@ -104,6 +115,8 @@ while [ $# -gt 0 ]; do
 	--bind-primary) BINDPRIMARY=1; shift ;;
 	--bind-notify-control) BINDPRIMARY=1; BIND_RUN=notify; shift ;;
 	--bind-control) BINDPRIMARY=1; BIND_RUN=refused; shift ;;
+	--local-root) LOCALROOT=1; shift ;;
+	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -119,6 +132,8 @@ command -v python3 >/dev/null || die "python3 is needed to compare the answers"
 	die "--control stops before the change that --notify-control watches, so not both"
 [ -z "$BINDPRIMARY" ] || { [ -z "$EXPORTS" ] && [ -z "$SECONDARY" ]; } ||
 	die "--bind-primary has BIND serve the zones, and --exports and --secondary have it serve other things, so not together"
+[ -z "$LOCALROOT" ] || { [ -z "$EXPORTS" ] && [ -z "$SECONDARY" ] && [ -z "$BINDPRIMARY" ]; } ||
+	die "--local-root has BIND serve a root of its own, so it goes with no other form"
 
 # Whether a records file holds an ANAME, on a line that is not a comment.
 holds_aname() {
@@ -167,16 +182,31 @@ done
 SCRATCH=$(mktemp -d)
 PID=""
 
+# The processes first, then the containers, then the scratch directory, each part even where the
+# one before it failed.
 stop() {
-	if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-		kill "$PID" 2>/dev/null || true
-		wait "$PID" 2>/dev/null || true
-	fi
+	local pid
+	for pid in "$PID" "$REPLIES_PID"; do
+		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+			kill "$pid" 2>/dev/null || true
+			wait "$pid" 2>/dev/null || true
+		fi
+	done
 	docker rm -f "$CONTAINER" "$SECOND_CONTAINER" >/dev/null 2>&1 || true
 	rm -rf "${SCRATCH:?}"
 }
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
+
+# The local root: a run of its own, in local-root.sh, which takes the helpers of bind-primary.sh.
+if [ -n "$LOCALROOT" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/local-root.sh
+	. "$here/local-root.sh"
+	local_root
+	exit 0
+fi
 
 # BIND as the primary, and this server as its secondary: a run of its own, in bind-primary.sh.
 if [ -n "$BINDPRIMARY" ]; then

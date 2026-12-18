@@ -29,6 +29,15 @@ two must then agree when the question is asked again over TCP. The report says s
 question.
 Any other difference fails.
 
+`--local-root` compares the replies of a local copy of the root with BIND as the authority of the
+same root (`run.sh --local-root`). It turns on one more allowance, and no other mode passes it. A
+question for RRSIG at a cut of the root can get a referral from BIND, where the copy answers with
+the RRSIG records that the parent holds there, over the DS and NSEC sets of the cut. The difference
+is allowed only in this shape, read from the same two servers in the same run. The answer of this
+server holds NOERROR and AA, and in its answer section alone the RRSIG records of the cut that its
+answers to DS and NSEC at that cut carry. The answer of BIND is the whole answer of BIND to NS at
+that cut. Any other pair fails. Every lifetime must agree: no allowance covers one.
+
 `--leave-out ZONE` names a zone that BIND cannot serve: a zone with an ANAME, which BIND reads in no
 file and which no transfer carries. A question at or below that zone is asked of neither server,
 and the report names it. Two guards keep the option to such a zone. A zone at or above the origin
@@ -51,11 +60,14 @@ import sys
 
 SECTIONS = ("ANSWER", "AUTHORITY", "ADDITIONAL")
 FLAGS = ("aa", "tc", "ra")
-OPTIONS = ("rd", "noedns")
+OPTIONS = ("rd", "noedns", "do", "tcp")
 
 
 def questions(path, origin):
-    """The questions of the file, as (name, type, options)."""
+    """The questions of the file, as (name, type, options).
+
+    `do` sets the DNSSEC OK bit, and `tcp` asks over TCP.
+    """
     out = []
     with open(path, encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
@@ -64,7 +76,7 @@ def questions(path, origin):
                 continue
             options = tuple(words[2:])
             if len(words) < 2 or any(option not in OPTIONS for option in options):
-                sys.exit(f"{path}:{number}: a line is a name, a type, and `rd` or `noedns`")
+                sys.exit(f"{path}:{number}: a line is a name, a type, and options of {OPTIONS}")
             name, rtype = words[0], words[1].upper()
             if name == "@":
                 name = f"{origin}."
@@ -112,6 +124,7 @@ def ask(server, name, rtype, options, cookie):
         "+rec" if "rd" in options else "+norec",
         "+noedns" if "noedns" in options else "+bufsize=1232",
         "+tcp" if "tcp" in options else "+notcp",
+        "+dnssec" if "do" in options else "+nodnssec",
         *cookie,
         "+ignore", "+nocmd", "+nostats", "+noquestion", "+tries=1", "+timeout=3",
     ]
@@ -230,6 +243,39 @@ def truncated_for_glue(ours, theirs, whole):
     return any(line not in theirs["ADDITIONAL"] for line in glue)
 
 
+def rrsig_at_cut(name, rtype, options, ours, theirs, servers, cookie):
+    """Whether two answers to RRSIG at a cut of the root differ in the one shape `--local-root` allows.
+
+    This server must answer NOERROR with AA, with no authority and no additional records, and in its
+    answer section exactly the RRSIG records owned by the cut that its own answers to DS and NSEC at
+    the cut carry, asked again now. BIND must answer exactly as it answers NS at the cut.
+    """
+    if rtype != "RRSIG" or name == "." or "error" in ours or "error" in theirs:
+        return False
+    signatures = set()
+    for asked in ("DS", "NSEC"):
+        reply = ask(servers[0], name, asked, options, cookie)
+        if "error" in reply:
+            return False
+        for section in ("ANSWER", "AUTHORITY"):
+            signatures.update(
+                line for line in reply[section]
+                if line.split()[0] == name.lower() and line.split()[3] == "RRSIG"
+            )
+    referral = ask(servers[1], name, "NS", options, cookie)
+    return (
+        bool(signatures)
+        and ours == {
+            "status": "NOERROR",
+            "flags": ["aa"],
+            "ANSWER": sorted(signatures),
+            "AUTHORITY": [],
+            "ADDITIONAL": [],
+        }
+        and theirs == referral
+    )
+
+
 def show(answer):
     if "error" in answer:
         return f"    {answer['error']}"
@@ -246,6 +292,10 @@ def main():
     parser.add_argument("--theirs", required=True, help="BIND, as host:port")
     parser.add_argument("--questions", required=True)
     parser.add_argument("--origin", default="example.test")
+    parser.add_argument(
+        "--local-root", action="store_true",
+        help="this server is a local copy of the root: allow BIND's referral for RRSIG at a cut",
+    )
     parser.add_argument(
         "--leave-out", action="append", default=[], metavar="ZONE",
         help="a zone that BIND cannot serve, whose names neither server is asked",
@@ -284,6 +334,16 @@ def main():
         aside = set_aside(ours, theirs, arguments.theirs, cookie)
         if aside:
             ours["ADDITIONAL"] = [line for line in ours["ADDITIONAL"] if line not in aside]
+        if (
+            arguments.local_root
+            and ours != theirs
+            and rrsig_at_cut(
+                name, rtype, options, ours, theirs, (arguments.ours, arguments.theirs), cookie
+            )
+        ):
+            print(f"agree   {label}, where BIND answers NS at the cut and this server the RRSIG "
+                  "records that the parent holds there")
+            continue
         if ours == theirs and "error" not in ours:
             if aside:
                 note = f", apart from {len(aside)} addresses outside the cut{note}"

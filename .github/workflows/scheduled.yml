@@ -1068,7 +1068,9 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'differential') }}
     name: the answers agree with BIND
     runs-on: ubuntu-24.04
-    # The forms with BIND as the primary add about 12 minutes of runs to the earlier forms.
+    # The forms with BIND as the primary add about 12 minutes of runs to the earlier forms. The local
+    # root adds a run of about 2 minutes, and the dev build of its reply tool, 92 seconds on the 32
+    # cores of the machine it was measured on and more on a runner.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1095,6 +1097,13 @@ jobs:
       - name: Build the binary
         run: cargo build --release --bin tadoru
 
+      # The reply tool of `--local-root`, in the dev profile: the release profile has thin LTO and
+      # one codegen unit, which cost minutes that the tool does not need.
+      - name: Build the reply tool of the local root
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo build -p tadoru --example local_root_replies
+
       - name: Ask both servers
         run: ./tools/differential/run.sh
 
@@ -1118,6 +1127,9 @@ jobs:
 
       - name: Check that a copy stays unloaded when BIND refuses this server
         run: ./tools/differential/run.sh --bind-control
+
+      - name: Ask a local copy of the root and BIND as its authority
+        run: ./tools/differential/run.sh --local-root
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
