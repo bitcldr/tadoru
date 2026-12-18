@@ -209,8 +209,7 @@ fn the_wait_ends_by_a_close_in_step_4() {
 /// A day after, the job waits for room at segment 1 with no room for its saved need. The prune
 /// by age takes segment 1 and the others of its hour, and the log still has no room for that
 /// need. The job goes on all the same: segment 1 counts as gone, and the job waits at the first
-/// segment that stays. Break: a look checks the saved need of a segment that retention took
-///.
+/// segment that stays. Break: a look checks the saved need of a segment that retention took.
 #[test]
 fn a_target_that_retention_took_counts_as_gone() {
     let mut run = Run::new();

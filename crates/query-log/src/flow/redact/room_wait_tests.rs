@@ -216,8 +216,7 @@ fn a_full_disk_at_the_write_or_the_sync_of_the_new_waits() {
 }
 
 /// Two waits of segment 1, at the check and at a write, then one of segment 2: the log warns
-/// once for each segment, and the health names the segment that waits. Break: warn at each wait
-///.
+/// once for each segment, and the health names the segment that waits. Break: warn at each wait.
 #[test]
 fn a_wait_for_room_warns_once_for_each_segment() {
     let run = with_segments(free());
@@ -266,8 +265,7 @@ fn a_wait_for_room_warns_once_for_each_segment() {
 /// Once the check of room of segment 1 passed, the account refuses the first write of its `.new`.
 /// That is a wait with no saved need: no try counts, and no `.new` stays. The next look a minute
 /// later is a whole try, which reads the segment again while the log still has no room. Once the
-/// log has room, the job ends step 4. Break: a refusal of the account at a write is a try
-///.
+/// log has room, the job ends step 4. Break: a refusal of the account at a write is a try.
 #[test]
 fn a_refusal_of_the_account_at_the_write_waits() {
     let run = with_segments(free());

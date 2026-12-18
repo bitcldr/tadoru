@@ -55,6 +55,8 @@ mod ninth_tests;
 #[cfg(test)]
 mod owed_tests;
 #[cfg(test)]
+mod retention_tests;
+#[cfg(test)]
 mod rewrite_tests;
 #[cfg(test)]
 mod room_tests;
