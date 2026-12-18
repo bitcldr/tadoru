@@ -1309,7 +1309,9 @@ fn sources() -> Vec<(String, String)> {
 }
 
 /// The tokens of `source` with each item under `#[cfg(test)]` left out: the attribute, and the item
-/// after it to its `;` or the end of its braces.
+/// after it to its `;` or the end of its braces. The depth counts over `()`, `[]` and `{}` from the
+/// start of the item. A field or a parameter has neither end: it ends at a comma of depth 0, or
+/// at a closing delimiter below the depth of its start, which closes what holds it and stays.
 fn tokens_but_tests(source: &str) -> Vec<At> {
     let all = tokens(source);
     let mut kept = Vec::new();
@@ -1328,16 +1330,19 @@ fn tokens_but_tests(source: &str) -> Vec<At> {
         }
         at += 7;
         let mut depth = 0usize;
-        while at < all.len() {
-            if all[at].is_mark('{') {
+        while let Some(token) = all.get(at) {
+            if token.is_mark('(') || token.is_mark('[') || token.is_mark('{') {
                 depth += 1;
-            } else if all[at].is_mark('}') {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
+            } else if token.is_mark(')') || token.is_mark(']') || token.is_mark('}') {
+                let Some(inside) = depth.checked_sub(1) else {
+                    break;
+                };
+                depth = inside;
+                if depth == 0 && token.is_mark('}') {
                     at += 1;
                     break;
                 }
-            } else if all[at].is_mark(';') && depth == 0 {
+            } else if depth == 0 && (token.is_mark(';') || token.is_mark(',')) {
                 at += 1;
                 break;
             }
@@ -1345,6 +1350,114 @@ fn tokens_but_tests(source: &str) -> Vec<At> {
         }
     }
     kept
+}
+
+/// The words and the marks of `tokens`, joined by spaces.
+fn joined(tokens: &[At]) -> String {
+    let texts: Vec<String> = tokens
+        .iter()
+        .map(|at| match &at.token {
+            reader::Token::Word(word) => word.clone(),
+            reader::Token::Mark(mark) => mark.to_string(),
+        })
+        .collect();
+    texts.join(" ")
+}
+
+/// The guard of the tests ends a field or a parameter under `#[cfg(test)]` at its comma, or at
+/// the closing delimiter around it, which it keeps, and an item at its `;` or its braces, whatever
+/// commas and `;` its parentheses and brackets hold. The cases hold a field in the middle of a
+/// struct and at its end, a test fn with three parameters, two test parameters, and a test field of
+/// a struct expression in an `impl`. Each public item after them reads in its place: the `Debug`
+/// impl after the struct, and the function after the `impl` at the top. Break: the guard that
+/// counts the depth over braces alone, which ends an item at a `;` of a bracket, and takes the
+/// closing brace of a struct with a field at its end.
+#[test]
+fn the_guard_of_the_tests_ends_a_field_and_a_parameter() {
+    let debug_after = ["x.rs impl std fmt Debug for S", "x.rs - after"];
+    let kept_after = ["x.rs S kept", "x.rs - after"];
+    let cases: [(&str, &str, &[&str]); 5] = [
+        (
+            "struct S {\n\
+             \x20   a: u8,\n\
+             \x20   #[cfg(test)]\n\
+             \x20   b: Vec<[u8; 4]>,\n\
+             \x20   c: (u8, u8),\n\
+             }\n\
+             impl std::fmt::Debug for S { fn fmt() {} }\n\
+             pub fn after() {}\n",
+            "struct S { a : u8 , c : ( u8 , u8 ) , } \
+             impl std : : fmt : : Debug for S { fn fmt ( ) { } } pub fn after ( ) { }",
+            &debug_after,
+        ),
+        (
+            "struct S {\n\
+             \x20   a: u8,\n\
+             \x20   #[cfg(test)]\n\
+             \x20   pub(crate) b: Mutex<Option<u8>>\n\
+             }\n\
+             impl std::fmt::Debug for S { fn fmt() {} }\n\
+             pub fn after() {}\n",
+            "struct S { a : u8 , } \
+             impl std : : fmt : : Debug for S { fn fmt ( ) { } } pub fn after ( ) { }",
+            &debug_after,
+        ),
+        (
+            "impl S {\n\
+             \x20   #[cfg(test)]\n\
+             \x20   fn edited(\n\
+             \x20       number: u32,\n\
+             \x20       rows: [Row<u8>; 2],\n\
+             \x20       edit: impl FnOnce(&mut H, u8),\n\
+             \x20   ) -> Vec<u8> {\n\
+             \x20       let [a, b] = [1; 2];\n\
+             \x20   }\n\
+             \x20   pub fn kept() {}\n\
+             }\n\
+             pub fn after() {}\n",
+            "impl S { pub fn kept ( ) { } } pub fn after ( ) { }",
+            &kept_after,
+        ),
+        (
+            "impl S {\n\
+             \x20   fn append_with(\n\
+             \x20       body: u8,\n\
+             \x20       #[cfg(test)] encoded: impl FnOnce(u8, u8),\n\
+             \x20       accept: u8,\n\
+             \x20       #[cfg(test)] last: [u8; 2]\n\
+             \x20   ) -> u8 {\n\
+             \x20       #[cfg(test)]\n\
+             \x20       let appended = self.append_with(body, || {}, [0; 2]);\n\
+             \x20       0\n\
+             \x20   }\n\
+             \x20   pub fn kept() {}\n\
+             }\n\
+             pub fn after() {}\n",
+            "impl S { fn append_with ( body : u8 , accept : u8 , ) ~ > u8 { 0 } \
+             pub fn kept ( ) { } } pub fn after ( ) { }",
+            &kept_after,
+        ),
+        (
+            "impl S {\n\
+             \x20   pub fn kept() -> Self {\n\
+             \x20       Self {\n\
+             \x20           a: 1,\n\
+             \x20           #[cfg(test)]\n\
+             \x20           b: 2,\n\
+             \x20       }\n\
+             \x20   }\n\
+             }\n\
+             pub fn after() {}\n",
+            "impl S { pub fn kept ( ) ~ > Self { Self { a : 1 , } } } pub fn after ( ) { }",
+            &kept_after,
+        ),
+    ];
+    let all: BTreeSet<String> = ["S".to_owned()].into();
+    for (text, want, want_rows) in cases {
+        assert_eq!(joined(&tokens_but_tests(text)), want, "{text}");
+        let (rows, _) = api_of("x.rs", text, None, &all, &BTreeSet::new());
+        assert_eq!(rows, want_rows, "{text}");
+    }
 }
 
 /// Whether the item that starts at `at` stands under the door of the benches alone: an attribute

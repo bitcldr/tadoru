@@ -122,6 +122,7 @@ flow/shared.rs Snapshot synced
 flow/shared.rs Snapshot waiting
 flow/shared.rs impl Drop for OnDisk
 flow/shared.rs impl std fmt Debug for Chunk
+flow/shared.rs impl std fmt Debug for Shared
 flow/shared.rs impl std fmt Debug for Snapshot
 flow/shared.rs impl std fmt Debug for State
 flow/writer.rs - const CLOSE_AGAIN
