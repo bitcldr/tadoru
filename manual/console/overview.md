@@ -61,6 +61,7 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The clock of the server is wrong"                         | Signatures and certificates cannot be checked                                                                                  |
 | "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                                                            |
 | "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                                                                        |
+| "The resolver does not use its local copy of the root ..." | The copy of the root zone is out of use for more than 15 minutes for a fault, so the resolver asks the root servers            |
 | "A change was refused"                                     | The server refused the last change of its settings                                                                             |
 | "The query log is off: the runtime root is not on a tmpfs" | The server answers DNS, but it records no query and no statistic                                                               |
 | "The query log in memory records nothing now: ..."         | An earlier server: the query log in memory has no room for now, and drops each new row                                         |
@@ -92,7 +93,8 @@ Under each problem, a gray line says what it means for the devices of your netwo
 do. For example, under "DNSSEC validation fails", it says that DNSSEC is the check of the
 signatures that prove that an answer is real, and that names with signatures can fail with
 SERVFAIL. Under a zone that takes no update, the line follows the state of the zone: a stopped
-zone answers SERVFAIL for every name in it, and a zone turned off answers none.
+zone answers SERVFAIL for every name in it, and a zone turned off answers none. Under the
+local root, the words of the server say why the resolver does not read the copy.
 
 When the server says why a certificate failed, its words show in gray right under the problem,
 with a line at their left, and the line that says what to do comes after them. For

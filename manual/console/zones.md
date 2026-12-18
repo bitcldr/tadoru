@@ -21,12 +21,14 @@ A viewer sees neither "Add zone" nor the menus of the rows.
 
 The table has one row for each zone, sorted by name. The sort ignores capital letters.
 
-- "Name": the name of the zone, without its last dot. The name shows
+- "Name": the name of the zone, without its last dot. The root zone shows as ".". The name shows
   in a monospace font. Click it to open the page of the zone.
-- "Kind": "Primary", "Stub" or "Catalog". A primary zone holds its own records. A stub zone takes
-  its names from other servers and holds no records here. A catalog zone lists other zones of this
-  server, and the server builds its records from that list. A secondary server that reads the
-  catalog copies each zone of the list. Another word is a kind that a newer server sent.
+- "Kind": "Primary", "Stub", "Catalog" or "Local root". A primary zone holds its own records. A stub
+  zone takes its names from other servers and holds no records here. A catalog zone lists other
+  zones of this server, and the server builds its records from that list. A secondary server that
+  reads the catalog copies each zone of the list. A local root is a copy of the root zone that the
+  resolver reads in place of the root servers ([A local root](#a-local-root)). Another word is a
+  kind that a newer server sent.
 - "State": what the zone does now.
   - "Takes updates" in green: the zone answers from its records, and the server accepts changes to
     them.
@@ -35,6 +37,8 @@ The table has one row for each zone, sorted by name. The sort ignores capital le
     until somebody thaws it.
   - "Stub" in gray: the zone is a stub.
   - "Built from its members" in gray: the zone is a catalog zone. It is never frozen.
+  - "In use" in green: the zone is the local root, and the resolver reads its copy now. Its other
+    words are in [A local root](#a-local-root).
   - "Off" in gray: somebody turned the zone off. The server keeps its records and answers no name
     from it.
   - "Stopped" or "Journal failed" in red: the server did not use the journal of the zone. The
@@ -253,7 +257,8 @@ A stub zone has the header, such as "Stub, learned from its primaries.", and the
 has no records and no download. An operator and an admin see the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY" and "NS
 records" under the header. A catalog zone has the panels "Members" and "Transfers and NOTIFY"
-([A catalog zone](#a-catalog-zone)).
+([A catalog zone](#a-catalog-zone)). A local root has the header, the gray line of its kind, and
+"Read again" alone ([A local root](#a-local-root)).
 
 ## A stub zone
 
@@ -464,6 +469,42 @@ again, and the focus goes to the title of the panel.
 A member that moves between two catalogs has no menu: a row that says "Moving to ..." or "Moving
 here from ...". A removal there would also take out the key of the move. Edit the `zone.toml` of the
 zone on the server instead.
+
+## A local root
+
+A local root is a copy of the root zone, the zone at the top of DNS. The server copies it from the
+servers that offer it, and the resolver reads the copy in place of the root servers. So the root
+servers do not see the names that your network asks for. When the copy is not in use, the resolver
+asks the root servers, as it does with no local root. The page does not make a local root. The
+server manual says how to make one, in [A local copy of the root](../server/zones.md#a-local-copy-of-the-root).
+
+The name of a local root is ".". Its page shows the header, such as "Local root. In use. Serial 2026121801. 22541 records.", and the gray line "A copy of the root zone. The resolver reads it in
+place of the root servers, and asks the root servers while the copy is not in use. Its records do
+not show here." The page has "Read again" alone. It does not read the records, which no route of the
+server gives, and it has no download, no menu and no "Change kind".
+
+The state of a local root, in the table and in the header, says whether the resolver reads the copy:
+
+- "In use" in green: the resolver reads the copy now.
+- "Off" in gray: `zone.toml` turns the zone off.
+- "Idle: the resolver forwards" in gray: the resolver sends its questions to upstream servers, so
+  it does not ask the root.
+- "Idle: the resolver does not check DNSSEC" in gray: the resolver reads a copy only when it checks
+  each answer by DNSSEC.
+- "Waiting for the refresh task" in yellow-brown: a change made the zone a moment ago, and the
+  refresh task does not follow it yet.
+- "No copy yet" in yellow-brown: no copy loaded yet.
+- "Copy expired" in yellow-brown: the copy passed its deadline or the end of its signatures.
+- "Copy withdrawn" in yellow-brown: an answer of the copy failed its DNSSEC check, so the resolver
+  stopped reading it until a new copy loads.
+- "No trust anchor" in yellow-brown: the resolver holds no key of the root, so it cannot check the copy.
+- "Clock not trusted" in yellow-brown: the server does not trust its clock, so an old copy could
+  look current.
+- "Not in use", or another word, in yellow-brown: the server gave no reason, or a reason that this
+  console does not know.
+
+When the copy is out of use for more than 15 minutes for a fault, the status icon of the overview
+says "The resolver does not use its local copy of the root zone", with the words of the server.
 
 ## Transfers and NOTIFY
 

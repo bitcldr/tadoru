@@ -80,7 +80,15 @@ import { reviewHelpKey, reviewRows, shownSet } from "@/features/zones/records/re
 import { changedLines } from "@/features/zones/records/row-marks"
 import { noteFields, notesOfLine } from "@/features/zones/records/notes"
 import { anameLines, stubPanel } from "@/features/zones/stub/stub"
-import { draftWaits, type RecordMenuItem, recordMenu, turnOnToEdit, zoneGone, zoneMenu } from "@/features/zones/view"
+import {
+  draftWaits,
+  type RecordMenuItem,
+  readsRecords,
+  recordMenu,
+  turnOnToEdit,
+  zoneGone,
+  zoneMenu,
+} from "@/features/zones/view"
 import { splitRecord, withoutFinalDot } from "@/lib/record-line"
 import { canChangeRecords } from "@/lib/zone-rights"
 
@@ -150,11 +158,12 @@ function ZoneBody({ id }: { id: string }) {
   // The changes of the records that the review sends as one request,
   // and the dialog that adds or edits one record.
   const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
-  // The records page by page, once the zone has loaded and is no stub. The
-  // page reads them itself, so the tag of If-Match and the read of the draft
-  // come from the render that shows the records, with no effect between.
+  // The records page by page, once the zone has loaded and holds records that
+  // a route reads: not a stub, and not a local root. The page reads them
+  // itself, so the tag of If-Match and the read of the draft come from the
+  // render that shows the records, with no effect between.
   const gone = error !== null && !reading && zoneGone(error)
-  const hasRecords = zone !== null && zone.data.kind !== "stub" && !gone
+  const hasRecords = zone !== null && readsRecords(zone.data.kind) && !gone
   const records = useInfiniteQuery({ ...recordsQuery(id), enabled: hasRecords })
   const view = useMemo(() => recordsView(records.data), [records.data])
   const complete = !view.more && !records.isFetching && records.error === null
@@ -231,6 +240,7 @@ function ZoneBody({ id }: { id: string }) {
   }
 
   const stub = zone.data.kind === "stub"
+  const showsRecords = readsRecords(zone.data.kind)
   const menu = zoneMenu(zone.data, role)
   const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind)
   const catalog = zone.data.kind === "catalog"
@@ -288,7 +298,7 @@ function ZoneBody({ id }: { id: string }) {
               {t("zones.edit.add")}
             </Button>
           ) : null}
-          {stub ? null : <Download id={id} name={zone.data.name} variant={editable ? "outline" : "default"} />}
+          {showsRecords ? <Download id={id} name={zone.data.name} variant={editable ? "outline" : "default"} /> : null}
           <Button variant="outline" size="sm" disabled={reading} onClick={readAll}>
             <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
             {t("zones.readAgain")}
@@ -380,7 +390,10 @@ function ZoneBody({ id }: { id: string }) {
         </p>
       ) : null}
       {catalog ? <p className="text-muted-foreground text-sm">{t("zones.catalog.recordsLine")}</p> : null}
-      {stub ? null : (
+      {zone.data.kind === "local_root" ? (
+        <p className="text-muted-foreground text-sm">{t("zones.localRoot.line")}</p>
+      ) : null}
+      {showsRecords ? (
         <Records
           id={id}
           apex={zone.data.name}
@@ -395,7 +408,7 @@ function ZoneBody({ id }: { id: string }) {
           notice={recordsNotice}
           onNotice={setRecordsNotice}
         />
-      )}
+      ) : null}
       {count > 0 ? (
         <SaveBar
           count={count}

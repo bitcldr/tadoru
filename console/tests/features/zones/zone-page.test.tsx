@@ -14,7 +14,7 @@ import { test } from "vitest"
 import { ZonePage } from "@/features/zones/zone-page"
 import { keys } from "@/lib/api/keys"
 
-import { english, headersOf, json } from "../../helpers.ts"
+import { english, headersOf, json, problem } from "../../helpers.ts"
 import {
   callsTo,
   DOCUMENT_READS,
@@ -238,4 +238,66 @@ test("the line under Transfers and NOTIFY names the query_from of the read of a 
     words("zones.catalog.queryFromSet", { networks: "192.0.2.0/24, 2001:db8::/48" }).replaceAll(/<\/?networks>/g, ""),
   )
   assert.equal(screen.queryAllByText(words("zones.catalog.queryFrom")).length, 0)
+})
+
+// The local root, a copy of the root zone that the resolver reads in place of the root servers. No
+// route reads its records, and none exports them, so the page reads neither, offers no download,
+// and has no menu for an admin. Its header names the root zone as a dot and says whether the copy
+// is in use. A gray line says what the zone is.
+test("the page of a local root reads no records and offers no download and no menu", async () => {
+  const ROOT = {
+    id: "root",
+    name: ".",
+    kind: "local_root",
+    state: "static",
+    enabled: true,
+    serial: 2026121801,
+    records: 22541,
+    records_off: 0,
+    served_serial: 2026121801,
+    first_serial: 2026121701,
+    local_root: { in_use: true, sources: "built-in", serial: 2026121801 },
+    // The server gives the local root the object of a secondary: its sources as primaries, no
+    // notify_from and no update_forward, zonemd require, and the copy with its timers.
+    secondary: {
+      primaries: ["170.247.170.2:53", "[2801:1b8:10::b]:53", "192.33.4.12:53"],
+      notify_from: null,
+      update_forward: null,
+      bounds: { min_refresh: 60, max_refresh: 86400, min_retry: 10, max_retry: 3600 },
+      zonemd: "require",
+      state: "fresh",
+      copy: {
+        serial: 2026121801,
+        from: "170.247.170.2:53",
+        transferred: 1797590000,
+        checked: 1797590000,
+        expires: 1798194800,
+      },
+      timers: { refresh: 1800, retry: 900, expire: 604800 },
+    },
+  }
+  const { calls } = serve((_, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/zones/root") return json(ROOT, 200, { etag: '"9.zone"' })
+    // The server refuses the records and the export of the local root with 409 zone-kind.
+    if (path.startsWith("/api/zones/root/")) {
+      return problem(409, { type: "/problems/zone-kind", title: "Zone kind", setting: "kind" })
+    }
+    return undefined
+  })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/root/" })
+  await documentSettled(queryClient, "loaded")
+  await screen.findByRole("heading", { level: 1, name: "." })
+  await screen.findByText(words("zones.localRoot.line"))
+  assert.equal(
+    screen.getByRole("heading", { level: 1 }).nextElementSibling?.textContent,
+    "Local root. In use. Serial 2026121801. 22541 records.",
+  )
+  const buttons = screen.getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"))
+  assert.deepEqual(buttons, [words("zones.readAgain")])
+  assert.equal(callsTo(calls, "GET", "/api/zones/root/records").length, 0)
+  assert.equal(
+    calls.some((call) => String(call.url).includes("/records") || String(call.url).includes("/export")),
+    false,
+  )
 })

@@ -1326,3 +1326,24 @@ test("a viewer gets no link to Shared keys, and keeps the links of the pages tha
   assert.equal(problemLink(secret, "viewer"), "/settings/node/")
   assert.equal(problemLink({ key: "overview.health.clock", level: "failing", values: {} }, "admin"), undefined)
 })
+
+// The local root is a copy of the root zone that the walk of the resolver reads in place of the
+// root servers. The server warns only of a copy out of use for more than 15 minutes for a fault, so
+// the problem follows `not_in_use` alone, with the words of the server in gray.
+test("a local root out of use for a fault gives one degraded problem with the words of the server", () => {
+  const words = "the trust anchors of the root hold no key, so the walk reads no copy of the root"
+  const health: Health = {
+    ...BASE,
+    local_root: { zone: "root", not_in_use: { reason: "no-anchor", since: NOW / 1000 - 3600, words } },
+  }
+  const problems = healthProblems(health, NOW, null)
+  assert.deepEqual(problems, [{ key: "overview.health.localRoot", level: "degraded", values: {}, detail: words }])
+  const [problem] = problems
+  assert.ok(problem)
+  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.localRoot", values: {} })
+  assert.equal(healthLevel(problems), "degraded")
+})
+
+test("a local root in use, or out of use for a choice or a moment, gives no problem", () => {
+  assert.deepEqual(healthProblems({ ...BASE, local_root: { zone: "root" } }, NOW, null), [])
+})

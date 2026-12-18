@@ -98,6 +98,7 @@ test("each key that the helpers give has a text", () => {
     dnssec: { ok: false },
     last_failure: { revision: 2 } as Health["last_failure"],
     zones: [{ zone: "example.com.", reason: "no key" }] as Health["zones"],
+    local_root: { zone: "root", not_in_use: { reason: "withdrawn", since: 0, words: "a set failed" } },
     secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
       name: "tls_pkcs12_password" as const,
       reason,
@@ -174,6 +175,7 @@ test("each problem that the helpers give has its line of help", () => {
       state,
       reason: "no key",
     })) as Health["zones"],
+    local_root: { zone: "root", not_in_use: { reason: "withdrawn", since: 0, words: "a set failed" } },
     secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
       name: "tls_pkcs12_password" as const,
       reason,

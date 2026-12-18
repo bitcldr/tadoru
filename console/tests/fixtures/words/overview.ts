@@ -33,6 +33,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.certificate.waiting_for_files", "The certificate {{file}} waits for its first read"],
   ["overview.health.certificate.other", "The certificate {{file}} is in the state {{state}}"],
   ["overview.health.zone", "The zone {{zone}} takes no update: {{reason}}"],
+  ["overview.health.localRoot", "The resolver does not use its local copy of the root zone"],
   ["overview.cards.queries", "Queries"],
   ["overview.cards.blocked", "Blocked"],
   ["overview.cards.share", "{{share}} of queries"],
@@ -556,6 +557,10 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   [
     "overview.health.help.zone.other",
     "A newer server gives a state of the zone that this console does not know. Zones shows the zone.",
+  ],
+  [
+    "overview.health.help.localRoot",
+    "The local root is a copy of the root zone that the resolver reads in place of the root servers. The copy is out of use for more than 15 minutes, so the resolver asks the root servers. The words of the server say why. Zones shows the zone.",
   ],
   [
     "overview.health.help.refused",

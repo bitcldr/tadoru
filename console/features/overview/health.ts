@@ -226,6 +226,13 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       help: { key: `overview.health.help.zone.${state}`, values: {} },
     })
   }
+  // The walk of the resolver has not read the copy of the local root for more
+  // than 15 minutes, for a fault, so it asks the root servers. The words of the
+  // server say why.
+  const notInUse = health.local_root?.not_in_use
+  if (notInUse) {
+    problems.push({ key: "overview.health.localRoot", level: "degraded", values: {}, detail: notInUse.words })
+  }
   for (const secret of health.secrets ?? []) problems.push(secretProblem(secret))
   if (health.tsig_keys) problems.push(tsigKeysProblem(health.tsig_keys.reason))
   for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))

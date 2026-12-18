@@ -121,3 +121,35 @@ test("a catalog zone names the count of its members, and a state that is not usu
   assert.equal(off.line, "Catalog. Off. 0 members. Serial 7.")
   assert.equal(off.reason, "zone.toml turns it off")
 })
+
+// The local root is the root zone, so its name is a dot, never an empty h1. Its line says whether
+// the walk of the resolver reads its copy, with the serial and the record count of that copy.
+test("a local root gives the dot, its kind, whether its copy is in use, its serial and its records", () => {
+  const root = (parts: Record<string, unknown>) =>
+    zone({ id: "root", name: ".", kind: "local_root", state: "static", ...parts })
+  assert.deepEqual(
+    zoneHeader(root({ serial: 2026121801, records: 22541, local_root: { in_use: true } }), NOW, "en", t),
+    {
+      name: ".",
+      line: "Local root. In use. Serial 2026121801.",
+      records: "22541 records.",
+      reason: null,
+    },
+  )
+  const pending = zoneHeader(root({ local_root: { in_use: false, reason: "pending" } }), NOW, "en", t)
+  assert.equal(pending.line, "Local root. Waiting for the refresh task. Serial –.")
+  assert.equal(pending.records, null)
+  const off = zoneHeader(
+    root({
+      enabled: false,
+      serving: "off",
+      reason: "zone.toml turns it off",
+      local_root: { in_use: false, reason: "off" },
+    }),
+    NOW,
+    "en",
+    t,
+  )
+  assert.equal(off.line, "Local root. Off. Serial –.")
+  assert.equal(off.reason, "zone.toml turns it off")
+})

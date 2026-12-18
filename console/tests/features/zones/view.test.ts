@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
@@ -16,6 +17,7 @@ import {
   needsAddresses,
   oneLabel,
   panelStep,
+  readsRecords,
   zoneRows,
   zoneState,
 } from "../../../features/zones/view.ts"
@@ -457,4 +459,95 @@ test("panelStep drops the key where the page shows no transfers panel", () => {
     assert.equal(panelStep("transfers", { zone: zone({ kind }), problem: null, reading: false }, "loading"), "drop")
   }
   assert.equal(panelStep("transfers", { zone: zone(), problem: null, reading: false }, "error"), "drop")
+})
+
+// The local root: a copy of the root zone that the walk of the resolver reads in place of the root
+// servers. The server gives `state` static, which says nothing of the copy, so its word comes from
+// `local_root`.
+const localRoot = (parts: Partial<ZoneRow> = {}) =>
+  zone({ id: "root", name: ".", kind: "local_root", state: "static", ...parts })
+
+test("a local root has its kind word, and the name of the root zone", () => {
+  const [row] = zoneRows([localRoot({ local_root: { in_use: true } })], NOW)
+  assert.deepEqual(row?.kind, { key: "zones.kindWord.localRoot", values: {} })
+  assert.equal(row?.name, ".")
+})
+
+test("zoneState of a local root says whether the walk reads its copy, never the state of the server", () => {
+  assert.deepEqual(zoneState(localRoot({ local_root: { in_use: true } }), NOW), {
+    word: { key: "zones.localRoot.inUse", values: {} },
+    color: "pine",
+  })
+  assert.deepEqual(zoneState(localRoot({ local_root: { in_use: false, reason: "withdrawn" } }), NOW), {
+    word: { key: "zones.localRoot.withdrawn", values: {} },
+    color: "ochre",
+  })
+  assert.deepEqual(zoneState(localRoot({ local_root: { in_use: false } }), NOW), {
+    word: { key: "zones.localRoot.notInUse", values: {} },
+    color: "ochre",
+  })
+  // A read with no `local_root` says nothing of the copy either.
+  assert.equal(zoneState(localRoot(), NOW).word.key, "zones.localRoot.notInUse")
+})
+
+test("zoneState of a local root: a choice of the configuration is gray, and a fault or a moment after a change is ochre", () => {
+  const colors = Object.fromEntries(
+    (
+      ["forwarding", "not-validating", "pending", "unloaded", "expired", "withdrawn", "no-anchor", "clock"] as const
+    ).map((reason) => [reason, zoneState(localRoot({ local_root: { in_use: false, reason } }), NOW).color]),
+  )
+  assert.deepEqual(colors, {
+    forwarding: null,
+    "not-validating": null,
+    pending: "ochre",
+    unloaded: "ochre",
+    expired: "ochre",
+    withdrawn: "ochre",
+    "no-anchor": "ochre",
+    clock: "ochre",
+  })
+})
+
+test("zoneState of a local root that is off is Off, and a reason of a newer server shows its word", () => {
+  const off = localRoot({ enabled: false, serving: "off", local_root: { in_use: false, reason: "off" } })
+  assert.deepEqual(zoneState(off, NOW), { word: { key: "zones.stateWord.off", values: {} }, color: null })
+  const later = { in_use: false, reason: "paused" } as unknown as ZoneRow["local_root"]
+  assert.deepEqual(zoneState(localRoot({ local_root: later }), NOW), {
+    word: { key: "zones.stateWord.other", values: { state: "paused" } },
+    color: "ochre",
+  })
+})
+
+test("each reason of the server why a local root is not in use has a word of the console", () => {
+  const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
+    components: { schemas: { LocalRootReason: { enum: string[] } } }
+  }
+  const reasons = document.components.schemas.LocalRootReason.enum
+  assert.ok(reasons.length >= 9, `the document gave only ${reasons.length} reasons`)
+  for (const reason of reasons) {
+    const local_root = { in_use: false, reason } as ZoneRow["local_root"]
+    assert.notEqual(zoneState(localRoot({ local_root }), NOW).word.key, "zones.stateWord.other", reason)
+  }
+})
+
+test("a local root has no menu, on its row or on its page, for every role", () => {
+  for (const role of ["admin", "operator", "viewer", null] as const) {
+    assert.equal(rowMenu({ kind: "local_root", state: "static" }, role), "none")
+    assert.deepEqual(zoneMenu(localRoot(), role), [])
+    assert.deepEqual(zoneMenu(localRoot({ enabled: false }), role), [])
+  }
+})
+
+test("readsRecords is false for a stub and a local root, whose records no route reads", () => {
+  assert.equal(readsRecords("primary"), true)
+  assert.equal(readsRecords("catalog"), true)
+  assert.equal(readsRecords("secondary"), true)
+  assert.equal(readsRecords("stub"), false)
+  assert.equal(readsRecords("local_root"), false)
+})
+
+test("a local root takes no change of records and shows no transfers panel", () => {
+  assert.equal(turnOnToEdit(localRoot({ enabled: false }), "admin"), false)
+  assert.equal(draftWaits(localRoot(), "admin", 1), "kind")
+  assert.equal(panelStep("transfers", { zone: localRoot(), problem: null, reading: false }, "ready"), "drop")
 })

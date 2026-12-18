@@ -3,19 +3,19 @@
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { textOf } from "../../lib/phrase.ts"
-import { withoutFinalDot } from "../../lib/record-line.ts"
+import { zoneName } from "../../lib/record-line.ts"
 import { membersOf } from "./catalog/catalog.ts"
 import { kindWord, zoneState } from "./view.ts"
 
-// `name` has no final dot. `line` is "Primary. Takes updates. Serial 7.",
-// "Catalog. 3 members. Serial 7.", "Stub, learned from its primaries.", or
-// "Stub." `records` is the count line, or null where the server gives no count
+// `name` has no final dot, and is "." for the root zone. `line` is "Primary.
+// Takes updates. Serial 7.", "Catalog. 3 members. Serial 7.", "Local root. In
+// use. Serial 7.", "Stub, learned from its primaries.", or "Stub." `records` is the count line, or null where the server gives no count
 // or the zone is a stub. `reason` is the words of the server for a zone that
 // is not served as usual, or null.
 export type ZoneHeader = { name: string; line: string; records: string | null; reason: string | null }
 
 export function zoneHeader(zone: ZoneRow, now: number, lang: string, t: Translate): ZoneHeader {
-  const name = withoutFinalDot(zone.name)
+  const name = zoneName(zone.name)
   if (zone.kind === "stub") {
     const key =
       zone.stub?.source === "learned"

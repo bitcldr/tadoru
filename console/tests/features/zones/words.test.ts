@@ -17,6 +17,7 @@ import { recordsStep } from "../../../features/zones/records/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
 import { SERIAL_CHOICES } from "../../../features/zones/add.ts"
 import { CATALOG_ZONES_WORDS } from "../../fixtures/words/catalog-zones.ts"
+import { LOCAL_ROOT_WORDS } from "../../fixtures/words/local-root.ts"
 import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
 import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
@@ -130,6 +131,14 @@ test("each key of the table of a catalog zone has the text of the table", () => 
   }
 })
 
+test("each key of the table of the local root has the text of the table", () => {
+  const rows = LOCAL_ROOT_WORDS
+  assert.ok(rows.length >= 12, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
   const rows = [
@@ -139,6 +148,7 @@ test("no key is in two tables", () => {
     ...replicationRows(),
     ...ZONE_KINDS_WORDS,
     ...CATALOG_ZONES_WORDS,
+    ...LOCAL_ROOT_WORDS,
   ]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
@@ -154,6 +164,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
     ...replicationRows(),
     ...ZONE_KINDS_WORDS,
     ...CATALOG_ZONES_WORDS,
+    ...LOCAL_ROOT_WORDS,
   ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
@@ -180,6 +191,25 @@ function zone(parts: Record<string, unknown>): ZoneRow {
   return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts } as ZoneRow
 }
 
+// The local root of the list: a copy in use, with no reason, and out of use for
+// each reason of the server and for a reason of a newer server.
+const LOCAL_ROOT_STATES = [
+  { in_use: true },
+  { in_use: false },
+  ...[
+    "off",
+    "forwarding",
+    "not-validating",
+    "unloaded",
+    "expired",
+    "withdrawn",
+    "no-anchor",
+    "clock",
+    "pending",
+    "something-new",
+  ].map((reason) => ({ in_use: false, reason })),
+]
+
 test("each key that the rows of the list give has a text", () => {
   const frozen = { state: "frozen", frozen_since: (NOW - 2 * DAY_MS) / 1000 }
   const rows = zoneRows(
@@ -199,6 +229,9 @@ test("each key that the rows of the list give has a text", () => {
       zone({ id: "m", serving: "at_files", ...frozen }),
       zone({ id: "n", serving: "unsettled", ...frozen }),
       zone({ id: "o", serving: "something-new" }),
+      ...LOCAL_ROOT_STATES.map((local_root, index) =>
+        zone({ id: `r${index}`, name: ".", kind: "local_root", local_root }),
+      ),
     ],
     NOW,
   )
@@ -208,7 +241,7 @@ test("each key that the rows of the list give has a text", () => {
     ...(row.forgottenFreeze ? [row.forgottenFreeze] : []),
     ...(typeof row.records === "object" && row.records !== null ? [row.records] : []),
   ])
-  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 18)
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 29)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }

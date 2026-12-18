@@ -61,6 +61,7 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
 
 export function kindWord(kind: string): Phrase {
   if (kind === "primary" || kind === "stub" || kind === "catalog") return { key: `zones.kindWord.${kind}`, values: {} }
+  if (kind === "local_root") return { key: "zones.kindWord.localRoot", values: {} }
   return { key: "zones.kindWord.other", values: { kind } }
 }
 
@@ -99,11 +100,36 @@ const STATES: Readonly<Record<string, StateWord>> = {
   static: { word: { key: "zones.stateWord.static", values: {} }, color: "pine" },
 }
 
+// The word of a local root that is on: whether the walk of the resolver reads
+// its copy now, and why not. A choice of the configuration, a resolver that
+// forwards or does not check by DNSSEC, is gray. A copy that the walk cannot
+// read, or a moment after a change, is `ochre`, because the walk then asks the
+// root servers. A reason that a newer server sends shows as it comes.
+const LOCAL_ROOT_REASONS: Readonly<Record<string, StateWord>> = {
+  off: { word: { key: "zones.stateWord.off", values: {} }, color: null },
+  forwarding: { word: { key: "zones.localRoot.forwarding", values: {} }, color: null },
+  "not-validating": { word: { key: "zones.localRoot.notValidating", values: {} }, color: null },
+  pending: { word: { key: "zones.localRoot.pending", values: {} }, color: "ochre" },
+  unloaded: { word: { key: "zones.localRoot.unloaded", values: {} }, color: "ochre" },
+  expired: { word: { key: "zones.localRoot.expired", values: {} }, color: "ochre" },
+  withdrawn: { word: { key: "zones.localRoot.withdrawn", values: {} }, color: "ochre" },
+  "no-anchor": { word: { key: "zones.localRoot.noAnchor", values: {} }, color: "ochre" },
+  clock: { word: { key: "zones.localRoot.clock", values: {} }, color: "ochre" },
+}
+
+function localRootState(local: ZoneRow["local_root"]): StateWord {
+  if (local?.in_use === true) return { word: { key: "zones.localRoot.inUse", values: {} }, color: "pine" }
+  const reason = local?.reason
+  if (reason === undefined) return { word: { key: "zones.localRoot.notInUse", values: {} }, color: "ochre" }
+  return LOCAL_ROOT_REASONS[reason] ?? otherState(reason)
+}
+
 // The State column, by the first rule that holds: a stub, a zone that is not
-// served as usual, a catalog zone, a frozen zone, then the state of the
-// server. A catalog zone is never frozen, and the server builds its records,
-// so its `state` does not show. A word that a newer server sends shows as it
-// comes, in `ochre`.
+// served as usual, a local root, a catalog zone, a frozen zone, then the
+// state of the server. A catalog zone is never frozen, and the server builds
+// its records, so its `state` does not show. A local root answers no client,
+// so its `state` does not show either. A word that a newer server sends shows
+// as it comes, in `ochre`.
 export function zoneState(zone: ZoneRow, now: number, lang = "en"): StateWord {
   if (zone.kind === "stub") return { word: { key: "zones.stateWord.stub", values: {} }, color: null }
   const frozen = zone.state === "frozen" && typeof zone.frozen_since === "number"
@@ -115,12 +141,20 @@ export function zoneState(zone: ZoneRow, now: number, lang = "en"): StateWord {
     if (time === null || key === undefined) return serving
     return { ...serving, word: { key, values: { time } } }
   }
+  if (zone.kind === "local_root") return localRootState(zone.local_root)
   if (zone.kind === "catalog") return { word: { key: "zones.stateWord.catalog", values: {} }, color: null }
   if (zone.state === "frozen") {
     if (time === null) return otherState(zone.state)
     return { word: { key: "zones.stateWord.frozen", values: { time } }, color: "ochre" }
   }
   return STATES[zone.state] ?? otherState(zone.state)
+}
+
+// True where the page of the zone reads and shows its records, and offers
+// "Download". A stub holds no records. The records of a local root are a copy
+// of the root zone, and no route reads them.
+export function readsRecords(kind: ZoneRow["kind"]): boolean {
+  return kind !== "stub" && kind !== "local_root"
 }
 
 // True when the zone is frozen for more than 24 hours. A stub never is.

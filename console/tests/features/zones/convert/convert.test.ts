@@ -66,6 +66,12 @@ test("kindNow names a primary, a learned and a static stub, and nothing for a ki
   assert.equal(kindNow({ kind: "secondary" } as unknown as ZoneRow), null)
 })
 
+// The kinds that a zone can change from are a union of the console. The local root is a kind of
+// the server that takes no convert, so it stays out of the union and of its two maps.
+test("kindNow gives nothing for the local root, so its page offers no change of kind", () => {
+  assert.equal(kindNow(zone({ kind: "local_root", name: "." })), null)
+})
+
 test("targetsOf never offers the kind and the source that the zone has now", () => {
   assert.deepEqual(targetsOf("primary"), ["learned", "listed"])
   assert.deepEqual(targetsOf("static"), ["primary", "learned"])

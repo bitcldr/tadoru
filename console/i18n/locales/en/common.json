@@ -1899,8 +1899,10 @@
           "renamed": "A listener with a device, such as 192.0.2.1:53@wg0, answers only the queries that arrive on that device. The device of these sockets, the doors of the listener, has another name now, and they still take its queries. A restart binds the entry to the device of its name, so the restart fails until a device has that name. Give the device its old name back, or change the entry to the new name, then restart the server.",
           "other": "A newer server gives a state that this console does not know. The log of the server names the listener and its sockets.",
           "restart": "A listener with a device answers only the queries that arrive on that device, and these sockets, the doors of the listener, do not hold the device of its name. The saved settings name another device for this address, so a restart binds {{entry}} in its place. Restart the server once that device is in place."
-        }
-      }
+        },
+        "localRoot": "The local root is a copy of the root zone that the resolver reads in place of the root servers. The copy is out of use for more than 15 minutes, so the resolver asks the root servers. The words of the server say why. Zones shows the zone."
+      },
+      "localRoot": "The resolver does not use its local copy of the root zone"
     },
     "cards": {
       "queries": "Queries",
@@ -3187,6 +3189,7 @@
       "primary": "Primary",
       "stub": "Stub",
       "catalog": "Catalog",
+      "localRoot": "Local root",
       "other": "{{kind}}"
     },
     "stateWord": {
@@ -3877,6 +3880,19 @@
       "leaveDescription": "Each secondary that reads the catalog deletes its copy of {{name}}. The zone stays on this server.",
       "leaveMoved": "Another change came first. Read the catalog, then ask again.",
       "leaveUnknown": "The server did not say whether it took the zone out. Click \"Remove from catalog\" again to send the same change."
+    },
+    "localRoot": {
+      "inUse": "In use",
+      "notInUse": "Not in use",
+      "forwarding": "Idle: the resolver forwards",
+      "notValidating": "Idle: the resolver does not check DNSSEC",
+      "pending": "Waiting for the refresh task",
+      "unloaded": "No copy yet",
+      "expired": "Copy expired",
+      "withdrawn": "Copy withdrawn",
+      "noAnchor": "No trust anchor",
+      "clock": "Clock not trusted",
+      "line": "A copy of the root zone. The resolver reads it in place of the root servers, and asks the root servers while the copy is not in use. Its records do not show here."
     }
   },
   "sharedKeys": {
