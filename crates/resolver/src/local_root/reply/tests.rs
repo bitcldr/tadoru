@@ -630,29 +630,282 @@ fn ttls(section: &[Record<'_>]) -> Vec<u32> {
 }
 
 /// The SOA of a denial and its RRSIG take the lesser of the lifetime of the set and MINIMUM (RFC
-/// 2308 section 3). The NSEC keeps its own. An answer for the SOA keeps the lifetime of the set.
+/// 2308 section 3), and so does each NSEC of the denial with its RRSIG (RFC 9077 section 3), which
+/// keeps its own 86,400 where that is less. An answer for the SOA keeps the lifetime of the set.
 #[test]
-fn the_soa_of_a_denial_takes_the_lesser_of_its_lifetime_and_minimum() {
+fn the_soa_and_nsec_of_a_denial_take_the_lesser_of_its_lifetime_and_minimum() {
     for (soa_ttl, minimum, expected) in [
         (86_400, 3_600, 3_600),
         (600, 86_400, 600),
         (86_400, 86_400, 86_400),
+        (2 * 86_400, 2 * 86_400, 2 * 86_400),
         // A MINIMUM with the top bit set reads as 0.
         (86_400, 0x8000_0000, 0),
     ] {
         let scratch = scratch(soa_ttl, minimum);
+        let nsec = expected.min(86_400);
         let nodata = reply_of(&scratch, ".", RecordType::A, true, Rcode::NOERROR);
         assert_eq!(
             ttls(&nodata.authorities),
-            [expected, expected, 86_400, 86_400]
+            [expected, expected, nsec, nsec],
+            "{soa_ttl} {minimum}"
         );
         let ds = reply_of(&scratch, "net", RecordType::DS, true, Rcode::NOERROR);
-        assert_eq!(ttls(&ds.authorities), [expected, expected, 86_400, 86_400]);
+        assert_eq!(ttls(&ds.authorities), [expected, expected, nsec, nsec]);
         let nxdomain = reply_of(&scratch, "foo", RecordType::A, true, Rcode::NXDOMAIN);
-        assert_eq!(&ttls(&nxdomain.authorities)[..2], [expected, expected]);
+        let mut want = vec![expected, expected];
+        want.resize(nxdomain.authorities.len(), nsec);
+        assert_eq!(ttls(&nxdomain.authorities), want);
         let soa = reply_of(&scratch, ".", RecordType::SOA, true, Rcode::NOERROR);
         assert_eq!(ttls(&soa.answers), [soa_ttl, soa_ttl], "{minimum}");
     }
+}
+
+/// Each NSEC that a reply returns outside a denial, and its RRSIG, takes the lifetime of a denial
+/// too (RFC 9077 section 3): in a referral, in the answer to NSEC, and in the answer to RRSIG.
+/// Each other set and each RRSIG over it keeps the lifetime of its set.
+#[test]
+fn each_nsec_that_a_reply_returns_takes_the_lifetime_of_a_denial() {
+    let scratch = scratch(7_200, 3_600);
+    let of = |section: &[Record<'_>]| -> Vec<(String, u32)> {
+        shape(section).into_iter().zip(ttls(section)).collect()
+    };
+    let pairs = |items: &[(&str, u32)]| -> Vec<(String, u32)> {
+        items
+            .iter()
+            .map(|(shape, ttl)| ((*shape).to_owned(), *ttl))
+            .collect()
+    };
+    let referral = reply_of(&scratch, "www.net", RecordType::A, false, Rcode::NOERROR);
+    assert_eq!(
+        of(&referral.authorities),
+        pairs(&[
+            ("net. NS", DAYS_2),
+            ("net. NSEC", 3_600),
+            ("net. RRSIG NSEC", 3_600)
+        ])
+    );
+    let answer = reply_of(&scratch, "com", RecordType::NSEC, true, Rcode::NOERROR);
+    assert_eq!(
+        of(&answer.answers),
+        pairs(&[("com. NSEC", 3_600), ("com. RRSIG NSEC", 3_600)])
+    );
+    let answer = reply_of(&scratch, ".", RecordType::NSEC, true, Rcode::NOERROR);
+    assert_eq!(
+        of(&answer.answers),
+        pairs(&[(". NSEC", 3_600), (". RRSIG NSEC", 3_600)])
+    );
+    let signatures = reply_of(&scratch, "com", RecordType::RRSIG, true, Rcode::NOERROR);
+    assert_eq!(
+        of(&signatures.answers),
+        pairs(&[("com. RRSIG DS", 3_600), ("com. RRSIG NSEC", 3_600)])
+    );
+    let signatures = reply_of(&scratch, ".", RecordType::RRSIG, true, Rcode::NOERROR);
+    for (shape, ttl) in of(&signatures.answers) {
+        let want = match shape.as_str() {
+            ". RRSIG NSEC" => 3_600,
+            ". RRSIG SOA" => 7_200,
+            ". RRSIG NS" => DAYS_2,
+            ". RRSIG DNSKEY" => 3_600,
+            _ => 86_400,
+        };
+        assert_eq!(ttl, want, "{shape}");
+    }
+}
+
+/// Each shape of a section with the lifetime of its record, in order.
+fn lifetimes(section: &[Record<'_>]) -> Vec<(String, u32)> {
+    shape(section).into_iter().zip(ttls(section)).collect()
+}
+
+/// An NSEC set shorter than the lifetime of a denial keeps its own in the answer to RRSIG too, at
+/// a cut and at the apex, as in a denial and a referral: the clamp never lengthens a record.
+#[test]
+fn an_rrsig_answer_keeps_the_lifetime_of_an_nsec_shorter_than_a_denial() {
+    // A denial of 172,800 seconds, above the 86,400 of each NSEC set.
+    let scratch = scratch(2 * 86_400, 2 * 86_400);
+    let at_cut = reply_of(&scratch, "net", RecordType::RRSIG, true, Rcode::NOERROR);
+    assert_eq!(
+        lifetimes(&at_cut.answers),
+        [("net. RRSIG NSEC".to_owned(), 86_400)]
+    );
+    let at_apex = reply_of(&scratch, ".", RecordType::RRSIG, true, Rcode::NOERROR);
+    let nsec = lifetimes(&at_apex.answers)
+        .into_iter()
+        .find(|(shape, _)| shape == ". RRSIG NSEC");
+    assert_eq!(nsec, Some((". RRSIG NSEC".to_owned(), 86_400)));
+}
+
+/// `record`, an RRSIG, with its Original TTL set to `original`. The signature no longer verifies,
+/// which no reply of these tests checks.
+fn with_original(record: &Record<'static>, original: u32) -> Record<'static> {
+    let RData::Rrsig(sig) = &record.rdata else {
+        return record.clone();
+    };
+    let changed = dns_proto::Rrsig::new(
+        sig.type_covered(),
+        sig.algorithm(),
+        sig.labels(),
+        original,
+        sig.signature_expiration(),
+        sig.signature_inception(),
+        sig.key_tag(),
+        sig.signer_name().clone(),
+        sig.signature().to_vec(),
+    );
+    Record::new(
+        record.name.clone(),
+        record.class,
+        record.ttl,
+        RData::Rrsig(changed),
+    )
+}
+
+/// Whether `record` is an RRSIG over the NSEC set at `owner`.
+fn signs_nsec_at(record: &Record<'_>, owner: &str) -> bool {
+    matches!(&record.rdata, RData::Rrsig(sig)
+        if record.name == name(owner) && sig.type_covered() == RecordType::NSEC)
+}
+
+/// The scratch root where the NSEC of `net` is signed once for each Original TTL of `originals`,
+/// in place of its one signature, which differs from the lifetime of the records.
+fn with_nsec_original_ttls(soa_ttl: u32, minimum: u32, originals: &[u32]) -> RootIndex {
+    let mut records = Vec::new();
+    for record in scratch(soa_ttl, minimum).records {
+        match signs_nsec_at(&record, "net") {
+            true => records.extend(originals.iter().map(|&at| with_original(&record, at))),
+            false => records.push(record),
+        }
+    }
+    RootIndex::build(&records).unwrap()
+}
+
+fn with_nsec_original_ttl(soa_ttl: u32, minimum: u32, original: u32) -> RootIndex {
+    with_nsec_original_ttls(soa_ttl, minimum, &[original])
+}
+
+/// An NSEC whose signatures hold an Original TTL below both its lifetime and the lifetime of a
+/// denial takes that Original TTL, with its RRSIG, in each reply that returns it: the third bound
+/// of the clamp. Its records hold 86,400 seconds, the denial 3,600 and the Original TTL 600.
+#[test]
+fn an_nsec_never_outlives_the_original_ttl_of_its_signatures() {
+    let index = with_nsec_original_ttl(7_200, 3_600, 600);
+    let ask = |owner: &str, qtype: RecordType| index.reply(&question(owner, qtype));
+    let nsec = [
+        ("net. NSEC".to_owned(), 600),
+        ("net. RRSIG NSEC".to_owned(), 600),
+    ];
+    let nodata = ask("net", RecordType::DS);
+    assert_eq!(lifetimes(&nodata.authorities)[2..], nsec);
+    let referral = ask("www.net", RecordType::A);
+    assert_eq!(lifetimes(&referral.authorities)[1..], nsec);
+    let answer = ask("net", RecordType::NSEC);
+    assert_eq!(lifetimes(&answer.answers), nsec);
+    let signatures = ask("net", RecordType::RRSIG);
+    assert_eq!(lifetimes(&signatures.answers), nsec[1..]);
+    // An NXDOMAIN for a name after `net`: the NSEC of `net` covers it, and the NSEC of the apex,
+    // whose signature keeps its Original TTL, covers the wildcard and takes the denial.
+    let nxdomain = ask("zzz", RecordType::A);
+    assert_eq!(
+        lifetimes(&nxdomain.authorities),
+        [
+            (". SOA".to_owned(), 3_600),
+            (". RRSIG SOA".to_owned(), 3_600),
+            nsec[0].clone(),
+            nsec[1].clone(),
+            (". NSEC".to_owned(), 3_600),
+            (". RRSIG NSEC".to_owned(), 3_600),
+        ]
+    );
+    // The NSEC of `com`, whose signatures keep their Original TTL of 86,400, takes the denial.
+    let other = ask("com", RecordType::NSEC);
+    assert_eq!(
+        lifetimes(&other.answers),
+        [
+            ("com. NSEC".to_owned(), 3_600),
+            ("com. RRSIG NSEC".to_owned(), 3_600)
+        ]
+    );
+    // Above the lifetime of the denial, the Original TTL bounds nothing.
+    let index = with_nsec_original_ttl(7_200, 3_600, 5_000);
+    let nodata = index.reply(&question("net", RecordType::DS));
+    assert_eq!(ttls(&nodata.authorities)[2..], [3_600, 3_600]);
+}
+
+/// Two signatures over the NSEC of `net`, with Original TTLs of 600 and 5,000: the least of them
+/// bounds the NSEC and both signatures, not the larger.
+#[test]
+fn the_least_original_ttl_of_two_signatures_bounds_the_nsec() {
+    let index = with_nsec_original_ttls(7_200, 3_600, &[600, 5_000]);
+    let nodata = index.reply(&question("net", RecordType::DS));
+    assert_eq!(
+        lifetimes(&nodata.authorities)[2..],
+        [
+            ("net. NSEC".to_owned(), 600),
+            ("net. RRSIG NSEC".to_owned(), 600),
+            ("net. RRSIG NSEC".to_owned(), 600),
+        ]
+    );
+    let signatures = index.reply(&question("net", RecordType::RRSIG));
+    assert_eq!(ttls(&signatures.answers), [600, 600]);
+}
+
+/// An Original TTL with the top bit set reads as 0 (RFC 2181 section 8), so the NSEC of `net` and
+/// its RRSIG go out at 0, whatever the low bits say.
+#[test]
+fn an_original_ttl_with_the_top_bit_set_bounds_the_nsec_to_zero() {
+    for original in [0x8000_0000, 0x8000_0258] {
+        let index = with_nsec_original_ttl(7_200, 3_600, original);
+        let nodata = index.reply(&question("net", RecordType::DS));
+        assert_eq!(ttls(&nodata.authorities)[2..], [0, 0], "{original:#x}");
+        let referral = index.reply(&question("www.net", RecordType::A));
+        assert_eq!(ttls(&referral.authorities)[1..], [0, 0], "{original:#x}");
+    }
+}
+
+/// An NSEC set whose records were given a lifetime of 900 after the signing, below the denial
+/// lifetime of 3,600 and the Original TTL of 86,400, keeps 900 with its RRSIG, the first bound: in
+/// the NODATA, the referral and the answers to NSEC, and in the answers to RRSIG at the cut and at
+/// the apex.
+#[test]
+fn an_nsec_set_shorter_than_both_other_bounds_keeps_its_own_lifetime() {
+    let records: Vec<Record<'static>> = scratch(7_200, 3_600)
+        .records
+        .into_iter()
+        .map(|mut record| {
+            if record.record_type() == RecordType::NSEC
+                && (record.name == name("net") || record.name.is_root())
+            {
+                record.ttl = Ttl::new(900).unwrap();
+            }
+            record
+        })
+        .collect();
+    let index = RootIndex::build(&records).unwrap();
+    let ask = |owner: &str, qtype: RecordType| index.reply(&question(owner, qtype));
+    let nsec = [
+        ("net. NSEC".to_owned(), 900),
+        ("net. RRSIG NSEC".to_owned(), 900),
+    ];
+    assert_eq!(
+        lifetimes(&ask("net", RecordType::DS).authorities)[2..],
+        nsec
+    );
+    assert_eq!(
+        lifetimes(&ask("www.net", RecordType::A).authorities)[1..],
+        nsec
+    );
+    assert_eq!(lifetimes(&ask("net", RecordType::NSEC).answers), nsec);
+    assert_eq!(lifetimes(&ask("net", RecordType::RRSIG).answers), nsec[1..]);
+    let at_apex = lifetimes(&ask(".", RecordType::RRSIG).answers);
+    assert!(
+        at_apex.contains(&(". RRSIG NSEC".to_owned(), 900)),
+        "{at_apex:?}"
+    );
+    assert_eq!(
+        lifetimes(&ask(".", RecordType::NSEC).answers),
+        [(". NSEC".to_owned(), 900), (". RRSIG NSEC".to_owned(), 900)]
+    );
 }
 
 /// What RFC 1034 section 4.3.2 has a root server answer, written apart from the reply: from the

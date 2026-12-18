@@ -30,8 +30,13 @@
 //! Every reply but a referral and a refusal has AA set. Each signed set goes with its RRSIG
 //! records, right after it in the same section. The SOA of a denial, and its RRSIG records, take
 //! the lesser of the lifetime of the set and the MINIMUM field of the SOA (RFC 2308 section 3).
-//! Every other record keeps the lifetime of its set: the least lifetime of its records and of the
-//! RRSIG records over it, as the index holds it (RFC 2181 section 5.2).
+//! Each NSEC record that a reply returns, in a denial, a referral or an answer, takes that
+//! lifetime too, and so do the RRSIG records over it (RFC 9077 section 3). It takes the least of
+//! three bounds: the lifetime of the SOA of a denial, the lifetime of its set as the index holds
+//! it, and the least Original TTL of the signatures over it. So the clamp never lengthens an NSEC,
+//! and never gives it more than its signer signed it for. Every other record
+//! keeps the lifetime of its set: the least lifetime of its records and of the RRSIG records over
+//! it, as the index holds it (RFC 2181 section 5.2).
 //!
 //! The copy has no bound of size, so a reply never sets TC, and it holds every glue record that
 //! the copy holds for a referral.
@@ -88,7 +93,7 @@ impl RootIndex {
         let apex = &self.apex;
         let mut sections = Sections::authoritative(Rcode::NOERROR);
         if qtype == RecordType::ANY {
-            push(&mut sections.answers, &apex.soa);
+            self.push(&mut sections.answers, &apex.soa);
             return sections;
         }
         let sets = || {
@@ -97,15 +102,15 @@ impl RootIndex {
                 .chain(&apex.other)
         };
         if qtype == RecordType::RRSIG {
-            sections.answers = signatures(sets());
+            sections.answers = self.signatures(sets());
             return sections;
         }
         match sets().find(|set| set.rtype() == qtype) {
             Some(set) => {
-                push(&mut sections.answers, set);
+                self.push(&mut sections.answers, set);
                 if qtype == RecordType::NS {
                     for servers in &self.root_servers {
-                        push(&mut sections.additionals, servers);
+                        self.push(&mut sections.additionals, servers);
                     }
                 }
             }
@@ -124,11 +129,11 @@ impl RootIndex {
                 .filter_map(|rtype| cut.set(rtype))
         };
         match (qtype, cut.set(qtype)) {
-            (RecordType::DS, Some(ds)) => push(&mut sections.answers, ds),
+            (RecordType::DS, Some(ds)) => self.push(&mut sections.answers, ds),
             (RecordType::DS, None) => self.no_data(&mut sections, cut.set(RecordType::NSEC)),
-            (RecordType::NSEC, Some(nsec)) => push(&mut sections.answers, nsec),
+            (RecordType::NSEC, Some(nsec)) => self.push(&mut sections.answers, nsec),
             (RecordType::RRSIG, _) if parent_sets().any(|set| !set.signatures().is_empty()) => {
-                sections.answers = signatures(parent_sets());
+                sections.answers = self.signatures(parent_sets());
             }
             _ => return self.referral(cut),
         }
@@ -151,7 +156,7 @@ impl RootIndex {
             .set(RecordType::DS)
             .or_else(|| cut.set(RecordType::NSEC))
         {
-            push(&mut sections.authorities, proof);
+            self.push(&mut sections.authorities, proof);
         }
         for rdata in ns.rdata() {
             let RData::Ns(server) = rdata else {
@@ -162,7 +167,7 @@ impl RootIndex {
             };
             for rtype in [RecordType::A, RecordType::AAAA] {
                 if let Some(addresses) = owner.set(rtype) {
-                    push(&mut sections.additionals, addresses);
+                    self.push(&mut sections.additionals, addresses);
                 }
             }
         }
@@ -178,12 +183,12 @@ impl RootIndex {
             .wildcard_child()
             .and_then(|wildcard| self.nsec_covering(&wildcard));
         if let Some(nsec) = covering {
-            push(&mut sections.authorities, nsec);
+            self.push(&mut sections.authorities, nsec);
         }
         if let Some(nsec) = wildcard
             && covering.is_none_or(|covering| covering.name() != nsec.name())
         {
-            push(&mut sections.authorities, nsec);
+            self.push(&mut sections.authorities, nsec);
         }
         sections
     }
@@ -192,23 +197,60 @@ impl RootIndex {
     fn no_data(&self, sections: &mut Sections, nsec: Option<&RecordSet>) {
         self.push_soa(&mut sections.authorities);
         if let Some(nsec) = nsec {
-            push(&mut sections.authorities, nsec);
+            self.push(&mut sections.authorities, nsec);
         }
     }
 
-    /// The SOA of a denial and its RRSIG records, at the lesser of the lifetime of the set and the
+    /// The SOA of a denial and its RRSIG records, at [`Self::denial_ttl`].
+    fn push_soa(&self, section: &mut Vec<Record<'static>>) {
+        let soa = &self.apex.soa;
+        let ttl = self.denial_ttl();
+        section.extend(soa.to_records(ttl));
+        section.extend(soa.signature_records(ttl));
+    }
+
+    /// The lifetime of the SOA of a denial: the lesser of the lifetime of the SOA set and its
     /// MINIMUM field (RFC 2308 section 3). A MINIMUM with the top bit set reads as 0, as such a
     /// lifetime does (RFC 2181 section 8).
-    fn push_soa(&self, section: &mut Vec<Record<'static>>) {
+    fn denial_ttl(&self) -> Ttl {
         let soa = &self.apex.soa;
         let minimum = match soa.rdata() {
             [RData::Soa(fields)] => Ttl::new(fields.minimum).unwrap_or(Ttl::ZERO),
             // `build` holds one SOA record at the apex, so this is a guard alone.
             _ => soa.ttl(),
         };
-        let ttl = soa.ttl().min(minimum);
-        section.extend(soa.to_records(ttl));
-        section.extend(soa.signature_records(ttl));
+        soa.ttl().min(minimum)
+    }
+
+    /// The lifetime that a reply gives `set` and the RRSIG records over it. An NSEC set takes the
+    /// least of three: its own lifetime, [`Self::denial_ttl`] (RFC 9077 section 3), and the least
+    /// Original TTL of the signatures over it, so the clamp never gives the NSEC more than its
+    /// signer signed it for. Any other set takes its own.
+    fn ttl_of(&self, set: &RecordSet) -> Ttl {
+        match set.rtype() {
+            RecordType::NSEC => set
+                .signatures()
+                .iter()
+                // An Original TTL with the top bit set reads as 0, as such a lifetime does (RFC
+                // 2181 section 8).
+                .map(|signature| Ttl::new(signature.original_ttl()).unwrap_or(Ttl::ZERO))
+                .fold(set.ttl().min(self.denial_ttl()), Ttl::min),
+            _ => set.ttl(),
+        }
+    }
+
+    /// The records of `set`, then the RRSIG records over it, at [`Self::ttl_of`].
+    fn push(&self, section: &mut Vec<Record<'static>>, set: &RecordSet) {
+        let ttl = self.ttl_of(set);
+        section.extend(set.to_records(ttl));
+        section.extend(set.signature_records(ttl));
+    }
+
+    /// The RRSIG records over each of `sets`, each at [`Self::ttl_of`] its set. A signature that
+    /// covers no set of its owner is not here: the index keeps it apart, for the digest alone.
+    fn signatures<'s>(&self, sets: impl Iterator<Item = &'s RecordSet>) -> Vec<Record<'static>> {
+        sets.flat_map(|set| set.signature_records(self.ttl_of(set)))
+            .collect()
     }
 
     /// The cut that holds `name` or is above it, where the copy has one. Each owner one label below
@@ -248,17 +290,4 @@ impl Sections {
             additionals: Vec::new(),
         }
     }
-}
-
-/// The records of `set`, then the RRSIG records over it, at the lifetime of the set.
-fn push(section: &mut Vec<Record<'static>>, set: &RecordSet) {
-    section.extend(set.to_records(set.ttl()));
-    section.extend(set.signature_records(set.ttl()));
-}
-
-/// The RRSIG records over each of `sets`, each at the lifetime of its set. A signature that covers
-/// no set of its owner is not here: the index keeps it apart, for the digest alone.
-fn signatures<'s>(sets: impl Iterator<Item = &'s RecordSet>) -> Vec<Record<'static>> {
-    sets.flat_map(|set| set.signature_records(set.ttl()))
-        .collect()
 }
