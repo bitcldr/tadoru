@@ -846,8 +846,8 @@ of more.zone`, and the text of the line follows.
 its kind and its state. It holds its serial and its count of records, with how many of them `;off`
 lines turn off. The kind is `primary`, `secondary` for a zone that copies its records from a primary
 by zone transfer, or `stub` for a stub zone where the server lists those, with no serial and no
-count. A catalog zone is `catalog`, and a secondary catalog zone is `secondary_catalog`, the word of
-the API. The state is `dynamic` for a zone with an update policy, `frozen` with the
+count. A catalog zone is `catalog`, a secondary catalog zone is `secondary_catalog`, and the local
+root is `local_root`, the words of the API. The state is `dynamic` for a zone with an update policy, `frozen` with the
 time of the freeze in UTC, or `static`. A secondary zone that holds no copy yet is `unloaded`, and one whose
 copy expired is `expired`. An unloaded zone has no serial and no count. An expired one keeps the serial of its copy and has no count. The line of each ends with the reason that
 the server gives. The state of the copy of a secondary zone that serves, `fresh`, `due` or
@@ -885,6 +885,18 @@ catalog      catalog.invalid.          catalog            static  serial 3   3 r
 lab-test     lab.test.                 primary            static  serial 1   2 records  in catalog catalog
 partner      catalog.partner.example.  secondary_catalog  static  serial 41  5 records
 www-partner  www.partner.example.      secondary          static  serial 9   3 records  made by partner
+```
+
+For the local root, that column says whether the walk reads its copy now: `in use`, or `not in
+use:` and the reason of the server, such as `unloaded`. [The local root is not in
+use](troubleshooting.md#the-local-root-is-not-in-use) says what each reason means. A local root
+that is turned off says `not in use: off`, and the line ends with the words of a zone turned off.
+`--json` gives the kind, and `in_use` and `reason` in `local_root`.
+
+```
+$ tadoru zone list
+lab-test  lab.test.  primary     static  serial 1           2 records      in catalog catalog
+root      .          local_root  static  serial 2026121801  22540 records  in use
 ```
 
 `zone records` prints the records of a zone of the running server, one line of a master file each.
@@ -1029,11 +1041,20 @@ the kind `secondary_catalog`, the primaries and the member names. It makes at mo
 `max_members` of its `zone.toml` changes that. Only a secondary catalog zone takes `--member-name`,
 and the command refuses it on another kind before it sends anything.
 
+`zone create --kind local-root` makes the [local root](zones.md#a-local-copy-of-the-root), a copy of
+the root zone that the walk reads in place of the root servers. Its name is `.`, so it takes no
+`--name`, or `--name .`. Every other kind needs `--name`. Give `--primary` once for each source of
+the root zone, one to 16, or leave it out for the list of the servers that offer the root zone to
+anybody, which ships in the build. It takes no `--name-server`, `--address` or `--member-name`. The
+command sends the id, the name `.`, the kind `local_root`, and the primaries where you give them.
+A server holds one local root.
+
 ```bash
 tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
 tadoru zone create corp --name corp.example --kind secondary --primary 10.0.0.53 --primary 10.0.0.54:5353
 tadoru zone create catalog --name catalog.invalid --kind catalog
 tadoru zone create partner --name catalog.partner.example --kind secondary-catalog --primary 192.0.2.53 --member-name partner.example
+tadoru zone create root --kind local-root
 tadoru zone disable lab
 tadoru zone enable lab
 tadoru zone delete lab

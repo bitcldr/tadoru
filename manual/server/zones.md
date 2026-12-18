@@ -1851,7 +1851,7 @@ A name under a top-level domain that does not exist gets its NXDOMAIN from memor
 the root servers does not stop the walk while the copy is good.
 
 Make it with `zones/root/zone.toml`, which [A local root](configuration.md#a-local-root) shows, or
-with `POST /api/zones` and `{"id": "root", "name": ".", "kind": "local_root"}`. The copy comes from a list of 16 addresses of the servers that offer the root zone to anybody,
+with `POST /api/zones` and `{"id": "root", "name": ".", "kind": "local_root"}`, or with `tadoru zone create root --kind local-root`. The copy comes from a list of 16 addresses of the servers that offer the root zone to anybody,
 which ships in the build, or from the `primaries` that you write. That section has the keys and
 the refusals. A server holds one local root.
 
@@ -1879,8 +1879,9 @@ What to read:
 
 - `GET /api/zones/root` says whether the walk reads the copy now in `local_root.in_use`, why not in
   `local_root.reason`, and the serial of the copy. `GET /api/zones` gives `in_use` and `reason` in
-  the row of the zone. [The local root is not in use](troubleshooting.md#the-local-root-is-not-in-use)
-  says what each reason means.
+  the row of the zone, and `tadoru zone list` prints them as `in use` or `not in use: REASON`. [The
+  local root is not in use](troubleshooting.md#the-local-root-is-not-in-use) says what each reason
+  means.
 - The health report names a local root that has been out of use for more than 15 minutes for a
   fault, in `local_root.not_in_use`.
 - The root operator writes the date into the serial of the root, as `YYYYMMDDnn`, and moves it every

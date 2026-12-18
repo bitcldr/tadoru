@@ -27,6 +27,8 @@ pub enum CreateKind {
     /// A secondary catalog zone, which copies the catalog zone of its primaries and makes a member
     /// zone for each zone that it lists under `--member-name`.
     SecondaryCatalog,
+    /// The local root: a copy of the root zone that the walk reads in place of the root servers.
+    LocalRoot,
 }
 
 /// What a zone command asks for.
@@ -227,22 +229,36 @@ pub enum ZoneCommand {
     /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
     /// record, and the NS record of one name server with its addresses where it is inside the zone.
     /// With `--kind secondary` it makes a secondary zone instead, which copies its records from
-    /// its primaries. `--kind catalog` makes a catalog zone, and `--kind secondary-catalog` a
-    /// secondary catalog zone.
+    /// its primaries. `--kind catalog` makes a catalog zone, `--kind secondary-catalog` a
+    /// secondary catalog zone, and `--kind local-root` the local root, a copy of the root zone.
     ///
     /// A secondary zone needs `--primary` and takes no `--name-server` and no `--address`. It
     /// holds no records until its first transfer, so `tadoru zone list` shows it as `unloaded`
     /// until then. A catalog zone takes `--name` alone. A secondary catalog zone needs `--primary`
     /// and `--member-name`, as a secondary zone with the names under which it makes its members.
-    /// It needs the server running. A zone of that id that exists is refused, so where
+    /// The local root takes no `--name`, because its name is `.`, and takes one to 16 `--primary`,
+    /// or none for the built-in list of the servers that offer the root zone. It needs the server
+    /// running. A zone of that id that exists is refused, so where
     /// the answer of a create was lost, the refusal says that the create can have landed.
     Create {
         /// The id of the new zone, the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
-        /// The name the zone answers for, such as `home.arpa`.
-        #[arg(long, value_name = "NAME")]
-        name: String,
+        /// The name the zone answers for, such as `home.arpa`. Every kind needs it but the local
+        /// root, whose name is `.`.
+        #[arg(
+            long,
+            value_name = "NAME",
+            // `--kind` left out is a primary, and `required_if_eq_any` reads no default value.
+            required_unless_present = "kind",
+            required_if_eq_any([
+                ("kind", "primary"),
+                ("kind", "secondary"),
+                ("kind", "catalog"),
+                ("kind", "secondary-catalog"),
+            ])
+        )]
+        name: Option<String>,
         /// The kind of the new zone.
         #[arg(long, value_enum, default_value = "primary")]
         kind: CreateKind,
@@ -255,7 +271,8 @@ pub enum ZoneCommand {
         #[arg(long = "address", value_name = "ADDRESS")]
         addresses: Vec<std::net::IpAddr>,
         /// A primary of a secondary zone or of a secondary catalog zone: an address, with a port
-        /// after it or none for 53. Give it once for each primary, one to eight.
+        /// after it or none for 53. Give it once for each primary, one to eight. For the local
+        /// root, a source of the root zone, one to 16, or none for the built-in list.
         #[arg(long = "primary", value_name = "ADDRESS")]
         primaries: Vec<String>,
         /// A name under which a secondary catalog zone makes its members, such as
@@ -602,7 +619,12 @@ fn zone_with(
                 }),
             )
         }
-        ZoneCommand::List { json } => ("list", roots().and_then(|roots| list_zones(&roots, json))),
+        ZoneCommand::List { json } => (
+            "list",
+            roots()
+                .and_then(|roots| list_text(&roots, json))
+                .map(|text| print!("{text}")),
+        ),
         ZoneCommand::Records { zone, json } => (
             "records",
             roots().and_then(|roots| zone_records(&roots, &zone, json)),
@@ -647,29 +669,39 @@ fn zone_with(
             member_names,
         } => (
             "create",
-            create_kind_checked(
-                kind,
-                name_server.as_deref(),
-                &addresses,
-                &primaries,
-                &member_names,
-            )
-            .and_then(|()| {
-                roots().and_then(|roots| match kind {
-                    CreateKind::Primary => {
-                        create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
-                    }
-                    CreateKind::Secondary => create_secondary(&roots, &zone, &name, &primaries)
-                        .map(|said| println!("{said}")),
-                    CreateKind::Catalog => {
-                        create_catalog(&roots, &zone, &name).map(|said| println!("{said}"))
-                    }
-                    CreateKind::SecondaryCatalog => {
-                        create_secondary_catalog(&roots, &zone, &name, &primaries, &member_names)
-                            .map(|said| println!("{said}"))
-                    }
+            create_name_checked(kind, name.as_deref())
+                .and_then(|name| {
+                    create_kind_checked(
+                        kind,
+                        name_server.as_deref(),
+                        &addresses,
+                        &primaries,
+                        &member_names,
+                    )
+                    .map(|()| name)
                 })
-            }),
+                .and_then(|name| {
+                    roots().and_then(|roots| match kind {
+                        CreateKind::Primary => {
+                            create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
+                        }
+                        CreateKind::Secondary => create_secondary(&roots, &zone, &name, &primaries)
+                            .map(|said| println!("{said}")),
+                        CreateKind::Catalog => {
+                            create_catalog(&roots, &zone, &name).map(|said| println!("{said}"))
+                        }
+                        CreateKind::SecondaryCatalog => create_secondary_catalog(
+                            &roots,
+                            &zone,
+                            &name,
+                            &primaries,
+                            &member_names,
+                        )
+                        .map(|said| println!("{said}")),
+                        CreateKind::LocalRoot => create_local_root(&roots, &zone, &primaries)
+                            .map(|said| println!("{said}")),
+                    })
+                }),
         ),
         ZoneCommand::Delete { zone } => (
             "delete",
@@ -1816,8 +1848,8 @@ fn zone_refused(answer: &crate::socket::Answer, word: &str, id: &zone::ZoneId) -
 }
 
 /// `zone list`: the zones of the running server (`GET /api/zones`), one line each, or the answer
-/// as JSON.
-fn list_zones(roots: &Roots, json: bool) -> Result<(), String> {
+/// as JSON, as the text to print.
+fn list_text(roots: &Roots, json: bool) -> Result<String, String> {
     let server = zone_server(roots, "list")?;
     let answer = asking(server.read("/api/zones"))?;
     if !answer.ok() {
@@ -1828,13 +1860,11 @@ fn list_zones(roots: &Roots, json: bool) -> Result<(), String> {
         ));
     }
     if json {
-        println!("{}", answer.body.trim());
-        return Ok(());
+        return Ok(format!("{}\n", answer.body.trim()));
     }
     let rows: Vec<serde_json::Value> = serde_json::from_str(&answer.body)
         .map_err(|error| format!("the list of zones is not JSON this build reads: {error}"))?;
-    print!("{}", zone_lines(&rows));
-    Ok(())
+    Ok(zone_lines(&rows))
 }
 
 /// The `serving` word of a secondary zone row that holds no usable copy: `unloaded` or `expired`.
@@ -1847,9 +1877,9 @@ fn copy_stop(row: &serde_json::Value) -> Option<&str> {
 /// The lines of `zone list`, from the rows of `GET /api/zones`: the id, the name, the kind, the
 /// state, the serial and the count of records, in columns, and what a zone answers where it is not
 /// served as usual. A frozen zone gives the time of its freeze in UTC. A row with no serial and no
-/// count, such as a stub zone, leaves those columns empty. Where a row names a catalog, a column
-/// after the count gives the catalog of each row ([`catalog_of`]). A list with no such row has no
-/// such column.
+/// count, such as a stub zone, leaves those columns empty. Where a row names a catalog or is the
+/// local root, a column after the count gives that of each row ([`note_of`]). A list with no such
+/// row has no such column.
 fn zone_lines(rows: &[serde_json::Value]) -> String {
     if rows.is_empty() {
         return String::from("no zone\n");
@@ -1862,7 +1892,7 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
     };
     let count =
         |row: &serde_json::Value, key: &str| row.get(key).and_then(serde_json::Value::as_u64);
-    let linked = rows.iter().any(|row| !catalog_of(row).is_empty());
+    let linked = rows.iter().any(|row| !note_of(row).is_empty());
     let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
@@ -1892,7 +1922,7 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
                 records,
             ];
             if linked {
-                cells.push(catalog_of(row));
+                cells.push(note_of(row));
             }
             cells
         })
@@ -1921,10 +1951,27 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
     lines
 }
 
-/// The catalog column of a row of `zone list`: `made by Y` where a secondary catalog zone made the
-/// zone (`made_by`), `in catalog X` where a catalog zone of this server lists it (`member_of`), both
-/// where both hold, and empty where neither does.
-fn catalog_of(row: &serde_json::Value) -> String {
+/// The column of a row of `zone list` after the count of records. For the local root, whether the
+/// walk reads its copy: `in use`, or `not in use: REASON` with the word of the API. Else the
+/// catalog of the zone: `made by Y` where a secondary catalog zone made it (`made_by`), `in
+/// catalog X` where a catalog zone of this server lists it (`member_of`), both where both hold,
+/// and empty where neither does.
+fn note_of(row: &serde_json::Value) -> String {
+    if let Some(in_use) = row
+        .get("local_root")
+        .and_then(|root| root.get("in_use"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        let reason = row
+            .get("local_root")
+            .and_then(|root| root.get("reason"))
+            .and_then(serde_json::Value::as_str);
+        return match (in_use, reason) {
+            (true, _) => String::from("in use"),
+            (false, Some(reason)) => format!("not in use: {reason}"),
+            (false, None) => String::from("not in use"),
+        };
+    }
     let id = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
     match (id("made_by"), id("member_of")) {
         (Some(made_by), Some(member_of)) => format!("made by {made_by}, in catalog {member_of}"),
@@ -2199,8 +2246,56 @@ fn create_kind_checked(
             "--kind secondary-catalog needs --member-name NAME: a name under which it makes its \
              members, or `.` for every name",
         )),
+        CreateKind::LocalRoot if name_server.is_some() || !addresses.is_empty() => {
+            Err(String::from(
+                "--kind local-root takes --primary alone: the copy of the root holds its own NS \
+                 records",
+            ))
+        }
         _ => Ok(()),
     }
+}
+
+/// The name of the zone that `zone create` makes, or the refusal of `--name`, before a request
+/// goes. The local root is `.`, so it takes no name or `.`. Every other kind needs one, which the
+/// command line asks for already.
+fn create_name_checked(kind: CreateKind, name: Option<&str>) -> Result<String, String> {
+    match (kind, name) {
+        (CreateKind::LocalRoot, None | Some(".")) => Ok(String::from(".")),
+        (CreateKind::LocalRoot, Some(_)) => Err(String::from(
+            "a local root is a copy of the root zone, so its name is `.`: take --name out",
+        )),
+        (_, Some(name)) => Ok(name.to_owned()),
+        (_, None) => Err(String::from(
+            "--name NAME is needed: the name that the zone answers for",
+        )),
+    }
+}
+
+/// `zone create --kind local-root`: `POST /api/zones` with `kind` `local_root` and the name `.`,
+/// and `primaries` only where they are given: with none, the server takes the built-in list, and
+/// it refuses an empty list. Like `create_zone` it sends no `If-Match` and no key.
+fn create_local_root(roots: &Roots, zone: &str, primaries: &[String]) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "create")?;
+    let mut body = serde_json::json!({"id": id.as_str(), "name": ".", "kind": "local_root"});
+    if !primaries.is_empty() {
+        body["primaries"] = serde_json::json!(primaries);
+    }
+    let answer = asking(server.change("POST", "/api/zones", &body.to_string(), None))?;
+    if !answer.ok() {
+        return Err(zone_refused(&answer, "create", &id));
+    }
+    let revision = landed(&answer, "the zone was made")?;
+    let from = match primaries.is_empty() {
+        true => String::from("the built-in list of root servers"),
+        false => primaries.join(", "),
+    };
+    Ok(format!(
+        "made the local root {id} as revision {revision}, from {from}. Where the server walks \
+         from the root and checks DNSSEC, the walk reads it once a copy loads and passes its \
+         checks: `tadoru zone list` shows whether it is in use"
+    ))
 }
 
 /// `zone create --kind catalog`: `POST /api/zones` with `kind` `catalog`, the id and the name
@@ -2608,3 +2703,8 @@ mod convert_secondary_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/zone_catalog.rs"]
 mod catalog_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/zone_local_root.rs"]
+mod local_root_tests;

@@ -412,7 +412,7 @@ fn the_command_refuses_a_secondary_with_no_primary_before_the_roots() {
         let code = super::zone(
             super::ZoneCommand::Create {
                 zone: String::from("corp"),
-                name: String::from("corp.example"),
+                name: Some(String::from("corp.example")),
                 kind: super::CreateKind::Secondary,
                 name_server: None,
                 addresses: Vec::new(),

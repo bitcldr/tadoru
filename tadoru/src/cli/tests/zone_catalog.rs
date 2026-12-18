@@ -468,7 +468,7 @@ fn the_command_refuses_the_flags_of_a_catalog_before_the_roots() {
         let code = super::zone(
             super::ZoneCommand::Create {
                 zone: String::from("cat"),
-                name: String::from("catalog.example"),
+                name: Some(String::from("catalog.example")),
                 kind,
                 name_server: None,
                 addresses: Vec::new(),
