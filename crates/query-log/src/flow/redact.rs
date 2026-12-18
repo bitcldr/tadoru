@@ -59,6 +59,8 @@ mod rewrite_tests;
 #[cfg(test)]
 mod room_tests;
 #[cfg(test)]
+mod room_wait_tests;
+#[cfg(test)]
 pub(in crate::flow) mod split_clear_tests;
 #[cfg(test)]
 mod split_hold_tests;

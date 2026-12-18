@@ -118,7 +118,8 @@ pub(super) fn prune_to(root: &Path, floor: Option<Position>, now: i64) -> Vec<u6
         open: None,
         keep_newest: true,
         keep: None,
-        slot: false,
+        slots: 0,
+        source: None,
     };
     let pruned = prune(&tree, &out, &account, &mut segments, &ask);
     pruned

@@ -90,7 +90,8 @@ fn ask(now: i64, days: u32, floor: Option<Position>) -> Ask {
         open: None,
         keep_newest: true,
         keep: None,
-        slot: false,
+        slots: 0,
+        source: None,
     }
 }
 
@@ -241,10 +242,7 @@ fn a_request_of_one_slot_takes_the_oldest_segment_at_exactly_the_most() {
             .deleted
             .is_empty()
     );
-    let slot = Ask {
-        slot: true,
-        ..plain
-    };
+    let slot = Ask { slots: 1, ..plain };
     let pruned = prune(&tree, &out, &account, &mut segments, &slot);
     assert_eq!(pruned.deleted.len(), 1);
     assert_eq!(pruned.deleted[0].1, Some(1));
@@ -264,6 +262,47 @@ fn a_request_of_one_slot_takes_the_oldest_segment_at_exactly_the_most() {
         },
     );
     assert!(pruned.deleted.is_empty());
+}
+
+/// At exactly the most segment files, a split whose source is the oldest segment asks two slots.
+/// The prune takes the source and no more, as the split counts as gone with it: segment 2 stays,
+/// as its age, the size and the plain count let it. The control: the same two slots with no source
+/// take segment 2 too. Break: the prune frees the slots of a split after its source went.
+#[test]
+fn the_slots_of_a_split_end_once_its_source_goes() {
+    let (_root, tree, account) = bound(64 << 20);
+    for number in 1..=8 {
+        sealed(&tree, number, T0, &[T0 + number as i64]);
+    }
+    assert_eq!(account.usage().segments, 8);
+    let out = tree.backups_out().unwrap().unwrap();
+    let plain = ask(T0, 30, through(9));
+    let split = Ask {
+        slots: 2,
+        source: Some(1),
+        ..plain
+    };
+    let mut segments = survey(&tree).unwrap();
+    let pruned = prune(&tree, &out, &account, &mut segments, &split);
+    let gone: Vec<Option<u64>> = pruned
+        .deleted
+        .iter()
+        .map(|(_, number, _)| *number)
+        .collect();
+    assert_eq!(gone, [Some(1)]);
+    assert_eq!(account.usage().segments, 7);
+    let no_source = Ask {
+        slots: 2,
+        source: None,
+        ..plain
+    };
+    let pruned = prune(&tree, &out, &account, &mut segments, &no_source);
+    let gone: Vec<Option<u64>> = pruned
+        .deleted
+        .iter()
+        .map(|(_, number, _)| *number)
+        .collect();
+    assert_eq!(gone, [Some(2)]);
 }
 
 /// Coverage asks a known input and a floor at or past its last frame of input; a segment with no

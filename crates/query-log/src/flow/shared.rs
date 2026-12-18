@@ -507,6 +507,14 @@ pub(crate) struct RedactionHooks {
     pub(crate) owed_starts: Mutex<Vec<bool>>,
     /// The operation of each failed try of a job after its seal, in order.
     pub(crate) tries: Mutex<Vec<String>>,
+    /// The segment of each warning of a wait for room of step 4, in order.
+    pub(crate) room_warnings: Mutex<Vec<u64>>,
+    /// The words of the health of each wait for room of step 4, in order.
+    pub(crate) room_reasons: Mutex<Vec<String>>,
+    /// In step 4, after the check of room of one trailer passed, before the write of its `.new`.
+    pub(crate) before_new: Hook,
+    /// The bytes of the need of the last check of room of one trailer that passed.
+    pub(crate) last_need: std::sync::atomic::AtomicU64,
     /// The gate of step 5: shut by default, so a job waits after step 4 with no turn but its
     /// debts, until a test lets it finish.
     pub(crate) let_finish: AtomicBool,

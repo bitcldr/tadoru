@@ -171,10 +171,11 @@ fn a_log_past_its_target_takes_a_segment_whose_parts_wait_for_the_floor() {
 }
 
 /// The count of segment files leaves no slot where the parts need two, so they wait for
-/// room. Then the target falls to 0, and the count stays as it is: with no change of the policy
-/// after it, the prune takes the segment, as nothing holds a split that waits for room, and the job
-/// ends. Break: the split holds from its reserve, so the
-/// prune stops at it and the parts wait for room that never comes.
+/// room, and the count stays as it is. The prune after a sync frees the slots that the split
+/// needs: it takes the segment, as nothing holds a split that waits for room, and the job ends.
+/// The wait is in the marks of the job, and no part is written: the segment goes first.
+/// Break: the split holds from its reserve, so the prune stops at it and the parts wait for room
+/// that never comes.
 #[test]
 fn a_split_that_waits_for_room_lets_the_prune_free_it() {
     let run = started(&single_rows(2 * crate::frame::MAX_ENTRIES + 10));
@@ -184,25 +185,10 @@ fn a_split_that_waits_for_room_lets_the_prune_free_it() {
         max_segments: account.usage().segments,
         ..account.policy()
     });
-    let waits_for_room = |run: &Run| {
-        run.flow()
-            .health()
-            .redaction_waits
-            .is_some_and(|why| why.contains("wait for room"))
-    };
-    for hour in 0..8u64 {
-        if waits_for_room(&run) {
-            break;
-        }
-        send(&run, 14_000 + hour, 1, run.clock.wall_ms());
-        taken(&run);
-        idle(&run, 1);
-    }
-    assert!(waits_for_room(&run), "no wait for room");
-    assert!(!source_unlinked(&run), "a prune took the segment before");
-    account.set_policy(Policy {
-        target: 0,
-        ..account.policy()
+    let wrote = Arc::new(AtomicBool::new(false));
+    run.flow().shared().redaction_hooks.before_parts.every({
+        let wrote = Arc::clone(&wrote);
+        move || wrote.store(true, Ordering::Release)
     });
     for hour in 0..8u64 {
         if job_file(&run).is_none_or(|job| job.split.is_empty()) {
@@ -210,6 +196,24 @@ fn a_split_that_waits_for_room_lets_the_prune_free_it() {
         }
         busy_hour(&run, 14_100 + hour * 100);
     }
+    let marks = run
+        .flow()
+        .shared()
+        .redaction_hooks
+        .tries
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(
+        marks
+            .iter()
+            .any(|mark| mark.starts_with("the wait for room of segment ")),
+        "no wait for room: {marks:?}"
+    );
+    assert!(
+        !wrote.load(Ordering::Acquire),
+        "a part was written before the prune"
+    );
     assert!(
         job_file(&run).is_none_or(|job| job.split.is_empty()),
         "the parts still wait: {:?}",
@@ -430,18 +434,21 @@ fn seventy_failures_for_room_of_a_part_wait_and_the_job_ends() {
     assert_eq!(run.flow().health().redaction_waits, None);
 }
 
-/// The count of segment files leaves one slot where the parts need two: in an idle hour
-/// of the wait for room, the job reads the segment once at most, as each look checks the room that
-/// the last check needed against the account first. Then the count has room, and the job ends.
-/// Break: each look reads and clears the segment before the check of the room.
+/// The bound of the log leaves no room for the parts, and no prune frees any, as the log is at its
+/// target: in an idle hour of the wait for room, the job reads the segment once at most, as each
+/// look checks the room that the last check needed against the account first. Then the log has
+/// room, and the job ends. Break: each look reads and clears the segment before the check of the
+/// room.
 #[test]
 fn a_split_that_waits_for_room_reads_its_segment_once_an_hour_at_most() {
     let run = started(&single_rows(2 * crate::frame::MAX_ENTRIES + 10));
     let (ticket, _) = reserved(&run, Column::Name, false);
     let account = Arc::clone(run.account.as_ref().unwrap());
     let policy = account.policy();
+    let used = account.usage().bytes;
     account.set_policy(Policy {
-        max_segments: account.usage().segments + 1,
+        limit: used,
+        target: used,
         ..policy
     });
     let waits_for_room = |run: &Run| {

@@ -29,6 +29,7 @@ use crate::durable::{DurableError, NEW, Tree};
 use crate::flow::redact::clear::{Cleared, Refused, clear_segment};
 use crate::flow::writer::{Fault, Writer};
 use crate::frame::{Cursor, Head, HeadBound, JOB_SPLITS, Job, Phase, SPLIT_PARTS, Split};
+use crate::retention::NoRoom;
 use crate::segment::{self, First, Place, Reading, Rule, Sealed, SegmentError, of_sealed};
 
 /// How long the parts of a split wait at most for the floor of the seals after the roll of their
@@ -115,6 +116,26 @@ impl Writer {
             return self.stall("step 4 of a redaction found no boundary in its job".to_owned());
         };
         let Some((place, number)) = self.segment_due(&file, boundary.segment) else {
+            // A `.new` whose delete failed, of a segment that is gone since, goes under a hold of
+            // its own before the month files.
+            if self
+                .redaction
+                .work
+                .as_ref()
+                .is_some_and(|work| !work.stale_news.is_empty())
+            {
+                let operation = Operation::Segment(boundary.segment, Write::Delete);
+                match self.take_hold() {
+                    Held::Taken => {}
+                    Held::Busy => return self.look_later(),
+                    Held::Failed(why) => return self.failed_try(operation, &why, false),
+                }
+                let removed = self.remove_stale_news();
+                self.redaction.held = None;
+                if let Err(failed) = removed {
+                    return self.failed_try(operation, &failed.why, failed.lasting);
+                }
+            }
             return self.step_months(&file);
         };
         // The wait of the parts of a split goes by the job and the clocks alone: no hold and no
@@ -128,7 +149,8 @@ impl Writer {
             self.redaction.next_look = look;
             return;
         }
-        // Parts that wait for room look at the account first, with no hold and no read.
+        // A segment or its parts that wait for room by a saved need look at the account first,
+        // with no hold and no read.
         if self.room_waits(number) {
             self.redaction.next_look = self.shared.clock.mono() + SPLIT_LOOK;
             return;
@@ -139,6 +161,10 @@ impl Writer {
             Held::Failed(why) => {
                 return self.failed_try(Operation::Segment(number, Write::Hold), &why, false);
             }
+        }
+        if let Err(failed) = self.remove_stale_news() {
+            let operation = Operation::Segment(number, failed.write);
+            return self.failed_try(operation, &failed.why, failed.lasting);
         }
         if let Some(Wait::Rewind(wall)) = wait {
             if let Err(failed) = self.rewind_split(number, wall) {
@@ -159,14 +185,11 @@ impl Writer {
                 return;
             }
             Ok(done) => done,
-            // A lack of room in a write of a part waits for room as the check before it does.
+            // A lack of room at a write, past the check, waits for room with no saved need: the
+            // next look is a whole try, which takes its need again from the files that stand.
             Err(failed) if failed.write == Write::Room => {
-                let need = self
-                    .redaction
-                    .work
-                    .as_ref()
-                    .map_or((0, 0), |work| work.room_last);
-                self.room_wait(number, need, &failed.why);
+                let parts = file.split.iter().any(|split| split.segment == number);
+                self.room_wait(number, None, &failed.why, parts);
                 self.redaction.held = None;
                 self.redaction.next_look = self.shared.clock.mono() + SPLIT_LOOK;
                 return;
@@ -210,6 +233,7 @@ impl Writer {
         self.shared.set_redaction_waits(None);
         if let Some(work) = self.redaction.work.as_mut() {
             work.room_need = None;
+            work.room_waiting = false;
             work.tries
                 .retain(|(of, _)| !matches!(of, Operation::Segment(at, _) if *at == number));
         }
@@ -308,6 +332,9 @@ impl Writer {
                 });
             }
         };
+        // A clear that changes no byte of what it read, of a segment whose job names a split: its
+        // first part stands over it already, as after a cursor write that failed past its rename.
+        let unchanged = cleared.rest.is_empty() && cleared.bytes[..] == bytes[..];
         drop(bytes);
         done(&mut self.redaction.work, Write::Clear);
         // A part of an earlier split of this segment that no job owns any more goes first, also
@@ -326,15 +353,49 @@ impl Writer {
                 }
             };
         }
+        // The first part of a split stands over the segment: no `.new` and no room. Its staged
+        // parts join it, so their rows read, and the cursor moves.
+        if unchanged && let Some(split) = file.split.iter().find(|split| split.segment == number) {
+            let known = self.first_part(&cleared, place, number);
+            self.retain.split(known, split.first..=split.last());
+            tracing::info!(target: TARGET, segment = %path, number, "step 4 of a redaction found the first part of a split over its segment, and its parts join it");
+            return Ok(Done::Written(cleared.name_rows, cleared.client_rows));
+        }
         let counts = (cleared.name_rows, cleared.client_rows);
         self.name_in_work(file, number, counts, None)?;
-        let mut rewrite = self
-            .tree
-            .rewrite(&path)
-            .map_err(|error| Failed::durable(Write::New, &error))?;
-        rewrite
-            .write(&cleared.bytes)
-            .map_err(|error| Failed::durable(Write::New, &error))?;
+        // A `.new` of an earlier try goes first, so its charge does not count against this copy.
+        self.remove_new(&path)?;
+        let need = (
+            self.retain
+                .account
+                .write_charge(0, 0, cleared.bytes.len() as u64),
+            0,
+        );
+        match self.room_fits(need) {
+            Ok(()) => self.room_passed(),
+            Err(refused) if refused.waits => {
+                return Ok(self.room_wait(number, Some(need), &refused.why, false));
+            }
+            Err(refused) => {
+                return Err(Failed {
+                    write: Write::New,
+                    why: refused.why,
+                    lasting: false,
+                });
+            }
+        }
+        #[cfg(test)]
+        {
+            let hooks = &self.shared.redaction_hooks;
+            hooks
+                .last_need
+                .store(need.0, std::sync::atomic::Ordering::Release);
+            hooks.before_new.run();
+        }
+        let rewrite = match write_new(&self.tree, &path, &cleared.bytes) {
+            Ok(rewrite) => rewrite,
+            Err(error) => return Err(self.new_failed(&path, Write::New, &error)),
+        };
         done(&mut self.redaction.work, Write::New);
         #[cfg(test)]
         self.shared.redaction_hooks.before_check.run();
@@ -358,9 +419,9 @@ impl Writer {
             self.drop_parts(file, number, true)?;
             return Ok(Done::Gone);
         }
-        rewrite
-            .finish(out)
-            .map_err(|error| Failed::durable(Write::Rename, &error))?;
+        if let Err(error) = rewrite.finish(out) {
+            return Err(self.new_failed(&path, Write::Rename, &error));
+        }
         done(&mut self.redaction.work, Write::Rename);
         let known = self.first_part(&cleared, place, number);
         // A segment that a cut stopped after the rename of its first part: its staged parts
@@ -642,6 +703,17 @@ impl Writer {
             }
             standing.push(None);
         }
+        // The source stands unsplit, so no part of it is in place yet: the hold of the start
+        // goes, so the prune can take the source while the job waits for room. It comes again at
+        // the rename of the first part. A `.new` of an earlier try at the source or at a place of
+        // a part goes first, so its charge does not count against the copies.
+        self.retain.release(number);
+        self.remove_new(&path)?;
+        for slot in slots.iter().take(needed) {
+            if let Some(at) = slot.and_then(|slot| Place::of_day(split.day, slot)) {
+                self.remove_new(&at.path())?;
+            }
+        }
         let fresh = standing.iter().filter(|len| len.is_none()).count() as u64;
         // The room of the parts, and their slots of the count, as one check: no part is written
         // where all of them do not fit. The bytes are the most that the rewrite adds at any one
@@ -656,21 +728,27 @@ impl Writer {
             peak_charge(&lens, &standing, cleared.bytes.len() as u64, &charge),
             fresh,
         );
-        if let Err(why) = self.room_fits(need) {
-            return Ok(self.room_wait(number, need, &why));
+        match self.room_fits(need) {
+            Ok(()) => self.room_passed(),
+            Err(refused) if refused.waits => {
+                return Ok(self.room_wait(number, Some(need), &refused.why, true));
+            }
+            Err(refused) => {
+                return Err(Failed {
+                    write: Write::Part,
+                    why: refused.why,
+                    lasting: false,
+                });
+            }
         }
-        self.room_passed(need);
         let split = self.name_slots(number, &split, slots, needed)?;
         #[cfg(test)]
         self.shared.redaction_hooks.before_parts.run();
         self.write_parts(number, &split, &parts, cleared.opened_at)?;
-        let mut rewrite = self
-            .tree
-            .rewrite(&path)
-            .map_err(|error| part_failed(Write::New, &error))?;
-        rewrite
-            .write(&cleared.bytes)
-            .map_err(|error| part_failed(Write::New, &error))?;
+        let rewrite = match write_new(&self.tree, &path, &cleared.bytes) {
+            Ok(rewrite) => rewrite,
+            Err(error) => return Err(self.new_failed(&path, Write::New, &error)),
+        };
         done_try(
             &mut self.redaction.work,
             Operation::Segment(number, Write::New),
@@ -695,9 +773,9 @@ impl Writer {
             self.drop_parts(&file, number, true)?;
             return Ok(Done::Gone);
         }
-        rewrite
-            .finish(out)
-            .map_err(|error| Failed::durable(Write::Rename, &error))?;
+        if let Err(error) = rewrite.finish(out) {
+            return Err(self.new_failed(&path, Write::Rename, &error));
+        }
         self.try_done(Operation::Segment(number, Write::Rename));
         // From the rename of the first part to the move of the cursor, the split holds its source
         // and its parts against the prune: a cursor write that fails leaves it whole.
@@ -735,16 +813,12 @@ impl Writer {
             let Some(out) = self.redaction.held.as_ref() else {
                 return Err(no_hold());
             };
-            let mut rewrite = self
-                .tree
-                .rewrite(&at.path())
-                .map_err(|error| part_failed(Write::Part, &error))?;
-            rewrite
-                .write(&part.bytes)
-                .map_err(|error| part_failed(Write::Part, &error))?;
-            rewrite
-                .finish(out)
-                .map_err(|error| part_failed(Write::Part, &error))?;
+            let at_path = at.path();
+            let finished = write_new(&self.tree, &at_path, &part.bytes)
+                .and_then(|rewrite| rewrite.finish(out));
+            if let Err(error) = finished {
+                return Err(self.new_failed(&at_path, Write::Part, &error));
+            }
             let sealed = Sealed {
                 place: at,
                 number: part_number,
@@ -769,63 +843,159 @@ impl Writer {
     }
 
     /// Whether the log holds `need` more now: bytes, and slots of the count of segment files.
-    fn room_fits(&self, (bytes, slots): (u64, u64)) -> Result<(), String> {
+    fn room_fits(&self, (bytes, slots): (u64, u64)) -> Result<(), NoRoomNow> {
         let (usage, policy) = (self.retain.account.usage(), self.retain.account.policy());
         if usage
             .segments
             .checked_add(slots)
             .is_none_or(|segments| segments > policy.max_segments)
         {
-            return Err(format!("{slots} more segment files than the log holds"));
+            return Err(NoRoomNow {
+                why: format!("{slots} more segment files than the log holds"),
+                waits: true,
+            });
         }
-        self.retain
-            .account
-            .fits(bytes)
-            .map_err(|error| error.to_string())
+        self.retain.account.fits(bytes).map_err(|why| NoRoomNow {
+            why: why.to_string(),
+            waits: prune_ends(why),
+        })
     }
 
-    /// The parts of the segment `number` wait for room for `need`, for `why`: no try counts, the
-    /// health says why, the log warns once for the segment, and the job looks again each minute
-    /// with no hold and no read until the account holds `need`.
-    fn room_wait(&mut self, number: u64, need: (u64, u64), why: &str) -> Done {
+    /// Delete the `.new` of `path` under the hold of the job, where the account knows one: a copy
+    /// of an earlier try, or one that a refusal of room cut short. Its blocks go back to the disk
+    /// and to the account.
+    fn remove_new(&self, path: &str) -> Result<(), Failed> {
+        let new = format!("{path}{NEW}");
+        if self.retain.account.generation(&new).is_none() {
+            return Ok(());
+        }
+        let Some(out) = self.redaction.held.as_ref() else {
+            return Err(no_hold());
+        };
+        self.tree
+            .remove(out, &new)
+            .map_err(|error| Failed::durable(Write::Delete, &error))
+    }
+
+    /// The failure of a write of the `.new` of `path`, by [`part_failed`]. Where it is a lack of
+    /// room, the `.new` goes before the wait, so the copy that the refusal cut short frees its
+    /// blocks. A delete that fails is the failure, with its own lasting flag, as a sync of a folder
+    /// that failed stops the root, and the job keeps the path to delete at a later turn, also where
+    /// retention takes the segment meanwhile.
+    fn new_failed(&mut self, path: &str, write: Write, error: &DurableError) -> Failed {
+        let failed = part_failed(write, error);
+        if failed.write != Write::Room {
+            return failed;
+        }
+        match self.remove_new(path) {
+            Ok(()) => failed,
+            Err(gone) => {
+                if let Some(work) = self.redaction.work.as_mut()
+                    && !work.stale_news.iter().any(|stale| stale == path)
+                {
+                    work.stale_news.push(path.to_owned());
+                }
+                gone
+            }
+        }
+    }
+
+    /// Delete each `.new` that a delete after a lack of room left, under the hold of the job, as
+    /// the first act of a turn of step 4. Each one that goes leaves the list.
+    fn remove_stale_news(&mut self) -> Result<(), Failed> {
+        let stale = self
+            .redaction
+            .work
+            .as_ref()
+            .map(|work| work.stale_news.clone())
+            .unwrap_or_default();
+        for path in stale {
+            self.remove_new(&path)?;
+            if let Some(work) = self.redaction.work.as_mut() {
+                work.stale_news.retain(|other| *other != path);
+            }
+        }
+        Ok(())
+    }
+
+    /// The segment `number`, or its parts where `parts`, wait for room, for `why`: no try counts,
+    /// the health says why, and the log warns once for the segment. With `need`, the job looks
+    /// again each minute with no hold and no read until the account holds it. With none, as after
+    /// a refusal at a write, it looks again each minute with a whole try.
+    fn room_wait(&mut self, number: u64, need: Option<(u64, u64)>, why: &str, parts: bool) -> Done {
         let operation = Operation::Segment(number, Write::Room);
-        #[cfg(test)]
-        self.shared
-            .redaction_hooks
-            .tries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(operation.to_string());
-        self.shared.set_redaction_waits(Some(format!(
-            "the parts of segment {number} wait for room: {why}"
-        )));
+        let waits = match parts {
+            true => format!("the parts of segment {number} wait for room: {why}"),
+            false => format!("segment {number} of the query log waits for room: {why}"),
+        };
+        self.shared.set_redaction_waits(Some(waits));
         if let Some(work) = self.redaction.work.as_mut() {
-            work.room_need = Some((number, need));
+            work.room_need = need.map(|need| (number, need));
+            work.room_waiting = true;
             if !work.room_warned.contains(&number) {
                 work.room_warned.push(number);
-                tracing::warn!(target: TARGET, %operation, why, "the parts of a split of a redaction wait for room");
+                #[cfg(test)]
+                self.shared
+                    .redaction_hooks
+                    .room_warnings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(number);
+                match parts {
+                    true => {
+                        tracing::warn!(target: TARGET, %operation, why, "the parts of a split of a redaction wait for room");
+                    }
+                    false => {
+                        tracing::warn!(target: TARGET, %operation, why, "step 4 of a redaction waits for room in the log");
+                    }
+                }
             }
+        }
+        // The mark of the tests comes once the health says why, so a test that sees it reads the
+        // health of the wait.
+        #[cfg(test)]
+        {
+            let hooks = &self.shared.redaction_hooks;
+            if let Some(why) = self.shared.redaction_waits() {
+                hooks
+                    .room_reasons
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(why);
+            }
+            hooks
+                .tries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(operation.to_string());
         }
         Done::Waits
     }
 
-    /// The check of the room of the parts of a split found `need`, and it fits: no wait stands.
-    fn room_passed(&mut self, need: (u64, u64)) {
+    /// The check of the room of a segment or of the parts of a split found that it fits: no wait
+    /// stands.
+    fn room_passed(&mut self) {
         if let Some(work) = self.redaction.work.as_mut() {
             work.room_need = None;
-            work.room_last = need;
+            work.room_waiting = false;
         }
         self.shared.set_redaction_waits(None);
     }
 
-    /// Whether the parts of the segment `number` still wait for the room that their last try
+    /// Whether the segment `number`, or its parts, still wait for the room that their last check
     /// needed, by the account alone, with no hold and no read.
     fn room_waits(&self, number: u64) -> bool {
         self.redaction
             .work
             .as_ref()
             .and_then(|work| work.room_need)
-            .is_some_and(|(of, need)| of == number && self.room_fits(need).is_err())
+            .is_some_and(|(of, need)| {
+                // A segment that retention took goes on to its turn, which counts it as gone, and
+                // a refusal that no prune ends goes on to the whole try, which counts it.
+                of == number
+                    && self.retain.place_of(number).is_some()
+                    && self.room_fits(need).is_err_and(|refused| refused.waits)
+            })
     }
 
     /// Whether the parts of the split `split` of the segment `number` are due, from the job and the
@@ -882,7 +1052,7 @@ impl Writer {
             .redaction
             .work
             .as_ref()
-            .is_some_and(|work| work.room_need.is_some());
+            .is_some_and(|work| work.room_waiting);
         if !room {
             self.shared.set_redaction_waits(None);
         }
@@ -1251,9 +1421,18 @@ fn peak_charge(
 /// The failure of a write of a part or of the first part of a split: a lack of room in the log or
 /// on the disk is a wait for room, which counts no try, and every other failure is a try of `write`.
 fn part_failed(write: Write, error: &DurableError) -> Failed {
-    let full = error.is_no_room()
-        || matches!(error, DurableError::Failed { source, .. }
-            if matches!(source.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded));
+    let full = match error {
+        DurableError::NoRoom { why, .. } => prune_ends(*why),
+        // A full disk or quota, but never a sync of a folder, which stops the root.
+        DurableError::Failed { source, .. } => {
+            !lasting(error)
+                && matches!(
+                    source.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                )
+        }
+        _ => false,
+    };
     match full {
         true => Failed {
             write: Write::Room,
@@ -1262,6 +1441,29 @@ fn part_failed(write: Write, error: &DurableError) -> Failed {
         },
         false => Failed::durable(write, error),
     }
+}
+
+/// Write `bytes` as the `.new` of `path` in `tree`, cut first where one stands.
+fn write_new<'t>(
+    tree: &'t Tree,
+    path: &str,
+    bytes: &[u8],
+) -> Result<crate::durable::Rewrite<'t>, DurableError> {
+    let mut rewrite = tree.rewrite(path)?;
+    rewrite.write(bytes)?;
+    Ok(rewrite)
+}
+
+/// Whether a prune can end the refusal `why` of the account: the bound, the count, or the blocks
+/// past their charge. A measure that failed, or a file that left the account, is a try.
+const fn prune_ends(why: NoRoom) -> bool {
+    matches!(why, NoRoom::Bound | NoRoom::Count | NoRoom::Overrun)
+}
+
+/// Why the room of a write of step 4 is not there, and whether the job waits for it.
+pub(super) struct NoRoomNow {
+    why: String,
+    waits: bool,
 }
 
 /// `operation` ended well: the count of its failed tries goes, as [`Writer::try_done`] does, with

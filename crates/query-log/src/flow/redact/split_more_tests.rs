@@ -286,23 +286,29 @@ fn with_the_rollups_off_the_parts_are_written_at_once() {
     assert_within_bounds(&run);
 }
 
-/// S-10a. The count of segment files leaves one slot where the parts need two: the turn stages
-/// no part, and once the count has room, the job ends. Break: the turn checks the slots one part
-/// at a time against the usage of before.
+/// S-10a. The bound of the log leaves no room for the parts, and no prune frees any, as the log is
+/// at its target: the turn writes no part and stages none, and once the log has room, the job
+/// ends. Break: the turn writes the parts before the check of their room.
 #[test]
-fn the_parts_wait_for_a_slot_each_and_stage_nothing_before() {
+fn the_parts_wait_for_room_and_stage_nothing_before() {
     let run = started(&single_rows(2 * crate::frame::MAX_ENTRIES + 10));
     let (ticket, job) = reserved(&run, Column::Name, false);
     let split = job.split[0].clone();
     assert_eq!(split.count, 2);
     let account = Arc::clone(run.account.as_ref().unwrap());
     let policy = account.policy();
-    let segments = account.usage().segments;
+    let used = account.usage().bytes;
     account.set_policy(crate::retention::Policy {
-        max_segments: segments + 1,
+        limit: used,
+        target: used,
         ..policy
     });
-    let room = "the room of the parts of a split of segment 2";
+    let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    run.flow().shared().redaction_hooks.before_parts.every({
+        let wrote = Arc::clone(&wrote);
+        move || wrote.store(true, Ordering::Release)
+    });
+    let room = "the wait for room of segment 2";
     let tries = || {
         run.flow()
             .shared()
@@ -331,10 +337,15 @@ fn the_parts_wait_for_a_slot_each_and_stage_nothing_before() {
         "{waits:?}"
     );
     assert_eq!(run.flow().health().redaction_stopped, None);
+    assert!(
+        !wrote.load(Ordering::Acquire),
+        "a part was written before the check"
+    );
     let after = walk(&run, Column::Name, 0);
     for number in split.first..=split.last() {
         assert!(!after.heads.contains_key(&number), "part {number} staged");
     }
+    run.flow().shared().redaction_hooks.before_parts.clear();
     account.set_policy(policy);
     until_done(&run, ticket);
     assert_eq!(run.flow().health().redaction_waits, None);

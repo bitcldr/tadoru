@@ -245,7 +245,8 @@ fn prune_carried(
         open: open.map(OpenSegment::place),
         keep_newest: false,
         keep: crate::retention::carrier(&segments, open.map(OpenSegment::bound)),
-        slot,
+        slots: u64::from(slot),
+        source: None,
     };
     let out = tree.backups_out().unwrap().unwrap();
     crate::retention::prune(tree, &out, account, &mut segments, &ask)

@@ -399,7 +399,7 @@ impl Retain {
         job: Option<&BackupsOut>,
         now: i64,
         (open, carry): (Option<&OpenSegment>, bool),
-        slot: bool,
+        (slots, source): (u64, Option<u64>),
     ) -> Vec<u64> {
         let keep = carry
             .then(|| retention::carrier(&self.segments, open.map(OpenSegment::bound)))
@@ -420,7 +420,8 @@ impl Retain {
             open,
             keep_newest: false,
             keep,
-            slot,
+            slots,
+            source,
         };
         mark_held(&self.held, self.units, &mut self.segments);
         let mut pruned = retention::prune(tree, &out, &self.account, &mut self.segments, &ask);
@@ -454,7 +455,8 @@ impl Retain {
             open: None,
             keep_newest: true,
             keep: retention::carrier(&surveyed, None),
-            slot: self.needs_slot(),
+            slots: u64::from(self.needs_slot()),
+            source: None,
         };
         mark_held(&self.held, false, &mut surveyed);
         let pruned = retention::prune(tree, &out, &self.account, &mut surveyed, &ask);
@@ -486,7 +488,8 @@ impl Retain {
             open: Some(place),
             keep_newest: false,
             keep: retention::carrier(segments, Some(open.bound())),
-            slot: self.needs_slot(),
+            slots: u64::from(self.needs_slot()),
+            source: None,
         };
         mark_held(&self.held, false, segments);
         let pruned = retention::prune(tree, &out, &self.account, segments, &ask);

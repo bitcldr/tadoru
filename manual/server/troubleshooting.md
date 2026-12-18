@@ -5165,7 +5165,14 @@ stayed in place. A redaction deletes the files of `set-aside/`.
 A redaction runs alone. While it runs, every route of the query log and of the statistics answers
 503 `still-clearing`, with `Retry-After: 1`. A job that waits for room goes on by itself, and the
 health says why under `telemetry.redaction_waits`, with `query log redaction waits` in
-`tadoru health`. A job that stopped or stalled gives `telemetry.redaction_stopped`, and
+`tadoru health`. A segment that step 4 writes again waits for room where the rows after the request
+took the room of its new file. That wait usually ends within three hours, once the seals cover the
+old rows and the prune frees their room. Free space on the disk where it is full. The wait has no
+bound where the seals do not move, as with the rollups off, a seal that waits for room, or a locked
+month file. Then only room ends it: a prune by age, the unlock of the month file, or a larger
+`retention_mib` with a restart. A restart alone frees no room. After a restart the routes answer
+`query-log-starting` until the log is ready, then `still-clearing` again, as the job goes on and
+waits again. A job that stopped or stalled gives `telemetry.redaction_stopped`, and
 `tadoru health` says `query log redaction stopped`. Where more than 3 starts went on with the
 job from its step 1, `telemetry.redaction_restarts` counts them, and `tadoru health` says, for
 example, `query log redaction restarted 5 times`. These lines say that the job of a redaction
@@ -5175,6 +5182,7 @@ stopped:
 | --- | --- | --- |
 | `the job of a redaction stops in this run` | Step 1 of the job, which lists the files and deletes those that no build can clear, failed, and `why` says why. The job did not go past a file that it did not delete. The routes answer `still-clearing` until a restart, and the next start goes on with the job | Fix what `why` names, such as the disk, then restart the server |
 | `the job of a redaction stalls in this run` | A step after the seal of the open segment failed again and again, and `why` names it. The next start goes on with the job | As the line above |
+| `step 4 of a redaction waits for room in the log` | A segment that the job writes again found no room for its new file, and `why` says why. The job counts no failure, and looks again each minute. It goes on once enough bytes, or enough segment files under the most, are free. The log says it once for each segment in a run | Usually nothing, as the prune frees room once the seals cover the old rows. Where the disk is full, free space on it. Where the seals do not move or the count of segment files stays at its most, a restart goes on with the same wait: give the log room, as [A redaction does not end](#a-redaction-does-not-end) says |
 | `a job of a redaction restarts in a loop` | A start found the job at its step 1 again, after several starts, and `starts` counts them | Read the lines of the job of a redaction before it, and fix what they name |
 
 ## A redaction answers privacy-not-read

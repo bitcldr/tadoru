@@ -108,7 +108,7 @@ pub(super) fn named_rows(run: &Run, through: u64, line: u64) -> u64 {
 }
 
 /// A run with small segments and a few of them sealed, with every row synced.
-fn with_segments(keep_out: Arc<dyn KeepBackupsOut>) -> Run {
+pub(super) fn with_segments(keep_out: Arc<dyn KeepBackupsOut>) -> Run {
     let run = with_flushes(keep_out, FLUSHES);
     assert!(sealed(&run).len() >= 3, "{:?}", sealed(&run));
     run
@@ -591,7 +591,7 @@ fn a_take_of_the_hold_resets_its_count() {
     let number: u64 = hold.rsplit(' ').next().unwrap().parse().unwrap();
     tick_until(&run, "30 failed takes", || tries_of(&run, &hold) == 30);
     let new = format!("telemetry/{}.new", before[&number].0);
-    run.recorder.fail(Step::Write, &new, Errno::NOSPC);
+    run.recorder.fail(Step::Write, &new, Errno::IO);
     mode.store(0, Ordering::Release);
     let new_try = write_of("write of the .new", number);
     tick_until(&run, "the failed .new", || tries_of(&run, &new_try) == 1);
@@ -675,13 +675,13 @@ fn an_untrusted_folder_of_the_log_at_step_4_stalls_at_once() {
 }
 
 /// The path of the `.new` of the first segment, below the base of the recorder.
-fn first_new(run: &Run) -> String {
+pub(super) fn first_new(run: &Run) -> String {
     let (_, (path, _, _)) = sealed(run).into_iter().next().unwrap();
     format!("telemetry/{path}.new")
 }
 
 /// The write of the `.new` of a segment, as the tries name it.
-const NEW_1: &str = "the write of the .new of segment 1";
+pub(super) const NEW_1: &str = "the write of the .new of segment 1";
 
 /// The write of the `.new` fails 60 times: the job stalls. The read works at each try, and the
 /// file in work is written once. Break: the success of the read resets the count of the `.new`.
@@ -690,7 +690,7 @@ fn a_new_that_fails_60_times_stalls_the_job() {
     let run = with_segments(free());
     let new = first_new(&run);
     for _ in 0..TRIES {
-        run.recorder.fail(Step::Write, &new, Errno::NOSPC);
+        run.recorder.fail(Step::Write, &new, Errno::IO);
     }
     run.flow()
         .redact(Column::Name, false, "admin", NOW, PATIENCE)
@@ -713,7 +713,7 @@ fn a_success_resets_the_count_of_its_own_write() {
     let run = with_segments(free());
     let new = first_new(&run);
     for _ in 0..30 {
-        run.recorder.fail(Step::Write, &new, Errno::NOSPC);
+        run.recorder.fail(Step::Write, &new, Errno::IO);
     }
     run.flow()
         .redact(Column::Name, false, "admin", NOW, PATIENCE)
@@ -724,7 +724,7 @@ fn a_success_resets_the_count_of_its_own_write() {
     let cursor = "the write of the cursor of segment 1";
     tick_until(&run, "the failed cursor", || tries_of(&run, cursor) == 1);
     for _ in 0..40 {
-        run.recorder.fail(Step::Write, &new, Errno::NOSPC);
+        run.recorder.fail(Step::Write, &new, Errno::IO);
     }
     run.step_until("40 more tries", Duration::from_secs(120), |_| {
         tries_of(&run, NEW_1) == 70

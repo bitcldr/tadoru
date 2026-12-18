@@ -1743,10 +1743,19 @@ impl Appending {
         };
         let end = charged.end.load(Ordering::Acquire);
         let bytes = charged.account.write_charge(end, at, len);
+        // Bytes of the range can be on the disk already, so this is a failed write and not a
+        // refusal that changed nothing. A refusal that a prune can end keeps the kind of a full
+        // disk, so a caller can wait for room.
         charged
             .account
             .take(charged.generation, bytes)
-            .map_err(|why| self.failed(Step::Write)(io::Error::other(why)))
+            .map_err(|why| {
+                let kind = match why {
+                    NoRoom::Bound | NoRoom::Count | NoRoom::Overrun => io::ErrorKind::StorageFull,
+                    NoRoom::Unmeasured | NoRoom::Gone => io::ErrorKind::Other,
+                };
+                self.failed(Step::Write)(io::Error::new(kind, why))
+            })
     }
 
     /// Settle the charge of the file after a sync of it that worked: its blocks, measured.

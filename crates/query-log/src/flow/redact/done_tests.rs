@@ -582,7 +582,7 @@ fn a_start_in_step_4_holds_the_daily_lists_of_a_day_sealed_before_the_cut() {
     let new = format!("telemetry/{first}.new");
     for _ in 0..30 {
         run.recorder
-            .fail(crate::durable::Step::Write, &new, rustix::io::Errno::NOSPC);
+            .fail(crate::durable::Step::Write, &new, rustix::io::Errno::IO);
     }
     run.start(free());
     run.until_started();

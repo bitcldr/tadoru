@@ -167,11 +167,15 @@ struct Work {
     /// The count of the failed closes of the writer (`Writer::close_failures`) that step 3.8 took
     /// into its tries, past the end of the hour of its due. None until its first look there.
     closes_seen: Option<u64>,
-    /// The segment whose parts wait for room, and the room that they need: bytes, and slots of
-    /// the count. Each look checks it against the account before a hold or a read.
+    /// The segment, or its parts, that wait for room, and the room that they need: bytes, and
+    /// slots of the count. Each look checks it against the account before a hold or a read.
     room_need: Option<(u64, (u64, u64))>,
-    /// The room that the last check of the room of the parts of a split found.
-    room_last: (u64, u64),
+    /// Step 4 waits for room for a segment or its parts, by the account or by the disk: a prune
+    /// after a sync that frees room wakes it.
+    room_waiting: bool,
+    /// The `.new` of each file whose delete after a lack of room failed, which a later turn of
+    /// step 4 deletes under its hold.
+    stale_news: Vec<String>,
     /// Step 5 waits at the gate of the tests, with no turn but its debts. It holds from the start
     /// of the job until a turn of step 5 finds the gate open, so a job that reaches step 5 with no
     /// debt and the gate shut has no look.
@@ -205,7 +209,8 @@ impl Work {
             split_warned: Vec::new(),
             room_warned: Vec::new(),
             room_need: None,
-            room_last: (0, 0),
+            room_waiting: false,
+            stale_news: Vec::new(),
             #[cfg(test)]
             gated: true,
         }
@@ -383,7 +388,7 @@ impl Write {
             Self::List => "the list of the file in the job",
             Self::Count => "the write of the count of the names left out",
             Self::Reserve => "the reserve of the parts of a split",
-            Self::Room => "the room of the parts of a split",
+            Self::Room => "the wait for room",
             Self::Slots => "the write of the places of the parts of a split",
             Self::Part => "the write of a part of a split",
             Self::Unstage => "the delete of a part of a split",
@@ -540,6 +545,25 @@ impl Redaction {
         {
             self.next_look = Duration::ZERO;
         }
+    }
+
+    /// The prune after the sync of a flush freed room: where step 4 waits for room, it looks again
+    /// at once, so its turn comes before the rows of the next flush take that room.
+    pub(crate) fn room_freed(&mut self) {
+        if self.work.as_ref().is_some_and(|work| work.room_waiting) {
+            self.next_look = Duration::ZERO;
+        }
+    }
+
+    /// The slots of the count that the parts of a split that waits for room need, with the number
+    /// of its source, and none where no such wait stands.
+    pub(crate) fn room_slots(&self) -> (u64, Option<u64>) {
+        self.work
+            .as_ref()
+            .filter(|work| work.room_waiting)
+            .and_then(|work| work.room_need)
+            .filter(|(_, (_, slots))| *slots > 0)
+            .map_or((0, None), |(source, (_, slots))| (slots, Some(source)))
     }
 
     /// The hours that the rollups held for the record before each start again of the job in
@@ -2109,6 +2133,18 @@ impl Writer {
     /// stalls the job at [`GREW_TRIES`] in a row.
     fn failed_try(&mut self, operation: Operation, why: &str, lasting: bool) {
         self.redaction.held = None;
+        // A whole try that failed for another cause ends a wait for room: the health names the
+        // failure, and no prune wakes the job before its next try.
+        if let Some(work) = self.redaction.work.as_mut()
+            && matches!(operation, Operation::Segment(..))
+            && work.room_waiting
+        {
+            work.room_waiting = false;
+            work.room_need = None;
+            self.shared.set_redaction_waits(None);
+        }
+        // The mark of the tests comes once the health is set, so a test that sees it reads the
+        // health after the try.
         #[cfg(test)]
         self.shared
             .redaction_hooks

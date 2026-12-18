@@ -58,9 +58,13 @@ pub struct Ask {
     /// count and the limit still take it. So it never keeps rows past their days, and never stops
     /// the log.
     pub keep: Option<u64>,
-    /// Free one slot of the count: the oldest covered segment goes also at exactly the most
-    /// segment files, so the next one can open.
-    pub slot: bool,
+    /// The slots of the count to free: the oldest covered segments go until this many more
+    /// segment files fit under the most, so the next one can open, or the parts of a split that
+    /// waits for slots can be written. Zero frees none.
+    pub slots: u64,
+    /// The source of the split whose parts ask `slots`, where they do: once the prune takes it,
+    /// the split counts as gone, so the prune frees no more slots for it.
+    pub source: Option<u64>,
 }
 
 /// What one prune did.
@@ -73,7 +77,12 @@ pub struct Pruned {
 }
 
 /// Why the segment `known` goes at `ask`, if it does, before its coverage is checked.
-fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<Bound> {
+fn due(
+    account: &Account,
+    known: &Known,
+    ask: &Ask,
+    (unnumbered, slots): (bool, u64),
+) -> Option<Bound> {
     if past_days(known, ask, unnumbered) {
         return Some(Bound::Days);
     }
@@ -82,7 +91,7 @@ fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<
     if usage.bytes > policy.target {
         return Some(Bound::Size);
     }
-    (count_due(account, ask) && !unnumbered).then_some(Bound::Count)
+    (count_due(account, slots) && !unnumbered).then_some(Bound::Count)
 }
 
 /// Whether the segment `known` is past the days of retention at `ask`, by the newest of its rows,
@@ -98,11 +107,11 @@ fn past_days(known: &Known, ask: &Ask, unnumbered: bool) -> bool {
     newest < before
 }
 
-/// Whether the count takes a segment at `ask`: past the most segment files, or at the most where
-/// the prune frees a slot.
-fn count_due(account: &Account, ask: &Ask) -> bool {
+/// Whether the count takes a segment at `ask`: past the most segment files, or where the slots
+/// that the prune frees do not fit under the most yet.
+fn count_due(account: &Account, slots: u64) -> bool {
     let (segments, most) = (account.usage().segments, account.policy().max_segments);
-    segments > most || (ask.slot && segments >= most)
+    segments > most || segments.saturating_add(slots) > most
 }
 
 /// The carrier of the bound of the log, of `segments` and of the open segment whose head holds
@@ -124,8 +133,8 @@ pub fn carrier(segments: &[Known], open: Option<HeadBound>) -> Option<u64> {
 /// Whether the carrier stands against `bound` at `ask`: where the target of the size is the only
 /// bound that takes it, and only while a roll still fits. The count takes it also where the size
 /// takes it first. So the roll that writes a newer head with a bound can run.
-fn carried(account: &Account, bound: Bound, ask: &Ask) -> bool {
-    bound == Bound::Size && !count_due(account, ask) && account.fits(ROOM_STEP).is_ok()
+fn carried(account: &Account, bound: Bound, slots: u64) -> bool {
+    bound == Bound::Size && !count_due(account, slots) && account.fits(ROOM_STEP).is_ok()
 }
 
 /// Delete from `segments`, the segments of the log in its order, those that a bound takes at
@@ -139,13 +148,18 @@ pub fn prune(
 ) -> Pruned {
     let mut pruned = Pruned::default();
     let newest = segments.iter().filter_map(|known| known.number).max();
+    // The slots that the prune still frees: those of a split drop to none once its source goes.
+    let mut slots = ask.slots;
     let mut index = 0;
     // The files with no number first, by size and by age, where they hold no input.
     while index < segments.len() {
         let known = &segments[index];
         let take =
             known.number.is_none() && known.covered(ask.floor) && Some(known.place) != ask.open;
-        match take.then(|| due(account, known, ask, true)).flatten() {
+        match take
+            .then(|| due(account, known, ask, (true, slots)))
+            .flatten()
+        {
             Some(bound) => {
                 if !delete(tree, out, account, segments, index, bound, ask, &mut pruned) {
                     return pruned;
@@ -165,10 +179,10 @@ pub fn prune(
         {
             break;
         }
-        let Some(bound) = due(account, known, ask, false) else {
+        let Some(bound) = due(account, known, ask, (false, slots)) else {
             break;
         };
-        if ask.keep.is_some() && known.number == ask.keep && carried(account, bound, ask) {
+        if ask.keep.is_some() && known.number == ask.keep && carried(account, bound, slots) {
             tracing::debug!(target: TARGET, segment = %known.place.path(), "the segment that carries the bound of the query log waits for a newer head with one");
             break;
         }
@@ -176,8 +190,12 @@ pub fn prune(
             tracing::debug!(target: TARGET, segment = %known.place.path(), ?bound, "the oldest segment of the query log waits for the seals to cover it");
             break;
         }
+        let number = known.number;
         if !delete(tree, out, account, segments, index, bound, ask, &mut pruned) {
             return pruned;
+        }
+        if ask.source.is_some() && number == ask.source {
+            slots = 0;
         }
     }
     // One pass in the order of the numbers, with the least first id of the segments of rows that

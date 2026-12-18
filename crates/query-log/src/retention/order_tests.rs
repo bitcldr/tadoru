@@ -48,7 +48,8 @@ fn ask(now: i64, floor: Option<Position>) -> Ask {
         open: None,
         keep_newest: true,
         keep: None,
-        slot: false,
+        slots: 0,
+        source: None,
     }
 }
 

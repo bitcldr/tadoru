@@ -792,7 +792,8 @@ mod run {
             open: None,
             keep_newest: true,
             keep: retention::carrier(&segments, None),
-            slot: false,
+            slots: 0,
+            source: None,
         };
         let out = tree
             .backups_out()

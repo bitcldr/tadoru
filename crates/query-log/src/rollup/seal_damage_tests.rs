@@ -388,7 +388,8 @@ fn a_lost_seal_whose_input_went_leaves_its_hour_dark() {
         open: None,
         keep_newest: true,
         keep: None,
-        slot: false,
+        slots: 0,
+        source: None,
     };
     let pruned = prune(&tree, &out, &account, &mut segments, &ask);
     assert_eq!(pruned.deleted.len(), 1, "{:?}", pruned.deleted);

@@ -835,6 +835,18 @@ Then it takes these steps:
    renames the new file over the old one. A frame that does not read stays out of the new file,
    because no build can clear a value from it. With `purge`, it does the same to the month files.
 
+In step 3 a new file needs room in the log beside the old one. The rows after the request can take
+that room first, and the prune cannot take the rows of the open hour and of the hour before, as no
+seal covers them yet. The job then waits for room, and counts no failure. The health says
+`segment N of the query log waits for room` under `telemetry.redaction_waits`, and the routes
+answer 503 `still-clearing` all the while. The wait usually ends within three hours, once the seal
+two closes later covers the old rows and the prune frees their room. A full disk or quota waits the
+same way, and ends once the disk has space again. The wait has no bound where the seals do not move:
+the rollups are off, a seal waits for room, or a month file is locked. Then the wait ends only when
+room comes: a prune by age, the unlock of the month file, which lets the seals and the prune go on, or
+a larger `retention_mib`, which a restart takes. A restart alone frees no room: the job goes on, and
+waits again.
+
 A new row after the request carries a value only where the privacy setting keeps it, as before. A
 request that comes while a redaction runs joins it where the job has not sealed the log yet. Else it
 waits for the job to end, and runs in the next one. A second request of the same column by the same

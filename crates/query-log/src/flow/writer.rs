@@ -1201,6 +1201,8 @@ impl Writer {
     /// health then says what retention did, with the rows of the open segment.
     fn prune(&mut self, slot: bool) {
         let now = self.shared.clock.wall_ms();
+        // The room before the trim of `set-aside/` and the prune, so the room of both wakes step 4.
+        let before = self.retain.account.usage().bytes;
         if self.months_due && !slot {
             self.prune_months(now);
         }
@@ -1214,13 +1216,25 @@ impl Writer {
         // writes. A carrier that the prune took before then is gone, so that span has no bound, as
         // after a crash before the next open head.
         let carry = self.rollups.is_some() || self.closing || self.data_base.is_some();
+        // A prune for the open of a segment frees one slot of the count. The prune after a sync
+        // frees the slots that the parts of a split that waits for room need, so the open of the
+        // next segment does not take the slot that it frees first.
+        let slots = match slot {
+            true => (1, None),
+            false => self.redaction.room_slots(),
+        };
         let deleted = self.retain.turn(
             &self.tree,
             self.redaction.held(),
             now,
             (self.open.as_ref(), carry),
-            slot,
+            slots,
         );
+        // Only the prune after the sync of a flush wakes step 4: a prune for a slot of the count
+        // comes inside the open of a segment, before the rows of that flush.
+        if !slot && self.retain.account.usage().bytes < before {
+            self.redaction.room_freed();
+        }
         match self.rollups.as_mut() {
             Some(rollups) => {
                 for number in &deleted {
