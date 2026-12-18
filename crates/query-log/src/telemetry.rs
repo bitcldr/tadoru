@@ -12,28 +12,16 @@ pub const DROPPED: &str = "dns_querylog_dropped_total";
 pub const REASON: &str = "reason";
 /// The queue was full.
 pub const QUEUE_FULL: &str = "queue_full";
-/// The query log is not running: its database did not open, or its writer has ended.
+/// The query log is not running: its start refused or did not run, its intake ended in a panic, or the row came after the log stopped.
 pub const LOG_OFF: &str = "log_off";
-/// A batch did not commit.
+/// A write of the row failed, or the row came after the writes stopped.
 pub const WRITE_FAILED: &str = "write_failed";
-/// A store in memory had no room for the batch, or SQLite found its mount full.
+/// The log had no room for the row, on the disk or in memory.
 pub const STORE_FULL: &str = "store_full";
-/// A store in memory could not measure its room.
-pub const STORE_UNMEASURED: &str = "store_unmeasured";
 /// How much disk the query log takes. In the store of segments, the charge of the account for the
 /// files under `log/`: the segments, `set-aside/`, and the files that a prune deleted while a read
 /// still holds them.
 pub const BYTES: &str = "dns_querylog_bytes";
-/// The size of the write-ahead log of the database of the query log of today, at the last prune
-/// pass. The prune by size does not count it on the disk. The store of segments has none.
-pub const WAL_BYTES: &str = "dns_querylog_wal_bytes";
-/// 1 while the database of the query log of today owes a scrub of its files after a redaction or
-/// a start, and 0 once it ended. The store of segments has none.
-pub const SCRUB_PENDING: &str = "dns_querylog_scrub_pending";
-/// Each scrub of the database of the query log of today that ended, by [`OUTCOME`].
-pub const SCRUBS: &str = "dns_querylog_scrubs_total";
-/// The label of [`SCRUBS`]: `complete`, or `limited` for a file without auto-vacuum.
-pub const OUTCOME: &str = "outcome";
 /// The segment files of the log that the account counts.
 pub const SEGMENTS: &str = "dns_querylog_segments";
 /// Frames that the writer appended to the segments and a sync covered, by [`KIND`]. The head of a

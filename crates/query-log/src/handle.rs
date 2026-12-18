@@ -78,11 +78,12 @@ impl QueryLog {
 pub(crate) enum Loss {
     /// The queue was full.
     QueueFull,
-    /// The query log is not running: its database did not open, or its writer has ended.
+    /// The query log is not running: its start refused or did not run, its intake ended in a
+    /// panic, or the row came after the log stopped.
     LogOff,
-    /// A batch did not commit.
+    /// A write of the row failed, or the row came after the writes stopped.
     WriteFailed,
-    /// A store in memory had no room for the batch.
+    /// The log had no room for the row, on the disk or in memory.
     StoreFull,
 }
 

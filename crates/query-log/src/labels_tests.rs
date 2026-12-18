@@ -100,9 +100,6 @@ fn every_metric_name_follows_the_convention() {
         telemetry::SEGMENTS,
         telemetry::FRAMES,
         telemetry::SYNC_SECONDS,
-        telemetry::WAL_BYTES,
-        telemetry::SCRUB_PENDING,
-        telemetry::SCRUBS,
     ] {
         assert!(name.starts_with("dns_"), "{name} lacks the prefix");
         assert!(
@@ -119,15 +116,6 @@ fn every_metric_name_follows_the_convention() {
         telemetry::SYNC_SECONDS.ends_with("_seconds"),
         "a histogram of time says its unit"
     );
-    assert!(
-        !telemetry::WAL_BYTES.ends_with("_total"),
-        "a gauge does not"
-    );
-    assert!(
-        !telemetry::SCRUB_PENDING.ends_with("_total"),
-        "a gauge does not"
-    );
-    assert!(telemetry::SCRUBS.ends_with("_total"), "a counter says so");
 }
 
 /// The switches give back each of the four values of `Privacy` that they were set to, from

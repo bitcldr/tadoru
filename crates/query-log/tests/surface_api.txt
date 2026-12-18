@@ -385,16 +385,11 @@ telemetry.rs - const DROPPED
 telemetry.rs - const FRAMES
 telemetry.rs - const KIND
 telemetry.rs - const LOG_OFF
-telemetry.rs - const OUTCOME
 telemetry.rs - const QUEUE_FULL
 telemetry.rs - const REASON
 telemetry.rs - const ROWS
-telemetry.rs - const SCRUBS
-telemetry.rs - const SCRUB_PENDING
 telemetry.rs - const SEGMENTS
 telemetry.rs - const STORE_FULL
-telemetry.rs - const STORE_UNMEASURED
 telemetry.rs - const SYNC_SECONDS
 telemetry.rs - const SYNC_SECONDS_BUCKETS
-telemetry.rs - const WAL_BYTES
 telemetry.rs - const WRITE_FAILED
