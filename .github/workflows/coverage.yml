@@ -1,13 +1,14 @@
 name: Coverage
 
 # The test coverage of the Rust workspace, sent to Coveralls. It runs `cargo test --all` once more
-# with the instrumentation of cargo-llvm-cov, and uploads the LCOV report. It runs for a push to
-# main and by hand, never for a pull request, because the upload reads the secret
-# COVERALLS_REPO_TOKEN, which GitHub gives to no pull request from a fork. It is not part of the
-# gate: `ci passed` does not wait for it, and a failed upload fails no release.
+# with the instrumentation of cargo-llvm-cov, and uploads the LCOV report. A push to main gives
+# Coveralls the base, and a pull request gives the coverage that Coveralls compares with that base,
+# so a change that lowers the coverage shows on its pull request. It is not part of the gate:
+# `ci passed` does not wait for it, and a failed upload fails no release.
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -103,11 +104,13 @@ jobs:
       - name: Make the report
         run: cargo llvm-cov report --lcov --output-path lcov.info
 
-      # A failed upload, such as an outage of Coveralls, fails no check of the code.
+      # A failed upload, such as an outage of Coveralls, fails no check of the code. The action
+      # sends its input github-token as the token of the repository. GitHub gives no secret to a
+      # pull request from a fork or from Dependabot, and for a public repository Coveralls takes
+      # the token of the run in its place.
       - uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
-        env:
-          COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
         with:
+          github-token: ${{ secrets.COVERALLS_REPO_TOKEN || github.token }}
           file: lcov.info
           format: lcov
           flag-name: rust
