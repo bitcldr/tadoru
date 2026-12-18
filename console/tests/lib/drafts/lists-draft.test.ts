@@ -390,7 +390,7 @@ test("a 422 of the check at source[1].url marks the review line of the second se
   assert.equal(alone.key, null)
   const accepted = listsCheckOf(check, {
     ok: true,
-    data: { revision: 41, unchanged: false, results_owed: false, waits_for_restart: [] },
+    data: { revision: 41, unchanged: false, results_owed: false, waits_for_restart: [], warnings: [] },
     etag: undefined,
   })
   assert.equal(accepted.check?.kind, "accepted")

@@ -32,7 +32,13 @@ function draftOf(base: Record<string, unknown>, edits: Record<string, string>): 
 }
 
 function accepted(waits: string[]) {
-  const data: CheckedChange = { revision: 7, unchanged: false, waits_for_restart: waits, results_owed: false }
+  const data: CheckedChange = {
+    revision: 7,
+    unchanged: false,
+    waits_for_restart: waits,
+    results_owed: false,
+    warnings: [],
+  }
   return checkOutcome("node", { ok: true, data, etag: undefined })
 }
 

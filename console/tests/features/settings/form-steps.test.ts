@@ -163,7 +163,7 @@ test("the check as the review opens takes the run and the key of its start, and 
   assert.equal(checking.draft, start.draft)
   const result = {
     ok: true as const,
-    data: { revision: 42, unchanged: false, waits_for_restart: [], results_owed: false },
+    data: { revision: 42, unchanged: false, waits_for_restart: [], results_owed: false, warnings: [] },
     etag: undefined,
   }
   const answered = nextForm(checking, { kind: "checked", file: "server", token: start.run.token, result })

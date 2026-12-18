@@ -43,8 +43,9 @@ function options(extra: Partial<SaveOptions> = {}) {
   return { waits, deadlines, options: { wait, deadline, ...extra } }
 }
 
-function ok(applied: Applied): Result<Applied> {
-  return { ok: true, data: applied, etag: undefined }
+// A 200 of the save. The server adds `warnings`, empty here.
+function ok(applied: Omit<Applied, "warnings">): Result<Applied> {
+  return { ok: true, data: { ...applied, warnings: [] }, etag: undefined }
 }
 
 function problem(status: number, kind: string, extra: Partial<Problem> = {}): Result<Applied> {
@@ -305,7 +306,7 @@ test("sendKeyed sends If-Match when it gets an etag, and resends after a 503 sti
   const { change, tries } = changes(STILL_WRITING, ok({ revision: 42, command: "c1" }))
   const { waits, options: opts } = options()
   const outcome = await sendKeyed((guard) => change(BODY, guard), ETAG, KEY, opts)
-  assert.deepEqual(outcome, { kind: "saved", answer: { revision: 42, command: "c1" } })
+  assert.deepEqual(outcome, { kind: "saved", answer: { revision: 42, command: "c1", warnings: [] } })
   assert.equal(tries.length, 2)
   assert.ok(tries.every((one) => one.guard.ifMatch === ETAG && one.guard.idempotencyKey === KEY))
   assert.deepEqual(waits, [2_000])

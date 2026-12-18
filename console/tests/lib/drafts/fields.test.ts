@@ -247,7 +247,9 @@ const WAITING: Record<SettingsFile, Record<string, string>> = {
   node: {
     recursion_private_on_global: "the switch beside allow_recursion, in This node, waits for a later console task",
   },
-  blocking: {},
+  blocking: {
+    gate_defaults: "the defaults of the gates, a field of the read alone, wait for a later console task",
+  },
 }
 
 for (const file of FILES) {

@@ -26,7 +26,13 @@ import { type Change, type Draft, editDraft, newDraft } from "../../../lib/draft
 import { afterSave, saveRequest } from "../../../lib/drafts/outcome.ts"
 import { serverTag } from "../../helpers.ts"
 
-const PASSED: CheckedChange = { revision: 41, unchanged: false, waits_for_restart: [], results_owed: false }
+const PASSED: CheckedChange = {
+  revision: 41,
+  unchanged: false,
+  waits_for_restart: [],
+  results_owed: false,
+  warnings: [],
+}
 
 function passed(extra: Partial<CheckedChange> = {}): Result<CheckedChange> {
   return { ok: true, data: { ...PASSED, ...extra }, etag: undefined }

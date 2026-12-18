@@ -41,6 +41,7 @@ const QUAD9: ForwarderProfile = {
   homepage: "https://quad9.net/",
   as_of: "2026-11-01",
   in_use: ["tls"],
+  usable: ["udp", "https", "tls"],
 }
 const FAMILY: ForwarderProfile = {
   ...QUAD9,

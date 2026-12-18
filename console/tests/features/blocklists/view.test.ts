@@ -499,7 +499,7 @@ test("afterPass of a running answer or a failure reads the whole list again", ()
 test("settingOffShown is true for enabled false alone", () => {
   assert.equal(settingOffShown({ enabled: false }), true)
   assert.equal(settingOffShown({ enabled: true }), false)
-  assert.equal(settingOffShown({}), false)
+  assert.equal(settingOffShown({} as Parameters<typeof settingOffShown>[0]), false)
   assert.equal(settingOffShown({ enabled: null }), false)
 })
 
@@ -659,7 +659,7 @@ test("deleteReview names two groups in one line", () => {
 
 test("deleteAnswer gives each outcome of the delete its place", () => {
   const of = (status: number, type: string) => ({ type, title: "x", status })
-  assert.deepEqual(deleteAnswer({ kind: "saved", answer: { revision: 14, command: "api:1" } }, "ours"), {
+  assert.deepEqual(deleteAnswer({ kind: "saved", answer: { revision: 14, command: "api:1", warnings: [] } }, "ours"), {
     kind: "deleted",
     phrase: { key: "blocklists.deleted", values: { id: "ours" } },
     revision: 14,

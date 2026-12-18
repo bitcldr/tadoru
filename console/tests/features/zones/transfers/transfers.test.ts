@@ -598,7 +598,7 @@ function problem(status: number, type: string, parts: Partial<Problem> = {}): Pr
   return { type, title: "Refused", status, ...parts }
 }
 
-const APPLIED: Applied = { command: "api:1", revision: 45 }
+const APPLIED: Applied = { command: "api:1", revision: 45, warnings: [] }
 
 test("transfersStep: a save closes the drawer with the toast that links to the revision", () => {
   assert.deepEqual(transfersStep({ kind: "saved", answer: APPLIED }, "home.arpa"), {

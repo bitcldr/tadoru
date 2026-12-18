@@ -230,6 +230,14 @@ export type Applied = {
      * this change alone.
      */
     waits_for_restart?: Array<string>;
+    /**
+     * What the revision that runs holds that an operator wants to know, though it passed, such as
+     * a rule of transfers that holds every address of IPv4, as the answer of a check lists them.
+     * It is read when the answer is made, as `waits_for_restart` is, so another change that lands
+     * first gives the list of its revision. A repeat of a change gets the list of now too. Present
+     * also where it is empty.
+     */
+    warnings: Array<RevisionWarning>;
 };
 
 /**
@@ -292,46 +300,46 @@ export type Blocking = {
     /**
      * Names this operator allows whatever the lists say.
      */
-    allow?: Array<BlockingEntry> | null;
+    allow: Array<BlockingEntry> | null;
     /**
      * How long a blocked answer lives, in seconds. Two by default: an operator who allows a
      * name waits that long rather than five minutes.
      */
-    answer_ttl_seconds?: number | null;
+    answer_ttl_seconds: number | null;
     /**
      * Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a
      * source with `exceptions = "global"`, still allow them.
      */
-    block?: Array<BlockingEntry> | null;
+    block: Array<BlockingEntry> | null;
     /**
      * Whether a TXT question about a blocked name answers with the list and the rule. On by
      * default.
      */
-    block_report?: boolean | null;
+    block_report: boolean | null;
     /**
      * The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses
      * an address.
      */
-    block_v4?: string | null;
+    block_v4: string | null;
     /**
      * The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses
      * an address.
      */
-    block_v6?: string | null;
+    block_v6: string | null;
     /**
      * A client address or subnet a rule never blocks. Empty by default.
      */
-    bypass?: Array<string> | null;
+    bypass: Array<string> | null;
     /**
      * Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this
      * network filters DNS. On by default. Turn it off on a server that filters nothing.
      */
-    canary?: boolean | null;
+    canary: boolean | null;
     /**
      * Whether the names inside an answer are tested as well as the name asked for. On by
      * default. It catches a tracker reached through an alias of the site that asked for it.
      */
-    cname_blocking?: boolean | null;
+    cname_blocking: boolean | null;
     /**
      * Whether blocking is on. `false` turns it off for every client, as a revision that a restart
      * keeps: no rule is tested, and the canary and Private Relay answers are off too. On by
@@ -340,66 +348,67 @@ export type Blocking = {
      * turns blocking off in memory beside this, and blocking is in force only where both say on.
      * The lists stay current while it is off.
      */
-    enabled?: boolean | null;
+    enabled: boolean | null;
+    gate_defaults: GateDefaults;
     /**
      * The most bytes one source's compiled set may take. 256 mebibytes by default.
      */
-    max_compiled_bytes?: number | null;
+    max_compiled_bytes: number | null;
     /**
      * How far below the count its own header declares a body may read, as a percentage. 5 by
      * default: a download a proxy cut short passes every other check.
      */
-    max_count_drift_percent?: number | null;
+    max_count_drift_percent: number | null;
     /**
      * How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
      * error page from a proxy reads as thousands of unreadable lines.
      */
-    max_invalid_percent?: number | null;
+    max_invalid_percent: number | null;
     /**
      * The most decoded bytes one source's body may hold. 64 mebibytes by default.
      */
-    max_source_bytes?: number | null;
+    max_source_bytes: number | null;
     /**
      * The shortest interval this server will use, in minutes, whatever a publisher declares.
      * An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher
      * decides their cadence and this machine decides what it can afford.
      */
-    min_refresh_minutes?: number | null;
+    min_refresh_minutes: number | null;
     /**
      * The fewest rules of its action a published list may compile to: block rules for a block
      * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
      * its own floor of 1, because a file in the config root is what you typed.
      */
-    min_rules?: number | null;
+    min_rules: number | null;
     /**
      * How much of what a source held before a new body must still hold, as a percentage. 50 by
      * default: a list that lost half its names is a broken publisher rather than an edit.
      */
-    min_share_percent?: number | null;
+    min_share_percent: number | null;
     /**
      * What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
      * empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
      * what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`.
      */
-    mode?: 'zero' | 'nodata' | 'nxdomain' | 'address' | null;
+    mode: 'zero' | 'nodata' | 'nxdomain' | 'address' | null;
     /**
      * What to do about the names Apple Private Relay starts up through: `allow`, which is the
      * default, or `block`, which turns Private Relay off for this network.
      */
-    private_relay?: 'allow' | 'block' | null;
+    private_relay: 'allow' | 'block' | null;
     /**
      * How many hours between reads of a source, where the source names no number of its own.
      * A day by default, which is what both publishers' lists change in.
      */
-    refresh_hours?: number | null;
+    refresh_hours: number | null;
     /**
      * Rules that match a name by its shape rather than by the name.
      */
-    regex?: Array<BlockingRegex> | null;
+    regex: Array<BlockingRegex> | null;
     /**
      * The lists to block from, in the order they are tried.
      */
-    source?: Array<BlockingSource> | null;
+    source: Array<BlockingSource> | null;
 };
 
 /**
@@ -447,7 +456,7 @@ export type BlockingHealth = {
 };
 
 /**
- * The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.
+ * The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `gate_defaults` is the member of the read, which is read only: a body can hold it, as the read gives it, and the server drops it, whatever its value.
  */
 export type BlockingPatch = {
     /**
@@ -502,6 +511,7 @@ export type BlockingPatch = {
      * The lists stay current while it is off.
      */
     enabled?: boolean | null;
+    gate_defaults?: GateDefaults;
     /**
      * The most bytes one source's compiled set may take. 256 mebibytes by default.
      */
@@ -1167,6 +1177,17 @@ export type CheckedChange = {
      * log, also where the log did not open. Empty where none would.
      */
     waits_for_restart: Array<string>;
+    /**
+     * What the configuration of the change holds that an operator wants to know, though it passes,
+     * such as a rule of transfers that holds every address of IPv4. Each has its file, its `code`
+     * and the words of its line in the log, in the order of the log: the warnings of transfers, of
+     * catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more`
+     * counts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a
+     * change that passed, the list is of the configuration that it makes, against the revision
+     * that runs. For an `unchanged` change, and where `command` is present, it is the list of the
+     * revision that runs. Empty where none holds.
+     */
+    warnings: Array<RevisionWarning>;
 };
 
 /**
@@ -1937,6 +1958,24 @@ export type DamagedMore = {
      * Whether one piece of evidence can count more than once.
      */
     may_repeat: boolean;
+};
+
+/**
+ * The lifetime of a record that an add gives a primary zone where it names none: the key of
+ * `zone.toml`, and the value that applies.
+ */
+export type DefaultTtlRow = {
+    /**
+     * The lifetime that an add gives a record that names none, in seconds: `set`, else
+     * `default_ttl` of `[zones]`.
+     */
+    in_force: number;
+    /**
+     * The `default_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone
+     * inherits. Sent back as `default_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and
+     * `null` clears it.
+     */
+    set: number | null;
 };
 
 /**
@@ -2717,6 +2756,27 @@ export type Forward = {
 };
 
 /**
+ * One `[[update.forward]]` rule of a secondary zone. A signed update that matches each condition
+ * of the rule forwards. A rule has `from`, `key` or both. An update signed by a key that this
+ * server holds forwards only by a rule that names the key, signed again by the key of the
+ * primaries. An update signed by a key that this server does not hold forwards as it came, only by
+ * a rule with `from`.
+ */
+export type ForwardRuleRow = {
+    /**
+     * The networks that a client comes from, in the order of the file: 1 to 64, each an address
+     * alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
+     * Absent where the rule names no network.
+     */
+    from?: Array<string>;
+    /**
+     * The TSIG keys that sign the update, in the order of the file: 1 to 8 names, each in lower
+     * case without its last dot. Absent where the rule names no key.
+     */
+    key?: Array<string>;
+};
+
+/**
  * One public service, a profile of one operator.
  */
 export type ForwarderCatalogEntry = {
@@ -2766,6 +2826,14 @@ export type ForwarderCatalogEntry = {
      * The name of the service, from the page of its operator.
      */
     service: string;
+    /**
+     * The transports whose every entry the routes of the running revision take, in the order of
+     * `entries`. A save of `forwarders` refuses the entries of a transport that is not here: `quic`
+     * and `h3` where a proxy carries the forwarders, for one. The server decides it, so the
+     * console copies no rule of the routes. It says that a save takes the entries. Whether the
+     * proxy lets their port through shows at query time.
+     */
+    usable: Array<ForwarderTransport>;
 };
 
 /**
@@ -2823,6 +2891,54 @@ export type Frozen = {
  * A client that meets a word that it does not know, from a later build, shows it as other.
  */
 export type FullReason = 'allowance' | 'mount' | 'sqlite' | 'checkpoint' | 'log_room';
+
+/**
+ * The numbers that a gate of a source takes where neither the source nor the file names one.
+ *
+ * A source with a `url` takes `url`, and a source with a `path` takes `path`. They differ in
+ * `min_rules` alone. A key sent back in a body is dropped, whatever its value, and writes nothing.
+ */
+export type GateDefaults = {
+    /**
+     * For a source with a `path`: a file in the config root, which is a list that you typed.
+     */
+    path: GateLimits;
+    /**
+     * For a source with a `url`: a list that a publisher serves.
+     */
+    url: GateLimits;
+};
+
+/**
+ * The six gates of a source, as the keys of `blocking.toml` name them.
+ */
+export type GateLimits = {
+    /**
+     * The most bytes that a compiled set may take.
+     */
+    max_compiled_bytes: number;
+    /**
+     * How far below the count of its own header a body may read, as a percentage.
+     */
+    max_count_drift_percent: number;
+    /**
+     * The most of the lines of a body that may be unreadable, as a percentage.
+     */
+    max_invalid_percent: number;
+    /**
+     * The most decoded bytes that a body may hold.
+     */
+    max_source_bytes: number;
+    /**
+     * The fewest rules of its action that a body may compile to.
+     */
+    min_rules: number;
+    /**
+     * The least of the rules that a source held before, that a new body must still hold, as a
+     * percentage.
+     */
+    min_share_percent: number;
+};
 
 /**
  * The verdict of the clock gate.
@@ -6521,6 +6637,25 @@ export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update'
 export type RevisionState = 'received' | 'staged' | 'activated' | 'failed';
 
 /**
+ * One warning of a revision.
+ */
+export type RevisionWarning = {
+    /**
+     * What kind of warning it is.
+     */
+    code: WarningCode;
+    /**
+     * The words of the warning, which are those of its line in the log.
+     */
+    detail: string;
+    /**
+     * The file that the warning is about, relative to the config root, such as `server.toml` or
+     * `zones/home/zone.toml`.
+     */
+    file: string;
+};
+
+/**
  * What the blocking test does with the name for this client.
  *
  * The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
@@ -6702,6 +6837,15 @@ export type SecondaryRow = {
      */
     timers?: CopyTimersRow;
     /**
+     * The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose
+     * signed updates the zone forwards to its primaries. `null` where the file names none, and an
+     * empty list where it writes `forward = []`; either way the zone forwards no update. A member
+     * of a secondary catalog zone shows the rules of its own file. This build reads and checks the
+     * rules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not
+     * take this key. `null` for the local root.
+     */
+    update_forward: Array<ForwardRuleRow> | null;
+    /**
      * The last ZONEMD verification of a copy, by a try or by the start, from the report of the
      * refresh task. Absent before the first verification of this run of the server, where the
      * `zonemd` in force is `off`, and where the task does not follow the zone.
@@ -6773,6 +6917,24 @@ export type SecretValue = {
  * How the server moves the serial of a zone.
  */
 export type SerialScheme = 'increment' | 'unixtime' | 'date';
+
+/**
+ * How the server moves the serial of a primary zone: the key of `zone.toml`, and the scheme that
+ * applies.
+ */
+export type SerialSchemeRow = {
+    /**
+     * The scheme that moves the serial at a change of the zone: `set`, else `serial` of `[zones]`,
+     * else `increment`.
+     */
+    in_force: SerialSchemeWord;
+    set: SerialSchemeWord | null;
+};
+
+/**
+ * The words of the schemes of a serial, as `serial` of `zone.toml` writes them.
+ */
+export type SerialSchemeWord = 'increment' | 'unixtime' | 'date';
 
 /**
  * `server.toml`: how this server resolves.
@@ -9053,9 +9215,63 @@ export type Update = {
 };
 
 /**
+ * `[update.aging]` as the file writes it: each interval is `null` where the file leaves it out,
+ * and not the 7 days that apply then.
+ */
+export type UpdateAgingRow = {
+    /**
+     * How long after a refresh a further refresh of a record changes nothing, such as `"7d"`.
+     */
+    no_refresh_interval: string | null;
+    /**
+     * How long after the no-refresh interval a record that nobody refreshed stays, such as `"36h"`.
+     */
+    refresh_interval: string | null;
+};
+
+/**
+ * One `[[update.allow]]` as the file writes it. A key that the file leaves out is absent.
+ */
+export type UpdateAllowRow = {
+    /**
+     * The networks a sender comes from, in the text of the file: `2001:DB8::/32` stays so, and is
+     * not `2001:db8::/32`.
+     */
+    from?: Array<string>;
+    /**
+     * The names of the TSIG keys that sign the update, in the text of the file.
+     */
+    key?: Array<string>;
+    /**
+     * The names that the rule covers, in the text of the file.
+     */
+    names?: Array<string>;
+    /**
+     * The types that the rule covers, in the text of the file.
+     */
+    types?: Array<string>;
+    /**
+     * Whether the rule takes an update over UDP, where the file says so.
+     */
+    udp?: boolean;
+};
+
+/**
  * Why the last check failed, as `reason` names it.
  */
 export type UpdateReason = 'connect' | 'proxy' | 'tls' | 'timeout' | 'unavailable' | 'limit' | 'status' | 'body' | 'version';
+
+/**
+ * The `[update]` table of the `zone.toml` of a primary zone, as the file writes it.
+ */
+export type UpdateRow = {
+    aging: UpdateAgingRow | null;
+    /**
+     * The rules, one for each `[[update.allow]]`, in the order of the file. `null` where the file
+     * names none, so the zone takes no update.
+     */
+    allow: Array<UpdateAllowRow> | null;
+};
 
 /**
  * The state of the field `update` of `GET /api/info`.
@@ -9073,6 +9289,19 @@ export type UploadAction = 'block' | 'allow';
  * `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
  */
 export type ValidationState = 'unchecked' | 'secure' | 'insecure' | 'bogus' | 'indeterminate';
+
+/**
+ * The kind of a warning of a revision. The list is closed: one code for each case of the
+ * warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
+ * exposures of the node, and one for the entry that counts the warnings past the cap.
+ */
+export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
+
+/**
+ * The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`
+ * give it beside `reason`, whose words can change.
+ */
+export type WitnessStopCode = 'bound' | 'fenced' | 'history_lost' | 'waits' | 'freeze_uncertain' | 'behind';
 
 /**
  * The zone clock, for the health report.
@@ -9304,6 +9533,11 @@ export type ZoneHealth = {
      */
     state: ZoneHealthState;
     /**
+     * The cause of the stop, where the serial witness stops the zone: a code that a client reads
+     * in place of the words of `reason`. Absent for every other state and for every other stop.
+     */
+    witness_stop?: WitnessStopCode;
+    /**
      * The id of the zone, the name of its directory under `zones/`.
      */
     zone: string;
@@ -9353,6 +9587,12 @@ export type ZoneRow = {
      * Present on `GET /api/zones/{id}` alone.
      */
     catalog_leaving?: string;
+    /**
+     * The lifetime of a record that an add gives where it names none, with the key of
+     * `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the
+     * list leaves it out to stay small, and a stub zone takes no such key.
+     */
+    default_ttl?: DefaultTtlRow;
     /**
      * Whether `zone.toml` turns the zone on. A zone turned off answers no name.
      */
@@ -9477,6 +9717,12 @@ export type ZoneRow = {
      */
     serial?: number;
     /**
+     * How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets
+     * it. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is
+     * not the serial number, which is `serial`.
+     */
+    serial_scheme?: SerialSchemeRow;
+    /**
      * The last serial that the apex of the zone served, from its row in the serial witness. A
      * zone of the apex never serves a serial behind it. The value is the last copy of the rows
      * that the witness published, so a write in flight can leave it behind the row on the disk
@@ -9505,6 +9751,20 @@ export type ZoneRow = {
      * a stub zone on `GET /api/zones/{id}` alone, so the list stays small.
      */
     stub?: StubRow;
+    /**
+     * The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an
+     * RFC 2136 update, and the intervals of aging. A field of the read alone, `PATCH` takes no such
+     * key yet. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null`
+     * where the file has no table. Absent where the file did not read, or the server could not
+     * read it now (no free place, or past 2 s). A line of the log says which, and the rest of the
+     * row answers as before.
+     */
+    readonly update?: UpdateRow;
+    /**
+     * The cause of the stop, where the serial witness stops the zone: a code that a client reads
+     * in place of the words of `reason`. Absent for every other state and for every other stop.
+     */
+    witness_stop?: WitnessStopCode;
 };
 
 /**
@@ -9580,6 +9840,449 @@ export type ZonemdVerificationRow = {
      * The serial of the SOA record of the copy that it verified.
      */
     serial: number;
+};
+
+/**
+ * `blocking.toml`: the lists this server blocks from, and the names an operator decided
+ * about.
+ *
+ * Mostly entries rather than settings. Each list is a TOML array of tables: `[[source]]`,
+ * `[[block]]` and `[[allow]]`. The two scalars decide how often a source is read.
+ */
+export type BlockingWritable = {
+    /**
+     * Names this operator allows whatever the lists say.
+     */
+    allow: Array<BlockingEntry> | null;
+    /**
+     * How long a blocked answer lives, in seconds. Two by default: an operator who allows a
+     * name waits that long rather than five minutes.
+     */
+    answer_ttl_seconds: number | null;
+    /**
+     * Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a
+     * source with `exceptions = "global"`, still allow them.
+     */
+    block: Array<BlockingEntry> | null;
+    /**
+     * Whether a TXT question about a blocked name answers with the list and the rule. On by
+     * default.
+     */
+    block_report: boolean | null;
+    /**
+     * The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses
+     * an address.
+     */
+    block_v4: string | null;
+    /**
+     * The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses
+     * an address.
+     */
+    block_v6: string | null;
+    /**
+     * A client address or subnet a rule never blocks. Empty by default.
+     */
+    bypass: Array<string> | null;
+    /**
+     * Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this
+     * network filters DNS. On by default. Turn it off on a server that filters nothing.
+     */
+    canary: boolean | null;
+    /**
+     * Whether the names inside an answer are tested as well as the name asked for. On by
+     * default. It catches a tracker reached through an alias of the site that asked for it.
+     */
+    cname_blocking: boolean | null;
+    /**
+     * Whether blocking is on. `false` turns it off for every client, as a revision that a restart
+     * keeps: no rule is tested, and the canary and Private Relay answers are off too. On by
+     * default, and absent means on: a read gives `true` or `false`. A build older than this key
+     * refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`
+     * turns blocking off in memory beside this, and blocking is in force only where both say on.
+     * The lists stay current while it is off.
+     */
+    enabled: boolean | null;
+    gate_defaults: GateDefaults;
+    /**
+     * The most bytes one source's compiled set may take. 256 mebibytes by default.
+     */
+    max_compiled_bytes: number | null;
+    /**
+     * How far below the count its own header declares a body may read, as a percentage. 5 by
+     * default: a download a proxy cut short passes every other check.
+     */
+    max_count_drift_percent: number | null;
+    /**
+     * How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
+     * error page from a proxy reads as thousands of unreadable lines.
+     */
+    max_invalid_percent: number | null;
+    /**
+     * The most decoded bytes one source's body may hold. 64 mebibytes by default.
+     */
+    max_source_bytes: number | null;
+    /**
+     * The shortest interval this server will use, in minutes, whatever a publisher declares.
+     * An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher
+     * decides their cadence and this machine decides what it can afford.
+     */
+    min_refresh_minutes: number | null;
+    /**
+     * The fewest rules of its action a published list may compile to: block rules for a block
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
+     * its own floor of 1, because a file in the config root is what you typed.
+     */
+    min_rules: number | null;
+    /**
+     * How much of what a source held before a new body must still hold, as a percentage. 50 by
+     * default: a list that lost half its names is a broken publisher rather than an edit.
+     */
+    min_share_percent: number | null;
+    /**
+     * What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
+     * empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
+     * what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`.
+     */
+    mode: 'zero' | 'nodata' | 'nxdomain' | 'address' | null;
+    /**
+     * What to do about the names Apple Private Relay starts up through: `allow`, which is the
+     * default, or `block`, which turns Private Relay off for this network.
+     */
+    private_relay: 'allow' | 'block' | null;
+    /**
+     * How many hours between reads of a source, where the source names no number of its own.
+     * A day by default, which is what both publishers' lists change in.
+     */
+    refresh_hours: number | null;
+    /**
+     * Rules that match a name by its shape rather than by the name.
+     */
+    regex: Array<BlockingRegex> | null;
+    /**
+     * The lists to block from, in the order they are tried.
+     */
+    source: Array<BlockingSource> | null;
+};
+
+/**
+ * The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `gate_defaults` is the member of the read, which is read only: a body can hold it, as the read gives it, and the server drops it, whatever its value.
+ */
+export type BlockingPatchWritable = {
+    /**
+     * Names this operator allows whatever the lists say.
+     */
+    allow?: Array<BlockingEntry> | null;
+    /**
+     * How long a blocked answer lives, in seconds. Two by default: an operator who allows a
+     * name waits that long rather than five minutes.
+     */
+    answer_ttl_seconds?: number | null;
+    /**
+     * Names this operator blocks whatever a block list says. An allow source, and an `@@` line of a
+     * source with `exceptions = "global"`, still allow them.
+     */
+    block?: Array<BlockingEntry> | null;
+    /**
+     * Whether a TXT question about a blocked name answers with the list and the rule. On by
+     * default.
+     */
+    block_report?: boolean | null;
+    /**
+     * The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses
+     * an address.
+     */
+    block_v4?: string | null;
+    /**
+     * The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses
+     * an address.
+     */
+    block_v6?: string | null;
+    /**
+     * A client address or subnet a rule never blocks. Empty by default.
+     */
+    bypass?: Array<string> | null;
+    /**
+     * Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this
+     * network filters DNS. On by default. Turn it off on a server that filters nothing.
+     */
+    canary?: boolean | null;
+    /**
+     * Whether the names inside an answer are tested as well as the name asked for. On by
+     * default. It catches a tracker reached through an alias of the site that asked for it.
+     */
+    cname_blocking?: boolean | null;
+    /**
+     * Whether blocking is on. `false` turns it off for every client, as a revision that a restart
+     * keeps: no rule is tested, and the canary and Private Relay answers are off too. On by
+     * default, and absent means on: a read gives `true` or `false`. A build older than this key
+     * refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`
+     * turns blocking off in memory beside this, and blocking is in force only where both say on.
+     * The lists stay current while it is off.
+     */
+    enabled?: boolean | null;
+    gate_defaults?: GateDefaults;
+    /**
+     * The most bytes one source's compiled set may take. 256 mebibytes by default.
+     */
+    max_compiled_bytes?: number | null;
+    /**
+     * How far below the count its own header declares a body may read, as a percentage. 5 by
+     * default: a download a proxy cut short passes every other check.
+     */
+    max_count_drift_percent?: number | null;
+    /**
+     * How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
+     * error page from a proxy reads as thousands of unreadable lines.
+     */
+    max_invalid_percent?: number | null;
+    /**
+     * The most decoded bytes one source's body may hold. 64 mebibytes by default.
+     */
+    max_source_bytes?: number | null;
+    /**
+     * The shortest interval this server will use, in minutes, whatever a publisher declares.
+     * An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher
+     * decides their cadence and this machine decides what it can afford.
+     */
+    min_refresh_minutes?: number | null;
+    /**
+     * The fewest rules of its action a published list may compile to: block rules for a block
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
+     * its own floor of 1, because a file in the config root is what you typed.
+     */
+    min_rules?: number | null;
+    /**
+     * How much of what a source held before a new body must still hold, as a percentage. 50 by
+     * default: a list that lost half its names is a broken publisher rather than an edit.
+     */
+    min_share_percent?: number | null;
+    /**
+     * What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
+     * empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
+     * what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`.
+     */
+    mode?: 'zero' | 'nodata' | 'nxdomain' | 'address' | null;
+    /**
+     * What to do about the names Apple Private Relay starts up through: `allow`, which is the
+     * default, or `block`, which turns Private Relay off for this network.
+     */
+    private_relay?: 'allow' | 'block' | null;
+    /**
+     * How many hours between reads of a source, where the source names no number of its own.
+     * A day by default, which is what both publishers' lists change in.
+     */
+    refresh_hours?: number | null;
+    /**
+     * Rules that match a name by its shape rather than by the name.
+     */
+    regex?: Array<BlockingRegex> | null;
+    /**
+     * The lists to block from, in the order they are tried.
+     */
+    source?: Array<BlockingSource> | null;
+};
+
+/**
+ * One zone of an operator, as the server runs it.
+ */
+export type ZoneRowWritable = {
+    /**
+     * Each ANAME owner of the zone, in the canonical order of its names, with where its set
+     * stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone.
+     */
+    anames?: Array<AnameRow>;
+    /**
+     * On a catalog zone, the object with its members, as its build lists them, each with its
+     * label and its salt. On a primary or a secondary zone that names a catalog zone, the id of
+     * that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
+     */
+    catalog?: CatalogField;
+    /**
+     * The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can
+     * be 0. Absent where it writes none, and the label then takes the epoch 0. Present on
+     * `GET /api/zones/{id}` alone.
+     */
+    catalog_epoch?: number;
+    /**
+     * The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can
+     * be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
+     */
+    catalog_groups?: Array<string>;
+    /**
+     * The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id
+     * of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+     * Present on `GET /api/zones/{id}` alone.
+     */
+    catalog_leaving?: string;
+    /**
+     * The lifetime of a record that an add gives where it names none, with the key of
+     * `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the
+     * list leaves it out to stay small, and a stub zone takes no such key.
+     */
+    default_ttl?: DefaultTtlRow;
+    /**
+     * Whether `zone.toml` turns the zone on. A zone turned off answers no name.
+     */
+    enabled: boolean;
+    /**
+     * What blocks the removal of the records of the zone at their expiry times: the next due
+     * time, and why a group past its time is still there. Present for a primary zone with
+     * `record_expiry` on `GET /api/zones/{id}` alone.
+     */
+    expiry?: ZoneExpiryRow;
+    /**
+     * The first serial of the history of the apex in the serial witness: every serial that the
+     * apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
+     * with it alone, so absent for a secondary zone that holds no copy yet.
+     */
+    first_serial?: number;
+    /**
+     * When the freeze was made, in seconds since 1970. Present for a frozen zone alone.
+     */
+    frozen_since?: number | null;
+    /**
+     * The id of the zone, the name of its directory under `zones/`.
+     */
+    id: string;
+    /**
+     * Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger,
+     * a statement of a freeze state, or history of a journal tied to it. A convert that keeps the
+     * id, or that moves another zone to it, is refused while it holds one, so a client asks for a
+     * new id first. `true` also where the look failed, did not end within 2 seconds, or found no
+     * free place, so it errs on the side of a new id. A change can land after the read, and the
+     * convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read
+     * yet, takes no convert at any id, whatever this says. History of a journal that no zone is
+     * tied to counts under every id, so then every id reads `true`. Present on
+     * `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out,
+     * because each look reads the ledger and the state root.
+     */
+    journal?: boolean;
+    /**
+     * What kind of zone it is.
+     */
+    kind: ZoneKind;
+    /**
+     * For the local root: whether the walk reads its copy now, and why not. The list gives
+     * `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its
+     * serial, and the withdraw of the walk.
+     */
+    local_root?: LocalRootField;
+    /**
+     * The id of the secondary catalog zone of this server that made the zone, the `member_of` of
+     * its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names
+     * the catalog zone that lists the zone, a key apart: a member can be in both.
+     */
+    made_by?: string;
+    /**
+     * What a member of a secondary catalog zone is to its catalog: its label, its groups, its
+     * profile, and the member settings that its own `zone.toml` writes. Present on
+     * `GET /api/zones/{id}` of a member alone.
+     */
+    member?: MemberRow;
+    /**
+     * The id of the catalog zone of this server that lists the zone, the `catalog` of its
+     * `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
+     * it still lists the zone.
+     */
+    member_of?: string;
+    /**
+     * The apex of the zone, with its final dot.
+     */
+    name: string;
+    /**
+     * The lifetime of a new NS set, one that the zone does not serve, where an add names none,
+     * with the key of `zone.toml` that sets it. Present for a primary zone on
+     * `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
+     * such key.
+     */
+    ns_ttl?: NsTtlRow;
+    /**
+     * The `query_from` that the `zone.toml` of a primary, a catalog or a secondary zone writes, as
+     * networks. Absent where it writes none, and then `[zones]` decides for a primary and a
+     * secondary, and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone.
+     */
+    query_from?: Array<string>;
+    /**
+     * Why the zone is not served as usual, in plain words. Present with `serving` alone.
+     */
+    reason?: string | null;
+    /**
+     * Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`,
+     * `false` where the file names none. Only such a zone reads the mark `;expires=` of its
+     * files, and in any other zone that text is a comment. Present for a primary zone on
+     * `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
+     * such key.
+     */
+    record_expiry?: boolean;
+    /**
+     * How many records the zone holds: the records that it serves, or for a zone turned off the
+     * records that it serves once it is turned on. Absent for a zone stopped for its journal,
+     * because the server keeps the name of such a zone alone until a start replays it, and for a
+     * secondary zone that holds no copy or that is stopped, as one whose copy expired is.
+     */
+    records?: number;
+    /**
+     * How many records `;off` lines turn off, counted as `records` is, and absent where it is.
+     */
+    records_off?: number;
+    /**
+     * What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of
+     * `server.toml`. Present for a primary, a catalog and a secondary zone on `GET
+     * /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it
+     * has none. Where it is absent, it says nothing of the rules of the zone: it does not mean
+     * that the zone takes those of `[zones]`.
+     */
+    replication?: ReplicationRow;
+    /**
+     * Where a secondary zone copies its records from, and where its copy and its tries stand.
+     * Present for a secondary zone on `GET /api/zones/{id}` alone, so the list stays small.
+     */
+    secondary?: SecondaryRow;
+    /**
+     * The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
+     * its own, and for a secondary zone that holds no copy yet.
+     */
+    serial?: number;
+    /**
+     * How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets
+     * it. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is
+     * not the serial number, which is `serial`.
+     */
+    serial_scheme?: SerialSchemeRow;
+    /**
+     * The last serial that the apex of the zone served, from its row in the serial witness. A
+     * zone of the apex never serves a serial behind it. The value is the last copy of the rows
+     * that the witness published, so a write in flight can leave it behind the row on the disk
+     * for a moment. It can be ahead of `serial`: the row is written before the zone serves its new
+     * serial, and a zone that the witness stops can hold a serial behind its row until its serial
+     * moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
+     * past the bound too, and absent for a secondary zone that holds no copy yet, whatever row
+     * stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under
+     * any id, counts from it.
+     */
+    served_serial?: number;
+    /**
+     * What the zone answers where it is not served as usual: turned off, stopped for its
+     * journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy
+     * expired. Absent where the zone answers from its records and takes the changes that its
+     * state says. It follows the stop that the server published: a copy whose deadline passed
+     * answers until its stop is published, a moment later.
+     */
+    serving?: ZoneState;
+    /**
+     * How the records of the zone change.
+     */
+    state: ZoneEdits;
+    /**
+     * Where the servers of a stub zone come from, and where its last refresh stands. Present for
+     * a stub zone on `GET /api/zones/{id}` alone, so the list stays small.
+     */
+    stub?: StubRow;
+    /**
+     * The cause of the stop, where the serial witness stops the zone: a code that a client reads
+     * in place of the words of `reason`. Absent for every other state and for every other stop.
+     */
+    witness_stop?: WitnessStopCode;
 };
 
 export type ReadAccountsData = {
@@ -10013,7 +10716,7 @@ export type ReadBlockingError = ReadBlockingErrors[keyof ReadBlockingErrors];
 
 export type ReadBlockingResponses = {
     /**
-     * The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`
+     * The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. `gate_defaults` is not a setting of the file: it gives the six numbers that a gate of a source takes where neither the source nor the file names one, as `url` for a source with a `url` and as `path` for a source with a `path`. They differ in `min_rules` alone. A read sent back with `PATCH` or `POST /api/blocking/check` may hold it, and the server drops it, whatever its value. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`
      */
     200: Blocking;
 };
@@ -10022,9 +10725,9 @@ export type ReadBlockingResponse = ReadBlockingResponses[keyof ReadBlockingRespo
 
 export type PatchBlockingData = {
     /**
-     * The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A server that has no `blocking.toml` gets one with the first change that writes into it, and a change that leaves it empty adds none and spends no revision. A whole read sent back writes every setting it holds into the file, so send the settings that change alone
+     * The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A server that has no `blocking.toml` gets one with the first change that writes into it, and a change that leaves it empty adds none and spends no revision. A whole read sent back writes every setting it holds into the file, so send the settings that change alone. A body can hold `gate_defaults`, as the read gives it, and the server drops it, whatever its value: it is no setting, and it writes nothing
      */
-    body: BlockingPatch;
+    body: BlockingPatchWritable;
     headers?: {
         /**
          * The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409
@@ -10223,9 +10926,9 @@ export type ReadCatalogResponse = ReadCatalogResponses[keyof ReadCatalogResponse
 
 export type CheckBlockingData = {
     /**
-     * The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB
+     * The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it, and it can hold `gate_defaults` as the read gives it: the server drops it, whatever its value. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB
      */
-    body: BlockingPatch;
+    body: BlockingPatchWritable;
     headers?: {
         /**
          * The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is
@@ -10275,7 +10978,7 @@ export type CheckBlockingErrors = {
      */
     415: Problem;
     /**
-     * A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true`
+     * A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` and an entry of `source` are named by their place, such as `regex[1].pattern` and `source[2].url`, and an entry of `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true`
      */
     422: Problem;
     /**
@@ -11577,7 +12280,7 @@ export type ReadForwarderCatalogError = ReadForwarderCatalogErrors[keyof ReadFor
 
 export type ReadForwarderCatalogResponses = {
     /**
-     * Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use
+     * Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use. `usable` lists the transports whose every entry the routes of the running revision take, as a save of `forwarders` does. It says that a save takes the entries. Whether the proxy lets their port through shows at query time
      */
     200: Array<ForwarderCatalogEntry>;
 };
@@ -13907,7 +14610,7 @@ export type CreateErrors = {
      */
     408: Problem;
     /**
-     * A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * A zone of this id exists, the local root included (`zone-exists`, with `setting` `id`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -13919,7 +14622,7 @@ export type CreateErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`
+     * The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`
      */
     422: Problem;
     /**
@@ -14070,7 +14773,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`, a field of the read alone: its `[update]` table as the file writes it, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then
      */
     200: ZoneRow;
 };
@@ -14248,6 +14951,99 @@ export type ReleaseResponses = {
 };
 
 export type ReleaseResponse = ReleaseResponses[keyof ReleaseResponses];
+
+export type CheckZoneData = {
+    /**
+     * The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does
+     */
+    body: {
+        [key: string]: unknown;
+    };
+    headers?: {
+        /**
+         * The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is
+         */
+        'if-match'?: string | null;
+        /**
+         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/check';
+};
+
+export type CheckZoneErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 1 MiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A key that the `PATCH` refuses, such as `name`, `kind` or a key that only the sync of a secondary catalog zone writes (`zone-key`), a key that does not read (`unreadable-key`), or a setting the server cannot use, with its file, setting and line, as the `PATCH` refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the ledger failed, or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, other changes landed each time this check read the zones (`configuration-moving`), the check did not finish inside the write timeout (`still-checking`) and it wrote nothing, or the ledger did not answer for its key in time (`ledger-unread`). Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type CheckZoneError = CheckZoneErrors[keyof CheckZoneErrors];
+
+export type CheckZoneResponses = {
+    /**
+     * The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting
+     */
+    200: CheckedChange;
+};
+
+export type CheckZoneResponse = CheckZoneResponses[keyof CheckZoneResponses];
 
 export type CheckpointData = {
     body?: never;
@@ -14764,13 +15560,27 @@ export type RecordsData = {
          * is of the records as they stand, which only the first page can be.
          */
         version?: string;
+        /**
+         * The owner name that the lines hold, relative to the zone (`www`, `@` for the apex) or
+         * absolute with its last dot (`www.home.arpa.`), in any case. Left out, every owner. A name
+         * that does not read, or an absolute name outside the zone, is a 400 with `setting` `name`.
+         * A page after the first sends the same filter with `version`, as `from` and `next` count the
+         * lines that the filter holds.
+         */
+        name?: string;
+        /**
+         * The type that the lines hold, by its mnemonic (`AAAA`) or in the form `TYPE28` of RFC 3597,
+         * in any case. An ANAME line is the type `ANAME`. Left out, every type. A type that does not
+         * read is a 400 with `setting` `type`.
+         */
+        type?: string;
     };
     url: '/api/zones/{id}/records';
 };
 
 export type RecordsErrors = {
     /**
-     * The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The id is not the id of a zone, the page asks for no record, a page after the first names no version, or the filter does not read: a `name` that is no DNS name or an absolute name outside the zone (`setting` `name`), or a `type` that is no type (`setting` `type`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**

@@ -222,7 +222,7 @@ test("the pending save keeps the zone beside the body, so the same body for anot
   assert.notEqual(keyFor(pending, { target: "example-org", body }), "k-1")
 })
 
-const saved: SentOutcome<Applied> = { kind: "saved", answer: { command: "c", revision: 9 } }
+const saved: SentOutcome<Applied> = { kind: "saved", answer: { command: "c", revision: 9, warnings: [] } }
 
 test("memberStep gives the step of each answer of the drawer of Add member", () => {
   assert.deepEqual(memberStep(saved, "example.com", "catalog.invalid"), {

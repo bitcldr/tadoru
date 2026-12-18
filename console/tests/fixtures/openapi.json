@@ -887,7 +887,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
+            "description": "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. `gate_defaults` is not a setting of the file: it gives the six numbers that a gate of a source takes where neither the source nor the file names one, as `url` for a source with a `url` and as `path` for a source with a `path`. They differ in `min_rules` alone. A read sent back with `PATCH` or `POST /api/blocking/check` may hold it, and the server drops it, whatever its value. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
             "headers": {
               "etag": {
                 "schema": {
@@ -917,6 +917,24 @@
                   "canary": true,
                   "cname_blocking": true,
                   "enabled": true,
+                  "gate_defaults": {
+                    "path": {
+                      "max_compiled_bytes": 268435456,
+                      "max_count_drift_percent": 5,
+                      "max_invalid_percent": 20,
+                      "max_source_bytes": 67108864,
+                      "min_rules": 1,
+                      "min_share_percent": 50
+                    },
+                    "url": {
+                      "max_compiled_bytes": 268435456,
+                      "max_count_drift_percent": 5,
+                      "max_invalid_percent": 20,
+                      "max_source_bytes": 67108864,
+                      "min_rules": 100,
+                      "min_share_percent": 50
+                    }
+                  },
                   "max_compiled_bytes": null,
                   "max_count_drift_percent": null,
                   "max_invalid_percent": null,
@@ -1058,7 +1076,8 @@
                 },
                 "example": {
                   "command": "api:9d04e7b3c15a28f6e0b1c4a7",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -1200,7 +1219,7 @@
           }
         ],
         "requestBody": {
-          "description": "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A server that has no `blocking.toml` gets one with the first change that writes into it, and a change that leaves it empty adds none and spends no revision. A whole read sent back writes every setting it holds into the file, so send the settings that change alone",
+          "description": "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A server that has no `blocking.toml` gets one with the first change that writes into it, and a change that leaves it empty adds none and spends no revision. A whole read sent back writes every setting it holds into the file, so send the settings that change alone. A body can hold `gate_defaults`, as the read gives it, and the server drops it, whatever its value: it is no setting, and it writes nothing",
           "content": {
             "application/json": {
               "schema": {
@@ -1229,7 +1248,8 @@
                 },
                 "example": {
                   "command": "api:3e5a91c07bd24f68a1c9e0d2",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -1473,7 +1493,7 @@
           }
         ],
         "requestBody": {
-          "description": "The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB",
+          "description": "The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it, and it can hold `gate_defaults` as the read gives it: the server drops it, whatever its value. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB",
           "content": {
             "application/json": {
               "schema": {
@@ -1508,7 +1528,8 @@
                   "results_owed": false,
                   "revision": 41,
                   "unchanged": false,
-                  "waits_for_restart": []
+                  "waits_for_restart": [],
+                  "warnings": []
                 }
               }
             }
@@ -1584,7 +1605,7 @@
             }
           },
           "422": {
-            "description": "A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`",
+            "description": "A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` and an entry of `source` are named by their place, such as `regex[1].pattern` and `source[2].url`, and an entry of `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2819,7 +2840,8 @@
                 },
                 "example": {
                   "command": "api:6c2f80d1a94e37b5f0e2c8a1",
-                  "revision": 14
+                  "revision": 14,
+                  "warnings": []
                 }
               }
             }
@@ -3718,7 +3740,8 @@
                 },
                 "example": {
                   "command": "api:4b8e1f06c27d93a5e0c1b7d2",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -3896,7 +3919,8 @@
                 },
                 "example": {
                   "command": "api:5c7e02a9d14b3f68e1a0b7c4",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -4087,7 +4111,8 @@
                   "results_owed": false,
                   "revision": 41,
                   "unchanged": false,
-                  "waits_for_restart": []
+                  "waits_for_restart": [],
+                  "warnings": []
                 }
               }
             }
@@ -4346,11 +4371,11 @@
       "get": {
         "tags": ["configuration"],
         "summary": "The public forwarders, in the order that the console shows them.",
-        "description": "Role: any role, as the other reads of the settings. The table is fixed by the release, and\n`in_use` is the one field that reads the running revision. The socket proves nobody here.",
+        "description": "Role: any role, as the other reads of the settings. The table is fixed by the release, and\n`in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.",
         "operationId": "read_forwarder_catalog",
         "responses": {
           "200": {
-            "description": "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use",
+            "description": "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use. `usable` lists the transports whose every entry the routes of the running revision take, as a save of `forwarders` does. It says that a save takes the entries. Whether the proxy lets their port through shows at query time",
             "content": {
               "application/json": {
                 "schema": {
@@ -4361,7 +4386,7 @@
                 },
                 "example": [
                   {
-                    "as_of": "2026-11-15",
+                    "as_of": "2026-12-17",
                     "dnssec": "yes",
                     "ecs": "no",
                     "entries": [
@@ -4385,6 +4410,12 @@
                           "https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
                         ],
                         "transport": "https"
+                      },
+                      {
+                        "entries": [
+                          "h3://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
+                        ],
+                        "transport": "h3"
                       }
                     ],
                     "filters": [],
@@ -4393,7 +4424,8 @@
                     "in_use": ["tls"],
                     "operator": "Cloudflare",
                     "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
-                    "service": "1.1.1.1"
+                    "service": "1.1.1.1",
+                    "usable": ["udp", "tls", "https", "h3"]
                   }
                 ]
               }
@@ -5060,7 +5092,8 @@
                 },
                 "example": {
                   "command": "api:c8a4f61b0d97e532ab146d80",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -5225,7 +5258,8 @@
                 },
                 "example": {
                   "command": "api:9f31c0a7de54b18e2b7ac641",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -5410,7 +5444,8 @@
                   "results_owed": false,
                   "revision": 41,
                   "unchanged": false,
-                  "waits_for_restart": ["udp_workers"]
+                  "waits_for_restart": ["udp_workers"],
+                  "warnings": []
                 }
               }
             }
@@ -6690,7 +6725,8 @@
                 },
                 "example": {
                   "command": "api:6c11a254b8879d46b4680d06",
-                  "revision": 5
+                  "revision": 5,
+                  "warnings": []
                 }
               }
             }
@@ -6980,7 +7016,8 @@
                 },
                 "example": {
                   "command": "api:57bd2e94af10c8d63e0b95f2",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -7146,7 +7183,8 @@
                 },
                 "example": {
                   "command": "api:2644e6b680cedf4d73fba923",
-                  "revision": 2
+                  "revision": 2,
+                  "warnings": []
                 }
               }
             }
@@ -7331,7 +7369,8 @@
                   "results_owed": false,
                   "revision": 41,
                   "unchanged": false,
-                  "waits_for_restart": []
+                  "waits_for_restart": [],
+                  "warnings": []
                 }
               }
             }
@@ -9503,7 +9542,8 @@
                 },
                 "example": {
                   "command": "api:9f31c0a7de54b18e2b7ac641",
-                  "revision": 7
+                  "revision": 7,
+                  "warnings": []
                 }
               }
             }
@@ -9549,7 +9589,7 @@
             }
           },
           "409": {
-            "description": "A zone of this id exists, the local root included (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "description": "A zone of this id exists, the local root included (`zone-exists`, with `setting` `id`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9579,7 +9619,7 @@
             }
           },
           "422": {
-            "description": "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, a server outside the zone with an address, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`",
+            "description": "The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`). This build serves no local root yet, so the configuration refuses one with `setting` `kind`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9640,7 +9680,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`, a field of the read alone: its `[update]` table as the file writes it, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then",
             "headers": {
               "cache-control": {
                 "schema": {
@@ -9794,7 +9834,8 @@
                 },
                 "example": {
                   "command": "api:9f31c0a7de54b18e2b7ac641",
-                  "revision": 7
+                  "revision": 7,
+                  "warnings": []
                 }
               }
             }
@@ -9979,7 +10020,8 @@
                 },
                 "example": {
                   "command": "api:9f31c0a7de54b18e2b7ac641",
-                  "revision": 7
+                  "revision": 7,
+                  "warnings": []
                 }
               }
             }
@@ -10277,6 +10319,205 @@
           },
           "503": {
             "description": "The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/check": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Check a change of the `zone.toml` of zone `id`, with the body of `PATCH /api/zones/{id}`, as\nthat `PATCH` would check it, and change nothing.",
+        "description": "The order is that of the `PATCH`: with a key, the ledger first at each try, then the checks of\nthe zones that the `PATCH` runs, then the dry run. A refusal of those checks is judged under the\nlock of the applier, so a stale `If-Match` is the 409 of the save. The dry run judges the\nrevision that runs, and pins nothing. The checks of the zones read the revision that the server\npublished last. So where the two differ, the check reads the zones again and checks again, as\nthe `PATCH` does where its revision moved.\n\nRole: `operator` or `admin`. The word of the socket does not count: no command of the command\nline sends it.",
+        "operationId": "check_zone",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "notify": ["198.51.100.53"]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckedChange"
+                },
+                "example": {
+                  "results_owed": false,
+                  "revision": 41,
+                  "unchanged": false,
+                  "waits_for_restart": [],
+                  "warnings": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A key that the `PATCH` refuses, such as `name`, `kind` or a key that only the sync of a secondary catalog zone writes (`zone-key`), a key that does not read (`unreadable-key`), or a setting the server cannot use, with its file, setting and line, as the `PATCH` refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the ledger failed, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, other changes landed each time this check read the zones (`configuration-moving`), the check did not finish inside the write timeout (`still-checking`) and it wrote nothing, or the ledger did not answer for its key in time (`ledger-unread`). Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11206,7 +11447,8 @@
                 },
                 "example": {
                   "command": "api:9f31c0a7de54b18e2b7ac641",
-                  "revision": 7
+                  "revision": 7,
+                  "warnings": []
                 }
               }
             }
@@ -11371,6 +11613,26 @@
               "type": "string"
             },
             "example": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d"
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The owner name that the lines hold, relative to the zone (`www`, `@` for the apex) or\nabsolute with its last dot (`www.home.arpa.`), in any case. Left out, every owner. A name\nthat does not read, or an absolute name outside the zone, is a 400 with `setting` `name`.\nA page after the first sends the same filter with `version`, as `from` and `next` count the\nlines that the filter holds.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "www"
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "The type that the lines hold, by its mnemonic (`AAAA`) or in the form `TYPE28` of RFC 3597,\nin any case. An ANAME line is the type `ANAME`. Left out, every type. A type that does not\nread is a 400 with `setting` `type`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "AAAA"
           }
         ],
         "responses": {
@@ -11417,7 +11679,7 @@
             }
           },
           "400": {
-            "description": "The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "The id is not the id of a zone, the page asks for no record, a page after the first names no version, or the filter does not read: a `name` that is no DNS name or an absolute name outside the zone (`setting` `name`), or a `type` that is no type (`setting` `type`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12527,7 +12789,7 @@
       "Applied": {
         "type": "object",
         "description": "What a change answers with.",
-        "required": ["revision", "command"],
+        "required": ["revision", "command", "warnings"],
         "properties": {
           "command": {
             "type": "string",
@@ -12552,6 +12814,13 @@
               "type": "string"
             },
             "description": "The settings whose change waits for a restart, as they stand when the answer is made: those\nof `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and\n`stats_retention_days` where the value differs from the one that the start handed the query\nlog, also where the log did not open. Absent while none waits. Another change can land\nbetween this one and the answer, so the list is of the revision that runs then, and not of\nthis change alone."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevisionWarning"
+            },
+            "description": "What the revision that runs holds that an operator wants to know, though it passed, such as\na rule of transfers that holds every address of IPv4, as the answer of a check lists them.\nIt is read when the answer is made, as `waits_for_restart` is, so another change that lands\nfirst gives the list of its revision. A repeat of a change gets the list of now too. Present\nalso where it is empty."
           }
         }
       },
@@ -12614,6 +12883,31 @@
       "Blocking": {
         "type": "object",
         "description": "`blocking.toml`: the lists this server blocks from, and the names an operator decided\nabout.\n\nMostly entries rather than settings. Each list is a TOML array of tables: `[[source]]`,\n`[[block]]` and `[[allow]]`. The two scalars decide how often a source is read.",
+        "required": [
+          "allow",
+          "answer_ttl_seconds",
+          "block",
+          "block_report",
+          "block_v4",
+          "block_v6",
+          "bypass",
+          "canary",
+          "cname_blocking",
+          "enabled",
+          "gate_defaults",
+          "max_compiled_bytes",
+          "max_count_drift_percent",
+          "max_invalid_percent",
+          "max_source_bytes",
+          "min_refresh_minutes",
+          "min_rules",
+          "min_share_percent",
+          "mode",
+          "private_relay",
+          "refresh_hours",
+          "regex",
+          "source"
+        ],
         "properties": {
           "allow": {
             "type": ["array", "null"],
@@ -12677,6 +12971,9 @@
             "type": ["boolean", "null"],
             "description": "Whether blocking is on. `false` turns it off for every client, as a revision that a restart\nkeeps: no rule is tested, and the canary and Private Relay answers are off too. On by\ndefault, and absent means on: a read gives `true` or `false`. A build older than this key\nrefuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`\nturns blocking off in memory beside this, and blocking is in force only where both say on.\nThe lists stay current while it is off.",
             "default": true
+          },
+          "gate_defaults": {
+            "$ref": "#/components/schemas/GateDefaults"
           },
           "max_compiled_bytes": {
             "type": ["integer", "null"],
@@ -12816,7 +13113,7 @@
       },
       "BlockingPatch": {
         "type": "object",
-        "description": "The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.",
+        "description": "The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `gate_defaults` is the member of the read, which is read only: a body can hold it, as the read gives it, and the server drops it, whatever its value.",
         "properties": {
           "allow": {
             "type": ["array", "null"],
@@ -12872,6 +13169,9 @@
           "enabled": {
             "type": ["boolean", "null"],
             "description": "Whether blocking is on. `false` turns it off for every client, as a revision that a restart\nkeeps: no rule is tested, and the canary and Private Relay answers are off too. On by\ndefault, and absent means on: a read gives `true` or `false`. A build older than this key\nrefuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`\nturns blocking off in memory beside this, and blocking is in force only where both say on.\nThe lists stay current while it is off."
+          },
+          "gate_defaults": {
+            "$ref": "#/components/schemas/GateDefaults"
           },
           "max_compiled_bytes": {
             "type": ["integer", "null"],
@@ -13634,7 +13934,7 @@
       "CheckedChange": {
         "type": "object",
         "description": "What a dry run of a change answers: what the save of the same request would do.",
-        "required": ["unchanged", "waits_for_restart", "results_owed"],
+        "required": ["unchanged", "waits_for_restart", "results_owed", "warnings"],
         "properties": {
           "command": {
             "type": ["string", "null"],
@@ -13660,6 +13960,13 @@
               "type": "string"
             },
             "description": "The settings whose change would wait for a restart, against what the process serves now:\nthose of `node.toml` in the order of its rules, then `retention_days`, `retention_mib` and\n`stats_retention_days` where the value differs from the one that the start handed the query\nlog, also where the log did not open. Empty where none would."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevisionWarning"
+            },
+            "description": "What the configuration of the change holds that an operator wants to know, though it passes,\nsuch as a rule of transfers that holds every address of IPv4. Each has its file, its `code`\nand the words of its line in the log, in the order of the log: the warnings of transfers, of\ncatalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more`\ncounts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a\nchange that passed, the list is of the configuration that it makes, against the revision\nthat runs. For an `unchanged` change, and where `command` is present, it is the list of the\nrevision that runs. Empty where none holds."
           }
         }
       },
@@ -14564,6 +14871,25 @@
           "may_repeat": {
             "type": "boolean",
             "description": "Whether one piece of evidence can count more than once."
+          }
+        }
+      },
+      "DefaultTtlRow": {
+        "type": "object",
+        "description": "The lifetime of a record that an add gives a primary zone where it names none: the key of\n`zone.toml`, and the value that applies.",
+        "required": ["set", "in_force"],
+        "properties": {
+          "in_force": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The lifetime that an add gives a record that names none, in seconds: `set`, else\n`default_ttl` of `[zones]`.",
+            "minimum": 0
+          },
+          "set": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The `default_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone\ninherits. Sent back as `default_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and\n`null` clears it.",
+            "minimum": 0
           }
         }
       },
@@ -15524,6 +15850,26 @@
         },
         "additionalProperties": false
       },
+      "ForwardRuleRow": {
+        "type": "object",
+        "description": "One `[[update.forward]]` rule of a secondary zone. A signed update that matches each condition\nof the rule forwards. A rule has `from`, `key` or both. An update signed by a key that this\nserver holds forwards only by a rule that names the key, signed again by the key of the\nprimaries. An update signed by a key that this server does not hold forwards as it came, only by\na rule with `from`.",
+        "properties": {
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks that a client comes from, in the order of the file: 1 to 64, each an address\nalone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.\nAbsent where the rule names no network."
+          },
+          "key": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The TSIG keys that sign the update, in the order of the file: 1 to 8 names, each in lower\ncase without its last dot. Absent where the rule names no key."
+          }
+        }
+      },
       "ForwarderCatalogEntry": {
         "type": "object",
         "description": "One public service, a profile of one operator.",
@@ -15538,7 +15884,8 @@
           "privacy",
           "homepage",
           "as_of",
-          "in_use"
+          "in_use",
+          "usable"
         ],
         "properties": {
           "as_of": {
@@ -15593,6 +15940,13 @@
           "service": {
             "type": "string",
             "description": "The name of the service, from the page of its operator."
+          },
+          "usable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForwarderTransport"
+            },
+            "description": "The transports whose every entry the routes of the running revision take, in the order of\n`entries`. A save of `forwarders` refuses the entries of a transport that is not here: `quic`\nand `h3` where a proxy carries the forwarders, for one. The server decides it, so the\nconsole copies no rule of the routes. It says that a save takes the entries. Whether the\nproxy lets their port through shows at query time."
           }
         }
       },
@@ -15656,6 +16010,72 @@
         "type": "string",
         "description": "Why the log lacks room. The set is closed. This build sets `log_room` alone: the other words\nare those of the store of an earlier build, in memory.\nA client that meets a word that it does not know, from a later build, shows it as other.",
         "enum": ["allowance", "mount", "sqlite", "checkpoint", "log_room"]
+      },
+      "GateDefaults": {
+        "type": "object",
+        "description": "The numbers that a gate of a source takes where neither the source nor the file names one.\n\nA source with a `url` takes `url`, and a source with a `path` takes `path`. They differ in\n`min_rules` alone. A key sent back in a body is dropped, whatever its value, and writes nothing.",
+        "required": ["url", "path"],
+        "properties": {
+          "path": {
+            "$ref": "#/components/schemas/GateLimits",
+            "description": "For a source with a `path`: a file in the config root, which is a list that you typed."
+          },
+          "url": {
+            "$ref": "#/components/schemas/GateLimits",
+            "description": "For a source with a `url`: a list that a publisher serves."
+          }
+        },
+        "readOnly": true
+      },
+      "GateLimits": {
+        "type": "object",
+        "description": "The six gates of a source, as the keys of `blocking.toml` name them.",
+        "required": [
+          "min_rules",
+          "max_source_bytes",
+          "max_invalid_percent",
+          "min_share_percent",
+          "max_compiled_bytes",
+          "max_count_drift_percent"
+        ],
+        "properties": {
+          "max_compiled_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most bytes that a compiled set may take.",
+            "minimum": 0
+          },
+          "max_count_drift_percent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How far below the count of its own header a body may read, as a percentage.",
+            "minimum": 0
+          },
+          "max_invalid_percent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most of the lines of a body that may be unreadable, as a percentage.",
+            "minimum": 0
+          },
+          "max_source_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most decoded bytes that a body may hold.",
+            "minimum": 0
+          },
+          "min_rules": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The fewest rules of its action that a body may compile to.",
+            "minimum": 0
+          },
+          "min_share_percent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The least of the rules that a source held before, that a new body must still hold, as a\npercentage.",
+            "minimum": 0
+          }
+        }
       },
       "GateWord": {
         "type": "string",
@@ -19733,6 +20153,25 @@
         "description": "Where a change of the configuration got to.",
         "enum": ["received", "staged", "activated", "failed"]
       },
+      "RevisionWarning": {
+        "type": "object",
+        "description": "One warning of a revision.",
+        "required": ["file", "code", "detail"],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/WarningCode",
+            "description": "What kind of warning it is."
+          },
+          "detail": {
+            "type": "string",
+            "description": "The words of the warning, which are those of its line in the log."
+          },
+          "file": {
+            "type": "string",
+            "description": "The file that the warning is about, relative to the config root, such as `server.toml` or\n`zones/home/zone.toml`."
+          }
+        }
+      },
       "Search": {
         "type": "object",
         "description": "What the blocking test does with the name for this client.\n\nThe search tests the rules alone. It does not resolve the name, so a block that a CNAME target\ncauses is not here: the query log row of such a query holds `block_name` and `chain`. It does\nnot apply the recursion access list, the decision of a zone transfer (`AXFR` and `IXFR`), or the\nanswers the server gives of its own before the rules, such as under `resolver.arpa`. An address does not\nread an `arrived_on` selector, which needs the listener that a query came to.",
@@ -19854,7 +20293,7 @@
       "SecondaryRow": {
         "type": "object",
         "description": "Where a secondary zone copies its records from, and where its copy and its tries stand.",
-        "required": ["primaries", "notify_from"],
+        "required": ["primaries", "notify_from", "update_forward"],
         "properties": {
           "bounds": {
             "$ref": "#/components/schemas/CopyBoundsRow",
@@ -19905,6 +20344,13 @@
           "timers": {
             "$ref": "#/components/schemas/CopyTimersRow",
             "description": "The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is."
+          },
+          "update_forward": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/ForwardRuleRow"
+            },
+            "description": "The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose\nsigned updates the zone forwards to its primaries. `null` where the file names none, and an\nempty list where it writes `forward = []`; either way the zone forwards no update. A member\nof a secondary catalog zone shows the rules of its own file. This build reads and checks the\nrules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not\ntake this key. `null` for the local root."
           },
           "verification": {
             "$ref": "#/components/schemas/ZonemdVerificationRow",
@@ -20014,6 +20460,33 @@
       "SerialScheme": {
         "type": "string",
         "description": "How the server moves the serial of a zone.",
+        "enum": ["increment", "unixtime", "date"]
+      },
+      "SerialSchemeRow": {
+        "type": "object",
+        "description": "How the server moves the serial of a primary zone: the key of `zone.toml`, and the scheme that\napplies.",
+        "required": ["set", "in_force"],
+        "properties": {
+          "in_force": {
+            "$ref": "#/components/schemas/SerialSchemeWord",
+            "description": "The scheme that moves the serial at a change of the zone: `set`, else `serial` of `[zones]`,\nelse `increment`."
+          },
+          "set": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SerialSchemeWord",
+                "description": "The `serial` of `zone.toml`. `null` where the file names none, so the zone inherits. Sent\nback as `serial` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SerialSchemeWord": {
+        "type": "string",
+        "description": "The words of the schemes of a serial, as `serial` of `zone.toml` writes them.",
         "enum": ["increment", "unixtime", "date"]
       },
       "Server": {
@@ -22411,10 +22884,88 @@
           }
         }
       },
+      "UpdateAgingRow": {
+        "type": "object",
+        "description": "`[update.aging]` as the file writes it: each interval is `null` where the file leaves it out,\nand not the 7 days that apply then.",
+        "required": ["no_refresh_interval", "refresh_interval"],
+        "properties": {
+          "no_refresh_interval": {
+            "type": ["string", "null"],
+            "description": "How long after a refresh a further refresh of a record changes nothing, such as `\"7d\"`."
+          },
+          "refresh_interval": {
+            "type": ["string", "null"],
+            "description": "How long after the no-refresh interval a record that nobody refreshed stays, such as `\"36h\"`."
+          }
+        }
+      },
+      "UpdateAllowRow": {
+        "type": "object",
+        "description": "One `[[update.allow]]` as the file writes it. A key that the file leaves out is absent.",
+        "properties": {
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks a sender comes from, in the text of the file: `2001:DB8::/32` stays so, and is\nnot `2001:db8::/32`."
+          },
+          "key": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the TSIG keys that sign the update, in the text of the file."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names that the rule covers, in the text of the file."
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The types that the rule covers, in the text of the file."
+          },
+          "udp": {
+            "type": "boolean",
+            "description": "Whether the rule takes an update over UDP, where the file says so."
+          }
+        }
+      },
       "UpdateReason": {
         "type": "string",
         "description": "Why the last check failed, as `reason` names it.",
         "enum": ["connect", "proxy", "tls", "timeout", "unavailable", "limit", "status", "body", "version"]
+      },
+      "UpdateRow": {
+        "type": "object",
+        "description": "The `[update]` table of the `zone.toml` of a primary zone, as the file writes it.",
+        "required": ["allow", "aging"],
+        "properties": {
+          "aging": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateAgingRow",
+                "description": "The `[update.aging]` table. `null` where the file has none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "allow": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/UpdateAllowRow"
+            },
+            "description": "The rules, one for each `[[update.allow]]`, in the order of the file. `null` where the file\nnames none, so the zone takes no update."
+          }
+        }
       },
       "UpdateState": {
         "type": "string",
@@ -22430,6 +22981,38 @@
         "type": "string",
         "description": "What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC\n4035 otherwise. `secure`: a chain of signed keys runs to the value. `insecure`: no chain can.\n`bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.",
         "enum": ["unchecked", "secure", "insecure", "bogus", "indeterminate"]
+      },
+      "WarningCode": {
+        "type": "string",
+        "description": "The kind of a warning of a revision. The list is closed: one code for each case of the\nwarnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the\nexposures of the node, and one for the entry that counts the warnings past the cap.",
+        "enum": [
+          "transfer_whole_family",
+          "transfer_wide_network",
+          "transfer_past_query_from",
+          "transfer_past_descendants",
+          "transfer_aname",
+          "transfer_oversized",
+          "transfer_unheld_key",
+          "transfer_unheld_notify_key",
+          "catalog_refuses",
+          "catalog_aname",
+          "catalog_unread",
+          "catalog_renamed",
+          "notify_refused",
+          "notify_aname",
+          "notify_no_source",
+          "notify_wide",
+          "forward_held_key",
+          "exposure_private_range",
+          "exposure_open_recursion",
+          "exposure_open_bypass",
+          "more"
+        ]
+      },
+      "WitnessStopCode": {
+        "type": "string",
+        "description": "The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`\ngive it beside `reason`, whose words can change.",
+        "enum": ["bound", "fenced", "history_lost", "waits", "freeze_uncertain", "behind"]
       },
       "ZoneClockHealth": {
         "type": "object",
@@ -22689,6 +23272,10 @@
             "$ref": "#/components/schemas/ZoneHealthState",
             "description": "What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it\noff, or a freeze."
           },
+          "witness_stop": {
+            "$ref": "#/components/schemas/WitnessStopCode",
+            "description": "The cause of the stop, where the serial witness stops the zone: a code that a client reads\nin place of the words of `reason`. Absent for every other state and for every other stop."
+          },
           "zone": {
             "type": "string",
             "description": "The id of the zone, the name of its directory under `zones/`."
@@ -22737,6 +23324,10 @@
           "catalog_leaving": {
             "type": "string",
             "description": "The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id\nof the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.\nPresent on `GET /api/zones/{id}` alone."
+          },
+          "default_ttl": {
+            "$ref": "#/components/schemas/DefaultTtlRow",
+            "description": "The lifetime of a record that an add gives where it names none, with the key of\n`zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the\nlist leaves it out to stay small, and a stub zone takes no such key."
           },
           "enabled": {
             "type": "boolean",
@@ -22833,6 +23424,10 @@
             "description": "The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of\nits own, and for a secondary zone that holds no copy yet.",
             "minimum": 0
           },
+          "serial_scheme": {
+            "$ref": "#/components/schemas/SerialSchemeRow",
+            "description": "How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets\nit. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is\nnot the serial number, which is `serial`."
+          },
           "served_serial": {
             "type": "integer",
             "format": "int32",
@@ -22850,6 +23445,15 @@
           "stub": {
             "$ref": "#/components/schemas/StubRow",
             "description": "Where the servers of a stub zone come from, and where its last refresh stands. Present for\na stub zone on `GET /api/zones/{id}` alone, so the list stays small."
+          },
+          "update": {
+            "$ref": "#/components/schemas/UpdateRow",
+            "description": "The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an\nRFC 2136 update, and the intervals of aging. A field of the read alone, `PATCH` takes no such\nkey yet. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null`\nwhere the file has no table. Absent where the file did not read, or the server could not\nread it now (no free place, or past 2 s). A line of the log says which, and the rest of the\nrow answers as before.",
+            "readOnly": true
+          },
+          "witness_stop": {
+            "$ref": "#/components/schemas/WitnessStopCode",
+            "description": "The cause of the stop, where the serial witness stops the zone: a code that a client reads\nin place of the words of `reason`. Absent for every other state and for every other stop."
           }
         }
       },

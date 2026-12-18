@@ -46,7 +46,7 @@ function problem(status: number, type: string, more: Partial<Problem> = {}): Pro
   return { type, title: "Refused", status, ...more }
 }
 
-const APPLIED: Applied = { revision: 45, command: "api:1" }
+const APPLIED: Applied = { revision: 45, command: "api:1", warnings: [] }
 
 test("nsTtlRow gives the row of a read that carries ns_ttl, with its value set or null", () => {
   assert.deepEqual(nsTtlRow(zone({ ns_ttl: OWN })), OWN)

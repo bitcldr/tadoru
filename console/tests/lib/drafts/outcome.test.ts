@@ -193,7 +193,7 @@ test("afterSave of failed keeps the key and the line of an earlier save with no 
   }
 })
 
-const SAVED: Result<Applied> = { ok: true, data: { revision: 42, command: "c1" }, etag: undefined }
+const SAVED: Result<Applied> = { ok: true, data: { revision: 42, command: "c1", warnings: [] }, etag: undefined }
 const NO_ANSWER: Result<Applied> = { ok: false, problem: NETWORK }
 const REFUSED: Result<Applied> = { ok: false, problem: { ...PROBLEM, setting: "max_retries" } }
 const CONFLICT: Result<Applied> = {
