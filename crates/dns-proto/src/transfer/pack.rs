@@ -3,8 +3,11 @@
 use core::iter::Peekable;
 
 use crate::compress::NameOffsets;
+use crate::edns::OPTION_HEADER_LEN;
 use crate::message::MAX_MESSAGE_LEN;
-use crate::{Edns, Expire, Flags, Header, MessageKind, Name, Opcode, Question, Record, RecordType};
+use crate::{
+    Edns, Expire, Flags, Header, MessageKind, Name, Opcode, Padding, Question, Record, RecordType,
+};
 
 /// The size a message of a transfer aims at. A pointer reaches offset 16,383, so every name of a
 /// message within this size stays inside the reach of a pointer (RFC 1035 section 4.1.4). A record
@@ -16,9 +19,9 @@ pub const TRANSFER_MESSAGE: usize = 16_000;
 /// A record that no message of a transfer holds, even alone.
 ///
 /// `len` is the octets of a message that holds the record alone with every name in full: the
-/// header, the question and the OPT record where it is the first message, the record, and the
-/// room that every message keeps for its TSIG record. It is past 65,535, the most a message holds
-/// (RFC 1035 section 4.2.2).
+/// header, the question where it is the first message, the record, the OPT record of that message
+/// where the query carried one, and the room that every message keeps for its TSIG record. It is
+/// past 65,535, the most a message holds (RFC 1035 section 4.2.2).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("a {rtype} record at {owner} takes a message of {len} octets, and no message holds that")]
 pub struct Oversized {
@@ -32,15 +35,23 @@ pub struct Oversized {
 ///
 /// - Each header is the one of RFC 5936 section 2.2.1: the ID of the query, QR 1, OPCODE 0, AA 1,
 ///   TC 0, RD copied, RA 0, AD 0, CD 0, RCODE 0.
-/// - The first message holds the question as the query gave it, and an OPT record where the query
-///   carried one. A later message holds neither. The OPT record has version 0, the payload size of
-///   the server, the DO bit of the query (RFC 3225 section 3), and no option of the query: only an
-///   option of the response that the caller names, EDNS EXPIRE ([`Pack::with_expire`]).
+/// - The first message holds the question as the query gave it. A later message holds none.
+/// - Every message holds an OPT record where the query carried one, and none where it did not (RFC
+///   9103 section 6.3.4). Each has version 0, the payload size of the server, the DO bit of the
+///   query (RFC 3225 section 3), and no option of the query. The OPT record of the first message
+///   alone carries the option of the response that the caller names, EDNS EXPIRE
+///   ([`Pack::with_expire`]).
+/// - With [`Pack::with_padding`], the OPT record of each message also carries the padding option
+///   of RFC 7830, last. The message without its TSIG record pads to the next multiple of the
+///   block, or as far as the ceiling where that block passes it, with the room of the TSIG record
+///   counted against the ceiling and against 65,535. A message with fewer than 4 octets left under
+///   them goes unpadded. The padding takes no room from the records: a message holds the records
+///   it holds unpadded.
 /// - Each message has its own table of names, which compares labels with their case (RFC 5936
 ///   section 3.4). A record of a type that may not compress keeps its names in full.
 /// - Every message keeps room at its end for a TSIG record of `trailer` octets, which the caller
-///   appends after it (RFC 8945 section 5.3.1). The aim and the bound of 65,535 count that room.
-///   A transfer of an unsigned query keeps none.
+///   appends after the OPT record (RFC 8945 section 5.3.1). The aim and the bound of 65,535 count
+///   that room and the OPT record of the message. A transfer of an unsigned query keeps no trailer.
 /// - A message takes records until the next one passes the aim, [`TRANSFER_MESSAGE`]. A record that
 ///   passes the aim alone goes alone, in a message of up to 65,535 octets.
 /// - A record is written only where its length with every name in full ([`Record::wire_len`])
@@ -54,17 +65,23 @@ pub struct Pack<'q, I: Iterator> {
     id: u16,
     flags: Flags,
     question: Question<'q>,
-    /// The OPT record of the response, where the query carried one: the payload size of the server
-    /// and the DO bit of the query, and the options that the caller names.
+    /// The OPT record of the first message, where the query carried one: the payload size of the
+    /// server and the DO bit of the query, and the options that the caller names.
     edns: Option<Edns<'static>>,
-    /// The OPT record of the first message, written once. Its length is the room that the first
-    /// message keeps at its end.
+    /// Its wire form, unpadded. Its length is part of the room that the first message keeps.
     opt: Option<Vec<u8>>,
+    /// The OPT record of every later message: the same version, payload size and DO bit, with no
+    /// option.
+    later: Option<Edns<'static>>,
+    /// Its wire form, unpadded, 11 octets.
+    later_opt: Option<Vec<u8>>,
+    /// How each message pads, where the caller asks.
+    padding: Option<Padding>,
     /// The octets that every message keeps at its end for a TSIG record.
     trailer: usize,
     aim: usize,
     records: Peekable<I>,
-    /// No message went out yet, so the next one holds the question and the OPT record.
+    /// No message went out yet, so the next one holds the question and the first OPT record.
     first: bool,
     /// The records ran out, or a record was `Oversized`.
     ended: bool,
@@ -94,12 +111,17 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Pack<'q, I> {
             edns
         });
         let opt = edns.as_ref().and_then(written);
+        let later = edns.clone();
+        let later_opt = opt.clone();
         Self {
             id,
             flags,
             question,
             edns,
             opt,
+            later,
+            later_opt,
+            padding: None,
             trailer,
             aim: TRANSFER_MESSAGE,
             records: records.peekable(),
@@ -108,15 +130,23 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Pack<'q, I> {
         }
     }
 
-    /// The same messages, whose OPT record carries `expire` as its EDNS EXPIRE option, or none
-    /// (RFC 7314 section 3): the value of the server, never an option of the query. A transfer
-    /// whose query carried no OPT record has none to carry it, so this changes nothing there.
-    /// The option goes where the OPT record goes, in the first message, and the first message
-    /// keeps room for it. Call it before the first message.
+    /// The same messages, whose first OPT record carries `expire` as its EDNS EXPIRE option, or
+    /// none (RFC 7314 section 3): the value of the server, never an option of the query. A
+    /// transfer whose query carried no OPT record has none to carry it, so this changes nothing
+    /// there. The option goes in the first message alone, and the first message keeps room for it.
+    /// Call it before the first message.
     pub fn with_expire(self, expire: Option<Expire>) -> Self {
         let edns = self.edns.map(|edns| edns.with_expire(expire));
         let opt = edns.as_ref().and_then(written);
         Self { edns, opt, ..self }
+    }
+
+    /// The same messages, each padded by `padding`, or none: its block and its ceiling. Its room is
+    /// not read, because the trailer of [`Pack::new`] is the room of every message. A transfer
+    /// whose query carried no OPT record pads nothing (RFC 7830 section 4). Call it before the
+    /// first message.
+    pub fn with_padding(self, padding: Option<Padding>) -> Self {
+        Self { padding, ..self }
     }
 
     /// The same messages, aimed at `aim` octets, at most 65,535. For tests and fuzzing.
@@ -150,6 +180,34 @@ fn written(edns: &Edns<'_>) -> Option<Vec<u8>> {
         .map(|()| bytes)
 }
 
+/// The OPT record `edns` with the padding option that brings a message of `len` octets before it
+/// to its target, or `None` where it goes unpadded. `opt` is the wire form of `edns` unpadded.
+///
+/// The target is the next multiple of the block at or above the message with `opt` and the 4
+/// octets of the option header, cut to the ceiling and to 65,535, each less the `trailer` of the
+/// TSIG record. Where the target is short of that header, the message goes unpadded. The OPT record
+/// is the last record of the message and its owner is the root, so it moves no name, and the
+/// target comes out exact. A write that misses it goes unpadded.
+fn padded(
+    edns: &Edns<'_>,
+    opt: &[u8],
+    len: usize,
+    padding: Padding,
+    trailer: usize,
+) -> Option<Vec<u8>> {
+    let least = len + opt.len() + OPTION_HEADER_LEN;
+    let block = usize::from(padding.block());
+    let ceiling = usize::from(padding.ceiling())
+        .min(MAX_MESSAGE_LEN)
+        .saturating_sub(trailer);
+    let target = least.div_ceil(block).saturating_mul(block).min(ceiling);
+    if target < least {
+        return None;
+    }
+    let bytes = written(&edns.with_padding(target - least))?;
+    (len + bytes.len() == target).then_some(bytes)
+}
+
 impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Iterator for Pack<'q, I> {
     type Item = Result<Vec<u8>, Oversized>;
 
@@ -159,10 +217,12 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Iterator for Pack<'q, I
             return None;
         }
         let opening = self.first;
-        let room = match (opening, &self.opt) {
-            (true, Some(opt)) => opt.len(),
-            _ => 0,
-        } + self.trailer;
+        let opt_len = match opening {
+            true => self.opt.as_ref(),
+            false => self.later_opt.as_ref(),
+        }
+        .map_or(0, Vec::len);
+        let room = opt_len + self.trailer;
         let mut out = Vec::with_capacity(self.aim);
         let mut offsets = NameOffsets::new(0);
         out.extend_from_slice(&[0; Header::LEN]);
@@ -199,16 +259,18 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Iterator for Pack<'q, I
             }
         }
 
-        if let (true, Some(opt)) = (opening, &self.opt) {
-            out.extend_from_slice(opt);
+        let (edns, opt) = match opening {
+            true => (&self.edns, &self.opt),
+            false => (&self.later, &self.later_opt),
+        };
+        if let (Some(edns), Some(opt)) = (edns, opt) {
+            let padded = self
+                .padding
+                .and_then(|padding| padded(edns, opt, out.len(), padding, self.trailer));
+            out.extend_from_slice(padded.as_deref().unwrap_or(opt));
         }
         let mut header = Header::from_parts(self.id, self.flags);
-        header.set_counts(
-            u16::from(opening),
-            count,
-            0,
-            u16::from(opening && self.opt.is_some()),
-        );
+        header.set_counts(u16::from(opening), count, 0, u16::from(opt.is_some()));
         let mut bytes = Vec::with_capacity(Header::LEN);
         header.write(&mut bytes);
         out[..Header::LEN].copy_from_slice(&bytes);
@@ -280,8 +342,9 @@ mod tests {
 
     /// The header of every message, from each state of the query: RD set or clear, and no OPT
     /// record, one without DO and one with DO. The first message holds the question and the OPT
-    /// record, the second neither. The OPT record of the answer has the payload size of the server,
-    /// 1232, version 0, the DO bit of the query, and none of its options.
+    /// record, the second the OPT record alone, where the query had one (RFC 9103 section 6.3.4).
+    /// Each OPT record of the answer has the payload size of the server, 1232, version 0, the DO bit
+    /// of the query, and none of its options. Break: the ARCOUNT of a later message left at 0.
     #[test]
     fn the_header_of_each_message_from_every_state_of_the_query() {
         let records = [a("example.com.", 1), a("example.com.", 2)];
@@ -313,11 +376,13 @@ mod tests {
                     b"\x00\x00"
                 };
                 let first = [b"\x12\x34", flags, b"\x00\x01\x00\x01\x00\x00", arcount].concat();
-                let later = [b"\x12\x34", flags, b"\x00\x00\x00\x01\x00\x00\x00\x00"].concat();
+                let later = [b"\x12\x34", flags, b"\x00\x00\x00\x01\x00\x00", arcount].concat();
                 assert_eq!(sent[0][..12], first[..], "{case}");
                 assert_eq!(sent[1][..12], later[..], "{case}");
-                // The later message is its header and the record, whose owner is in full.
-                assert_eq!(sent[1].len(), 12 + 13 + 10 + 4, "{case}");
+                // The later message is its header, the record, whose owner is in full, and the OPT
+                // record of 11 octets where the query had one.
+                let opt_len = if opt.is_some() { 11 } else { 0 };
+                assert_eq!(sent[1].len(), 12 + 13 + 10 + 4 + opt_len, "{case}");
                 for message in &sent {
                     assert!(Message::parse(message).is_ok(), "{case}");
                 }
@@ -327,6 +392,9 @@ mod tests {
                     Some(true) => b"\x00\x00\x29\x04\xd0\x00\x00\x80\x00\x00\x00",
                 };
                 assert!(sent[0].ends_with(tail), "{case}: {:02x?}", sent[0]);
+                if opt.is_some() {
+                    assert!(sent[1].ends_with(tail), "{case}: {:02x?}", sent[1]);
+                }
             }
         }
     }
@@ -723,9 +791,13 @@ mod tests {
 
     /// EDNS EXPIRE of the server rides the OPT record of the first message of a transfer of three,
     /// with the DO bit of the query, and no option of the query: not its own EXPIRE ask, its
-    /// padding or its client subnet. The later messages carry no OPT record. A query with no OPT
-    /// record gets none, and `None` writes no option. Break: build the OPT record of the response
-    /// from the one of the query, and the padding and the subnet of the query come back.
+    /// padding or its client subnet. Each later message carries an OPT record of the same version,
+    /// payload size and DO bit, with no option, EXPIRE included (RFC 9103 section 6.3.4), for DO
+    /// set and clear. A query with no OPT record gets none in any message, padding asked or not
+    /// (RFC 7830 section 4), and `None` writes no option. Breaks: build the OPT record of the
+    /// response from the one of the query, and the padding and the subnet of the query come back;
+    /// no OPT record in a later message; the later one with the EXPIRE of the first; the later DO
+    /// bit cleared; a later OPT record whatever the query.
     #[test]
     fn the_first_message_carries_the_expire_of_the_server_and_no_option_of_the_query() {
         let records = [
@@ -749,29 +821,55 @@ mod tests {
                 records.iter(),
             )
             .with_expire(expire)
+            .with_padding(Some(Padding::new(Padding::block_of(468), u16::MAX)))
             .with_aim(1)
             .map(|message| Message::parse(&message.unwrap()).unwrap().into_owned())
             .collect()
         };
 
-        let carried = sent(Some(&query), Some(Expire::Seconds(3600)));
-        assert_eq!(carried.len(), 3);
-        let first = carried[0].edns.as_ref().unwrap();
-        assert_eq!(first.expire(), Some(Expire::Seconds(3600)));
-        assert!(first.dnssec_ok);
-        assert_eq!(first.payload_size, 1232);
-        assert_eq!(first.options().count(), 1, "{first:?}");
-        for later in &carried[1..] {
-            assert!(later.edns.is_none(), "{later:?}");
+        for dnssec_ok in [true, false] {
+            let mut query = query.clone();
+            query.dnssec_ok = dnssec_ok;
+            let carried = sent(Some(&query), Some(Expire::Seconds(3600)));
+            assert_eq!(carried.len(), 3);
+            let first = carried[0].edns.as_ref().unwrap();
+            assert_eq!(first.expire(), Some(Expire::Seconds(3600)));
+            assert_eq!(first.dnssec_ok, dnssec_ok);
+            assert_eq!(first.payload_size, 1232);
+            assert_eq!(first.version, 0);
+            // EXPIRE, and the padding that this transfer asks for, last.
+            let codes: Vec<u16> = first.options().map(|(code, _)| code).collect();
+            assert_eq!(codes, [crate::EXPIRE, crate::PADDING], "{first:?}");
+            for later in &carried[1..] {
+                let edns = later.edns.as_ref().unwrap();
+                assert_eq!(edns.dnssec_ok, dnssec_ok, "{later:?}");
+                assert_eq!(edns.payload_size, 1232, "{later:?}");
+                assert_eq!(edns.version, 0, "{later:?}");
+                assert_eq!(edns.expire(), None, "{later:?}");
+                let codes: Vec<u16> = edns.options().map(|(code, _)| code).collect();
+                assert_eq!(codes, [crate::PADDING], "{later:?}");
+                assert_eq!(later.additionals.len(), 0, "{later:?}");
+            }
+            let records_sent: usize = carried.iter().map(|message| message.answers.len()).sum();
+            assert_eq!(records_sent, 3);
         }
-        let records_sent: usize = carried.iter().map(|message| message.answers.len()).sum();
-        assert_eq!(records_sent, 3);
 
         let none = sent(Some(&query), None);
-        assert_eq!(none[0].edns.as_ref().unwrap().options().count(), 0);
+        for message in &none {
+            let codes: Vec<u16> = message
+                .edns
+                .as_ref()
+                .unwrap()
+                .options()
+                .map(|o| o.0)
+                .collect();
+            assert_eq!(codes, [crate::PADDING], "{message:?}");
+        }
 
         let no_opt = sent(None, Some(Expire::Seconds(3600)));
+        assert_eq!(no_opt.len(), 3);
         assert!(no_opt.iter().all(|message| message.edns.is_none()));
+        assert!(no_opt.iter().all(|message| message.additionals.is_empty()));
     }
 
     /// The first message keeps room for the OPT record with its option: a record that fills the
@@ -803,5 +901,311 @@ mod tests {
         assert!(pack(None).is_ok());
         let refused = pack(Some(Expire::Seconds(1))).unwrap_err();
         assert_eq!(refused.len, MAX_MESSAGE_LEN + 8);
+    }
+
+    /// The padding of `block` up to `ceiling`.
+    fn padding(block: u16, ceiling: u16) -> Padding {
+        Padding::new(Padding::block_of(block), ceiling)
+    }
+
+    /// The messages of `records`, with the OPT record of a query and EXPIRE of the server, at
+    /// `aim`, with `trailer` and `padding`.
+    fn sent(
+        records: &[Record<'static>],
+        aim: usize,
+        trailer: usize,
+        padding: Option<Padding>,
+    ) -> Vec<Result<Vec<u8>, Oversized>> {
+        let query = query_opt(true);
+        Pack::new(
+            7,
+            question("example.com."),
+            false,
+            Some(&query),
+            1232,
+            trailer,
+            records.iter(),
+        )
+        .with_expire(Some(Expire::Seconds(86_400)))
+        .with_padding(padding)
+        .with_aim(aim)
+        .collect()
+    }
+
+    /// The length of the padding option of `message`, or `None` where it has none. It must be the
+    /// last option, and the only one.
+    fn padding_of(message: &[u8]) -> Option<usize> {
+        let read = Message::parse(message).unwrap();
+        let edns = read.edns.as_ref()?;
+        let options: Vec<(u16, &[u8])> = edns.options().collect();
+        let padded: Vec<_> = options
+            .iter()
+            .filter(|(code, _)| *code == crate::PADDING)
+            .collect();
+        assert!(padded.len() <= 1, "{options:?}");
+        let (code, value) = options.last()?;
+        (*code == crate::PADDING).then_some(value.len())
+    }
+
+    /// What a padded message holds beside its padding: the answer records, the same as unpadded.
+    fn answers_of(message: &[u8]) -> Vec<Record<'static>> {
+        Message::parse(message).unwrap().into_owned().answers
+    }
+
+    /// A later message keeps the room of its own OPT record of 11 octets beside its trailer. A
+    /// record that fills a later message to 65,535 octets with both goes, and one octet more is
+    /// `Oversized` with that length, the OPT record counted. The first message keeps EXPIRE and the
+    /// trailer together the same way. Break: the room of a later message without its OPT record.
+    #[test]
+    fn a_later_message_near_65535_fits_with_its_opt_record_and_trailer() {
+        let trailer = 235;
+        // The later message: header, the owner in full, the fixed fields, the data, OPT, trailer.
+        let later = |data: usize| {
+            let records = [a("example.com.", 1), opaque("example.com.", &zeros(data))];
+            sent(&records, 1, trailer, None)
+        };
+        let fits = MAX_MESSAGE_LEN - 12 - 13 - 10 - 11 - trailer;
+        let items = later(fits);
+        assert_eq!(items.len(), 2);
+        let message = items[1].as_ref().unwrap();
+        assert_eq!(message.len() + trailer, MAX_MESSAGE_LEN);
+        assert!(Message::parse(message).unwrap().edns.is_some());
+        let refused = later(fits + 1);
+        assert_eq!(
+            refused[1].as_ref().map_err(|oversized| oversized.len),
+            Err(MAX_MESSAGE_LEN + 1)
+        );
+        // The first message: the header and the question, the record with its owner in full, the
+        // OPT record with EXPIRE (19 octets) and the trailer.
+        let first = |data: usize| {
+            let records = [opaque("example.com.", &zeros(data))];
+            sent(&records, TRANSFER_MESSAGE, trailer, None)
+        };
+        let fits = MAX_MESSAGE_LEN - 12 - 17 - 13 - 10 - 19 - trailer;
+        assert!(first(fits)[0].is_ok());
+        assert_eq!(
+            first(fits + 1)[0]
+                .as_ref()
+                .map_err(|oversized| oversized.len),
+            Err(MAX_MESSAGE_LEN + 1)
+        );
+    }
+
+    /// Padded, each message of a stream is a multiple of the block without its trailer, with one
+    /// padding option, last, for blocks of 468 and 128 and trailers of 0 and 235. It holds the same
+    /// records as the same message unpadded, and a stream that ends `Oversized` ends the same way.
+    /// Breaks: the padding counts the trailer; the 4 octets of the option header left out; the
+    /// first message padded alone; the padding counted in the room of the records.
+    #[test]
+    fn padding_brings_each_message_to_the_block() {
+        let mut records: Vec<Record<'static>> = (0..200)
+            .map(|at| a("host.example.com.", (at % 250) as u8))
+            .collect();
+        records.push(opaque("example.com.", &zeros(MAX_MESSAGE_LEN)));
+        for block in [468, 128] {
+            for trailer in [0, 235] {
+                for aim in [400, 1_000, TRANSFER_MESSAGE] {
+                    let case = format!("block {block}, trailer {trailer}, aim {aim}");
+                    let plain = sent(&records, aim, trailer, None);
+                    let padded = sent(&records, aim, trailer, Some(padding(block, u16::MAX)));
+                    assert!(plain.len() >= 2, "{case}");
+                    assert!(aim == TRANSFER_MESSAGE || plain.len() > 3, "{case}");
+                    assert_eq!(plain.len(), padded.len(), "{case}");
+                    assert!(padded.last().unwrap().is_err(), "{case}");
+                    assert_eq!(plain.last(), padded.last(), "{case}");
+                    for (plain, padded) in plain.iter().zip(&padded).filter_map(|pair| match pair {
+                        (Ok(plain), Ok(padded)) => Some((plain, padded)),
+                        _ => None,
+                    }) {
+                        assert_eq!(padded.len() % usize::from(block), 0, "{case}");
+                        assert!(padded.len() + trailer <= MAX_MESSAGE_LEN, "{case}");
+                        let pad = padding_of(padded).unwrap();
+                        assert_eq!(padded.len(), plain.len() + 4 + pad, "{case}");
+                        assert!(pad < usize::from(block), "{case}");
+                        assert_eq!(answers_of(plain), answers_of(padded), "{case}");
+                        assert_eq!(padding_of(plain), None, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where the next block passes the ceiling, a message pads as far as the ceiling less its
+    /// trailer. With exactly the 4 octets of the option header left, it takes an empty option, and
+    /// with 3 it goes unpadded. A trailer past the ceiling leaves nothing to pad. Breaks: a
+    /// message that goes unpadded where the block does not fit; no room for the option header.
+    #[test]
+    fn a_message_pads_as_far_as_the_ceiling() {
+        let records = [opaque("example.com.", &zeros(1_000))];
+        for trailer in [0, 22, 235] {
+            let plain = sent(&records, TRANSFER_MESSAGE, trailer, None);
+            let len = plain[0].as_ref().unwrap().len();
+            let at = |ceiling: usize| {
+                let ceiling = u16::try_from(ceiling).unwrap();
+                let padded = sent(
+                    &records,
+                    TRANSFER_MESSAGE,
+                    trailer,
+                    Some(padding(468, ceiling)),
+                );
+                padded[0].as_ref().unwrap().clone()
+            };
+            // The next block, 1,404, passes a ceiling of 100 octets past the message.
+            assert!(len + 100 < 1404, "{len}");
+            let short = at(len + trailer + 100);
+            assert_eq!(short.len(), len + 100, "{trailer}");
+            assert_ne!(short.len() % 468, 0, "{trailer}");
+            assert_eq!(padding_of(&short), Some(96), "{trailer}");
+            let empty = at(len + trailer + 4);
+            assert_eq!(empty.len(), len + 4, "{trailer}");
+            assert_eq!(padding_of(&empty), Some(0), "{trailer}");
+            let none = at(len + trailer + 3);
+            assert_eq!(none, *plain[0].as_ref().unwrap(), "{trailer}");
+        }
+        let padded = sent(&records, TRANSFER_MESSAGE, 1_000, Some(padding(468, 512)));
+        assert_eq!(padded, sent(&records, TRANSFER_MESSAGE, 1_000, None));
+    }
+
+    /// A message near 65,535 octets pads only up to 65,535 less its trailer, whatever the ceiling:
+    /// with 4 octets left it takes an empty option, with 3 it goes unpadded, and a record one octet
+    /// past the edge is `Oversized` padded or not. Break: no cap at 65,535.
+    #[test]
+    fn padding_never_passes_65535() {
+        for trailer in [0, 235] {
+            let later = |data: usize| {
+                let records = [a("example.com.", 1), opaque("example.com.", &zeros(data))];
+                sent(&records, 1, trailer, Some(padding(468, u16::MAX)))
+            };
+            // The later message unpadded: header, owner, fixed fields, data and OPT.
+            let edge = MAX_MESSAGE_LEN - trailer;
+            let four = later(edge - 4 - 12 - 13 - 10 - 11);
+            let message = four[1].as_ref().unwrap();
+            assert_eq!(message.len(), edge, "{trailer}");
+            assert_eq!(padding_of(message), Some(0), "{trailer}");
+            let three = later(edge - 3 - 12 - 13 - 10 - 11);
+            let message = three[1].as_ref().unwrap();
+            assert_eq!(message.len(), edge - 3, "{trailer}");
+            assert_eq!(padding_of(message), None, "{trailer}");
+            let past = later(edge + 1 - 12 - 13 - 10 - 11);
+            assert_eq!(
+                past[1].as_ref().map_err(|oversized| oversized.len),
+                Err(MAX_MESSAGE_LEN + 1),
+                "{trailer}"
+            );
+        }
+    }
+
+    /// A TSIG record of the trailer appended after the padded OPT record of each message reads:
+    /// `tsig::find` finds it last, the OPT record stays before it, and its removal gives the
+    /// message back. A message pads where the same message unpadded leaves the option header and
+    /// the trailer under 65,535. A later message keeps the key name in full, so its record is
+    /// exactly the trailer. The first message points the key name `xfr.example.com.` into the
+    /// question, 11 octets shorter, and keeps `key.test.` in full. A record that fills a message to
+    /// 65,535 with the record goes, and one octet more is `Oversized`. Breaks: the room without the
+    /// trailer, and the longer record goes past 65,535 once signed; no room for the option header.
+    #[test]
+    fn a_tsig_record_after_the_padded_opt_record_reads() {
+        use crate::tsig::{self, Tsig};
+        for (key, saved) in [("xfr.example.com.", 11), ("key.test.", 0)] {
+            let record = Tsig::new(name(key), name("hmac-sha256."), 1_700_000_000, 300, 7)
+                .unwrap()
+                .with_mac(vec![0xab; 32]);
+            let trailer = record.wire_len();
+            let edge = MAX_MESSAGE_LEN - 12 - 13 - 10 - 11 - trailer;
+            let mut records: Vec<Record<'static>> =
+                (0..100).map(|at| a("host.example.com.", at)).collect();
+            records.push(opaque("example.com.", &zeros(edge)));
+            records.push(opaque("example.com.", &zeros(edge + 1)));
+            let plain = sent(&records, 600, trailer, None);
+            let messages = sent(&records, 600, trailer, Some(padding(468, u16::MAX)));
+            assert!(messages.len() > 3, "{key}");
+            assert_eq!(plain.len(), messages.len(), "{key}");
+            let (last, sent) = messages.split_last().unwrap();
+            assert_eq!(
+                last.as_ref().map_err(|oversized| oversized.len),
+                Err(MAX_MESSAGE_LEN + 1),
+                "{key}"
+            );
+            for (at, (message, plain)) in sent.iter().zip(&plain).enumerate() {
+                let bare = message.as_ref().unwrap();
+                let plain = plain.as_ref().unwrap();
+                let mut signed = bare.clone();
+                tsig::append(&mut signed, &record).unwrap();
+                assert!(signed.len() <= MAX_MESSAGE_LEN, "{key} {at}");
+                let appended = if at == 0 { trailer - saved } else { trailer };
+                assert_eq!(signed.len(), bare.len() + appended, "{key} {at}");
+                let found = tsig::find(&signed).unwrap().unwrap();
+                assert_eq!(found.record().name(), &name(key), "{key} {at}");
+                assert_eq!(&tsig::without(&found), bare, "{key} {at}");
+                let read = Message::parse(&signed).unwrap();
+                assert_eq!(read.edns.as_ref().unwrap().version, 0, "{key} {at}");
+                let room = plain.len() + 4 + trailer <= MAX_MESSAGE_LEN;
+                assert_eq!(padding_of(bare).is_some(), room, "{key} {at}");
+            }
+            assert_eq!(
+                sent.last().unwrap().as_ref().unwrap().len() + trailer,
+                MAX_MESSAGE_LEN
+            );
+        }
+    }
+
+    /// A signed message with exactly the 4 octets of the option header left takes an empty
+    /// padding option, and with its TSIG record it is 65,535 octets: a later message for both
+    /// keys, and a first message for the key name in full. The first message of the key name that
+    /// points into the question ends 11 octets short. The owner `x.test.` shares no name with the
+    /// question, so no pointer moves the edge. Break: no room for the option header.
+    #[test]
+    fn a_signed_message_at_the_edge_of_the_option_header_fills_65535() {
+        use crate::tsig::{self, Tsig};
+        let first_owner = 12 + 17 + 8 + 10 + 19;
+        let later_owner = 12 + 8 + 10 + 11;
+        for (key, saved) in [("xfr.example.com.", 11), ("key.test.", 0)] {
+            let record = Tsig::new(name(key), name("hmac-sha256."), 1_700_000_000, 300, 7)
+                .unwrap()
+                .with_mac(vec![0xab; 32]);
+            let trailer = record.wire_len();
+            let data = |fixed: usize| MAX_MESSAGE_LEN - trailer - 4 - fixed;
+            let first = [opaque("x.test.", &zeros(data(first_owner)))];
+            let later = [
+                a("example.com.", 1),
+                opaque("x.test.", &zeros(data(later_owner))),
+            ];
+            for (place, records, appended) in
+                [(0, &first[..], trailer - saved), (1, &later[..], trailer)]
+            {
+                let messages = sent(records, 1, trailer, Some(padding(468, u16::MAX)));
+                let bare = messages[place].as_ref().unwrap();
+                assert_eq!(bare.len(), MAX_MESSAGE_LEN - trailer, "{key} {place}");
+                assert_eq!(padding_of(bare), Some(0), "{key} {place}");
+                let mut signed = bare.clone();
+                tsig::append(&mut signed, &record).unwrap();
+                assert_eq!(signed.len(), bare.len() + appended, "{key} {place}");
+                assert_eq!(
+                    signed.len(),
+                    MAX_MESSAGE_LEN - (trailer - appended),
+                    "{key}"
+                );
+                assert!(tsig::find(&signed).unwrap().is_some(), "{key} {place}");
+            }
+        }
+    }
+
+    /// Under a ceiling that the next block does not reach, each message pads to that block and
+    /// not to the ceiling: blocks of 468 under 4,096, and of 128 under 512, at a small aim. Break:
+    /// padding to the ceiling where the next block fits under it.
+    #[test]
+    fn a_message_pads_to_the_next_block_where_it_fits_under_the_ceiling() {
+        let records: Vec<Record<'static>> = (0..60).map(|at| a("host.example.com.", at)).collect();
+        for (block, ceiling) in [(468, 4096), (128, 512)] {
+            let plain = sent(&records, 120, 0, None);
+            let padded = sent(&records, 120, 0, Some(padding(block, ceiling)));
+            assert!(padded.len() > 3, "{block}");
+            for (plain, padded) in plain.iter().zip(&padded) {
+                let (plain, padded) = (plain.as_ref().unwrap(), padded.as_ref().unwrap());
+                let next = (plain.len() + 4).div_ceil(usize::from(block)) * usize::from(block);
+                assert!(next < usize::from(ceiling), "{block}");
+                assert_eq!(padded.len(), next, "{block}");
+            }
+        }
     }
 }

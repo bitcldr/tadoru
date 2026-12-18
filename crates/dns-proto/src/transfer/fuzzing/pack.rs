@@ -1,4 +1,4 @@
-//! The `transfer_pack` target: [`Pack`] on records read from the input. The input is eight octets
+//! The `transfer_pack` target: [`Pack`] on records read from the input. The input is nine octets
 //! of choices and then a question and records in wire form:
 //!
 //! - octet 0: bit 0 the RD bit of the query, bit 1 an OPT record in the query, bit 2 its DO bit,
@@ -10,26 +10,29 @@
 //! - octets 5 and 6: the length of a record of type 65280 of zero octets that the target puts
 //!   among the records, where 0 is none and 65,535 stands for 65,536, one past what RDLENGTH holds;
 //! - octet 7: the place of that record, modulo the count of records plus one;
+//! - octet 8: bits 0 and 1 the padding ([`Pack::with_padding`]), none or up to a ceiling of one of
+//!   [`CEILINGS`], and bit 2 its block, 128 where set and 468 where clear;
 //! - the rest: a question, or the root of type AXFR where none reads, and then records read one
 //!   after another until one does not read, at most [`MAX_RECORDS`].
 //!
 //! What the target holds `Pack` to: each message reads, is at most 65,535 octets with its room, and
-//! has the
-//! header of RFC 5936 section 2.2.1; the first message holds the question as it was given and the
-//! OPT record that the query asks for, with the EXPIRE of the server as its one option, and a later
-//! one neither; each message holds a record, and
-//! one of two or more records is at most the aim with its room; each message is the octets that
-//! `Message::write` gives for its parts; a message ends only where the next record passes the aim
-//! or would pass 65,535 in full, each with the room; the records of the messages are the records
-//! given, in their order, octet for octet once written in full; and an `Oversized` names the next
-//! record, with the length of a message that holds it alone with the room, past 65,535, and ends
-//! the messages.
+//! has the header of RFC 5936 section 2.2.1; the first message holds the question as it was given,
+//! and a later one none; every message holds the OPT record that the query asks for, the one of the
+//! first with the EXPIRE of the server, and a later one with no option but the padding; each
+//! message holds a record, and one of two or more records is at most the aim with its room,
+//! unpadded; each message is the octets that `Message::write` gives for its parts, with the padding
+//! option that brings it to the next block or as far as the ceiling and 65,535 less the room, or
+//! with none where fewer than 4 octets are left; a message ends only where the next record passes
+//! the aim or would pass 65,535 in full, each with the room and unpadded; the records of the
+//! messages are the records given, in their order, octet for octet once written in full; and an
+//! `Oversized` names the next record, with the length of a message that holds it alone with its
+//! OPT record and the room, past 65,535, and ends the messages.
 
 use crate::message::MAX_MESSAGE_LEN;
 use crate::transfer::{Oversized, Pack, TRANSFER_MESSAGE};
 use crate::{
-    Class, Edns, Expire, Flags, Message, MessageKind, Name, Opcode, Question, RData, Rcode, Record,
-    RecordType, Ttl, UnknownRdata,
+    Class, Edns, Expire, Flags, Message, MessageKind, Name, Opcode, PADDING, Padding, Question,
+    RData, Rcode, Record, RecordType, Ttl, UnknownRdata,
 };
 
 /// The most records one input gives, so that one input stays fast.
@@ -42,7 +45,11 @@ const PAYLOAD: u16 = 1232;
 /// octet and of a full pair of the aim, the longest record that the server signs, and more.
 const TRAILERS: [usize; 8] = [0, 1, 22, 64, 100, 128, 235, 1_000];
 
-/// The choices of the first eight octets.
+/// The ceilings of the padding that bits 0 and 1 of octet 8 choose, after none: the least payload
+/// size, the size that the query of the target advertises, and the message limit.
+const CEILINGS: [u16; 3] = [512, 4096, u16::MAX];
+
+/// The choices of the first nine octets.
 struct Choices {
     recursion_desired: bool,
     opt: Option<Edns<'static>>,
@@ -51,10 +58,11 @@ struct Choices {
     aim: usize,
     filler: Option<(usize, u8)>,
     trailer: usize,
+    padding: Option<Padding>,
 }
 
 impl Choices {
-    fn read(control: &[u8; 8]) -> Self {
+    fn read(control: &[u8; 9]) -> Self {
         let opt = (control[0] & 2 != 0).then(|| {
             let mut edns = Edns::new(4096);
             edns.dnssec_ok = control[0] & 4 != 0;
@@ -80,6 +88,13 @@ impl Choices {
             aim: if aim == 0 { TRANSFER_MESSAGE } else { aim },
             filler,
             trailer: TRAILERS[usize::from(control[0] >> 5)],
+            padding: match usize::from(control[8] & 3) {
+                0 => None,
+                choice => {
+                    let block = if control[8] & 4 != 0 { 128 } else { 468 };
+                    Some(Padding::new(Padding::block_of(block), CEILINGS[choice - 1]))
+                }
+            },
         }
     }
 }
@@ -121,11 +136,13 @@ fn in_full(record: &Record<'_>) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The message that `Message::write` gives for the parts of one message of a transfer.
+/// The message that `Message::write` gives for the parts of one message of a transfer, unpadded,
+/// or with a padding option of `pad` octets.
 fn general(
     choices: &Choices,
     question: Option<&Question<'_>>,
     records: &[Record<'_>],
+    pad: Option<usize>,
 ) -> Result<Vec<u8>, String> {
     let mut message = Message::query(choices.id, Opcode::QUERY, question_or_root(question));
     message.questions = question.into_iter().cloned().collect();
@@ -134,10 +151,17 @@ fn general(
         .with_authoritative(true)
         .with_recursion_desired(choices.recursion_desired);
     message.answers = records.to_vec();
-    message.edns = question.and(choices.opt.as_ref()).map(|query| {
+    message.edns = choices.opt.as_ref().map(|query| {
         let mut edns = Edns::new(PAYLOAD);
         edns.dnssec_ok = query.dnssec_ok;
-        edns.with_expire(choices.expire)
+        let edns = match question {
+            Some(_) => edns.with_expire(choices.expire),
+            None => edns,
+        };
+        match pad {
+            Some(pad) => edns.with_padding(pad),
+            None => edns,
+        }
     });
     let mut out = Vec::new();
     message
@@ -154,14 +178,15 @@ fn question_or_root<'a>(question: Option<&Question<'a>>) -> Question<'a> {
     })
 }
 
-/// The checks of one message, the `index`th, which holds `held` of the records.
+/// The checks of one message, the `index`th, which holds `held` of the records. Gives the length of
+/// the message unpadded, which the aim and the split of the messages count.
 fn check_message(
     choices: &Choices,
     question: &Question<'_>,
     index: usize,
     bytes: &[u8],
     held: &[Record<'_>],
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let at = format!("message {index}");
     if bytes.len() + choices.trailer > MAX_MESSAGE_LEN {
         return Err(format!(
@@ -198,42 +223,63 @@ fn check_message(
     if !question_kept {
         return Err(format!("{at} holds the questions {:?}", read.questions));
     }
-    let asked = if first { choices.opt.as_ref() } else { None };
-    let opt_kept = match (asked, &read.edns) {
+    let expire = if first { choices.expire } else { None };
+    let opt_kept = match (&choices.opt, &read.edns) {
         (None, None) => true,
         (Some(query), Some(edns)) => {
+            let padded = edns.options().filter(|(code, _)| *code == PADDING).count();
             edns.payload_size == PAYLOAD
                 && edns.version == 0
                 && edns.dnssec_ok == query.dnssec_ok
-                && edns.expire() == choices.expire
-                && edns.options().count() == usize::from(choices.expire.is_some())
+                && edns.expire() == expire
+                && padded <= usize::from(choices.padding.is_some())
+                && edns.options().count() == usize::from(expire.is_some()) + padded
         }
         _ => false,
     };
     if !opt_kept || !read.authorities.is_empty() || !read.additionals.is_empty() {
         return Err(format!("{at} has the wrong OPT record or another section"));
     }
-    if held.is_empty() || (held.len() > 1 && bytes.len() + choices.trailer > choices.aim) {
+    let asked = first.then_some(question);
+    let plain = general(choices, asked, held, None)?;
+    if held.is_empty() || (held.len() > 1 && plain.len() + choices.trailer > choices.aim) {
         return Err(format!(
-            "{at} holds {} records in {} octets and a room of {}, against an aim of {}",
+            "{at} holds {} records in {} octets unpadded and a room of {}, against an aim of {}",
             held.len(),
-            bytes.len(),
+            plain.len(),
             choices.trailer,
             choices.aim
         ));
     }
-    if general(choices, first.then_some(question), held)? != bytes {
+    let expected = match (&choices.opt, choices.padding) {
+        (Some(_), Some(padding)) => {
+            let least = plain.len() + 4;
+            let block = usize::from(padding.block());
+            let ceiling = usize::from(padding.ceiling())
+                .min(MAX_MESSAGE_LEN)
+                .saturating_sub(choices.trailer);
+            let target = least.div_ceil(block).saturating_mul(block).min(ceiling);
+            match target >= least {
+                true => general(choices, asked, held, Some(target - least))?,
+                false => plain.clone(),
+            }
+        }
+        _ => plain.clone(),
+    };
+    if expected != bytes {
         return Err(format!(
-            "{at} is not what Message::write gives for its parts"
+            "{at} is {} octets, and not what Message::write gives for its parts, {} unpadded",
+            bytes.len(),
+            plain.len()
         ));
     }
-    Ok(())
+    Ok(plain.len())
 }
 
 /// The choices, the question and the records of an input, with the opaque record of its choices
 /// in its place. `None` for an input shorter than its choices.
 fn prepare(data: &[u8]) -> Option<(Choices, Question<'_>, Vec<Record<'_>>)> {
-    let (control, rest) = data.split_first_chunk::<8>()?;
+    let (control, rest) = data.split_first_chunk::<9>()?;
     let choices = Choices::read(control);
     let (question, mut records) = read_records(rest);
     if let Some((len, place)) = choices.filler {
@@ -266,6 +312,7 @@ fn pack(
     )
     .with_aim(choices.aim)
     .with_expire(choices.expire)
+    .with_padding(choices.padding)
     .collect()
 }
 
@@ -297,18 +344,18 @@ pub fn transfer_pack_for_fuzzing(data: &[u8]) -> Result<(), String> {
                 return Err(format!("message {index} holds {got} for {given}"));
             }
         }
-        check_message(&choices, &question, index, bytes, held)?;
+        let unpadded = check_message(&choices, &question, index, bytes, held)?;
         sent += count;
         // A message ends where the next record passes the aim, or would pass 65,535 in full, each
-        // with the room. A record alone past the aim ends its message too.
+        // with the room, the message unpadded. A record alone past the aim ends its message too.
         let trailer = choices.trailer;
-        let alone = count == 1 && bytes.len() + trailer > choices.aim;
+        let alone = count == 1 && unpadded + trailer > choices.aim;
         if let (Some(next), false) = (records.get(sent), alone) {
             let mut more = held.to_vec();
             more.push(next.clone());
-            let passes_aim = general(&choices, (index == 0).then_some(&question), &more)
+            let passes_aim = general(&choices, (index == 0).then_some(&question), &more, None)
                 .map_or(true, |longer| longer.len() + trailer > choices.aim);
-            if !passes_aim && bytes.len() + next.wire_len() + trailer <= MAX_MESSAGE_LEN {
+            if !passes_aim && unpadded + next.wire_len() + trailer <= MAX_MESSAGE_LEN {
                 return Err(format!("message {index} ended before {next}, which fits"));
             }
         }
@@ -320,8 +367,8 @@ pub fn transfer_pack_for_fuzzing(data: &[u8]) -> Result<(), String> {
 }
 
 /// The checks of an `Oversized` in place of message `index`: it names the next record, whose
-/// message alone with every name in full, with the OPT record of the first message and with the
-/// room, is its `len`, past 65,535.
+/// message alone with every name in full, with the OPT record of its message and with the room, is
+/// its `len`, past 65,535.
 fn check_oversized(
     choices: &Choices,
     question: &Question<'_>,
@@ -338,10 +385,10 @@ fn check_oversized(
         .expire
         .and_then(Expire::to_value)
         .map_or(0, |value| 4 + value.len());
-    let room = if first && choices.opt.is_some() {
-        11 + expire
-    } else {
-        0
+    let room = match (first, choices.opt.is_some()) {
+        (_, false) => 0,
+        (true, true) => 11 + expire,
+        (false, true) => 11,
     };
     let len = start + next.wire_len() + room + choices.trailer;
     let named = oversized.owner.eq_exact(&next.name) && oversized.rtype == next.record_type();
@@ -423,8 +470,8 @@ mod tests {
         ]
     }
 
-    /// An input of the target: the eight octets of choices, the question of `apex` and `records`.
-    fn input(control: [u8; 8], records: &[Record<'_>]) -> Vec<u8> {
+    /// An input of the target: the nine octets of choices, the question of `apex` and `records`.
+    fn input(control: [u8; 9], records: &[Record<'_>]) -> Vec<u8> {
         let mut bytes = control.to_vec();
         Question {
             name: name("example.com."),
@@ -440,43 +487,120 @@ mod tests {
 
     fn pack_seeds() -> Vec<(&'static str, Vec<u8>)> {
         let zone = zone();
+        // The SOA alone and a record of zero octets after it, which brings the first message to
+        // 490 octets: past the block of 468 and short of the ceiling of 512.
+        let soa_alone = transfer_pack_lens(&input([2, 0, 15, 0, 0, 0, 0, 0, 0], &zone[..1]))[0];
+        let [high, low] = u16::try_from(490 - soa_alone - 2 - 10)
+            .unwrap()
+            .to_be_bytes();
         vec![
             (
                 "zone-of-common-types",
-                input([3, 0x12, 0x34, 0, 0, 0, 0, 0], &zone),
+                input([3, 0x12, 0x34, 0, 0, 0, 0, 0, 0], &zone),
             ),
             (
                 "small-aim-splits-sets",
-                input([2, 0, 1, 0, 120, 0, 0, 0], &zone),
+                input([2, 0, 1, 0, 120, 0, 0, 0, 0], &zone),
             ),
-            ("do-and-rd", input([7, 0xab, 0xcd, 0, 0, 0, 0, 0], &zone)),
+            ("do-and-rd", input([7, 0xab, 0xcd, 0, 0, 0, 0, 0, 0], &zone)),
             (
                 "alone-of-20000",
-                input([0, 0, 2, 0, 0, 0x4e, 0x20, 1], &zone),
+                input([0, 0, 2, 0, 0, 0x4e, 0x20, 1, 0], &zone),
             ),
-            ("fills-65535", input([0, 0, 3, 0, 0, 0xff, 0xdc, 10], &zone)),
-            ("past-65535", input([2, 0, 4, 0, 0, 0xff, 0xdd, 10], &zone)),
+            (
+                "fills-65535",
+                input([0, 0, 3, 0, 0, 0xff, 0xdc, 10, 0], &zone),
+            ),
+            (
+                "past-65535",
+                input([2, 0, 4, 0, 0, 0xff, 0xdd, 10, 0], &zone),
+            ),
             (
                 "rdlength-65536",
-                input([0, 0, 5, 0, 0, 0xff, 0xff, 3], &zone),
+                input([0, 0, 5, 0, 0, 0xff, 0xff, 3, 0], &zone),
             ),
             (
                 "first-message-alone",
-                input([2, 0, 6, 0, 0, 0xff, 0xc1, 0], &zone[..1]),
+                input([2, 0, 6, 0, 0, 0xff, 0xc1, 0, 0], &zone[..1]),
             ),
             (
                 "expire-seconds",
-                input([10, 0x0e, 0x10, 0, 0, 0, 0, 0x20], &zone),
+                input([10, 0x0e, 0x10, 0, 0, 0, 0, 0x20, 0], &zone),
             ),
             (
                 "first-message-alone-with-expire-asked",
-                input([26, 0, 7, 0, 0, 0xff, 0xbd, 0], &zone[..1]),
+                input([26, 0, 7, 0, 0, 0xff, 0xbd, 0, 0], &zone[..1]),
             ),
             (
                 "trailer-235-splits-sets",
-                input([0xc2, 0, 8, 0x01, 0x90, 0, 0, 0], &zone),
+                input([0xc2, 0, 8, 0x01, 0x90, 0, 0, 0, 0], &zone),
+            ),
+            (
+                "padded-message-limit",
+                input([2, 0, 9, 0, 0, 0, 0, 0, 3], &zone),
+            ),
+            (
+                "padded-small-aim",
+                input([3, 0, 10, 0, 120, 0, 0, 0, 3], &zone),
+            ),
+            (
+                "padded-block-128-small-aim",
+                input([6, 0, 11, 0, 120, 0, 0, 0, 7], &zone),
+            ),
+            (
+                "padded-4096-small-aim",
+                input([3, 0, 18, 0, 120, 0, 0, 0, 2], &zone),
+            ),
+            (
+                "padded-past-the-ceiling",
+                input([2, 0, 12, 0, 0, 0x02, 0x58, 0, 1], &zone),
+            ),
+            (
+                "padded-to-the-ceiling",
+                input([2, 0, 13, 0, 0, high, low, 1, 1], &zone[..1]),
+            ),
+            (
+                "padded-trailer-1000-ceiling-512",
+                input([0xe2, 0, 14, 0, 0, 0, 0, 0, 1], &zone),
+            ),
+            (
+                "padded-four-left-of-65535",
+                input([2, 0, 16, 0, 0, 0xff, 0xcd, 10, 3], &zone),
+            ),
+            (
+                "padded-three-left-of-65535",
+                input([2, 0, 17, 0, 0, 0xff, 0xce, 10, 3], &zone),
             ),
         ]
+    }
+
+    /// The lengths of the messages of an input, each whole.
+    fn transfer_pack_lens(bytes: &[u8]) -> Vec<usize> {
+        let (choices, question, records) = prepare(bytes).unwrap();
+        pack(&choices, &question, &records)
+            .into_iter()
+            .map(|item| item.unwrap().len())
+            .collect()
+    }
+
+    /// The length of the padding option of each message of the seed `label`, or `None`, and the
+    /// length of each message.
+    fn padding_of_seed(label: &str) -> Vec<(Option<usize>, usize)> {
+        let (_, bytes) = pack_seeds().into_iter().find(|(l, _)| *l == label).unwrap();
+        let (choices, question, records) = prepare(&bytes).unwrap();
+        pack(&choices, &question, &records)
+            .into_iter()
+            .map(|item| {
+                let message = item.unwrap();
+                let read = Message::parse(&message).unwrap().into_owned();
+                let pad = read.edns.as_ref().and_then(|edns| {
+                    edns.options()
+                        .find(|(code, _)| *code == PADDING)
+                        .map(|(_, value)| value.len())
+                });
+                (pad, message.len())
+            })
+            .collect()
     }
 
     /// The seeds of `transfer_pack`, which each pass through it:
@@ -557,5 +681,52 @@ mod tests {
         let (with, without) = (counts(&roomed), counts(&bare));
         assert!(with.len() > without.len(), "{with:?} against {without:?}");
         assert!(with.iter().any(|records| *records >= 2), "{with:?}");
+
+        // The padded seeds: each block, the ceiling, and the edges of 65,535.
+        let padded = padding_of_seed("padded-message-limit");
+        assert!(
+            padded
+                .iter()
+                .all(|(pad, len)| pad.is_some() && len % 468 == 0),
+            "{padded:?}"
+        );
+        for (label, block) in [
+            ("padded-small-aim", 468),
+            ("padded-block-128-small-aim", 128),
+        ] {
+            let padded = padding_of_seed(label);
+            assert!(padded.len() > 2, "{label}: {padded:?}");
+            assert!(
+                padded
+                    .iter()
+                    .all(|(pad, len)| pad.is_some() && len % block == 0),
+                "{label}: {padded:?}"
+            );
+        }
+        // Under a ceiling of 4,096 each message pads to its next block, never to the ceiling.
+        let under = padding_of_seed("padded-4096-small-aim");
+        assert!(under.len() > 2, "{under:?}");
+        assert!(
+            under
+                .iter()
+                .all(|(pad, len)| pad.is_some() && len % 468 == 0 && *len < 4096),
+            "{under:?}"
+        );
+        let past = padding_of_seed("padded-past-the-ceiling");
+        assert!(
+            past.iter().all(|(pad, len)| pad.is_none() && *len > 508),
+            "{past:?}"
+        );
+        assert_eq!(padding_of_seed("padded-to-the-ceiling"), [(Some(18), 512)]);
+        let trailer = padding_of_seed("padded-trailer-1000-ceiling-512");
+        assert!(trailer.iter().all(|(pad, _)| pad.is_none()), "{trailer:?}");
+        assert_eq!(
+            padding_of_seed("padded-four-left-of-65535")[1],
+            (Some(0), 65_535)
+        );
+        assert_eq!(
+            padding_of_seed("padded-three-left-of-65535")[1],
+            (None, 65_532)
+        );
     }
 }

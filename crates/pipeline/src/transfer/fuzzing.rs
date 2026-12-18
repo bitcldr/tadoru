@@ -39,7 +39,10 @@
 //!   holds no copy, and `gone.test`, whose copy expired. A transfer comes only of `home.arpa` or
 //!   of `copy.test`, and reads back to the records of that zone. Its first message carries EDNS
 //!   EXPIRE where the query asked for it with no data, and only there: the EXPIRE field of the SOA
-//!   of `home.arpa`, and at most a day for the copy. No later message carries an OPT record. A
+//!   of `home.arpa`, and at most a day for the copy. Every message carries an OPT record where the
+//!   query had one, and none where it did not: version 0, the payload size of the server, the DO
+//!   bit of the query, EXPIRE in the first alone, and no other option but padding. `wide.test`
+//!   spreads a transfer over several messages. A
 //!   transfer query for a name at or below `corp.test` or `gone.test` gets no transfer, no
 //!   NOERROR and no AA. One over TCP from the named client at the apex of either, past the checks
 //!   of its shape, gets SERVFAIL.
@@ -92,7 +95,15 @@ mod ixfr;
 
 /// The zones that give a transfer to [`NAMED`]: `home.arpa`, a primary, and `copy.test`, the copy
 /// of a secondary.
-const SERVING: [&str; 2] = ["home.arpa", "copy.test"];
+const SERVING: [&str; 3] = ["home.arpa", "copy.test", WIDE];
+
+/// A zone open to [`NAMED`] whose transfer takes more than one message: [`WIDE_HOSTS`] hosts, each
+/// with a text of 100 octets.
+const WIDE: &str = "wide.test";
+
+/// The hosts of [`WIDE`], which pass the aim of one message twice, under the limit of records of
+/// the reader of the checks.
+const WIDE_HOSTS: usize = 300;
 
 /// The secondaries that answer no name: `corp.test` holds no copy, and the copy of `gone.test`
 /// expired.
@@ -173,9 +184,23 @@ fn zones() -> Arc<zone::Zones> {
                 });
             let corp = named_zone("corp.test")
                 .map(|(id, apex)| zone::Zone::unloaded(id, apex).with_overrides(of_a_secondary()));
-            let held: Option<Vec<_>> = [home, copy_of("copy.test"), corp, copy_of("gone.test")]
-                .into_iter()
-                .collect();
+            let mut wide_text = String::from(
+                "$TTL 300\n@ IN SOA ns admin 1 3600 600 86400 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+            );
+            for host in 0..WIDE_HOSTS {
+                wide_text.push_str(&format!("h{host} IN TXT \"{}\"\n", "x".repeat(100)));
+            }
+            let wide = named_zone(WIDE)
+                .and_then(|(id, apex)| zone::Zone::read(id, apex, &wide_text).ok())
+                .map(|read| {
+                    read.with_overrides(
+                        zone::Overrides::new(None, None, None).with_transfer(named_alone()),
+                    )
+                });
+            let held: Option<Vec<_>> =
+                [home, copy_of("copy.test"), corp, copy_of("gone.test"), wide]
+                    .into_iter()
+                    .collect();
             let gone = named_zone("gone.test").map(|(id, _)| (id, Arc::from("expired")));
             Arc::new(
                 held.and_then(|held| zone::Zones::new(held, zone::Served::Upstream).ok())
@@ -237,28 +262,57 @@ fn well_shaped(request: &Message<'_>, qtype: RecordType) -> bool {
 /// The code of the option of the client subnet (RFC 7871).
 const CLIENT_SUBNET: u16 = 8;
 
-/// The rules of EDNS EXPIRE and of the OPT record over the messages of a transfer of the zone at
-/// `apex`, to `request`.
-fn expire_of_stream(
+/// The rules of the OPT record over each message of a transfer to `request`, the first included:
+/// one where the request carried one and none where it did not, with version 0, the payload size
+/// `payload` of the server where it is known, the DO bit of the request, EXPIRE in the first
+/// message alone, and no other option but padding.
+pub(super) fn opt_of_each_message(
     request: &Message<'_>,
-    apex: &Name<'_>,
+    payload: Option<u16>,
     messages: &[Result<Vec<u8>, Stop>],
 ) -> Result<(), String> {
-    let asked = crate::expire::asked(request);
     for (place, message) in messages.iter().enumerate() {
         let Ok(message) = message else {
             continue;
         };
         let read = Message::parse(message)
             .map_err(|error| format!("a message of a transfer does not read: {error}"))?;
-        if place > 0 {
-            if read.edns.is_some() {
-                return Err(format!(
-                    "message {place} of a transfer carries an OPT record"
-                ));
+        let held = match (&request.edns, &read.edns) {
+            (None, None) => true,
+            (Some(asked), Some(edns)) => {
+                edns.version == 0
+                    && payload.is_none_or(|payload| edns.payload_size == payload)
+                    && edns.dnssec_ok == asked.dnssec_ok
+                    && edns.options().all(|(code, _)| {
+                        code == PADDING || (place == 0 && code == dns_proto::EXPIRE)
+                    })
             }
-            continue;
+            _ => false,
+        };
+        if !held {
+            return Err(format!(
+                "message {place} of a transfer carries the OPT record {:?} to a request with {:?}",
+                read.edns, request.edns
+            ));
         }
+    }
+    Ok(())
+}
+
+/// The rules of EDNS EXPIRE over the first message of a transfer of the zone at `apex`, to
+/// `request`.
+fn expire_of_stream(
+    request: &Message<'_>,
+    apex: &Name<'_>,
+    messages: &[Result<Vec<u8>, Stop>],
+) -> Result<(), String> {
+    let asked = crate::expire::asked(request);
+    for message in messages.iter().take(1) {
+        let Ok(message) = message else {
+            continue;
+        };
+        let read = Message::parse(message)
+            .map_err(|error| format!("a message of a transfer does not read: {error}"))?;
         let expire = read.edns.as_ref().and_then(dns_proto::Edns::expire);
         let home = Name::from_text("home.arpa").ok_or("the apex")?;
         let held = match (asked, expire) {
@@ -832,6 +886,7 @@ fn check(
             let reader = Reader::new(request.id, apex.clone(), mode, limits);
             let messages: Vec<_> = transfer.messages().collect();
             transfer.end(Ended::Sent);
+            opt_of_each_message(&request, Some(server_limit), &messages)?;
             expire_of_stream(&request, &apex, &messages)?;
             let read = read_stream(reader, messages.into_iter());
             let Transferred::Whole { soa, records } = read? else {
@@ -891,6 +946,7 @@ fn check(
                 }
                 let (zone, apex) = serving(zones, name)
                     .ok_or("NOERROR to a transfer of no zone that gives one")?;
+                opt_of_each_message(&request, Some(server_limit), &[Ok(out.to_vec())])?;
                 expire_of_stream(&request, &apex, &[Ok(out.to_vec())])?;
                 let order: Vec<_> = zone.transfer_order().cloned().collect();
                 let client = serial_of(&request).ok_or("NOERROR to an IXFR with no SOA")?;
@@ -1019,10 +1075,33 @@ mod tests {
                 .push(query("home.arpa", RecordType::A, Some(1)).authorities[0].clone());
             message
         };
+        let wide_with_do = {
+            let mut message = asking_expire(query(WIDE, RecordType::AXFR, None));
+            message.edns = message.edns.map(|mut edns| {
+                edns.dnssec_ok = true;
+                edns
+            });
+            message
+        };
+        let wide_without_edns = {
+            let mut message = query(WIDE, RecordType::AXFR, None);
+            message.edns = None;
+            message
+        };
         vec![
             (
                 "stream-axfr",
                 input(TCP, &query("home.arpa", RecordType::AXFR, None)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-wide",
+                input(TCP, &wide_with_do),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-wide-no-edns",
+                input(TCP, &wide_without_edns),
                 Outcome::Transfer,
             ),
             (
@@ -1315,6 +1394,39 @@ mod tests {
         );
     }
 
+    /// With the gate shut, the SOA alone that answers an IXFR at the serial of `home.arpa` over TCP
+    /// carries the OPT record of a transfer: the payload size of the server. The real reply passes,
+    /// and the same reply with another payload size fails. Break: the check of that reply with no
+    /// payload size, which takes any.
+    #[tokio::test]
+    async fn the_soa_alone_over_tcp_carries_the_payload_size_of_the_server() {
+        let query = wire(&query("home.arpa", RecordType::IXFR, Some(1)));
+        let asked = Asked {
+            transport: Transport::Tcp,
+            named: true,
+            server_limit: 1232,
+            query: &query,
+            outside: None,
+        };
+        let answered = || Streamed::Once(Response::Answered);
+        let reply = answer_of(&query, Transport::Tcp, true).await;
+        assert_eq!(
+            check(&zones(), &asked, answered(), &reply),
+            Ok(Outcome::Once(Rcode::NOERROR))
+        );
+        let mut sized = Message::parse(&reply).unwrap().into_owned();
+        sized.edns = sized.edns.map(|mut edns| {
+            edns.payload_size = 4096;
+            edns
+        });
+        let sized = wire(&sized);
+        assert!(
+            check(&zones(), &asked, answered(), &sized)
+                .is_err_and(|error| error.contains("OPT record")),
+            "another payload size passed"
+        );
+    }
+
     /// A stranger gets a refusal with every section empty, equal to the one outside every zone, and
     /// nothing else. The control is the refusal that the pipeline writes. The same refusal with the
     /// SOA of the zone in its authority section fails, and so does each other code, an Extended DNS
@@ -1452,6 +1564,39 @@ mod tests {
             }
         }
         assert!(streamed >= 11, "only {streamed} inputs of the stream mode");
+    }
+
+    /// A transfer of `wide.test` takes several messages, so the seeds of it reach the OPT record of
+    /// a later message. Break: the OPT record of a later message left out, which the seeds of
+    /// `wide.test` then fail.
+    #[tokio::test]
+    async fn a_transfer_of_the_wide_zone_takes_several_messages() {
+        let zones = zones();
+        let (zone, apex) = serving(&zones, &Name::from_text(WIDE).unwrap()).unwrap();
+        let question = Question {
+            name: apex,
+            qtype: RecordType::AXFR,
+            qclass: Class::IN,
+        };
+        let messages = dns_proto::transfer::Pack::new(
+            1,
+            question,
+            false,
+            Some(&Edns::new(1232)),
+            1232,
+            0,
+            zone.transfer_order(),
+        )
+        .count();
+        assert!(messages >= 3, "{messages}");
+        for label in ["stream-axfr-wide", "stream-axfr-wide-no-edns"] {
+            let (_, bytes, _) = seeds().into_iter().find(|(l, ..)| l == label).unwrap();
+            assert_eq!(
+                checked(&bytes).await,
+                Some(Ok(Outcome::Transfer)),
+                "{label}"
+            );
+        }
     }
 
     /// The inputs of the other modes are not of this one: an update, a datagram transport with the

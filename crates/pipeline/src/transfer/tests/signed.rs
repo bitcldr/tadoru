@@ -294,8 +294,9 @@ async fn the_hour_counts_each_message_with_its_room() {
 #[tokio::test]
 async fn a_message_near_65535_still_fits_with_its_record() {
     // A later message: the header (12), the owner `big.example.test.` (18), the fixed octets of a
-    // record (10), and the data. The data of a TXT record is its strings, each with its length.
-    let fixed = 12 + 18 + 10;
+    // record (10), the data, and the OPT record of the query (11), which every message carries.
+    // The data of a TXT record is its strings, each with its length.
+    let fixed = 12 + 18 + 10 + 11;
     for (data, signed_fits) in [
         (65_535 - TRAILER - fixed, true),
         (65_536 - TRAILER - fixed, false),

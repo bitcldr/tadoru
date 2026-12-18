@@ -393,7 +393,7 @@ fn judge(
                 .zones
                 .at_apex(&request.questions[0].name)
                 .ok_or("a transfer of no zone")?;
-            let (how, read) = read_back(transfer, &request, zone.apex());
+            let (how, read) = read_back(transfer, &request, zone.apex(), input.server_limit);
             judge_transfer(fixture, expect, how, read?, zone)
         }
         Streamed::Once(Response::Answered | Response::AnsweredThenClose) => {
@@ -414,7 +414,13 @@ fn judge(
                 .at_apex(&request.questions[0].name)
                 .and_then(|zone| zone.transfer_order().next());
             match expect(fixture, input, &request) {
-                Some(expect) => judge_once(expect, &request, out, soa, input.transport),
+                Some(expect) => judge_once(
+                    expect,
+                    &request,
+                    out,
+                    soa,
+                    (input.transport, input.server_limit),
+                ),
                 None => judge_unexpected(&answer),
             }
         }
@@ -422,11 +428,13 @@ fn judge(
 }
 
 /// The kind and the reason of `transfer`, the answer to `request` for the zone at `apex`, and its
-/// messages read back through `Reader` in the mode of the question. It ends the transfer.
+/// messages read back through `Reader` in the mode of the question, each with the OPT record of
+/// the payload size `payload`. It ends the transfer.
 fn read_back(
     transfer: Transfer,
     request: &Message<'_>,
     apex: &Name<'static>,
+    payload: u16,
 ) -> (
     (TransferKind, Option<WholeReason>),
     Result<Transferred, String>,
@@ -443,10 +451,13 @@ fn read_back(
         messages: 100,
         octets: 1 << 22,
     };
-    let read = read_stream(
-        Reader::new(request.id, apex.clone(), mode, limits),
-        transfer.messages(),
-    );
+    let messages: Vec<_> = transfer.messages().collect();
+    let read = super::opt_of_each_message(request, Some(payload), &messages).and_then(|()| {
+        read_stream(
+            Reader::new(request.id, apex.clone(), mode, limits),
+            messages.into_iter(),
+        )
+    });
     let how = (transfer.kind(), transfer.reason());
     transfer.end(Ended::Sent);
     (how, read)
@@ -517,7 +528,8 @@ fn judge_unexpected(answer: &Message<'_>) -> Result<Outcome, String> {
     }
 }
 
-/// The message `wire` against `expect`, as the answer to `request` over `transport`. `soa` is the
+/// The message `wire` against `expect`, as the answer to `request` over the transport of `on`,
+/// with the payload size of the server beside it. `soa` is the
 /// SOA record of the zone at the name. The SOA alone reads through `Reader` as current or as an
 /// answer that asks again over TCP, and TC with no record reads as truncated.
 fn judge_once(
@@ -525,10 +537,16 @@ fn judge_once(
     request: &Message<'_>,
     wire: &[u8],
     soa: Option<&Record<'static>>,
-    transport: Transport,
+    on: (Transport, u16),
 ) -> Result<Outcome, String> {
+    let (transport, server_limit) = on;
     let answer =
         Message::parse(wire).map_err(|error| format!("an answer that does not read: {error}"))?;
+    // The SOA alone over TCP is the one message of a transfer: its OPT record follows the request
+    // and the payload size of the server, as every message of a stream does.
+    if expect == Expect::Soa && transport == Transport::Tcp {
+        super::opt_of_each_message(request, Some(server_limit), &[Ok(wire.to_vec())])?;
+    }
     let opt = request.edns.is_some();
     let read = soa
         .zip(shaped(request, RecordType::IXFR))
@@ -683,7 +701,7 @@ pub(super) mod tests {
         };
         let request = Message::parse(input.query).unwrap();
         let apex = Name::from_text(HOME).unwrap();
-        let (how, read) = read_back(transfer, &request, &apex);
+        let (how, read) = read_back(transfer, &request, &apex, 1232);
         (how, read.unwrap())
     }
 
@@ -779,22 +797,51 @@ pub(super) mod tests {
         let asked = Message::parse(&current_query[3..]).unwrap();
         let (_, _, current) = run(&current_query).await;
         let noerror = Ok(Outcome::Once(Rcode::NOERROR));
-        assert_eq!(judge_once(Expect::Soa, &asked, &current, soa, udp), noerror);
+        assert_eq!(
+            judge_once(Expect::Soa, &asked, &current, soa, (udp, 1232)),
+            noerror
+        );
         let mut answer = Message::parse(&current).unwrap();
         answer
             .answers
             .push(home.transfer_order().nth(1).cloned().unwrap());
         let longer = wire(&answer);
         fails(
-            judge_once(Expect::Soa, &asked, &longer, soa, udp),
+            judge_once(Expect::Soa, &asked, &longer, soa, (udp, 1232)),
             "expects Soa",
         );
         let mut other = Message::parse(&current).unwrap();
         other.id ^= 1;
         let other = wire(&other);
         fails(
-            judge_once(Expect::Soa, &asked, &other, soa, udp),
+            judge_once(Expect::Soa, &asked, &other, soa, (udp, 1232)),
             "expects Soa",
+        );
+        // Over TCP the SOA alone is the one message of a transfer: its OPT record carries the
+        // payload size of the server, and a reply with another size or with no OPT record fails.
+        // Breaks: the check of the OPT record left out over TCP; the size of the server not read.
+        let tcp_query = ixfr(TCP, HOME, SERIALS[3]);
+        let asked_tcp = Message::parse(&tcp_query[3..]).unwrap();
+        let (_, _, tcp_current) = run(&tcp_query).await;
+        let tcp = (Transport::Tcp, 1232);
+        assert_eq!(
+            judge_once(Expect::Soa, &asked_tcp, &tcp_current, soa, tcp),
+            noerror
+        );
+        let mut sized = Message::parse(&tcp_current).unwrap();
+        sized.edns = sized.edns.map(|mut edns| {
+            edns.payload_size = 4096;
+            edns
+        });
+        fails(
+            judge_once(Expect::Soa, &asked_tcp, &wire(&sized), soa, tcp),
+            "OPT record",
+        );
+        let mut bare = Message::parse(&tcp_current).unwrap();
+        bare.edns = None;
+        fails(
+            judge_once(Expect::Soa, &asked_tcp, &wire(&bare), soa, tcp),
+            "OPT record",
         );
         let wait = fixture
             .zones
@@ -804,13 +851,13 @@ pub(super) mod tests {
         let waiting_query = ixfr(UDP, WAIT, 5);
         let asked = Message::parse(&waiting_query[3..]).unwrap();
         let (_, _, waiting) = run(&waiting_query).await;
-        let over = judge_once(Expect::OverTcp, &asked, &waiting, wait_soa, udp);
+        let over = judge_once(Expect::OverTcp, &asked, &waiting, wait_soa, (udp, 1232));
         assert_eq!(over, noerror);
         let mut answer = Message::parse(&waiting).unwrap();
         answer.flags = answer.flags.with_truncated(false);
         let cleared = wire(&answer);
         fails(
-            judge_once(Expect::OverTcp, &asked, &cleared, wait_soa, udp),
+            judge_once(Expect::OverTcp, &asked, &cleared, wait_soa, (udp, 1232)),
             "OverTcp",
         );
         // An answer with another ID keeps every flag and record, and the reader alone refuses it.
@@ -818,15 +865,18 @@ pub(super) mod tests {
         other.id ^= 1;
         let other = wire(&other);
         fails(
-            judge_once(Expect::OverTcp, &asked, &other, wait_soa, udp),
+            judge_once(Expect::OverTcp, &asked, &other, wait_soa, (udp, 1232)),
             "OverTcp",
         );
         answer.set_rcode(Rcode::SERVFAIL);
         let failed = wire(&answer);
         let busy = Ok(Outcome::Once(Rcode::SERVFAIL));
-        assert_eq!(judge_once(Expect::Busy, &asked, &failed, None, udp), busy);
+        assert_eq!(
+            judge_once(Expect::Busy, &asked, &failed, None, (udp, 1232)),
+            busy
+        );
         fails(
-            judge_once(not_held, &asked, &failed, None, udp),
+            judge_once(not_held, &asked, &failed, None, (udp, 1232)),
             "expects Whole",
         );
         let fenced_query = ixfr(TCP, FENCED, 7);
@@ -838,13 +888,16 @@ pub(super) mod tests {
         };
         let tcp = Transport::Tcp;
         let refused = Ok(Outcome::Once(Rcode::REFUSED));
-        assert_eq!(judge_once(descendant, &asked, &fenced, None, tcp), refused);
+        assert_eq!(
+            judge_once(descendant, &asked, &fenced, None, (tcp, 1232)),
+            refused
+        );
         let plain = Expect::Refused {
             coded: true,
             text: None,
         };
         fails(
-            judge_once(plain, &asked, &fenced, None, tcp),
+            judge_once(plain, &asked, &fenced, None, (tcp, 1232)),
             "expects Refused",
         );
     }

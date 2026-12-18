@@ -14,6 +14,11 @@
 //! Random lists of differences go the same way as incremental answers of IXFR, and must read back
 //! as the same differences, octet for octet. A writer that drops one deleted record must fail that
 //! check.
+//!
+//! Both kinds of stream also go through `Pack` with an OPT record in every message and padding, at
+//! many ceilings and rooms of a TSIG record. Each message must carry the OPT record of the query,
+//! pad by the rule of `Pack::with_padding`, hold the records of the same message unpadded, and read
+//! back whole through `Reader`, plain and padded.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -26,10 +31,11 @@ use dns_proto::transfer::{
     Difference, Limits, Mode, Pack, Reader, Step, TRANSFER_MESSAGE, TransferError, Transferred,
 };
 use dns_proto::{
-    Algorithm, Class, DigestType, Dnskey, DnskeyFlags, Ds, Edns, Name, Naptr, Nsec, Nsec3,
-    Nsec3Hash, Nsec3Param, Question, RData, Record, RecordType, Rp, Rrsig, ServiceBinding, Soa,
-    SvcParam, Ttl, TxtData, TypeBitmap, UnknownRdata,
+    Algorithm, Class, DigestType, Dnskey, DnskeyFlags, Ds, Edns, Expire, MAX_MESSAGE_LEN, Message,
+    Name, Naptr, Nsec, Nsec3, Nsec3Hash, Nsec3Param, PADDING, Padding, Question, RData, Record,
+    RecordType, Rp, Rrsig, ServiceBinding, Soa, SvcParam, Ttl, TxtData, TypeBitmap, UnknownRdata,
 };
+use std::num::NonZeroU16;
 
 /// xorshift64, from fixed seeds, so that a failure repeats.
 struct Random(u64);
@@ -631,4 +637,195 @@ fn hand_broken_incremental_streams_fail() {
     assert_eq!(in_full(&no_newer[newer]), in_full(differences[0].newer()));
     no_newer.remove(newer);
     assert_eq!(read_records(&no_newer), Err(TransferError::Sequence));
+}
+
+/// How one stream of the padded test is written.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    aim: usize,
+    trailer: usize,
+    padding: Option<Padding>,
+    dnssec_ok: bool,
+    expire: Option<Expire>,
+}
+
+/// The messages of `records` for a query with an OPT record, from `Pack` in `shape`.
+fn shaped(
+    apex: &Name<'static>,
+    qtype: RecordType,
+    records: &[Record<'static>],
+    shape: Shape,
+) -> Vec<Vec<u8>> {
+    let question = Question {
+        name: apex.clone(),
+        qtype,
+        qclass: Class::IN,
+    };
+    let mut query = Edns::new(4096);
+    query.dnssec_ok = shape.dnssec_ok;
+    Pack::new(
+        7,
+        question,
+        false,
+        Some(&query),
+        1232,
+        shape.trailer,
+        records.iter(),
+    )
+    .with_aim(shape.aim)
+    .with_expire(shape.expire)
+    .with_padding(shape.padding)
+    .map(Result::unwrap)
+    .collect()
+}
+
+/// The checks of each padded message against the same message unpadded, in `shape`.
+fn check_padded(plain: &[Vec<u8>], padded: &[Vec<u8>], shape: Shape) -> Result<(), String> {
+    if plain.len() != padded.len() {
+        return Err(format!(
+            "{} messages padded, {} plain",
+            padded.len(),
+            plain.len()
+        ));
+    }
+    let Some(padding) = shape.padding else {
+        return Err("no padding".to_owned());
+    };
+    let block = usize::from(padding.block());
+    let ceiling = usize::from(padding.ceiling()).min(MAX_MESSAGE_LEN);
+    for (at, (plain, padded)) in plain.iter().zip(padded).enumerate() {
+        let read = Message::parse(padded).map_err(|error| format!("{at}: {error}"))?;
+        let edns = read.edns.as_ref().ok_or(format!("{at}: no OPT record"))?;
+        let expire = if at == 0 { shape.expire } else { None };
+        if edns.version != 0
+            || edns.payload_size != 1232
+            || edns.dnssec_ok != shape.dnssec_ok
+            || edns.expire() != expire
+        {
+            return Err(format!("{at}: the OPT record {edns:?}"));
+        }
+        if read.answers != Message::parse(plain).unwrap().answers {
+            return Err(format!("{at}: other records than unpadded"));
+        }
+        if padded.len() + shape.trailer > MAX_MESSAGE_LEN {
+            return Err(format!("{at}: {} octets with the trailer", padded.len()));
+        }
+        let pad = edns
+            .options()
+            .find(|(code, _)| *code == PADDING)
+            .map(|(_, value)| value.len());
+        let least = plain.len() + 4;
+        let edge = ceiling.saturating_sub(shape.trailer);
+        // The target: the next block at or above the least padded length, cut to the edge.
+        let expected = least.div_ceil(block) * block;
+        let expected = expected.min(edge);
+        match pad {
+            // Padded: to the target exactly, and never where it is short of the option header.
+            Some(pad) => {
+                if padded.len() != least + pad || expected < least || padded.len() != expected {
+                    return Err(format!(
+                        "{at}: {} octets padded, {least} least, {expected} expected",
+                        padded.len()
+                    ));
+                }
+            }
+            // Unpadded: fewer than the 4 octets of the option header left.
+            None => {
+                if expected >= least || padded != plain {
+                    return Err(format!("{at}: unpadded with {least} under {edge}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Random zones and histories through `Pack` with padding and back. Each round picks an aim, the
+/// room of a TSIG record, a ceiling, a block, the DO bit and EXPIRE. Every message carries the OPT
+/// record of its place, holds the records of the same message unpadded, pads by the rule, and never
+/// passes 65,535 octets with its room. `Reader`, plain and padded, reads each stream back whole.
+/// Some rounds spread an incremental answer over several messages. Breaks: no padding on a later
+/// message; padding that stops short of the ceiling; padding to the ceiling where the next block
+/// fits under it; the padding counted in the room of records; no OPT record in a later message.
+#[test]
+fn padded_streams_keep_their_records_and_read_back() {
+    let mut random = Random(0x3c6e_f372_fe94_f82b);
+    let mut spread = 0;
+    for round in 0..80 {
+        let shape = Shape {
+            aim: [400, 2_000, TRANSFER_MESSAGE][random.below(3)],
+            trailer: [0, 22, 235][random.below(3)],
+            padding: Some(Padding::new(
+                NonZeroU16::new([468, 128][random.below(2)]).unwrap(),
+                [512, 1232, 4096, u16::MAX][random.below(4)],
+            )),
+            dnssec_ok: random.below(2) == 0,
+            expire: [None, Some(Expire::Seconds(86_400)), Some(Expire::Asked)][random.below(3)],
+        };
+        let unpadded = Shape {
+            padding: None,
+            ..shape
+        };
+        let case = format!("round {round}, {shape:?}");
+
+        let count = 1 + random.below(if round % 10 == 0 { 3_000 } else { 300 });
+        let (soa, records) = zone(&mut random, count);
+        let apex = soa.name.clone();
+        let all = whole_stream(&soa, &records);
+        let plain = shaped(&apex, RecordType::AXFR, &all, unpadded);
+        let padded = shaped(&apex, RecordType::AXFR, &all, shape);
+        assert_eq!(check_padded(&plain, &padded, shape), Ok(()), "{case}");
+        for reader in [false, true] {
+            let mut read = Reader::new(7, apex.clone(), Mode::Axfr, limits());
+            if reader {
+                read = read.padded();
+            }
+            assert_eq!(
+                matches(&soa, &records, &read_with(read, &padded)),
+                Ok(()),
+                "{case}, padded reader {reader}"
+            );
+        }
+
+        let client = (random.below(1 << 31) as u32) << 1;
+        let (soa, differences) = history(&mut random, round, client);
+        let apex = soa.name.clone();
+        let all = incremental_stream(&soa, &differences);
+        let plain = shaped(&apex, RecordType::IXFR, &all, unpadded);
+        let padded = shaped(&apex, RecordType::IXFR, &all, shape);
+        assert_eq!(check_padded(&plain, &padded, shape), Ok(()), "{case}, IXFR");
+        if padded.len() > 2 {
+            spread += 1;
+        }
+        let mode = Mode::Ixfr {
+            serial: Serial::new(client),
+            datagram: false,
+        };
+        let read = Reader::new(7, apex.clone(), mode, limits()).padded();
+        assert_eq!(
+            matches_incremental(&soa, &differences, &read_with(read, &padded)),
+            Ok(()),
+            "{case}, IXFR"
+        );
+    }
+    assert!(spread > 10, "only {spread} incremental answers spread");
+}
+
+fn limits() -> Limits {
+    Limits {
+        records: 100_000,
+        messages: 10_000,
+        octets: 1 << 30,
+    }
+}
+
+/// Read `messages` to the end with `reader`, and finish where it still waits.
+fn read_with(mut reader: Reader, messages: &[Vec<u8>]) -> Result<Transferred, TransferError> {
+    for message in messages {
+        match reader.read(message)? {
+            Step::More(next) => reader = next,
+            Step::Done(done) => return Ok(done),
+        }
+    }
+    Err(reader.finish())
 }
