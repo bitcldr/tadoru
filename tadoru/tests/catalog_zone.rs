@@ -1,6 +1,7 @@
 //! A catalog zone through the built binary: the first start adopts a configuration root that holds
 //! one, the listener of plain TCP transfers the records that the server builds from its member,
-//! and the socket of the API reads the same member in the object `catalog`.
+//! and the socket of the API reads the same member in the object `catalog`. `tadoru zone list`
+//! names the catalog of each member, and `tadoru zone create --kind catalog` makes another.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -18,7 +19,7 @@ use dns_proto::{Class, Message, Name, Opcode, Question, RecordType};
 mod common;
 mod witness;
 
-use witness::{a_zone_in, logged, started};
+use witness::{a_zone_in, command, logged, said, started};
 
 /// The rule of `zone.toml` that opens a zone to 127.0.0.1 alone.
 const LOOPBACK: &str = "\n[[transfer.allow]]\nfrom = [\"127.0.0.1\"]\n";
@@ -199,5 +200,46 @@ fn the_binary_serves_a_catalog_zone() {
         lines.len(),
         6,
         "the SOA, the NS, the version and three members: {lines:#?}"
+    );
+
+    let listed = command(dir.path(), &["zone", "list"]);
+    assert!(listed.status.success(), "{}", said(&listed));
+    let rows = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let row_of = |id: &str| {
+        rows.lines()
+            .find(|line| line.starts_with(&format!("{id} ")))
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        row_of("catalog").starts_with("catalog catalog.invalid. catalog "),
+        "{rows}"
+    );
+    assert!(!row_of("catalog").contains(" in catalog "), "{rows}");
+    for zone in ["lab-test", "m1335177", "m161296"] {
+        assert!(
+            row_of(zone).ends_with(" in catalog catalog"),
+            "{zone}: {rows}"
+        );
+    }
+    let made = command(
+        dir.path(),
+        &[
+            "zone",
+            "create",
+            "cat2",
+            "--name",
+            "cat2.invalid",
+            "--kind",
+            "catalog",
+        ],
+    );
+    assert!(made.status.success(), "{}", said(&made));
+    assert!(
+        said(&made).starts_with("made catalog zone cat2 for cat2.invalid as revision "),
+        "{}",
+        said(&made)
     );
 }

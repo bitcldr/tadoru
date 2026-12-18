@@ -67,19 +67,20 @@ fn the_options_that_the_kind_refuses_are_refused_before_a_request() {
     use super::CreateKind::{Primary, Secondary};
     let primaries = [String::from("10.0.0.53")];
     let address = ["192.0.2.1".parse().unwrap()];
-    let said = super::create_kind_checked(Primary, None, &[], &primaries).unwrap_err();
+    let said = super::create_kind_checked(Primary, None, &[], &primaries, &[]).unwrap_err();
     assert!(
         said.contains("--primary") && said.contains("--kind secondary"),
         "{said}"
     );
-    let said = super::create_kind_checked(Secondary, None, &[], &[]).unwrap_err();
+    let said = super::create_kind_checked(Secondary, None, &[], &[], &[]).unwrap_err();
     assert!(said.contains("--kind secondary needs --primary"), "{said}");
-    let said = super::create_kind_checked(Secondary, Some("ns.corp"), &[], &primaries).unwrap_err();
+    let said =
+        super::create_kind_checked(Secondary, Some("ns.corp"), &[], &primaries, &[]).unwrap_err();
     assert!(said.contains("--name-server and --address"), "{said}");
-    let said = super::create_kind_checked(Secondary, None, &address, &primaries).unwrap_err();
+    let said = super::create_kind_checked(Secondary, None, &address, &primaries, &[]).unwrap_err();
     assert!(said.contains("--name-server and --address"), "{said}");
-    super::create_kind_checked(Secondary, None, &[], &primaries).expect("a secondary");
-    super::create_kind_checked(Primary, Some("ns.lab"), &address, &[]).expect("a primary");
+    super::create_kind_checked(Secondary, None, &[], &primaries, &[]).expect("a secondary");
+    super::create_kind_checked(Primary, Some("ns.lab"), &address, &[], &[]).expect("a primary");
 }
 
 /// `zone create --kind secondary` sends `POST /api/zones` with the id, the name, the kind and the
@@ -416,6 +417,7 @@ fn the_command_refuses_a_secondary_with_no_primary_before_the_roots() {
                 name_server: None,
                 addresses: Vec::new(),
                 primaries,
+                member_names: Vec::new(),
             },
             || {
                 read.set(true);

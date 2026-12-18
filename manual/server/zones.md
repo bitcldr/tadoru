@@ -1663,7 +1663,7 @@ request. `DELETE /api/zones/{id}` deletes a stub in one revision: its `zone.toml
 `records.zone` where it is a static stub. The `stub.zone` of a learned stub then goes, as it goes
 when a stub leaves the configuration. Over the socket, the server's own uid and root make and delete
 a stub with no account, as they make and delete a primary. On a TCP [door](glossary.md#door), an
-account with the role `operator` or `admin` is needed. `tadoru zone create` makes primary and secondary zones, and no stub. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
+account with the role `operator` or `admin` is needed. `tadoru zone create` makes primary and secondary zones, and with `--kind catalog` and `--kind secondary-catalog` the two kinds of catalog zone, and no stub. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
 refusals.
 
 ## Catalog zones
@@ -1684,6 +1684,7 @@ S=./data/run/api.sock     # as the user that the server runs as, so no credentia
 curl -s --unix-socket $S -X POST http://localhost/api/zones \
   -H 'content-type: application/json' \
   -d '{"id": "catalog", "name": "catalog.invalid", "kind": "catalog"}'
+tadoru zone create catalog --name catalog.invalid --kind catalog    # the same, from the command line
 ```
 
 `POST /api/zones` with `"kind": "catalog"` takes `id` and `name` alone. It refuses
@@ -1759,6 +1760,12 @@ curl -s --unix-socket $S -X POST http://localhost/api/zones \
        "primaries": ["192.0.2.53"], "member_names": ["partner.example"], "max_members": 20}'
 ```
 
+The command line makes the same zone with the default `max_members` of 50:
+
+```bash
+tadoru zone create partner-catalog --name catalog.partner.example --kind secondary-catalog --primary 192.0.2.53 --member-name partner.example
+```
+
 `POST /api/zones` with `"kind": "secondary_catalog"` takes `id`, `name`, `primaries`,
 `member_names`, `max_members` and `zonemd`. It refuses `member_of`, `member_label` and
 `member_groups` on every kind, with `422 invalid-zone`: only the sync writes them.
@@ -1820,7 +1827,8 @@ curl -s --unix-socket $S -X POST http://localhost/api/zones/partner-catalog/cata
 ```
 
 A release passes that plan alone: where the copy moved and the plan changed, it answers `409
-catalog-moved` with the new plan. At most one sync a minute runs for each catalog, 144 a day, and
+catalog-moved` with the new plan. `tadoru zone catalog release partner-catalog` reads the plan,
+shows it, and asks before it sends the release. At most one sync a minute runs for each catalog, 144 a day, and
 200 new names a day over every catalog. After a start with no time client, no sync runs until the
 server trusts its clock, which `clock_grace_minutes` of `node.toml` bounds. A catalog that is
 broken, expired, stopped or turned off makes no change, and its members serve as they are.

@@ -12,6 +12,7 @@ use super::{
     random_key, revision_of, revision_of_tag, say, whoami,
 };
 
+pub(in crate::cli) mod zone_catalog;
 pub(in crate::cli) mod zone_convert;
 
 /// The kind that `zone create` makes.
@@ -21,6 +22,11 @@ pub enum CreateKind {
     Primary,
     /// A secondary zone, which copies its records from its primaries by zone transfer.
     Secondary,
+    /// A catalog zone, whose records the server builds from the zones that name it.
+    Catalog,
+    /// A secondary catalog zone, which copies the catalog zone of its primaries and makes a member
+    /// zone for each zone that it lists under `--member-name`.
+    SecondaryCatalog,
 }
 
 /// What a zone command asks for.
@@ -221,11 +227,14 @@ pub enum ZoneCommand {
     /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
     /// record, and the NS record of one name server with its addresses where it is inside the zone.
     /// With `--kind secondary` it makes a secondary zone instead, which copies its records from
-    /// its primaries.
+    /// its primaries. `--kind catalog` makes a catalog zone, and `--kind secondary-catalog` a
+    /// secondary catalog zone.
     ///
     /// A secondary zone needs `--primary` and takes no `--name-server` and no `--address`. It
     /// holds no records until its first transfer, so `tadoru zone list` shows it as `unloaded`
-    /// until then. It needs the server running. A zone of that id that exists is refused, so where
+    /// until then. A catalog zone takes `--name` alone. A secondary catalog zone needs `--primary`
+    /// and `--member-name`, as a secondary zone with the names under which it makes its members.
+    /// It needs the server running. A zone of that id that exists is refused, so where
     /// the answer of a create was lost, the refusal says that the create can have landed.
     Create {
         /// The id of the new zone, the name of its directory under `zones/`.
@@ -245,10 +254,14 @@ pub enum ZoneCommand {
         /// address.
         #[arg(long = "address", value_name = "ADDRESS")]
         addresses: Vec<std::net::IpAddr>,
-        /// A primary of a secondary zone: an address, with a port after it or none for 53. Give it
-        /// once for each primary, one to eight.
+        /// A primary of a secondary zone or of a secondary catalog zone: an address, with a port
+        /// after it or none for 53. Give it once for each primary, one to eight.
         #[arg(long = "primary", value_name = "ADDRESS")]
         primaries: Vec<String>,
+        /// A name under which a secondary catalog zone makes its members, such as
+        /// `partner.example`, or `.` for every name. Give it once for each name, one to 64.
+        #[arg(long = "member-name", value_name = "NAME")]
+        member_names: Vec<String>,
     },
     /// Delete a zone from the running server: its directory in the configuration, in one revision.
     ///
@@ -370,6 +383,11 @@ pub enum ZoneCommand {
     Clock {
         #[command(subcommand)]
         what: ZoneClockCommand,
+    },
+    /// The plan of a secondary catalog zone that waits for you.
+    Catalog {
+        #[command(subcommand)]
+        what: zone_catalog::ZoneCatalogCommand,
     },
 }
 
@@ -507,6 +525,16 @@ pub fn zone(
     command: ZoneCommand,
     roots: impl FnOnce() -> Result<Roots, String>,
 ) -> std::process::ExitCode {
+    zone_with(command, roots, zone_catalog::Input::stdin)
+}
+
+/// [`zone`], where the confirm of `zone catalog release` reads `input`. Only that command calls
+/// it, so no other command locks standard input, which `zone import -` reads.
+fn zone_with(
+    command: ZoneCommand,
+    roots: impl FnOnce() -> Result<Roots, String>,
+    input: impl FnOnce() -> zone_catalog::Input,
+) -> std::process::ExitCode {
     let (word, outcome) = match command {
         ZoneCommand::Tlsa {
             certificate,
@@ -616,19 +644,32 @@ pub fn zone(
             name_server,
             addresses,
             primaries,
+            member_names,
         } => (
             "create",
-            create_kind_checked(kind, name_server.as_deref(), &addresses, &primaries).and_then(
-                |()| {
-                    roots().and_then(|roots| match kind {
-                        CreateKind::Primary => {
-                            create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
-                        }
-                        CreateKind::Secondary => create_secondary(&roots, &zone, &name, &primaries)
-                            .map(|said| println!("{said}")),
-                    })
-                },
-            ),
+            create_kind_checked(
+                kind,
+                name_server.as_deref(),
+                &addresses,
+                &primaries,
+                &member_names,
+            )
+            .and_then(|()| {
+                roots().and_then(|roots| match kind {
+                    CreateKind::Primary => {
+                        create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
+                    }
+                    CreateKind::Secondary => create_secondary(&roots, &zone, &name, &primaries)
+                        .map(|said| println!("{said}")),
+                    CreateKind::Catalog => {
+                        create_catalog(&roots, &zone, &name).map(|said| println!("{said}"))
+                    }
+                    CreateKind::SecondaryCatalog => {
+                        create_secondary_catalog(&roots, &zone, &name, &primaries, &member_names)
+                            .map(|said| println!("{said}"))
+                    }
+                })
+            }),
         ),
         ZoneCommand::Delete { zone } => (
             "delete",
@@ -709,6 +750,15 @@ pub fn zone(
         } => (
             "journal settle-freeze",
             journal_settle_freeze(&zone, not_frozen, frozen_at, roots),
+        ),
+        ZoneCommand::Catalog {
+            what: zone_catalog::ZoneCatalogCommand::Release { zone, digest },
+        } => (
+            "catalog release",
+            roots().and_then(|roots| {
+                zone_catalog::release_zone(&roots, &zone, digest.as_deref(), input)
+                    .map(|said| say(format_args!("{said}")))
+            }),
         ),
         ZoneCommand::Witness { what } => {
             let word = match &what {
@@ -1797,7 +1847,9 @@ fn copy_stop(row: &serde_json::Value) -> Option<&str> {
 /// The lines of `zone list`, from the rows of `GET /api/zones`: the id, the name, the kind, the
 /// state, the serial and the count of records, in columns, and what a zone answers where it is not
 /// served as usual. A frozen zone gives the time of its freeze in UTC. A row with no serial and no
-/// count, such as a stub zone, leaves those columns empty.
+/// count, such as a stub zone, leaves those columns empty. Where a row names a catalog, a column
+/// after the count gives the catalog of each row ([`catalog_of`]). A list with no such row has no
+/// such column.
 fn zone_lines(rows: &[serde_json::Value]) -> String {
     if rows.is_empty() {
         return String::from("no zone\n");
@@ -1810,7 +1862,8 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
     };
     let count =
         |row: &serde_json::Value, key: &str| row.get(key).and_then(serde_json::Value::as_u64);
-    let cells: Vec<[String; 6]> = rows
+    let linked = rows.iter().any(|row| !catalog_of(row).is_empty());
+    let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
             let state = match (text(row, "state").as_str(), row.get("frozen_since")) {
@@ -1830,17 +1883,21 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
                 (Some(records), off) => records_off(&format!("{records} records"), off),
                 (None, _) => String::new(),
             };
-            [
+            let mut cells = vec![
                 text(row, "id"),
                 text(row, "name"),
                 text(row, "kind"),
                 state,
                 serial,
                 records,
-            ]
+            ];
+            if linked {
+                cells.push(catalog_of(row));
+            }
+            cells
         })
         .collect();
-    let mut widths = [0; 6];
+    let mut widths = vec![0; if linked { 7 } else { 6 }];
     for row in &cells {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
@@ -1862,6 +1919,19 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
         lines.push('\n');
     }
     lines
+}
+
+/// The catalog column of a row of `zone list`: `made by Y` where a secondary catalog zone made the
+/// zone (`made_by`), `in catalog X` where a catalog zone of this server lists it (`member_of`), both
+/// where both hold, and empty where neither does.
+fn catalog_of(row: &serde_json::Value) -> String {
+    let id = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+    match (id("made_by"), id("member_of")) {
+        (Some(made_by), Some(member_of)) => format!("made by {made_by}, in catalog {member_of}"),
+        (Some(made_by), None) => format!("made by {made_by}"),
+        (None, Some(member_of)) => format!("in catalog {member_of}"),
+        (None, None) => String::new(),
+    }
 }
 
 /// How many times `zone records` reads the records again from the first page, where they changed
@@ -2088,28 +2158,67 @@ fn create_zone(
 
 /// The refusals of the options of `zone create` that the kind decides, before a request goes. A
 /// secondary zone needs a primary and takes no name server and no address, and a primary takes no
-/// primary.
+/// primary. A catalog zone takes none of them. A secondary catalog zone is a secondary that also
+/// needs a member name, and only it takes one.
 fn create_kind_checked(
     kind: CreateKind,
     name_server: Option<&str>,
     addresses: &[std::net::IpAddr],
     primaries: &[String],
+    member_names: &[String],
 ) -> Result<(), String> {
+    let copies = matches!(kind, CreateKind::Secondary | CreateKind::SecondaryCatalog);
     match kind {
         CreateKind::Primary if !primaries.is_empty() => Err(String::from(
             "--primary is the primary of a secondary zone: add --kind secondary, or take it out",
         )),
+        CreateKind::Catalog
+            if name_server.is_some() || !addresses.is_empty() || !primaries.is_empty() =>
+        {
+            Err(String::from(
+                "--kind catalog takes --name alone: the server builds the records of a catalog \
+                 zone from the zones that name it",
+            ))
+        }
+        _ if kind != CreateKind::SecondaryCatalog && !member_names.is_empty() => Err(String::from(
+            "--member-name is for a secondary catalog zone: add --kind secondary-catalog, or \
+                 take it out",
+        )),
         CreateKind::Secondary if primaries.is_empty() => Err(String::from(
             "--kind secondary needs --primary ADDRESS: the server to copy the zone from",
         )),
-        CreateKind::Secondary if name_server.is_some() || !addresses.is_empty() => {
-            Err(String::from(
-                "--name-server and --address are for a primary: a secondary zone copies its NS record \
+        CreateKind::SecondaryCatalog if primaries.is_empty() => Err(String::from(
+            "--kind secondary-catalog needs --primary ADDRESS: the server to copy the catalog \
+             zone from",
+        )),
+        _ if copies && (name_server.is_some() || !addresses.is_empty()) => Err(String::from(
+            "--name-server and --address are for a primary: a secondary zone copies its NS record \
              from its primary",
-            ))
-        }
+        )),
+        CreateKind::SecondaryCatalog if member_names.is_empty() => Err(String::from(
+            "--kind secondary-catalog needs --member-name NAME: a name under which it makes its \
+             members, or `.` for every name",
+        )),
         _ => Ok(()),
     }
+}
+
+/// `zone create --kind catalog`: `POST /api/zones` with `kind` `catalog`, the id and the name
+/// alone, the keys that the server takes for that kind. Like `create_zone` it sends no `If-Match`
+/// and no key.
+fn create_catalog(roots: &Roots, zone: &str, name: &str) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "create")?;
+    let body = serde_json::json!({"id": id.as_str(), "name": name, "kind": "catalog"}).to_string();
+    let answer = asking(server.change("POST", "/api/zones", &body, None))?;
+    if !answer.ok() {
+        return Err(zone_refused(&answer, "create", &id));
+    }
+    let revision = landed(&answer, "the zone was made")?;
+    Ok(format!(
+        "made catalog zone {id} for {name} as revision {revision}. It lists each zone whose \
+         zone.toml names it in `catalog`: `tadoru zone list` shows them"
+    ))
 }
 
 /// `zone create --kind secondary`: `POST /api/zones` with `kind` `secondary` and the primaries,
@@ -2121,25 +2230,60 @@ fn create_secondary(
     name: &str,
     primaries: &[String],
 ) -> Result<String, String> {
-    let id = zone_id(zone)?;
-    let server = zone_server(roots, "create")?;
-    let body = serde_json::json!({
-        "id": id.as_str(),
-        "name": name,
-        "kind": "secondary",
-        "primaries": primaries,
-    })
-    .to_string();
-    let answer = asking(server.change("POST", "/api/zones", &body, None))?;
-    if !answer.ok() {
-        return Err(zone_refused(&answer, "create", &id));
-    }
-    let revision = landed(&answer, "the zone was made")?;
+    let (id, revision) = post_copy(roots, zone, name, primaries, None)?;
     Ok(format!(
         "made secondary zone {id} for {name} from {} as revision {revision}. It serves nothing \
          until its first transfer ends: `tadoru zone list` shows it as unloaded until then",
         primaries.join(", ")
     ))
+}
+
+/// `zone create --kind secondary-catalog`: the body of a secondary with `kind`
+/// `secondary_catalog` and `member_names`. The members come with the sync after the first
+/// transfer of the catalog, not when this returns.
+fn create_secondary_catalog(
+    roots: &Roots,
+    zone: &str,
+    name: &str,
+    primaries: &[String],
+    member_names: &[String],
+) -> Result<String, String> {
+    let (id, revision) = post_copy(roots, zone, name, primaries, Some(member_names))?;
+    Ok(format!(
+        "made secondary catalog zone {id} for {name} from {} as revision {revision}. It makes \
+         members under {} once its first transfer ends: `tadoru zone list` shows them",
+        primaries.join(", "),
+        member_names.join(", ")
+    ))
+}
+
+/// `POST /api/zones` of a zone that copies its records from `primaries`: a secondary zone, or a
+/// secondary catalog zone where `member_names` is given. The id and the revision it landed as.
+fn post_copy(
+    roots: &Roots,
+    zone: &str,
+    name: &str,
+    primaries: &[String],
+    member_names: Option<&[String]>,
+) -> Result<(zone::ZoneId, u64), String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "create")?;
+    let mut body = serde_json::json!({
+        "id": id.as_str(),
+        "name": name,
+        "kind": "secondary",
+        "primaries": primaries,
+    });
+    if let Some(names) = member_names {
+        body["kind"] = serde_json::json!("secondary_catalog");
+        body["member_names"] = serde_json::json!(names);
+    }
+    let answer = asking(server.change("POST", "/api/zones", &body.to_string(), None))?;
+    if !answer.ok() {
+        return Err(zone_refused(&answer, "create", &id));
+    }
+    let revision = landed(&answer, "the zone was made")?;
+    Ok((id, revision))
 }
 
 /// `zone refresh --full`: `POST /api/zones/{id}/refresh` with `{"full": true}`, which asks a
@@ -2459,3 +2603,8 @@ mod secondary_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/zone_convert_secondary.rs"]
 mod convert_secondary_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/zone_catalog.rs"]
+mod catalog_tests;

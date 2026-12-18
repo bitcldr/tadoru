@@ -1,8 +1,9 @@
-//! A secondary catalog zone through the built binary. `POST /api/zones` over the socket makes one
-//! of a fake primary on loopback, which serves a catalog of one member and the member zone. The
-//! refresh task of the binary copies the catalog, its sync makes the member, the member copies its
-//! zone and answers for it, and the read of the catalog shows the report of the task. A release
-//! reaches the task and gets its answer.
+//! A secondary catalog zone through the built binary. `tadoru zone create --kind
+//! secondary-catalog` makes one of a fake primary on loopback, which serves a catalog of one member
+//! and the member zone. The refresh task of the binary copies the catalog, its sync makes the
+//! member, the member copies its zone and answers for it, and the read of the catalog shows the
+//! report of the task. `tadoru zone list` names the catalog of the member, and `tadoru zone catalog
+//! release` reaches the task and prints its answer.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -21,7 +22,7 @@ use dns_proto::{
 mod common;
 mod witness;
 
-use witness::{logged, started_on, stop};
+use witness::{command, logged, said, started_on, stop};
 
 /// The apex of the catalog that the fake primary serves, and the one member that it lists.
 const CATALOG: &str = "catalog.example.";
@@ -231,12 +232,32 @@ fn the_binary_syncs_a_secondary_catalog_and_answers_a_release() {
     std::fs::create_dir_all(&roots.runtime.path).expect("the runtime root can be made");
     let (server, listen) = started_on(dir.path(), 0, None);
     let runtime = &roots.runtime.path;
-    let body = format!(
-        r#"{{"id": "catalog-example", "name": "catalog.example", "kind": "secondary_catalog",
-             "primaries": ["{primary}"], "member_names": ["example.com"]}}"#
+    let primary = primary.to_string();
+    let made = command(
+        dir.path(),
+        &[
+            "zone",
+            "create",
+            "catalog-example",
+            "--name",
+            "catalog.example",
+            "--kind",
+            "secondary-catalog",
+            "--primary",
+            &primary,
+            "--member-name",
+            "example.com",
+        ],
     );
-    let (status, answer) = on_socket(runtime, "POST", "/api/zones", &body);
-    assert!(status.contains(" 200 "), "{status} {answer}");
+    assert!(made.status.success(), "{}", said(&made));
+    assert!(
+        said(&made).starts_with(&format!(
+            "made secondary catalog zone catalog-example for catalog.example from {primary} as \
+             revision "
+        )),
+        "{}",
+        said(&made)
+    );
 
     let end = Instant::now() + Duration::from_secs(60);
     let member = loop {
@@ -275,18 +296,59 @@ fn the_binary_syncs_a_secondary_catalog_and_answers_a_release() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
-    let zeros = "0".repeat(64);
-    let (status, answer) = on_socket(
-        runtime,
-        "POST",
-        "/api/zones/catalog-example/catalog/release",
-        &format!(r#"{{"digest": "{zeros}"}}"#),
+    let listed = command(dir.path(), &["zone", "list"]);
+    assert!(listed.status.success(), "{}", said(&listed));
+    let lines = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let line_of = |id: &str| {
+        lines
+            .lines()
+            .find(|line| line.starts_with(&format!("{id} ")))
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        line_of("catalog-example")
+            .starts_with("catalog-example catalog.example. secondary_catalog "),
+        "{lines}"
     );
-    assert!(status.contains(" 409 "), "{status} {answer}");
+    let member_id = member["id"].as_str().expect("an id");
+    assert!(
+        line_of(member_id).ends_with(" made by catalog-example"),
+        "{lines}"
+    );
+
+    let none = command(
+        dir.path(),
+        &["zone", "catalog", "release", "catalog-example"],
+    );
+    assert!(none.status.success(), "{}", said(&none));
     assert_eq!(
-        json(&answer)["type"],
-        "/problems/catalog-not-held",
-        "{answer}"
+        said(&none),
+        "no plan of catalog zone catalog-example waits, so nothing was released. Its state is \
+         valid\n"
+    );
+    let zeros = "0".repeat(64);
+    let refused = command(
+        dir.path(),
+        &[
+            "zone",
+            "catalog",
+            "release",
+            "catalog-example",
+            "--digest",
+            &zeros,
+        ],
+    );
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert!(
+        said(&refused).starts_with(
+            "tadoru zone catalog release: no plan of catalog zone catalog-example waits for a \
+             release. Nothing changed"
+        ),
+        "{}",
+        said(&refused)
     );
     stop(server);
 }

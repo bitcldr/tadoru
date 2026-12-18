@@ -63,6 +63,7 @@ one command's own.
 | `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone convert`      | Needs it. The server changes the kind of the zone               |
 | `zone refresh`      | Needs it. The server refreshes the stub or secondary zone       |
+| `zone catalog release` | Needs it. The server applies the plan of the catalog zone    |
 | `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone checkpoint`   | Works. The server makes the checkpoint at once                  |
 | `zone import`       | Works. The server imports the master file. `--merge` needs the server running |
@@ -664,6 +665,7 @@ Use `tadoru zone` to do these things:
 - print a record that a tool computes;
 - list the zones of the running server, and print the records of one;
 - make a zone in the running server, delete one, or turn one on or off;
+- make a catalog zone, and release the plan of a secondary catalog zone that waits for you;
 - take a zone out of the configuration as one master file, and put one in;
 - write the updates of a zone into its files;
 - freeze a zone for a hand edit, and thaw it;
@@ -688,12 +690,13 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone list`   | none                                             | `--json`                                                                 |
 | `zone records` | A zone, by its directory under `zones/`         | `--json`                                                                 |
 | `zone change` | A zone, by its directory under `zones/`          | `--add`, `--remove`, `--off`, `--on`, `--ttl`, `--replace`, `--comment`, `--no-comment`, `--expires`, `--no-expires` |
-| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--kind`, `--name-server`, `--address`, `--primary`        |
+| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--kind`, `--name-server`, `--address`, `--primary`, `--member-name` |
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
 | `zone convert` | A zone, by its directory under `zones/`        | `--kind`, `--name-server`, `--address`, `--serial`, `--primary`, `--server`, `--id`, `--check` |
 | `zone refresh` | A stub or secondary zone, by its directory under `zones/` | `--full`                                                  |
+| `zone catalog release` | A secondary catalog zone, by its directory under `zones/` | `--digest`                                        |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--serial`, `--replace`, `--merge`, `--replace-sets`        |
 | `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
@@ -843,7 +846,8 @@ of more.zone`, and the text of the line follows.
 its kind and its state. It holds its serial and its count of records, with how many of them `;off`
 lines turn off. The kind is `primary`, `secondary` for a zone that copies its records from a primary
 by zone transfer, or `stub` for a stub zone where the server lists those, with no serial and no
-count. The state is `dynamic` for a zone with an update policy, `frozen` with the
+count. A catalog zone is `catalog`, and a secondary catalog zone is `secondary_catalog`, the word of
+the API. The state is `dynamic` for a zone with an update policy, `frozen` with the
 time of the freeze in UTC, or `static`. A secondary zone that holds no copy yet is `unloaded`, and one whose
 copy expired is `expired`. An unloaded zone has no serial and no count. An expired one keeps the serial of its copy and has no count. The line of each ends with the reason that
 the server gives. The state of the copy of a secondary zone that serves, `fresh`, `due` or
@@ -868,6 +872,19 @@ $ tadoru zone list
 ns1-copy  ns1.example.  secondary  static    serial 41  9 records
 new-copy  new.example.  secondary  unloaded                        the secondary zone holds no copy yet, so it answers SERVFAIL for every name until a copy from its primaries loads
 old-copy  old.example.  secondary  expired   serial 7              the copy of the secondary zone passed its deadline with no check of its primaries that worked, so it answers SERVFAIL for every name until a check works or a new copy loads
+```
+
+Where a zone is in a catalog, the list has one more column, after the count of records. It says
+`in catalog X` where the catalog zone `X` of this server lists the zone, and `made by Y` where the
+secondary catalog zone `Y` made it. A zone can have both. A list where no zone is in a catalog has
+no such column. `--json` gives the two as `member_of` and `made_by`.
+
+```
+$ tadoru zone list
+catalog      catalog.invalid.          catalog            static  serial 3   3 records
+lab-test     lab.test.                 primary            static  serial 1   2 records  in catalog catalog
+partner      catalog.partner.example.  secondary_catalog  static  serial 41  5 records
+www-partner  www.partner.example.      secondary          static  serial 9   3 records  made by partner
 ```
 
 `zone records` prints the records of a zone of the running server, one line of a master file each.
@@ -999,9 +1016,24 @@ until its first transfer ends, so `zone list` shows it as `unloaded` until then.
 refuses the zone, such as for a ninth primary or an address that it cannot read, the command prints
 its words.
 
+`zone create --kind catalog` makes a [catalog zone](zones.md#catalog-zones), and takes `--name`
+alone. The command sends the id, the name and the kind, and the server writes a `zone.toml`
+alone. A zone joins the catalog with `catalog` in its own `zone.toml`.
+
+`zone create --kind secondary-catalog --primary ADDRESS --member-name NAME` makes a [secondary
+catalog zone](zones.md#a-secondary-catalog-zone), which copies the catalog zone of its primaries.
+Its sync makes a member zone for each zone that the catalog lists under a member name. Give
+`--member-name` once for each name, one to 64, or `.` for every name. It takes `--primary` as a
+secondary zone does, and no `--name-server` and no `--address`. The command sends the id, the name,
+the kind `secondary_catalog`, the primaries and the member names. It makes at most 50 members:
+`max_members` of its `zone.toml` changes that. Only a secondary catalog zone takes `--member-name`,
+and the command refuses it on another kind before it sends anything.
+
 ```bash
 tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
 tadoru zone create corp --name corp.example --kind secondary --primary 10.0.0.53 --primary 10.0.0.54:5353
+tadoru zone create catalog --name catalog.invalid --kind catalog
+tadoru zone create partner --name catalog.partner.example --kind secondary-catalog --primary 192.0.2.53 --member-name partner.example
 tadoru zone disable lab
 tadoru zone enable lab
 tadoru zone delete lab
@@ -1078,6 +1110,38 @@ tadoru zone convert lab --kind stub --primary 192.0.2.1
 tadoru zone convert corp --kind secondary --primary 192.0.2.1
 tadoru zone refresh lab
 tadoru zone refresh corp --full
+```
+
+`zone catalog release` releases the plan of a secondary catalog zone that waits for you. A plan
+waits where it removes at least 3 members and more than half of them, or where the members changed
+by another way, such as a rollback. [What holds a sync back](zones.md#a-secondary-catalog-zone) has
+the rules. The command reads the zone and prints the plan: why it waits, its serial, its counts and
+its digest. Then it asks, on standard error. `y` or `yes` sends the release with the digest of that
+plan, and any other answer sends nothing and fails. Where standard input is not a terminal, the
+command asks nothing, sends nothing and fails, and it prints the command to run with `--digest`.
+Where no plan waits, the command prints the state of the catalog and sends nothing. Where the zone
+is not a secondary catalog zone, it says so and sends nothing.
+
+```
+$ tadoru zone catalog release partner
+catalog zone partner holds a plan that waits for you, because it removes at least 3 of its members and more than half of them
+serial 2026113002: 0 to add, 12 to remove, 1 to change, of 20 members in force
+digest ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12
+release this plan of catalog zone partner? [y/N] y
+released the plan of catalog zone partner as revision 412: 0 added, 12 removed, 1 changed
+```
+
+`--digest HEX` sends the release of that digest at once, with no read and no question, for a script.
+The digest is 64 hex digits, and the command refuses another text before it sends anything. The
+server applies the plan of that digest alone. Where the plan changed after the read, the server
+refuses the release and gives the plan of now, and the command prints it. Read it, and run the
+command again where you want it. Where a daily bound of the syncs holds the catalog, or the task is
+busy, the command prints the words of the server and the wait that it names. Where the outcome is
+not known, or no answer comes, the command says so. A release names one digest, so a release sent
+again never applies a second plan: run the command again, and it shows whether a plan still waits.
+
+```bash
+tadoru zone catalog release partner --digest ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12
 ```
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
