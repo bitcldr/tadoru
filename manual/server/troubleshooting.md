@@ -2717,6 +2717,15 @@ transfer is the table that holds transfer.allow, and a body changes the list by 
 Send the list instead. The check of the file refuses some lists with 422, with its own message:
 a list of 17 rules, a rule with no `from`, and a `from` of more than 64 networks.
 
+A body that names one member twice in one object, such as `"from"` twice in one rule, is refused
+with 400 on every file, and so is a body with two names of one setting, such as `transfer.allow`
+and `'transfer'.allow`:
+
+```
+the body names from twice in one object, and a change names each member once
+transfer.allow and 'transfer'.allow name the same setting, and a change names each setting once
+```
+
 A `PATCH` that sends a list of tables writes one block per entry in the place of the blocks of the
 file. These lists are:
 
@@ -2738,7 +2747,9 @@ second is a block with a table under it, such as a `[forward.x]` header or a dot
 `x.y = 1`, which no forward takes. Rewrite the entries in the file as `[[forward]]` blocks, with
 `tadoru config edit` or a `PUT` of the whole file, and send the `PATCH` again. An empty list on a
 file that holds `forward = []` is no change, and is not refused. The same holds for each list of
-`blocking.toml` and of `clients.toml`, with its own name in the message.
+`blocking.toml` and of `clients.toml`, with its own name in the message. A list on one line under
+a table header, such as `allow = [{ from = [...] }]` under `[transfer]` of `zone.toml`, is not
+refused: the blocks take its place, and the same list sent back is no change.
 
 A key that a block does not take is refused by its place, such as `forward[0].nosuch` or
 `source[0].nosuch`, and the message lists the keys that the block takes.

@@ -2295,7 +2295,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
@@ -2403,7 +2403,7 @@ line sends it.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |

@@ -30,6 +30,9 @@
 //!   names the table that holds a list of tables, in any spelling of its key path: `transfer` of
 //!   `zone.toml` and `zones.transfer` of `server.toml` ([`HELD_TABLES`]). Such a member is refused
 //!   whatever its value, and no payload holds one. The list itself, `transfer.allow`, is taken.
+//! - A body that names one member twice in one object, at any depth, is refused, and so is a body
+//!   whose two names read as one key path, such as `update.allow` and `'update'.allow`
+//!   ([`repeats`]). No payload holds either.
 //! - A list of objects is taken at a name that reads, as a key path, as a list of tables of the
 //!   file, in any spelling, such as `'transfer'.allow`.
 //! - `member` and `group` of `zone.toml`, in any spelling ([`WHOLE_TABLES`]), take any value: an
@@ -189,6 +192,76 @@ pub fn held_table(file: &str, name: &str) -> bool {
         .any(|(held, table)| file_name == Some(*held) && keys.iter().eq(table.iter()))
 }
 
+/// Whether the JSON `body` names one member twice in one object, at any depth, or two names of its
+/// top object read as one TOML key path. A body that does not read as JSON repeats no key path.
+/// The members are found by a walk of the text, token by token, rather than as the route finds
+/// them.
+pub fn repeats(body: &str) -> bool {
+    /// Whether the JSON text `text` repeats a member in any object, by a walk of its tokens.
+    fn repeated_in(text: &str) -> bool {
+        // A stack of the names of each open object, and whether the next string is a name.
+        let mut objects: Vec<std::collections::HashSet<String>> = Vec::new();
+        let mut kinds: Vec<char> = Vec::new();
+        let mut expect_name = false;
+        let mut chars = text.char_indices();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '{' => {
+                    objects.push(std::collections::HashSet::new());
+                    kinds.push('{');
+                    expect_name = true;
+                }
+                '[' => {
+                    kinds.push('[');
+                    expect_name = false;
+                }
+                '}' => {
+                    objects.pop();
+                    kinds.pop();
+                    expect_name = false;
+                }
+                ']' => {
+                    kinds.pop();
+                    expect_name = false;
+                }
+                ',' => expect_name = kinds.last() == Some(&'{'),
+                '"' => {
+                    let mut read =
+                        serde_json::Deserializer::from_str(&text[at..]).into_iter::<String>();
+                    let Some(Ok(string)) = read.next() else {
+                        return false;
+                    };
+                    let length = read.byte_offset();
+                    for _ in 1..text[at..at + length].chars().count() {
+                        chars.next();
+                    }
+                    if expect_name {
+                        if let Some(names) = objects.last_mut()
+                            && !names.insert(string)
+                        {
+                            return true;
+                        }
+                        expect_name = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    if repeated_in(body) {
+        return true;
+    }
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let paths: Vec<Vec<String>> = object.keys().filter_map(|name| key_path(name)).collect();
+    let mut unique = paths.clone();
+    unique.sort();
+    unique.dedup();
+    unique.len() != paths.len()
+}
+
 /// Whether `name`, read as a TOML key path, is a list of tables of `file`.
 fn takes_tables(file: &str, name: &str) -> bool {
     let Some(keys) = key_path(name) else {
@@ -232,6 +305,7 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
                             || (whole_table(input.file, name) && carriable_whole(value))
                     })
                     && !object.keys().any(|name| held_table(input.file, name))
+                    && !repeats(&input.body)
             });
             assert!(
                 !input.json || model.is_none(),
@@ -241,6 +315,10 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
         }
     };
     assert!(input.json, "a body not sent as JSON gave {payload:?}");
+    assert!(
+        !repeats(&input.body),
+        "a body that repeats a member gave {payload:?}"
+    );
     let object = object.expect("a payload from a body that is no JSON object");
     let members = match &payload {
         Payload::Batch(members) => {

@@ -542,3 +542,41 @@ async fn a_bad_list_of_forwards_is_refused_whole() {
     assert_eq!(server_text(&manager), held);
     assert_eq!(manager.generations().current().unwrap(), before);
 }
+
+/// A body that names one member twice in one object, at the top or inside an entry of a list, or
+/// two names that read as one setting, is a 400 on every file, and nothing is written. The read of
+/// JSON keeps the last copy alone, so the change that runs would not be the one that was sent.
+/// Breaks: `repeated_member` and `one_setting_twice` that never refuse. Control: the setting
+/// named once.
+#[tokio::test]
+async fn a_member_or_a_setting_named_twice_is_refused() {
+    let (_dir, router, manager) = served();
+    let held = server_text(&manager);
+    let before = manager.generations().current().unwrap();
+    for (body, words) in [
+        (
+            r#"{"max_retries": 5, "max_retries": 6}"#,
+            "names max_retries twice",
+        ),
+        (
+            r#"{"forward": [{"suffix": "a.lan", "suffix": "b.lan", "to": ["192.0.2.1"]}]}"#,
+            "names suffix twice",
+        ),
+        (
+            r#"{"max_retries": 5, "'max_retries'": 6}"#,
+            "name the same setting",
+        ),
+        (
+            r#"{"zones.retry": 60, "\"zones\".retry": 90}"#,
+            "name the same setting",
+        ),
+    ] {
+        let (status, answer) = call(&router, patch(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert!(answer.contains(words), "{body}: {answer}");
+    }
+    assert_eq!(manager.generations().current().unwrap(), before);
+    assert_eq!(server_text(&manager), held);
+    let (status, answer) = call(&router, patch(r#"{"max_retries": 6}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}

@@ -273,3 +273,45 @@ async fn the_text_of_the_file_has_no_gate_defaults() {
     assert!(!answer.body.contains("gate_defaults"));
     toml::from_str::<config::raw::Blocking>(&answer.body).unwrap();
 }
+
+/// A read sent back with `gate_defaults` and a member named twice, or two names of one setting, is
+/// a 400 on `PATCH` and on the check, though the drop of `gate_defaults` writes the body again from
+/// its read, which keeps the last copy alone. The revision and the file do not move. Break: the
+/// drop that writes the body again before the check of a name twice. Control: the same body with
+/// each name once.
+#[tokio::test]
+async fn gate_defaults_beside_a_name_twice_is_refused() {
+    let (_dir, state, manager, _) = crate::testing::served();
+    replaced(&manager, FILE);
+    let socket = crate::testing::router(state, crate::Door::Socket);
+    let read = call(&socket, ask("GET", &[], "", true)).await.json();
+    let gates = read["gate_defaults"].to_string();
+    let before = (running(&manager), text(&manager));
+    for (body, words) in [
+        (
+            format!(r#"{{"gate_defaults": {gates}, "bypass": ["192.0.2.7"], "bypass": []}}"#),
+            "names bypass twice",
+        ),
+        (
+            format!(r#"{{"gate_defaults": {gates}, "bypass": ["192.0.2.7"], "'bypass'": []}}"#),
+            "name the same setting",
+        ),
+    ] {
+        let mut check = ask("POST", &[JSON], &body, true);
+        *check.uri_mut() = "/api/blocking/check".parse().unwrap();
+        for request in [ask("PATCH", &[JSON], &body, true), check] {
+            let answer = call(&socket, request).await;
+            assert_eq!(
+                answer.status,
+                StatusCode::BAD_REQUEST,
+                "{body}: {}",
+                answer.body
+            );
+            assert!(answer.body.contains(words), "{}", answer.body);
+        }
+    }
+    assert_eq!((running(&manager), text(&manager)), before);
+    let once = format!(r#"{{"gate_defaults": {gates}, "bypass": ["192.0.2.7"]}}"#);
+    let answer = call(&socket, ask("PATCH", &[JSON], &once, true)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+}

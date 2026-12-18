@@ -186,18 +186,24 @@ fn an_empty_inline_list_under_a_table_gives_way_to_the_blocks() {
     assert!(refused.contains("Send the whole file"), "{refused}");
 }
 
-/// The rules written inline, or under an inline table, are not replaced: the file is sent whole.
+/// The rules under an inline table are not replaced: the file is sent whole. A list of inline
+/// tables under a `[transfer]` header gives way to the blocks, as an empty one does.
 #[test]
 fn rules_written_inline_are_not_replaced() {
-    for text in [
+    let refused = edit(
+        ZONE,
         "name = \"home.arpa\"\ntransfer = { allow = [] }\n",
-        "name = \"home.arpa\"\n[transfer]\nallow = [{ from = [\"192.0.2.53\"] }]\n",
-    ] {
-        let refused = edit(ZONE, text, "transfer.allow", Some(ONE))
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("Send the whole file"), "{refused}");
-    }
+        "transfer.allow",
+        Some(ONE),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("Send the whole file"), "{refused}");
+    let inline = "name = \"home.arpa\"\n[transfer]\nallow = [{ from = [\"192.0.2.53\"] }]\n";
+    assert_eq!(
+        edit(ZONE, inline, "transfer.allow", Some(ONE)).unwrap(),
+        "name = \"home.arpa\"\n[transfer]\n\n[[transfer.allow]]\nfrom = [\"203.0.113.7\"]\n"
+    );
 }
 
 const NAME: &str = "name = \"home.arpa\"\n";
@@ -377,4 +383,46 @@ fn an_unset_of_the_rules_of_zones_keeps_a_header_of_its_table() {
     let written = server(text, None);
     assert_eq!(written, "[zones]\ndefault_ttl = 600\n\n[zones.transfer]\n");
     assert!(server_rules(&written).rules().is_empty());
+}
+
+/// A list on one line under `[transfer]` whose rules name `encrypted` and `client_certificate`
+/// gives way to blocks that keep both keys of each rule, and the same list sent back keeps the
+/// text. Break: a block that leaves out every key with a default, so `encrypted = true` goes.
+/// Control: the check of the file reads the conditions of each rule.
+#[test]
+fn an_inline_list_keeps_the_conditions_of_each_rule() {
+    let pin = dns_proto::KeyPin::new([7; 32]).to_string();
+    let rule = |from: &str| {
+        format!("{{ from = [\"{from}\"], encrypted = true, client_certificate = [\"{pin}\"] }}")
+    };
+    let text = format!(
+        "name = \"home.arpa\"\n[transfer]\nallow = [{}, {}]\n",
+        rule("192.0.2.53"),
+        rule("198.51.100.7")
+    );
+    let same = format!("[{}, {}]", rule("192.0.2.53"), rule("198.51.100.7"));
+    assert_eq!(zone(&text, Some(&same)), text);
+    let changed = zone(
+        &text,
+        Some(&format!(
+            "[{}, {}]",
+            rule("192.0.2.54"),
+            rule("198.51.100.7")
+        )),
+    );
+    assert!(!changed.contains("allow = ["), "{changed}");
+    assert_eq!(
+        changed.matches("[[transfer.allow]]").count(),
+        2,
+        "{changed}"
+    );
+    assert_eq!(changed.matches("encrypted = true").count(), 2, "{changed}");
+    assert_eq!(
+        changed
+            .matches(&format!("client_certificate = [\"{pin}\"]"))
+            .count(),
+        2,
+        "{changed}"
+    );
+    crate::check_file(Path::new(ZONE), &changed).unwrap();
 }

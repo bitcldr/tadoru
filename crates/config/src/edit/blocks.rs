@@ -241,6 +241,19 @@ fn blocks_in_text(
                         .ok_or_else(not_blocks)?,
                 );
             }
+            // A list of inline tables under a table, as `allow = [{ from = [...] }]` of
+            // `[update]`, gives way to the blocks too, so a list that a read gave goes back. One
+            // that checks to the list of the file keeps the text, as blocks do.
+            Some(toml_edit::Item::Value(toml_edit::Value::Array(inline)))
+                if !parents.is_empty() && inline.iter().all(toml_edit::Value::is_inline_table) =>
+            {
+                cuts.push(
+                    inline
+                        .span()
+                        .and_then(|span| line_of(original, span, Before::Key))
+                        .ok_or_else(not_blocks)?,
+                );
+            }
             Some(_) => return Err(not_blocks()),
         }
         held = !parents.is_empty() && !holder.is_implicit() && !holder.is_dotted();

@@ -11,6 +11,9 @@ use std::path::Path;
 use crate::error::ConfigError;
 
 mod blocks;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod depth_tests;
 mod profiles;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -256,6 +259,15 @@ pub(crate) fn set_in_text(
         ));
     }
 
+    // A key that the file holds at the same value, in another spelling, such as `'36h'` for
+    // `"36h"`, keeps the text, so a read sent back spends no revision.
+    if let Some(held) = value_at(&document, &path)
+        && let Some(sent) = item.as_value()
+        && same_value(held, sent)
+    {
+        return Ok(text.to_string());
+    }
+
     // A table with no header of its own, which holds only tables: the header of a list of tables
     // under it made it, as `[[zones.transfer.allow]]` makes `zones` in the file as it ships. Where
     // the file documents the table with a commented header and the commented line of the key, both
@@ -288,6 +300,11 @@ pub(crate) fn set_in_text(
         && one_key_joined(live, &document, &parsed, parent, key)
     {
         return Ok(uncommented);
+    }
+
+    // A key under a table that the file writes inline goes in place, as a key of its table.
+    if under_inline(&document, &path) {
+        return set_inside(file, text, setting, &path, value);
     }
 
     // A dotted setting reaches into a table. One level at a time, and a name that is not a table is
@@ -342,6 +359,53 @@ pub(crate) fn set_in_text(
     Ok(document.to_string())
 }
 
+/// Whether a table on the way of the keys of `path` in `document` is written inline, such as
+/// `aging` of `[update]` in `aging = { ... }`.
+fn under_inline(document: &toml_edit::DocumentMut, path: &[String]) -> bool {
+    let Some((_, parents)) = path.split_last() else {
+        return false;
+    };
+    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    for parent in parents {
+        match table.get(parent) {
+            Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(_))) => return true,
+            Some(item) => match item.as_table_like() {
+                Some(inner) => table = inner,
+                None => return false,
+            },
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The value that the keys of `path` reach in `document`, through tables of any layout, or `None`
+/// where they reach none.
+fn value_at<'d>(
+    document: &'d toml_edit::DocumentMut,
+    path: &[String],
+) -> Option<&'d toml_edit::Value> {
+    let (last, parents) = path.split_last()?;
+    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    for parent in parents {
+        table = table.get(parent)?.as_table_like()?;
+    }
+    table.get(last)?.as_value()
+}
+
+/// Whether two TOML values are the same value, whatever their spelling: the quotes of a string,
+/// the form of a number, the whitespace and the comments around them.
+fn same_value(held: &toml_edit::Value, sent: &toml_edit::Value) -> bool {
+    let read = |value: &toml_edit::Value| {
+        let mut bare = value.clone();
+        bare.decor_mut().clear();
+        toml::from_str::<toml::Table>(&format!("value = {bare}"))
+            .ok()
+            .and_then(|mut table| table.remove("value"))
+    };
+    matches!((read(held), read(sent)), (Some(held), Some(sent)) if held == sent)
+}
+
 /// One setting taken out of a file's text, with everything else left alone, so its default
 /// applies.
 ///
@@ -352,11 +416,12 @@ pub(crate) fn set_in_text(
 /// `documented`, the default text of the file, comments out the setting in one line, that line
 /// comes back in the place of the setting, unless the file still holds such a line of its own.
 ///
-/// A setting at the top of the file, or a key of one `[table]` by its dotted name. The header of
-/// the table stays, also where the table is then empty. A file that does not hold the setting
-/// comes back as it is. A setting that is a table itself, a key of a table that the file writes
-/// as dotted keys, as an inline table or as an array of tables, and a key deeper than one table
-/// are refused.
+/// A setting at the top of the file, or a key of one `[table]` or of a table inside one, such as
+/// `[update.aging]`, by its dotted name. The header of the table stays, also where the table is
+/// then empty. A file that does not hold the setting comes back as it is. A setting that is a table
+/// itself, a key of a table that the file writes as an array of tables, and a key deeper than two
+/// tables are refused. A key of a table that the file writes inline or as dotted keys goes out in
+/// place ([`unset_inside`]).
 pub(crate) fn unset_in_text(
     file: &Path,
     text: &str,
@@ -374,25 +439,41 @@ pub(crate) fn unset_in_text(
     })?;
     let names: Vec<&str> = path.iter().map(toml_edit::Key::get).collect();
     let refused = |why: &str| -> ConfigError { ConfigError::invalid(file, setting, why) };
-    let (table, key) = match names.as_slice() {
-        [key] => (document.as_table(), *key),
-        [parent, key] => match document.as_table().get(parent) {
+    let Some((key, parents)) = names.split_last() else {
+        return Err(refused("names no key"));
+    };
+    let key = *key;
+    if parents.len() > 2 {
+        return Err(refused(
+            "names a key deeper than two tables, and only a setting at the top of a file, of one \
+             table or of a table inside one can be put back to its default",
+        ));
+    }
+    // Each table on the way is a table of its own: a header, or the table that a header of a table
+    // inside it makes, as `[update.aging]` makes `update`.
+    let mut table = document.as_table();
+    for (depth, parent) in parents.iter().enumerate() {
+        match table.get(parent) {
             None => return Ok(text.to_string()),
-            Some(toml_edit::Item::Table(table)) if !table.is_dotted() => (table, *key),
+            Some(toml_edit::Item::Table(inner)) if !inner.is_dotted() => table = inner,
+            // A table that the file writes inline or as dotted keys, as `update = { ... }` or
+            // `aging = { refresh_interval = "3d" }` under `[update]`: the key goes out of it in
+            // place.
+            Some(
+                toml_edit::Item::Table(_)
+                | toml_edit::Item::Value(toml_edit::Value::InlineTable(_)),
+            ) => {
+                return unset_inside(file, text, setting, &names);
+            }
             Some(_) => {
+                let place = parents[..=depth].join(".");
                 return Err(refused(&format!(
-                    "names a key of {parent}, which this file does not write as one [{parent}] \
+                    "names a key of {place}, which this file does not write as one [{place}] \
                      table, so the key cannot be taken out alone"
                 )));
             }
-        },
-        _ => {
-            return Err(refused(
-                "names a key deeper than one table, and only a setting at the top of a file or of \
-                 one table can be put back to its default",
-            ));
         }
-    };
+    }
     let Some((found, item)) = table.get_key_value(key) else {
         return Ok(text.to_string());
     };
@@ -451,11 +532,9 @@ pub(crate) fn unset_in_text(
     // What is left reads, and its table holds every other setting and none of this one.
     let left = crate::toml_text::spanned(changed.as_str())
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
-    let left_table = match names.as_slice() {
-        [_] => Some(left.as_table()),
-        [parent, _] => left.get(parent).and_then(toml_edit::Item::as_table),
-        _ => None,
-    };
+    let left_table = parents.iter().try_fold(left.as_table(), |table, parent| {
+        table.get(parent).and_then(toml_edit::Item::as_table)
+    });
     if !left_table.is_some_and(|left| !left.contains_key(key) && left.len() + 1 == table.len())
         || left.as_table().len() + usize::from(names.len() == 1) != document.as_table().len()
     {
@@ -464,6 +543,210 @@ pub(crate) fn unset_in_text(
         ));
     }
     Ok(changed)
+}
+
+/// The text with the key at `names` taken out of a table that the file writes inline or as
+/// dotted keys inside another table, with the rest of the document as it was. A dotted table that
+/// the key leaves empty stays as an empty inline table, because an empty table can mean something,
+/// as an empty `[update.aging]` does. What is left reads as the old text without that one key,
+/// which the check below holds, so a layout that the edit would change otherwise is refused.
+fn unset_inside(
+    file: &Path,
+    text: &str,
+    setting: &str,
+    names: &[&str],
+) -> Result<String, ConfigError> {
+    let refused = || {
+        ConfigError::invalid(
+            file,
+            setting,
+            "could not be taken out alone, and the file is left as it is",
+        )
+    };
+    let Some((key, parents)) = names.split_last() else {
+        return Err(refused());
+    };
+    let Some((inner, outer)) = parents.split_last() else {
+        return Err(refused());
+    };
+    let mut document = crate::toml_text::editable(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    for parent in outer {
+        let Some(next) = table
+            .get_mut(parent)
+            .and_then(toml_edit::Item::as_table_like_mut)
+        else {
+            return Ok(text.to_string());
+        };
+        table = next;
+    }
+    let Some(holder_item) = table.get_mut(inner) else {
+        return Ok(text.to_string());
+    };
+    let dotted = holder_item
+        .as_table()
+        .is_some_and(toml_edit::Table::is_dotted);
+    let Some(holder) = holder_item.as_table_like_mut() else {
+        return Ok(text.to_string());
+    };
+    match holder.get(key) {
+        None => return Ok(text.to_string()),
+        Some(item) if !item.is_value() || item.is_inline_table() => {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                "is a table, and only a value can be put back to its default",
+            ));
+        }
+        Some(_) => {}
+    }
+    holder.remove(key);
+    if dotted && holder.is_empty() {
+        *holder_item = toml_edit::value(toml_edit::InlineTable::new());
+    }
+    let changed = splice(text, &document.to_string());
+    let read = |text: &str| toml::from_str::<toml::Table>(text).ok();
+    let (Some(mut before), Some(after)) = (read(text), read(&changed)) else {
+        return Err(refused());
+    };
+    let mut at = &mut before;
+    for parent in parents {
+        let Some(toml::Value::Table(inner)) = at.get_mut(*parent) else {
+            return Err(refused());
+        };
+        at = inner;
+    }
+    at.remove(*key);
+    if before != after {
+        return Err(refused());
+    }
+    Ok(changed)
+}
+
+/// The text of a key set to `value` under a table that the file writes inline, such as
+/// `aging = { refresh_interval = "3d" }` under `[update]`, in place, with the rest of the document
+/// as it was. A table on the way that the file does not hold is made inline. What comes back reads
+/// as the old text with that one key set, which the check below holds.
+fn set_inside(
+    file: &Path,
+    text: &str,
+    setting: &str,
+    path: &[String],
+    value: &str,
+) -> Result<String, ConfigError> {
+    let refused = || {
+        ConfigError::invalid(
+            file,
+            setting,
+            "could not be written in its table, and the file is left as it is",
+        )
+    };
+    let read = |text: &str| toml::from_str::<toml::Table>(text).ok();
+    let sent = read(&format!("value = {value}"))
+        .and_then(|mut table| table.remove("value"))
+        .ok_or_else(refused)?;
+    let Some((last, parents)) = path.split_last() else {
+        return Err(refused());
+    };
+    let mut document = crate::toml_text::editable(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    let parsed = crate::toml_text::editable(&format!("value = {value}")).map_err(|_| refused())?;
+    let mut new = parsed
+        .get("value")
+        .and_then(toml_edit::Item::as_value)
+        .cloned()
+        .ok_or_else(refused)?;
+    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    for parent in parents {
+        if table.get(parent).is_none() {
+            table.insert(parent, toml_edit::value(toml_edit::InlineTable::new()));
+        }
+        table = table
+            .get_mut(parent)
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| {
+                ConfigError::invalid(
+                    file,
+                    setting,
+                    format!("{parent} is a value in this file, not a group of settings"),
+                )
+            })?;
+    }
+    // The blanks and the comment around the old value stay with the new one.
+    if let Some(old) = table.get(last).and_then(toml_edit::Item::as_value) {
+        *new.decor_mut() = old.decor().clone();
+    }
+    table.insert(last, toml_edit::Item::Value(new));
+    let changed = splice(text, &document.to_string());
+    let (Some(mut before), Some(after)) = (read(text), read(&changed)) else {
+        return Err(refused());
+    };
+    let mut at = &mut before;
+    for parent in parents {
+        at = match at
+            .entry(parent.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        {
+            toml::Value::Table(inner) => inner,
+            _ => return Err(refused()),
+        };
+    }
+    at.insert(last.clone(), sent);
+    if before != after {
+        return Err(refused());
+    }
+    Ok(changed)
+}
+
+/// `rewritten`, a text that `toml_edit` wrote out whole, spliced into `original`: the lines that
+/// both share at the start and at the end come from `original` byte for byte, and the lines between
+/// from `rewritten`, each with the line end of `original`. `toml_edit` writes `\n` alone and no
+/// byte order mark, so a file of CRLF would otherwise change on every line, and a file with a mark
+/// would lose it.
+pub(crate) fn splice(original: &str, rewritten: &str) -> String {
+    let old: Vec<&str> = original.split_inclusive('\n').collect();
+    let new: Vec<&str> = rewritten.split_inclusive('\n').collect();
+    // The byte order mark of the file is not part of its first line: the reader skips it, and
+    // `toml_edit` writes none.
+    let bare = |line: &str| {
+        line.trim_start_matches('\u{feff}')
+            .trim_end_matches(['\n', '\r'])
+            .to_owned()
+    };
+    let mut start = 0;
+    while start < old.len() && start < new.len() && bare(old[start]) == bare(new[start]) {
+        start += 1;
+    }
+    let mut end = 0;
+    while end < old.len() - start
+        && end < new.len() - start
+        && bare(old[old.len() - 1 - end]) == bare(new[new.len() - 1 - end])
+    {
+        end += 1;
+    }
+    let line_end = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = String::with_capacity(original.len() + rewritten.len());
+    for line in &old[..start] {
+        out.push_str(line);
+    }
+    for line in &new[start..new.len() - end] {
+        out.push_str(&bare(line));
+        if line.ends_with('\n') {
+            out.push_str(line_end);
+        }
+    }
+    for line in &old[old.len() - end..] {
+        out.push_str(line);
+    }
+    if original.starts_with('\u{feff}') && !out.starts_with('\u{feff}') {
+        out.insert(0, '\u{feff}');
+    }
+    out
 }
 
 /// Each place in `text` that comments out the setting at `path` as a default file writes it,

@@ -1344,6 +1344,19 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
             "the body names no settings, so there is nothing to change",
         ));
     }
+    // A member named twice in one object, at any depth, keeps its last value in the read above,
+    // so a rule that a later copy narrows or widens would change unseen. Refused, as two names
+    // that spell one setting are below.
+    if let Some(name) = repeated_member(body) {
+        return Err(Problem::bad_request(format!(
+            "the body names {name} twice in one object, and a change names each member once"
+        )));
+    }
+    if let Some((first, second)) = one_setting_twice(object.keys()) {
+        return Err(Problem::bad_request(format!(
+            "{first} and {second} name the same setting, and a change names each setting once"
+        )));
+    }
 
     let mut members = Vec::with_capacity(object.len());
     for (setting, value) in object {
@@ -1434,6 +1447,101 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
     } else {
         Payload::Batch(members)
     })
+}
+
+/// Whether the JSON `body` names one member twice in one object, at any depth, or whether two of
+/// `names`, the members of its top object, read as one TOML key path. The routes that change a
+/// body before `settings_payload` reads it ask this first, so the refusal sees the body as it came.
+pub(crate) fn names_one_thing_twice<'n>(
+    body: &str,
+    names: impl Iterator<Item = &'n String>,
+) -> bool {
+    repeated_member(body).is_some() || one_setting_twice(names).is_some()
+}
+
+/// The first member that one object of the JSON `body` names twice, at any depth, or `None`. A
+/// body that does not read gives `None`: the read of the route refuses it with its own words.
+fn repeated_member(body: &str) -> Option<String> {
+    use serde::de::{Deserializer as _, MapAccess, SeqAccess, Visitor};
+
+    /// The first member named twice in a value, where there is one.
+    struct Repeated(Option<String>);
+
+    struct Walk;
+
+    impl<'de> Visitor<'de> for Walk {
+        type Value = Repeated;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Repeated, E> {
+            Ok(Repeated(None))
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Repeated, E> {
+            Ok(Repeated(None))
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Repeated, E> {
+            Ok(Repeated(None))
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Repeated, E> {
+            Ok(Repeated(None))
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Repeated, E> {
+            Ok(Repeated(None))
+        }
+        fn visit_unit<E>(self) -> Result<Repeated, E> {
+            Ok(Repeated(None))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Repeated, A::Error> {
+            let mut found = None;
+            while let Some(Repeated(inner)) = items.next_element()? {
+                found = found.or(inner);
+            }
+            Ok(Repeated(found))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Repeated, A::Error> {
+            let mut seen = std::collections::HashSet::new();
+            let mut found = None;
+            while let Some(name) = members.next_key::<String>()? {
+                let Repeated(inner) = members.next_value()?;
+                if found.is_none() && seen.contains(&name) {
+                    found = Some(name.clone());
+                }
+                seen.insert(name);
+                found = found.or(inner);
+            }
+            Ok(Repeated(found))
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for Repeated {
+        fn deserialize<D: serde::Deserializer<'de>>(read: D) -> Result<Self, D::Error> {
+            read.deserialize_any(Walk)
+        }
+    }
+
+    let mut read = serde_json::Deserializer::from_str(body);
+    read.deserialize_any(Walk)
+        .ok()
+        .and_then(|Repeated(name)| name)
+}
+
+/// The first two names of `names` that read as one TOML key path, such as `update.allow` and
+/// `'update'.allow`, or `None`. A name that does not read is the applier's to refuse.
+fn one_setting_twice<'n>(names: impl Iterator<Item = &'n String>) -> Option<(&'n str, &'n str)> {
+    let mut seen: std::collections::HashMap<Vec<String>, &str> = std::collections::HashMap::new();
+    for name in names {
+        let Ok(keys) = toml_edit::Key::parse(name) else {
+            continue;
+        };
+        let path: Vec<String> = keys.iter().map(|key| key.get().to_owned()).collect();
+        if let Some(first) = seen.get(&path) {
+            return Some((first, name));
+        }
+        seen.insert(path, name);
+    }
+    None
 }
 
 /// The refusal of `setting` of `file` where it names the table that holds a list of tables, such as

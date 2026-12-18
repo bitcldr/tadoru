@@ -80,7 +80,7 @@ pub(crate) use blocking_sources::{Sees, last_attempt_of, report_of};
 pub use blocking_state::{BlockingState, SetBlockingState};
 use files::still_carried;
 pub use files::{ClientGroup, ClientPolicy, ClientRow, settings_payload};
-pub(crate) use files::{ServerPatch, replace_payload};
+pub(crate) use files::{ServerPatch, names_one_thing_twice, replace_payload};
 // The tests of `settings_file` read these at the path that they had in this module.
 #[cfg(test)]
 pub(crate) use files::{

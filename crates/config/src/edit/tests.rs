@@ -241,19 +241,25 @@ fn an_unset_of_a_setting_that_is_not_there_or_not_a_value() {
             text
         );
     }
+    // A key of a table that the file writes inline or as dotted keys goes out in place, and the
+    // table stays, empty.
+    for text in ["zones = { retry = 60 }\n", "zones.retry = 60\n"] {
+        let after = unset_in_text(file, text, "zones.retry", None).unwrap();
+        let read: toml::Table = toml::from_str(&after).unwrap();
+        assert_eq!(
+            read,
+            toml::from_str::<toml::Table>("zones = {}").unwrap(),
+            "{after}"
+        );
+    }
     for (text, setting, why) in [
-        (
-            "zones = { retry = 60 }\n",
-            "zones.retry",
-            "one [zones] table",
-        ),
-        ("zones.retry = 60\n", "zones.retry", "one [zones] table"),
         (
             "[[zones]]\nretry = 60\n",
             "zones.retry",
             "one [zones] table",
         ),
-        ("[a.b]\nc = 1\n", "a.b.c", "deeper than one table"),
+        ("[a.b.c]\nd = 1\n", "a.b.c.d", "deeper than two tables"),
+        ("[a]\nb = 1\n", "a.b.c", "one [a.b] table"),
         ("[zones]\nretry = 60\n", "zones", "is a table"),
         ("[[forward]]\nsuffix = \"lan\"\n", "forward", "is a table"),
         ("zones.retry = 60\n", "zones", "is a table"),

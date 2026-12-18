@@ -125,8 +125,8 @@ impl GateLimits {
 /// refused, by the body reader for an object and by the applier as an unknown key for other values.
 /// It is dropped whatever its value, before the body is read as
 /// settings, so the key of an idempotency and the text that the change writes are those of the same
-/// read without it. Any other body, and any body that is not JSON, is as it came, so each refusal of
-/// it keeps its words.
+/// read without it. Any other body, any body that is not JSON, and a body that names a member or a
+/// setting twice, is as it came, so each refusal of it keeps its words.
 pub(crate) fn without_gate_defaults<'a>(
     headers: &axum::http::HeaderMap,
     body: &'a [u8],
@@ -141,6 +141,14 @@ pub(crate) fn without_gate_defaults<'a>(
     let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(body) else {
         return Cow::Borrowed(body);
     };
+    // A body that names a member or a setting twice goes as it came, so its refusal judges what was
+    // sent: the read above keeps the last copy alone, and a body written again from it would not
+    // hold the first.
+    if std::str::from_utf8(body)
+        .is_ok_and(|text| crate::routes::names_one_thing_twice(text, object.keys()))
+    {
+        return Cow::Borrowed(body);
+    }
     if object.remove(GATE_DEFAULTS).is_none() {
         return Cow::Borrowed(body);
     }

@@ -645,3 +645,32 @@ mod secret_body;
 /// The seeds, the replay and the oracle of the fuzz target `client_header`, in a file of their own.
 #[path = "regressions/client_header.rs"]
 mod client_header;
+
+/// A body that names one member twice in one object, at any depth, or two names of one setting,
+/// is refused with 400, and the model says each repeats. Bodies that only look alike repeat
+/// nothing: a name inside a string, the same name in two objects, two settings with one start.
+/// Break: `repeats` that never finds one, so the model carries a body that the route refuses.
+#[test]
+fn a_body_that_names_one_thing_twice_is_refused() {
+    for body in [
+        r#"{"notify": [], "notify": null}"#,
+        r#"{"update.allow": [{"from": ["192.0.2.1"], "from": ["192.0.2.2"]}]}"#,
+        r#"{"update.allow": [], "'update'.allow": null}"#,
+        r#"{"default_ttl": 60, " default_ttl ": 90}"#,
+    ] {
+        assert!(settings_body::repeats(body), "{body}");
+        let mut data = vec![2_u8];
+        data.extend_from_slice(body.as_bytes());
+        let input = settings_body::decode(&data).expect("an input");
+        let problem = settings_body::check(&input).expect_err(body);
+        assert_eq!(problem.status, 400, "{body}: {problem:?}");
+    }
+    for body in [
+        r#"{"notify": [], "notify_key": null}"#,
+        r#"{"a": {"b": 1}, "c": {"b": 2}}"#,
+        r#"{"x": "\"x\": 1, \"x\""}"#,
+        r#"{"update.allow": [{"from": ["192.0.2.1"]}, {"from": ["192.0.2.2"]}]}"#,
+    ] {
+        assert!(!settings_body::repeats(body), "{body}");
+    }
+}

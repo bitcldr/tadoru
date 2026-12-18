@@ -130,6 +130,43 @@ async fn a_body_that_patch_refuses_gets_the_same_refusal() {
     assert_eq!(check["setting"], "default_ttl", "{check}");
 }
 
+/// A body that names a member twice, or one setting by two names, gets the 400 of `PATCH` from the
+/// check, with the same words, and the check records nothing. Break: `repeated_member` and
+/// `one_setting_twice` that never refuse, so the check passes the last copy. Control: the same
+/// key named once passes.
+#[tokio::test]
+async fn a_member_or_a_setting_named_twice_gets_the_400_of_patch() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let rows = manager.audit(0, 10_000).unwrap().len();
+    for (body, words) in [
+        (
+            r#"{"default_ttl": 600, "default_ttl": 900}"#,
+            "names default_ttl twice",
+        ),
+        (
+            r#"{"default_ttl": 600, "'default_ttl'": 900}"#,
+            "name the same setting",
+        ),
+    ] {
+        let ((status, check), (patched, patch)) =
+            check_and_patch(&router, "static-zone", &[], body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {check}");
+        assert_eq!(patched, status, "{patch}");
+        assert_eq!(refusal(&check), refusal(&patch));
+        assert!(check["detail"].as_str().unwrap().contains(words), "{check}");
+    }
+    assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows);
+    let (status, check) = ask(
+        &router,
+        "POST",
+        "/api/zones/static-zone/check",
+        &[JSON],
+        r#"{"default_ttl": 600}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{check}");
+}
+
 /// A key that only the sync of a secondary catalog zone writes, `member_of`, is refused by the
 /// check as `PATCH` refuses it: 422 `zone-key` with the key in `setting`. Break: the check judges
 /// the zone alone and skips the keys that the server owns.
