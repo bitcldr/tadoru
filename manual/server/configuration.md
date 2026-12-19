@@ -3427,6 +3427,35 @@ primary_key = "xfr.corp.example"
   NOTIFY signed by any key of this server, or not signed. Its `notify_key` still signs the NOTIFY
   that it sends.
 - One key covers every primary of the zone.
+- A change of `primary_key` starts a try at once. A try that started before the change loads
+  nothing and moves no deadline. This also holds for a key that changes to another key and back.
+  It holds for a zone that is turned off and on again while a key stands too.
+- The file of the copy names the key that signed its transfer. The key in force can be another
+  key, or the copy came unsigned. Then the next try is a whole transfer under the key in force. A
+  check of the serial moves no deadline until that transfer loads. The copy that came before serves
+  until that transfer replaces it, or until it expires.
+- That first whole copy under the new key loads also where its serial is behind the copy before it.
+  It also loads where it holds other records at the same serial. The serial witness of the zone then
+  starts again at it, once. Each IXFR to a secondary of this server then gets the whole zone. This
+  lasts for the largest SOA EXPIRE that the zone served, and until the zone serves a serial ahead of
+  the old ones. For a secondary of this server, see [A secondary whose primaries fail the TSIG
+  check](troubleshooting.md#a-secondary-whose-primaries-fail-the-tsig-check).
+- A copy that the key in force signed keeps the usual rules of the serial witness. They also hold
+  after a zone is turned off and on again with the same key. After a restart, they hold where the
+  start takes the copy from its file and the witness lets it serve. So a signed copy behind the
+  copy that serves is refused.
+- The start takes the key that the file of the copy names. That file is state of this server, as
+  its records are. So a hand edit of the line of the key counts as if the server wrote it. A line
+  of another key leaves the copy unproven.
+- A zone that names a key and holds no copy takes its first whole copy under the same pass. This
+  holds after a start that set the copy aside, and for a file that does not read. It also holds
+  for a zone made again at the apex of an old one. A copy that the witness refuses at a start holds no key either,
+  so the next whole copy under the key replaces it.
+- Where you delete `primary_key`, the next try starts at once, unsigned, and checks the serial
+  first. The copy that serves stays, and the usual rules of the witness hold.
+- `last_try` names a failure of the signature, such as `tsig-badsig`. [A secondary whose primaries
+  fail the TSIG check](troubleshooting.md#a-secondary-whose-primaries-fail-the-tsig-check) has each
+  reason.
 - The name reads as a key of the set does: a domain name, with or without its last dot, compared
   in any case. A name that does not read is refused at `primary_key`.
 - A key that this server does not hold stops the zone: it takes no NOTIFY, and it checks and

@@ -398,6 +398,7 @@ fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
         bounds: zone::copy::CopyBounds::DEFAULT,
         zonemd: config::zones::ZonemdPolicy::Off,
         catalog: false,
+        key: None,
     }
 }
 

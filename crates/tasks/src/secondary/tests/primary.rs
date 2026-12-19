@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use dns_proto::{
     Class, Edns, Expire, Message, Name, RData, Rcode, Record, RecordType, Serial, Soa, Ttl,
 };
+use tadoru_core::tsig::{Judged, Replays, Signed, judge};
+use tadoru_core::{Transport, TsigKeys};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use zone::zonemd::HashAlgorithm;
@@ -194,6 +196,49 @@ fn zonemd(
 /// The places of the gate of the transfers, which a test can take all of to hold them.
 pub(super) const GATE: u32 = 1024;
 
+/// How the primary signs the answer to a query that its key set judged signed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// Each answer, and each message of a transfer, signed as a server signs them.
+    #[default]
+    Signed,
+    /// No record on any answer.
+    Unsigned,
+    /// Signed, with one octet of the MAC of the answer, or of the first message, changed.
+    BadMac,
+    /// The answers over UDP signed, and the messages over TCP with no record.
+    UnsignedOverTcp,
+}
+
+/// The TSIG side of the primary, where a test gives it keys: each query meets `judge` with
+/// `keys` at its wall clock moved by `ahead` seconds.
+#[derive(Debug, Default)]
+pub(super) struct Tsig {
+    pub(super) keys: TsigKeys,
+    pub(super) answer: Answer,
+    pub(super) ahead: u64,
+    /// The primary drops each query with no TSIG record, as a primary that asks for the key does.
+    pub(super) drops_unsigned: bool,
+    /// Whether each query carried a TSIG record, in the order that the primary took them, before
+    /// it answered or dropped them.
+    pub(super) signed: Vec<bool>,
+    /// The key set of the server under test, which the primary empties once it answered a signed
+    /// SOA query, so a test changes the set between the check of a try and its transfer.
+    pub(super) empties_after_soa: Option<Arc<arc_swap::ArcSwap<TsigKeys>>>,
+}
+
+/// What the primary does with one query.
+enum Met {
+    /// An unsigned query, which the primary answers as it does with no keys.
+    Plain(Message<'static>),
+    /// A query that the key set judged signed, without its record.
+    Signed(Box<Signed>, Message<'static>),
+    /// The refusal of the check of its record.
+    Refused(Vec<u8>),
+    /// No answer.
+    Dropped,
+}
+
 /// A query that the primary took: its transport, its type, and its apex.
 pub(super) type Asked = (&'static str, RecordType, String);
 
@@ -211,6 +256,8 @@ pub(super) struct Primary {
     /// The octets of the messages of the transfers that went out, without the length of two
     /// octets before each.
     pub(super) sent: Arc<AtomicUsize>,
+    /// The TSIG side, where a test gave the primary keys.
+    pub(super) tsig: Arc<Mutex<Option<Tsig>>>,
 }
 
 impl Primary {
@@ -241,13 +288,25 @@ impl Primary {
             most: Arc::default(),
             gate: Arc::new(Semaphore::new(GATE as usize)),
             sent: Arc::default(),
+            tsig: Arc::default(),
         };
         let answering = primary.clone();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((length, sender)) = udp.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..length]).unwrap().into_owned();
-                if let Some(reply) = answering.soa_answer(&query) {
+                let reply = match answering.met(&buffer[..length], Transport::Udp) {
+                    Met::Plain(query) => answering.soa_answer(&query),
+                    Met::Signed(signed, query) => {
+                        let reply = answering
+                            .soa_answer(&query)
+                            .map(|reply| answering.sealed(&signed, reply));
+                        answering.empty_after_soa();
+                        reply
+                    }
+                    Met::Refused(refusal) => Some(refusal),
+                    Met::Dropped => None,
+                };
+                if let Some(reply) = reply {
                     let _ = udp.send_to(&reply, sender).await;
                 }
             }
@@ -297,6 +356,94 @@ impl Primary {
             .filter(|(_, _, asked)| asked == apex)
             .map(|(over, qtype, _)| (*over, *qtype))
             .collect()
+    }
+
+    /// Give the primary keys: from now on, each query meets them.
+    pub(super) fn keyed(&self, tsig: Tsig) {
+        *self.tsig.lock().unwrap() = Some(tsig);
+    }
+
+    /// Change the TSIG side of the primary.
+    pub(super) fn set_tsig(&self, change: impl FnOnce(&mut Tsig)) {
+        change(self.tsig.lock().unwrap().as_mut().unwrap());
+    }
+
+    /// Whether each query carried a TSIG record, in order.
+    pub(super) fn signed(&self) -> Vec<bool> {
+        self.tsig
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or_else(Vec::new, |tsig| tsig.signed.clone())
+    }
+
+    /// What the primary does with the query `wire`, which came over `transport`.
+    fn met(&self, wire: &[u8], transport: Transport) -> Met {
+        let mut tsig = self.tsig.lock().unwrap();
+        let Some(tsig) = tsig.as_mut() else {
+            return Met::Plain(Message::parse(wire).unwrap().into_owned());
+        };
+        let now = crate::secondary::tests::tsig::unix_now() + tsig.ahead;
+        match judge(wire, &tsig.keys, &Replays::new(), transport, now) {
+            Judged::Signed(signed) => {
+                tsig.signed.push(true);
+                let query = Message::parse(signed.request()).unwrap().into_owned();
+                Met::Signed(Box::new(signed), query)
+            }
+            Judged::Unsigned => {
+                tsig.signed.push(false);
+                match tsig.drops_unsigned {
+                    true => Met::Dropped,
+                    false => Met::Plain(Message::parse(wire).unwrap().into_owned()),
+                }
+            }
+            Judged::Refused(refusal) => {
+                tsig.signed.push(true);
+                let mut out = Vec::new();
+                refusal.write(1232, &mut out).unwrap();
+                Met::Refused(out)
+            }
+            Judged::Response | Judged::Foreign(_) => Met::Dropped,
+        }
+    }
+
+    /// Empty the key set of the server under test, where a test asked for it.
+    fn empty_after_soa(&self) {
+        let set = self
+            .tsig
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|tsig| tsig.empties_after_soa.take());
+        if let Some(set) = set {
+            set.store(Arc::new(TsigKeys::new()));
+        }
+    }
+
+    /// How the primary answers a signed query now.
+    fn answer(&self) -> Answer {
+        self.tsig
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(Answer::Unsigned, |tsig| tsig.answer)
+    }
+
+    /// `reply` to the query of `signed`, as [`Self::answer`] says.
+    fn sealed(&self, signed: &Signed, mut reply: Vec<u8>) -> Vec<u8> {
+        let answer = self.answer();
+        if answer != Answer::Unsigned {
+            signed
+                .sign(&mut reply, crate::secondary::tests::tsig::unix_now())
+                .unwrap();
+        }
+        if answer == Answer::BadMac {
+            // The record ends with the Original ID, the Error and Other Len: 6 octets after the
+            // MAC.
+            let at = reply.len() - 7;
+            reply[at] ^= 1;
+        }
+        reply
     }
 
     /// How many queries came, over both transports.
@@ -354,7 +501,39 @@ impl Primary {
         if stream.read_exact(&mut wire).await.is_err() {
             return;
         }
-        let query = Message::parse(&wire).unwrap().into_owned();
+        let (query, signed) = match self.met(&wire, Transport::Tcp) {
+            Met::Plain(query) => (query, None),
+            Met::Signed(signed, query) => (query, Some(signed)),
+            Met::Refused(refusal) => {
+                let mut framed = u16::try_from(refusal.len()).unwrap().to_be_bytes().to_vec();
+                framed.extend(refusal);
+                let _ = stream.write_all(&framed).await;
+                let _ = stream.shutdown().await;
+                return;
+            }
+            Met::Dropped => {
+                let _ = stream.shutdown().await;
+                return;
+            }
+        };
+        let answer = self.answer();
+        let mut signer = signed
+            .as_ref()
+            .filter(|_| !matches!(answer, Answer::Unsigned | Answer::UnsignedOverTcp))
+            .map(|signed| signed.stream());
+        let mut first = true;
+        let mut seal = move |out: &mut Vec<u8>| {
+            if let Some(signer) = signer.as_mut() {
+                signer
+                    .sign(out, crate::secondary::tests::tsig::unix_now())
+                    .unwrap();
+                if first && answer == Answer::BadMac {
+                    let at = out.len() - 7;
+                    out[at] ^= 1;
+                }
+            }
+            first = false;
+        };
         let (served, mut reply, apex) = self.reply_to(&query);
         let qtype = query.questions[0].qtype;
         self.asked
@@ -393,6 +572,7 @@ impl Primary {
                 message.answers = chunk.to_vec();
                 let mut out = Vec::new();
                 message.write(&mut out).unwrap();
+                seal(&mut out);
                 let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
                 framed.extend(out);
                 if stream.write_all(&framed).await.is_err() {
@@ -462,6 +642,7 @@ impl Primary {
         }
         let mut out = Vec::new();
         reply.write(&mut out).unwrap();
+        seal(&mut out);
         let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
         framed.extend(out);
         if stream.write_all(&framed).await.is_ok() {

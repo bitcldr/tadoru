@@ -42,8 +42,10 @@ use config::{
     LoadRefused,
 };
 use dns_proto::transfer::{Limits, TransferError, Transferred};
-use dns_proto::{RData, Rcode, Record, Serial};
-use resolver::{TransferAsk, TransferFailed, UpstreamError};
+use dns_proto::{Name, RData, Rcode, Record, Serial};
+use resolver::{CheckFailed, TransferAsk, TransferFailed, UpstreamError};
+use tadoru_core::TsigKey;
+use tadoru_core::tsig::ReplyFault;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use zone::ZoneId;
@@ -54,6 +56,7 @@ use zone_store::secondary_copies::PlaceError;
 use super::meters::{self, Ended};
 use super::zonemd::{self, Judged, Refusal, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
+use crate::signing::Signing;
 
 /// The target of the log events of this module: the path that it would have in the crate
 /// `tadoru`, as the other tasks name theirs.
@@ -117,6 +120,11 @@ pub(super) enum Why {
     KeptSerial { serial: Serial },
     /// The ZONEMD verification refused the whole copy of the primary.
     Zonemd(Refusal),
+    /// The check or the transfer took no answer whose TSIG record checked: the first fault.
+    Tsig(ReplyFault),
+    /// The zone names a key in `primary_key` that the key set does not hold, so the try sent
+    /// nothing.
+    NoKey(Name<'static>),
     /// Any other failure, in the words that a viewer of the zone reads.
     Other(String),
 }
@@ -130,6 +138,13 @@ impl fmt::Display for Why {
                 "kept serial {serial} with other records than this server served"
             ),
             Self::Zonemd(refusal) => refusal.fmt(out),
+            Self::Tsig(fault) => write!(out, "{}: {fault}", fault.reason()),
+            Self::NoKey(key) => write!(
+                out,
+                "tsig-no-key: the zone names the TSIG key {} in primary_key, which this server \
+                 does not hold, so the try sent nothing",
+                config::transfer::shown_key(key)
+            ),
             Self::Other(words) => out.write_str(words),
         }
     }
@@ -181,6 +196,9 @@ pub(super) struct Tried {
     /// The pairs of the ZONEMD records of the copy that loaded or that a transfer found current,
     /// where this build supports none of them.
     pub(super) unsupported: Vec<(u8, u8)>,
+    /// The name of the TSIG key that the try signed with, or would have where the set lacks it.
+    /// The log names it, since a revision can name another key while the try runs.
+    pub(super) key: Option<Name<'static>>,
 }
 
 impl Tried {
@@ -200,6 +218,7 @@ impl Tried {
             marked_under: None,
             refusals: Vec::new(),
             unsupported: Vec::new(),
+            key: None,
         }
     }
 
@@ -435,9 +454,10 @@ pub(super) async fn attempt(
     shared: Arc<Shared>,
     client: resolver::UpstreamClient,
     id: ZoneId,
-    (incarnation, generation): (u64, u64),
+    (incarnation, generation, key_turn): (u64, u64, u64),
     definition: Definition,
     way: Way,
+    signing: Signing,
 ) -> Tried {
     let until = Instant::now() + TRY_LIMIT;
     #[cfg(test)]
@@ -449,12 +469,25 @@ pub(super) async fn attempt(
     {
         panic!("a test panics this try");
     }
+    // A key that the set does not hold ends the try before anything goes out: an exchange with
+    // no signature in place of a signed one would be a quiet downgrade.
+    let key = match signing {
+        Ok(key) => key,
+        Err(name) => {
+            let mut tried = Tried::failed(vec![Failure {
+                primary: None,
+                why: Why::NoKey(name.clone()),
+            }]);
+            tried.key = Some(name);
+            return tried;
+        }
+    };
     // The read of the book waits for the lock of the applier, within the time of the try.
     let looked = id.clone();
     let read = on_manager(&shared, move |manager, _| {
-        manager.zones().held_copy(&looked)
+        manager.zones().held_copy_proof(&looked)
     });
-    let held = match tokio::time::timeout_at(until, read).await {
+    let (held, unproven) = match tokio::time::timeout_at(until, read).await {
         Ok(Ok(held)) => held,
         Ok(Err(why)) => return Tried::failed(vec![Failure { primary: None, why }]),
         Err(_) => {
@@ -464,7 +497,14 @@ pub(super) async fn attempt(
             return Tried::failed(vec![Failure { primary: None, why }]);
         }
     };
+    // A copy that the key in force did not sign: it came unsigned or under another key. Only a
+    // whole transfer signed under the key replaces it.
+    let way = match unproven {
+        true => Way::Whole,
+        false => way,
+    };
     let mut tried = Tried::failed(Vec::new());
+    tried.key = definition.key.clone();
     for &primary in &definition.primaries {
         if Instant::now() >= until {
             tried.failures.push(Failure {
@@ -476,10 +516,13 @@ pub(super) async fn attempt(
         let mut with = With {
             incarnation,
             generation,
+            key_turn,
             shared: &shared,
             client: &client,
             id: &id,
             definition: &definition,
+            key: key.as_ref(),
+            rekey: unproven,
             primary,
             until,
             transfer: tried.transfer,
@@ -565,10 +608,17 @@ struct With<'a> {
     incarnation: u64,
     /// The generation of the zone in the applier that the try started for.
     generation: u64,
+    /// The key turn of the zone in the applier that the try started for.
+    key_turn: u64,
     shared: &'a Arc<Shared>,
     client: &'a resolver::UpstreamClient,
     id: &'a ZoneId,
     definition: &'a Definition,
+    /// The TSIG key that signs each query of the try, fixed at its start.
+    key: Option<&'a Arc<TsigKey>>,
+    /// The copy is unproven under the key in force, so a whole copy behind it may load: the
+    /// applier moves the serial witness to it once.
+    rekey: bool,
     primary: SocketAddr,
     until: Instant,
     /// The last transfer that the try asked for.
@@ -605,9 +655,8 @@ impl With<'_> {
                     false => AskHolds::Left,
                 }
             }),
-            // The task signs no try yet, so its ask names no key and no key turn.
-            key: None,
-            key_turn: 0,
+            key: self.definition.key.clone(),
+            key_turn: self.key_turn,
         }
     }
 
@@ -621,9 +670,12 @@ impl With<'_> {
         let full = way == Way::Marked;
         let checked = self
             .client
-            .check_soa(self.primary, &self.definition.apex, None, self.until)
+            .check_soa(self.primary, &self.definition.apex, self.key, self.until)
             .await
-            .map_err(|failed| Stop::Next(Why::Other(failed.to_string())))?;
+            .map_err(|failed| match failed {
+                CheckFailed::Tsig { fault, .. } => Stop::Next(Why::Tsig(fault)),
+                failed => Stop::Next(Why::Other(failed.to_string())),
+            })?;
         let Some(held) = held else {
             return self.transfer(None, None, checked.edns()).await;
         };
@@ -690,7 +742,7 @@ impl With<'_> {
                         self.primary,
                         &self.definition.apex,
                         ask,
-                        None,
+                        self.key,
                         limits,
                         self.until,
                     )
@@ -739,6 +791,9 @@ impl With<'_> {
                 tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %error, "the IXFR of a catalog zone passed a bound, so the try asks for AXFR");
                 return (Turn::Whole, failure_class(&error));
             }
+            Err(TransferFailed::Tsig { fault, .. }) => {
+                return (Turn::Done(Err(Stop::Next(Why::Tsig(fault)))), Ended::Stream);
+            }
             Err(error) => return (Turn::Done(Err(failed(&error))), failure_class(&error)),
         };
         let expire = received.expire();
@@ -765,8 +820,11 @@ impl With<'_> {
             },
             Transferred::Whole { soa, mut records } => {
                 // A whole zone behind the copy fails this primary before its build. The
-                // witness under the lock would refuse it too, with the same words.
+                // witness under the lock would refuse it too, with the same words. A copy that
+                // the key in force has not proved yet is the exception: it came unsigned or under
+                // another key.
                 if let (Some(copy), Some(serial)) = (copy, serial_of(&soa))
+                    && !self.rekey
                     && serial != copy
                     && !serial.is_ahead_of(copy)
                 {
@@ -1042,7 +1100,8 @@ impl With<'_> {
             let refused: Option<PlaceError> = None;
             let staged = match refused {
                 Some(place) => Err(place),
-                None => zone_store::secondary_copies::stage(
+                // The header names the key of the try, so a start reads which key proved the copy.
+                None => zone_store::secondary_copies::stage_keyed(
                     &shared.state_root,
                     &id,
                     &copy,
@@ -1050,6 +1109,7 @@ impl With<'_> {
                     now,
                     expires,
                     mark,
+                    ask.key.as_ref(),
                 ),
             }
             .map_err(|error| {

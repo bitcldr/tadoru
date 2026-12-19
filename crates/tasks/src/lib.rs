@@ -11,6 +11,7 @@ pub mod negative;
 pub mod notify;
 pub mod record_prune;
 pub mod secondary;
+mod signing;
 pub mod snapshots;
 pub mod updates;
 pub mod zone_clock;

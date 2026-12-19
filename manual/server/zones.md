@@ -974,8 +974,9 @@ alone. Any other secondary gets the whole zone, in the form of an AXFR:
 - A zone too small to keep a change. A change fits only where the zone holds at least two SOA
   records and twice the octets that the change deletes. So a zone of an SOA, one NS record and one A
   record sends the whole zone for every IXFR.
-- After `tadoru zone witness reset`, `accept` or `raise`, which start a new history of the apex. Its
-  serials can reuse those of the old history, which a secondary can still hold with other records.
+- After `tadoru zone witness reset`, `accept` or `raise`, or a new TSIG key of a secondary that
+  moved its witness back, which start a new history of the apex. Its serials can reuse those of the
+  old history, which a secondary can still hold with other records.
   So every IXFR of the apex gets the whole zone, a secondary at the serial of the zone included.
   This lasts until two things are both true. First, the time that the command printed passed.
   Second, the zone served a serial ahead of every serial that a secondary can still hold of the old
@@ -1068,6 +1069,12 @@ signature or signed by another key, gets no answer over UDP. Over TCP it gets RE
 where its OPT record names a version of EDNS other than 0. A NOTIFY whose signature fails gets its
 TSIG error over TCP, as for any zone. Over UDP only a signed TSIG error goes out, BADTIME or
 BADTRUNC, and an unsigned one gets no answer.
+
+The same key signs each check of the serial and each transfer of that secondary. The secondary
+takes an answer only where the key signed it. A change of `primary_key` starts a try at once, and a
+try that started before the change loads nothing. Where the key in force did not sign the copy, the
+try is a whole transfer under the key. A copy that came before serves until that transfer replaces
+it, or until it expires.
 
 The source address of a NOTIFY that this server sends follows `outbound_addresses` of
 `node.toml`:

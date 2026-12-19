@@ -206,6 +206,7 @@ fn definition_of(zone: &LocalRootZone) -> Definition {
         bounds: zone.bounds(),
         zonemd: ZonemdPolicy::Require,
         catalog: false,
+        key: None,
     }
 }
 

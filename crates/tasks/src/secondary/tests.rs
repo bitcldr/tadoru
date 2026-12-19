@@ -37,6 +37,7 @@ mod notified;
 mod primary;
 mod retries;
 mod stop;
+pub(super) mod tsig;
 #[cfg(debug_assertions)]
 mod waits;
 mod zonemd;
@@ -121,6 +122,23 @@ fn started_with(
     zones: &[(&str, String)],
     before: impl FnOnce(&Hooks, &std::path::Path),
 ) -> Running {
+    started_keyed_with(zones, before, None)
+}
+
+/// [`started`], where the server holds the TSIG keys of `keys` from its start.
+fn started_keyed(
+    zones: &[(&str, String)],
+    keys: Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>,
+) -> Running {
+    started_keyed_with(zones, |_, _| {}, Some(keys))
+}
+
+/// [`started_with`], with the TSIG keys of `keys` where there are some.
+fn started_keyed_with(
+    zones: &[(&str, String)],
+    before: impl FnOnce(&Hooks, &std::path::Path),
+    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
@@ -137,7 +155,7 @@ fn started_with(
         .submit(command("secondaries", Payload::Batch(files)), NOW)
         .unwrap();
     drop(writer);
-    boot(dir, NOW + 10, before)
+    boot_keyed(dir, NOW + 10, before, keys)
 }
 
 /// A start over `dir` at `now`, with its witness, as the binary starts, and the refresh task of
@@ -147,8 +165,22 @@ fn boot(
     now: i64,
     before: impl FnOnce(&Hooks, &std::path::Path),
 ) -> Running {
+    boot_keyed(dir, now, before, None)
+}
+
+/// [`boot`], where the server holds the TSIG keys of `keys` from its start, as the binary serves
+/// them before the first revision.
+fn boot_keyed(
+    dir: tempfile::TempDir,
+    now: i64,
+    before: impl FnOnce(&Hooks, &std::path::Path),
+    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
+    if let Some(keys) = keys {
+        live.serve_tsig_keys(keys);
+    }
     let manager = ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(&live));
@@ -240,6 +272,29 @@ impl Running {
             std::thread::sleep(Duration::from_millis(1));
         }
         boot(dir, NOW + 100_000, before)
+    }
+
+    /// [`Running::restarted`], where the new start holds the TSIG keys of `keys`.
+    async fn restarted_keyed(self, keys: Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>) -> Self {
+        let Self {
+            _dir: dir,
+            manager,
+            live,
+            shared,
+            ..
+        } = self;
+        let weak = Arc::downgrade(&manager);
+        drop((manager, live, shared));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while weak.strong_count() > 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the manager outlives the stop"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        boot_keyed(dir, NOW + 100_000, |_, _| {}, Some(keys))
     }
 
     /// A revision of `payload`, as an edit of the configuration root makes it.

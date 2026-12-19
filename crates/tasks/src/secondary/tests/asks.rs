@@ -298,6 +298,7 @@ fn definition(apex: &str) -> Definition {
         bounds: zone::copy::CopyBounds::DEFAULT,
         zonemd: config::zones::ZonemdPolicy::Off,
         catalog: false,
+        key: None,
     }
 }
 

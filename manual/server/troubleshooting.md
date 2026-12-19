@@ -55,6 +55,7 @@ lists the common cases first.
 - [A file that is too large](#a-file-that-is-too-large)
 - [A file name the configuration skips](#a-file-name-the-configuration-skips)
 - [A TSIG key the server will not add or remove](#a-tsig-key-the-server-will-not-add-or-remove)
+- [A secondary whose primaries fail the TSIG check](#a-secondary-whose-primaries-fail-the-tsig-check)
 
 **A start stops**
 
@@ -877,6 +878,57 @@ failed`.
 The words `keys`, `signature`, `missing`, `unproved`, `clock` and `budget` come from the DNSSEC
 check of a copy of the root ([The local root is not in use](#the-local-root-is-not-in-use)).
 
+## A secondary whose primaries fail the TSIG check
+
+A secondary zone that names `primary_key` signs each check of the serial and each transfer with
+that key ([The TSIG key of the primaries](configuration.md#the-tsig-key-of-the-primaries)). It takes
+an answer only where the key signed it. An answer that fails the check is dropped, and the server
+waits on for a signed one until the wait of the check ends. The first message of a transfer must be
+signed. A transfer stops at the first signed message that fails. A message with no record is
+checked only by the next signed one. The 100th message in a row with no record fails the transfer
+at once, and the last message must be signed. The try then goes to the next primary, and the zone
+keeps the copy that it had. A refused check moves no deadline.
+`last_try` of `GET /api/zones/{id}` names the primary, the reason and the words of the fault, as
+in `192.0.2.1:53: tsig-badsig: the MAC of the TSIG record does not match`.
+
+The log says `a peer answered without a valid signature`, with the key and the reason. It warns the
+first time for each primary and reason.
+
+| Reason          | Means                                                                    | Do                                                                                   |
+| --------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `tsig-unsigned` | The primary answered with no TSIG record, or left the last message of a transfer unsigned | Give the primary the key, and make it sign its answers to this secondary |
+| `tsig-badkey`   | The primary does not hold a key of that name and algorithm, or signed with another key | Add the key to the primary with the same name, algorithm and secret              |
+| `tsig-badsig`   | The MAC does not match, most often because the two secrets differ. Another ID or a record that does not read gives it too | Give both sides the same secret. `tadoru tsig list` shows the name and the algorithm |
+| `tsig-badtime`  | The time in the record of the answer lies outside the fudge of that record from the clock here. Most often the clocks of the two servers differ by more than 5 minutes. A BADTIME of the primary claims a time of its own, which the server logs and does not check | Set the clock of the machine that is wrong. The server never moves its own clock |
+| `tsig-no-key`   | This server does not hold the key that `primary_key` names, so it sent nothing | Add the key with `tadoru tsig add`, or correct the name. The server warns of it at each revision |
+
+A change of `primary_key` starts a try at once. A try that started before the change loads nothing.
+The file of the copy names the key that signed its transfer. Where the key in force did not sign
+the copy, the next try is a whole transfer under the key. The copy that came before serves until
+that transfer replaces it, or until it expires. That first signed copy loads even where its serial
+is behind the copy before it, or at the same serial with other records. The copy before proved
+nothing under the key, so the serial witness of the zone starts again at the signed copy, once. A
+zone turned off and on again with the same key gets no such pass. Nor does a restart that takes the
+copy that the key signed, where the witness lets that copy serve. That copy keeps the usual rules.
+
+The witness moves in three cases: the serial went back, the records changed at the same serial,
+or the serial passed the bound of 2^31 from the first serial of the witness. Then a secondary of
+this server can still hold a serial of the copy that came before. The old serials go to the
+quarantine of the witness. Each IXFR to a secondary of this
+server then gets the whole zone. This lasts for the largest SOA EXPIRE that the zone served, and
+until the zone serves a serial ahead of the old ones. The quarantine controls only the IXFR answers
+of this server. A secondary that holds a serial ahead of the new one refuses the new
+copy as behind, and its own witness refuses it too. Recover such a secondary in one of two ways:
+
+- Give it a fresh copy, and reset its witness for the zone. On a secondary that runs this server,
+  stop it and run `tadoru zone witness reset <apex>`.
+- Make the primary serve, under the key, a serial ahead of every serial that the secondaries can
+  hold.
+
+A copy at the same serial with other records is a limit. A secondary of this server that holds the
+old records at that serial keeps them, because its serial does not move. Make the primary move its
+serial past the old one, and the next transfer replaces those records.
+
 ## A zone of yours at `localhost`
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any
@@ -1177,7 +1229,7 @@ says when the server keeps changes.
 | ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `empty`           | The zone keeps no change. The server started just now, the zone started again with none, or the zone is too small to keep any, such as a zone of an SOA, one NS and one A record | Nothing. A zone of a fair size keeps the next change |
 | `not-held`        | The zone keeps changes, and none starts at the serial of the secondary. They were dropped at 1,000 changes or at the limits of the kept changes (64 MiB for all zones), or a change was larger than the zone, or the secondary holds a serial that this server never served | Nothing for one answer. If it repeats, check that the secondary follows one primary alone |
-| `whole-zone-time` | An apex sends whole zones after `tadoru zone witness reset`, `accept` or `raise`. Over UDP the count is `kind="ixfr-over-tcp"` | Wait until both bounds that `tadoru zone witness list` names are past and the zone changes once more. Some cases need `raise --old-serials`, as [Zones](zones.md#zone-transfers) says |
+| `whole-zone-time` | An apex sends whole zones after `tadoru zone witness reset`, `accept` or `raise`, or a new TSIG key of a secondary that moved its witness back. Over UDP the count is `kind="ixfr-over-tcp"` | Wait until both bounds that `tadoru zone witness list` names are past and the zone changes once more. Some cases need `raise --old-serials`, as [Zones](zones.md#zone-transfers) says |
 | `budget`          | Running transfers hold most of their 256 MiB of versions, so the changes do not fit, and the whole zone goes in their place | Nothing. It passes when the other transfers end, as the limit `budget` above says |
 | `undefined`       | The serial of the secondary and that of the zone are exactly 2^31 apart, so neither is ahead | Nothing. This is a rare serial |
 | `stale`, `child`  | The kept changes do not match the zone, or a zone below it refuses the client. Neither is expected | Nothing for the secondary. Report it |

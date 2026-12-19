@@ -5,8 +5,8 @@
 //! paused time moves no Time Signed. The denial comes first in each test.
 
 use arc_swap::ArcSwap;
-use tadoru_core::Transport;
 use tadoru_core::tsig::{Judged, Replays, TsigAlgorithm};
+use tadoru_core::{Transport, TsigKey};
 
 use super::*;
 

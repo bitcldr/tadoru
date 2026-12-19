@@ -79,6 +79,7 @@ use std::time::{Duration, SystemTime};
 use config::zones::ZonemdPolicy;
 use config::{ConfigManager, CopyExpired, HeldCopy, STOP_EXPIRED, StartCheck};
 use dns_proto::{Name, Serial, Soa};
+use tadoru_core::tsig::ReplyFault;
 use zone::ZoneId;
 use zone::copy::{
     CopyBounds, CopyDeadline, CopyLastTry, CopyOutcome, CopyState, CopyTimers, CopyTransferKind,
@@ -247,8 +248,8 @@ enum Act {
 }
 
 /// What the task follows of one secondary of the revision: its name, its primaries in the order of
-/// `zone.toml`, the bounds of its timers, what a copy needs of its ZONEMD record to load, and
-/// whether it is a catalog zone.
+/// `zone.toml`, the bounds of its timers, what a copy needs of its ZONEMD record to load, whether
+/// it is a catalog zone, and the TSIG key of its primaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Definition {
     apex: Name<'static>,
@@ -258,6 +259,8 @@ struct Definition {
     /// Whether the zone is a secondary catalog zone, whose transfer and copy take the bounds of
     /// [`catalog`].
     catalog: bool,
+    /// The name of the TSIG key that signs each check and each transfer, from `primary_key`.
+    key: Option<Name<'static>>,
 }
 
 impl Definition {
@@ -268,6 +271,7 @@ impl Definition {
             bounds: secondary.bounds(),
             zonemd: secondary.zonemd(),
             catalog: secondary.is_catalog(),
+            key: secondary.primary_key().cloned(),
         }
     }
 }
@@ -442,6 +446,12 @@ struct Hooks {
     hold_expiry_answer: std::sync::Mutex<()>,
     /// A test step that the loop runs once, right after its next read of the published zones.
     after_snapshot: AfterSnapshot,
+    /// A test step that the next start of a try runs once, after it read the key set and before
+    /// it takes the lock of the publish, so a test can publish a revision there.
+    before_admit: AfterSnapshot,
+    /// A test step that the next try of a secondary runs once right before its spawn, which the
+    /// admission runs inside the lock of the publish.
+    at_spawn: AfterSnapshot,
     /// Each write of the slot of the walk, in its order.
     slot_writes: Mutex<Vec<root::follow::SlotWrite>>,
     /// The turns skip the sync of the local root while this is set, so a join is the only sync.
@@ -582,6 +592,8 @@ impl Default for Hooks {
             expiry_answers: std::sync::atomic::AtomicUsize::new(0),
             hold_expiry_answer: std::sync::Mutex::new(()),
             after_snapshot: AfterSnapshot::default(),
+            before_admit: AfterSnapshot::default(),
+            at_spawn: AfterSnapshot::default(),
             slot_writes: Mutex::default(),
             skip_root_sync: std::sync::atomic::AtomicBool::new(false),
             before_index: std::sync::Mutex::new(()),
@@ -902,6 +914,9 @@ struct Followed {
     incarnation: u64,
     /// The generation of the zone in the applier, which each load and check of a try presents.
     generation: u64,
+    /// The key turn of the zone in the applier, which each load and check of a try presents too:
+    /// the revision that last changed its key, or turned it off or on with a key.
+    key_turn: u64,
     definition: Definition,
     /// The copy that the applier held at the last look, or `None` where it held none.
     seen: Option<Seen>,
@@ -933,6 +948,9 @@ struct Followed {
     unsupported: Option<Serial>,
     /// The check that a NOTIFY asked for, which the start of the next try takes.
     notified: Option<notified::Notify>,
+    /// The last TSIG reason of each primary that a try logged: another reason logs at warn again.
+    /// A try that works clears it.
+    tsig_warned: HashMap<SocketAddr, &'static str>,
 }
 
 impl Followed {
@@ -977,6 +995,7 @@ impl Followed {
             kind: Kind::Secondary,
             incarnation,
             generation: 0,
+            key_turn: 0,
             definition,
             again: worked.is_none() || doubted,
             seen,
@@ -991,6 +1010,7 @@ impl Followed {
             verification,
             unsupported: None,
             notified: None,
+            tsig_warned: HashMap::new(),
         }
     }
 
@@ -1099,6 +1119,8 @@ struct Read {
     /// The generation of each secondary, on or off: the revision since which the applier has held
     /// it as a secondary at its apex.
     generations: BTreeMap<ZoneId, u64>,
+    /// The key turn of each secondary, on or off, from the book of the applier.
+    key_turns: BTreeMap<ZoneId, u64>,
 }
 
 /// Read the secondaries of `snapshot`, and for each, on or off, the copy that the applier holds
@@ -1116,18 +1138,21 @@ async fn read(shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) -> Result<R
             .secondaries(&snapshot)
             .map_err(|refused| Why::Other(refused.to_string()))?;
         let (mut book, mut generations) = (BTreeMap::new(), BTreeMap::new());
+        let mut key_turns = BTreeMap::new();
         for secondary in &secondaries {
             let id = secondary.id();
             let Some(held) = manager.zones().secondary_book(&snapshot, id) else {
                 continue;
             };
             generations.insert(id.clone(), held.generation);
+            key_turns.insert(id.clone(), held.key_turn);
             book.insert(id.clone(), held.copy.as_ref().map(Seen::of));
         }
         Ok(Read {
             secondaries,
             book,
             generations,
+            key_turns,
         })
     })
     .await?
@@ -1335,6 +1360,14 @@ impl Task {
                     if followed.definition.zonemd != definition.zonemd {
                         followed.again = true;
                     }
+                    // A new key starts a try at once, and so does a turn of the key that the task
+                    // did not read, such as a key changed to another and back: the applier moved
+                    // the turn at each publish, and refuses a try that the turn crossed.
+                    let key_turn = read.key_turns.get(id).copied().unwrap_or(0);
+                    if followed.definition.key != definition.key || followed.key_turn != key_turn {
+                        followed.again = true;
+                    }
+                    followed.key_turn = key_turn;
                     followed.definition = definition.clone();
                 }
                 None => {
@@ -1358,6 +1391,7 @@ impl Task {
                         (now, at_start),
                     );
                     followed.generation = generation;
+                    followed.key_turn = read.key_turns.get(id).copied().unwrap_or(0);
                     self.followed.insert(id.clone(), followed);
                 }
             }
@@ -1756,14 +1790,54 @@ impl Task {
             if class == 2 && !self.bucket.take(now.instant) {
                 continue;
             }
-            self.start(shared, &id, now, false);
+            // A revision that the task did not follow yet admits no try, of any zone.
+            if !self.start(shared, &id, now, false) {
+                return;
+            }
         }
     }
 
-    /// Start a try of `id` now, whatever asked for it, and count the floor from it. The try is
-    /// whole where `full` is set or a mark of an ask with `full` waits. It clears the mark and the
-    /// try that a revision asked for, because the try reads the definition in force now.
-    fn start(&mut self, shared: &Arc<Shared>, id: &ZoneId, now: Now, full: bool) {
+    /// Start a try of `id` now, whatever asked for it, where the revision in force is the one that
+    /// the task follows: `false` where it is not, and the try waits for the follow.
+    ///
+    /// The key set is read first, then the revision in force under the lock of its publish, and
+    /// the try is spawned under that lock. So no try starts on a definition older than the
+    /// revision in force, and a key that a revision names never meets an unsigned try that starts
+    /// after it. A try that started before keeps its key, and the applier refuses its copy where
+    /// the key in force is another. Where no revision is published, as in a test of the task in
+    /// memory, no key set is either, so a zone that names a key fails its try with nothing sent.
+    fn start(&mut self, shared: &Arc<Shared>, id: &ZoneId, now: Now, full: bool) -> bool {
+        let manager = shared.manager.upgrade();
+        let Some(live) = manager.as_ref().and_then(|manager| manager.live()).cloned() else {
+            self.admitted(shared, id, now, full, None);
+            return true;
+        };
+        drop(manager);
+        let keys = live.tsig_keys();
+        #[cfg(test)]
+        shared.hooks.before_admit.run();
+        live.while_current(|published| {
+            if self.unread || self.revision != Some(published.revision) {
+                return false;
+            }
+            self.admitted(shared, id, now, full, keys.as_deref());
+            true
+        })
+    }
+
+    /// The start of a try of `id` that the revision in force admits, signed by the key that its
+    /// zone names in `keys`, and the floor of the asks counted from it. The try is whole where
+    /// `full` is set, a mark of an ask with `full` waits, or the key is new for the copy. It
+    /// clears the mark and the try that a revision asked for, because the try reads the
+    /// definition in force now.
+    fn admitted(
+        &mut self,
+        shared: &Arc<Shared>,
+        id: &ZoneId,
+        now: Now,
+        full: bool,
+        keys: Option<&tadoru_core::TsigKeys>,
+    ) {
         let Some((_, client)) = self.client.clone() else {
             return;
         };
@@ -1786,7 +1860,9 @@ impl Task {
         let sender = followed.notified.take().and_then(|notify| notify.sender);
         let mut definition = followed.definition.clone();
         definition.primaries = notified::sender_first(&definition.primaries, sender);
+        let signing = crate::signing::signing(definition.key.clone(), keys);
         let (incarnation, generation) = (followed.incarnation, followed.generation);
+        let key_turn = followed.key_turn;
         if followed.kind == Kind::Root {
             // The generation of the local root is its token.
             let ask = self
@@ -1820,6 +1896,8 @@ impl Task {
         #[cfg(test)]
         self.firsts
             .push((id.clone(), definition.primaries.first().copied()));
+        #[cfg(test)]
+        shared.hooks.at_spawn.run();
         let (shared, zone) = (Arc::clone(shared), id.clone());
         let handle = self.jobs.spawn(async move {
             #[cfg(test)]
@@ -1828,9 +1906,10 @@ impl Task {
                 shared,
                 client,
                 zone.clone(),
-                (incarnation, generation),
+                (incarnation, generation, key_turn),
                 definition,
                 way,
+                signing,
             )
             .await;
             Job::Tried(zone, incarnation, Box::new(tried))
@@ -1922,17 +2001,24 @@ impl Task {
         }
         match act {
             Act::Nothing => {}
-            Act::Mark(full) => {
-                let order = self.marks + 1;
-                if let Some(followed) = self.followed.get_mut(&ask.zone) {
-                    let marked = followed.asked.get_or_insert(Marked { order, full });
-                    marked.full |= full;
-                    if marked.order == order {
-                        self.marks = order;
-                    }
-                }
+            Act::Mark(full) => self.mark(&ask.zone, full),
+            // A revision landed since the reply: the try starts once the task follows it.
+            Act::Start(full) if !self.start(shared, &ask.zone, now, full) => {
+                self.mark(&ask.zone, full);
             }
-            Act::Start(full) => self.start(shared, &ask.zone, now, full),
+            Act::Start(_) => {}
+        }
+    }
+
+    /// Mark `id` for a try once a place is free, with `full` where the ask had it.
+    fn mark(&mut self, id: &ZoneId, full: bool) {
+        let order = self.marks + 1;
+        if let Some(followed) = self.followed.get_mut(id) {
+            let marked = followed.asked.get_or_insert(Marked { order, full });
+            marked.full |= full;
+            if marked.order == order {
+                self.marks = order;
+            }
         }
     }
 
@@ -2001,7 +2087,9 @@ impl Task {
         let due = self
             .followed
             .iter()
-            .filter(|(id, _)| !reading && !self.removals.contains(*id) && !self.runs(id))
+            .filter(|(id, _)| {
+                !reading && !self.unread && !self.removals.contains(*id) && !self.runs(id)
+            })
             .flat_map(|(_, followed)| {
                 let notify = followed.notify_only(now).then_some(freed);
                 std::iter::once(followed.due(now)).chain(notify)
@@ -2292,6 +2380,8 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
         let pairs = zonemd::pairs_of(&tried.unsupported);
         tracing::warn!(target: TARGET, zone = %id, %apex, serial = serial.value(), %pairs, "a copy holds only ZONEMD records that this server cannot verify");
     }
+    // The serial of the copy that serves, for the line of a bad signature.
+    let serial = followed.seen.as_ref().map(|seen| seen.soa.serial.value());
     let warned = &mut followed.warned;
     for failure in &tried.failures {
         match failure.why {
@@ -2303,9 +2393,31 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
                 warned.kept = true;
                 tracing::warn!(target: TARGET, zone = %id, %apex, primary = ?failure.primary, serial = serial.value(), "a primary changed a zone and kept its serial");
             }
+            Why::Tsig(ref fault) => {
+                let reason = fault.reason();
+                let peer = failure.primary;
+                let first = peer
+                    .is_none_or(|peer| followed.tsig_warned.insert(peer, reason) != Some(reason));
+                bad_signature_line(first, id, serial, peer, tried.key.as_ref(), fault);
+            }
+            Why::NoKey(ref key) => {
+                let key = config::transfer::shown_key(key);
+                tracing::debug!(target: TARGET, zone = %id, %apex, key, "checked nothing: the zone names a TSIG key that this server does not hold");
+            }
             _ => {}
         }
     }
+    // A try that worked ends each row of a primary, also one that a primary before it began.
+    if tried.outcome != CopyOutcome::Failed {
+        followed.tsig_warned.clear();
+    }
+    // A failure of TSIG alone has its own lines, so it warns once.
+    let signatures = !tried.failures.is_empty()
+        && tried
+            .failures
+            .iter()
+            .all(|failure| matches!(failure.why, Why::Tsig(_) | Why::NoKey(_)));
+    let warned = &mut followed.warned;
     match tried.outcome {
         CopyOutcome::Loaded => {
             let zonemd = tried.mark.map_or("off", zonemd::mark_word);
@@ -2317,12 +2429,42 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
         CopyOutcome::Current => {
             tracing::debug!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), primary = ?tried.primary, "the copy of a zone is current");
         }
+        CopyOutcome::Failed if signatures => {
+            tracing::debug!(target: TARGET, zone = %id, %apex, %detail, "a refresh of a secondary zone failed");
+        }
         CopyOutcome::Failed if !warned.failed => {
             warned.failed = true;
             tracing::warn!(target: TARGET, zone = %id, %apex, %detail, "a refresh of a secondary zone failed");
         }
         CopyOutcome::Failed => {
             tracing::debug!(target: TARGET, zone = %id, %apex, %detail, "a refresh of a secondary zone failed");
+        }
+    }
+}
+
+/// The line of a primary `peer` that answered a check or a transfer of the zone `id` without a
+/// valid signature of `key`, at warn where its reason is new for that primary. A BADTIME of the
+/// primary gives its time, which nothing checked.
+fn bad_signature_line(
+    first: bool,
+    id: &ZoneId,
+    serial: Option<u32>,
+    peer: Option<SocketAddr>,
+    key: Option<&Name<'static>>,
+    fault: &ReplyFault,
+) {
+    let key = key.map(config::transfer::shown_key);
+    let reason = fault.reason();
+    let peer_time = match fault {
+        ReplyFault::Refused { server_time, .. } => *server_time,
+        _ => None,
+    };
+    match first {
+        true => {
+            tracing::warn!(target: TARGET, zone = %id, serial, peer = ?peer, key, reason, error = %fault, peer_time, "a peer answered without a valid signature")
+        }
+        false => {
+            tracing::debug!(target: TARGET, zone = %id, serial, peer = ?peer, key, reason, error = %fault, peer_time, "a peer answered without a valid signature")
         }
     }
 }

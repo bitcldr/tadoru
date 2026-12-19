@@ -19,14 +19,15 @@ use pipeline::telemetry::{
     NOTIFY_MESSAGES as MESSAGES, NOTIFY_ROUNDS as ROUNDS, NOTIFY_WAITING as WAITING,
 };
 use resolver::{NotifyExchange, NotifyOutcome, UpstreamClient};
+use tadoru_core::TsigKeys;
 use tadoru_core::tsig::ReplyFault;
-use tadoru_core::{TsigKey, TsigKeys};
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 use zone::{Found, Origin};
 
 use super::{Aim, End, Left, NOTIFY_JITTER, NOTIFY_WAITS, RoundId, Rounds, Sender};
+use crate::signing::{Signing, signing};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::notify::task";
@@ -100,22 +101,6 @@ fn soa_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<Record<'static>> {
 fn key_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<dns_proto::Name<'static>> {
     let zone = snapshot.zones.iter().find(|zone| *zone.id() == aim.zone)?;
     config::notify::key_of(zone, snapshot.server.zone_defaults()).cloned()
-}
-
-/// How a round signs: with no key, with the key of its zone, or not at all, because its zone names
-/// a key that the key set does not hold, or no key set is served. The key is fixed at the start
-/// of the round, and a round keeps it to its end.
-type Signing = Result<Option<Arc<TsigKey>>, dns_proto::Name<'static>>;
-
-/// The [`Signing`] of a round whose zone names `name`, against the key set `keys` of its start.
-fn signing(name: Option<dns_proto::Name<'static>>, keys: Option<&TsigKeys>) -> Signing {
-    match name {
-        None => Ok(None),
-        Some(name) => match keys.and_then(|keys| keys.get(&name)) {
-            Some(key) => Ok(Some(Arc::clone(key))),
-            None => Err(name),
-        },
-    }
 }
 
 /// A random wait from 0 to [`NOTIFY_JITTER`]. Where the system gives no random octets, the round

@@ -682,12 +682,12 @@ An IXFR adds `from`, the serial of the secondary, to the line. The line then has
 `debug`, once the SOA went out. An SOA too large for the client over UDP goes as TC with no record,
 and logs nothing.
 
-After `tadoru zone witness reset`, `accept` or `raise`, an apex serves inside its whole-zone time,
-at the start or later. The first time it does, the server logs `an apex sends whole zones after a
-new history` once for that apex. The line is at the level `info`, with the end of the time and the
-old serials. A zone that is stopped or turned off serves nothing, so it logs the line once it
-serves. Where no serial can pass the old serials, `way_out` names `tadoru zone witness raise` with
-`--old-serials`.
+After `tadoru zone witness reset`, `accept` or `raise`, or a new TSIG key of a secondary that moved
+its witness back, an apex serves inside its whole-zone time, at the start or later. The first time
+it does, the server logs `an apex sends whole zones after a new history` once for that apex. The
+line is at the level `info`, with the end of the time and the old serials. A zone that is stopped or
+turned off serves nothing, so it logs the line once it serves. Where no serial can pass the old
+serials, `way_out` names `tadoru zone witness raise` with `--old-serials`.
 
 The records of a cut and `dns_transfer_bytes_total` count each message as the transfer queues it.
 So a cut counts up to 10 messages that never reached the client.
