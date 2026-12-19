@@ -1274,3 +1274,17 @@ The four metrics of QUIC count the UDP [doors](glossary.md#door) alone.
 A failed login writes an `INFO` line with the door, the client address and the name, cut to 64
 characters. The first refusal of a name or an address in its minute writes a `WARN` line. No line
 carries a password, a token or a cookie.
+
+### The process
+
+This metric has the name that Prometheus clients give it, with no `dns_` at the start, so a
+dashboard made for another process reads it as it is. The server samples it every 10 seconds, on
+Linux only. On another system the series does not show.
+
+| Metric                          | Type  | Labels | What it counts                                              |
+| ------------------------------- | ----- | ------ | ----------------------------------------------------------- |
+| `process_resident_memory_bytes` | gauge |        | The resident memory of the process: what the machine pays for it now |
+
+The resident size includes the memory that the allocator keeps after a free. The accounted sizes,
+such as `dns_cache_accounted_bytes` and `dns_blocklist_bytes`, leave it out. A resident size far
+above their sum, that grows over days, is most often memory that the allocator keeps, not live data.
