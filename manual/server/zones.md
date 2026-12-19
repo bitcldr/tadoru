@@ -1861,8 +1861,8 @@ member answers `409 catalog-member`: remove it at the producer, or delete the ca
 a secondary catalog zone deletes each of its members in the same revision.
 
 The transfer of a catalog trusts the address of its primary, as the transfer of a secondary does:
-this build gives a catalog no TSIG key yet. No metric counts the syncs yet: the log line `a catalog
-zone changed its members` and the read of the zone show them.
+this build gives a catalog no TSIG key yet. The log line `a catalog zone changed its members`, the
+read of the zone, and the metrics of [Catalog zones](observability.md#catalog-zones) show the syncs.
 
 ## A local copy of the root
 

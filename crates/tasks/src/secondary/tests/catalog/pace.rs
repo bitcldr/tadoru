@@ -53,11 +53,12 @@ async fn spent_120(server: &Synced, apex: &str, series: &str) {
 /// Test 5. The daily bound, through a panic and a restart: 143 syncs come, 61 seconds apart. The
 /// 144th applies, and the round panics before the pace counts it. The next change waits as
 /// `paced` until the first sync plus a day. A restart: the next change waits again. A second
-/// before the bound frees, nothing comes; after it, the change syncs. Breaks: (a) `SYNC_DAY` read
-/// as 145; (b) a fence that does not read the rows above what memory counted; (c) a start that
-/// fills no ring.
+/// before the bound frees, nothing comes; after it, the change syncs. The wait counts `paced`.
+/// Breaks: (a) `SYNC_DAY` read as 145; (b) a fence that does not read the rows above what memory
+/// counted; (c) a start that fills no ring; (d) `Done::Paced` counts nothing.
 #[tokio::test(start_paused = true)]
 async fn the_daily_bound_holds_through_a_panic_and_a_restart() {
+    let meters = super::meters::Meters::new();
     let server = syncing(&[(X, catalog_meta(X, nowhere(), ""))], true);
     server.settle().await;
     let one = |serial: u32| match serial % 2 {
@@ -92,6 +93,8 @@ async fn the_daily_bound_holds_through_a_panic_and_a_restart() {
         })
         .await;
     assert_eq!(server.syncs().len(), 144);
+    assert!(meters.syncs("paced") >= 1, "the wait counts paced");
+    assert_eq!(meters.zones("paced"), Some(1));
     let server = server.restarted(Duration::from_secs(10), gate(true)).await;
     server
         .until("paced after the start", Duration::from_secs(30), |server| {

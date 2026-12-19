@@ -143,6 +143,24 @@ pub const SECONDARY_TRANSFERS: &str = "dns_secondary_transfers_total";
 /// where its `zone.toml` turns it off. A gauge, which reads 0 once the task ends.
 pub const SECONDARY_ZONES: &str = "dns_secondary_zones";
 
+/// The plans of the secondary catalog zones that ended in an outcome, by `outcome`: `applied`,
+/// `unchanged`, `held`, `paced`, `failed`, or `unknown` where the submit does not say whether its
+/// revision runs. A plan that waits counts again at each round that plans it. The binary records
+/// it, in the sync of the refresh task.
+pub const CATALOG_SYNCS: &str = "dns_catalog_syncs_total";
+
+/// The member zones of every secondary catalog zone of the revision that the refresh task
+/// follows, on or off. A gauge, which reads 0 once the task ends.
+pub const CATALOG_MEMBERS: &str = "dns_catalog_members";
+
+/// The members that the last plan of each secondary catalog zone refused, summed by `reason`, the
+/// word of the reason of the plan. A gauge, which reads 0 once the task ends.
+pub const CATALOG_REFUSED: &str = "dns_catalog_refused";
+
+/// The secondary catalog zones that the refresh task follows, by `state`: the state of the report
+/// of the last plan, or `pending` before the first. A gauge, which reads 0 once the task ends.
+pub const CATALOG_ZONES: &str = "dns_catalog_zones";
+
 /// The reason label of [`REFUSED`] for an answer that leads a client into this network.
 ///
 /// Two shapes of the same protection, under one label. An answer that points at a private address,

@@ -5,6 +5,7 @@ mod clock;
 mod crash;
 mod fixture;
 mod logs;
+mod meters;
 mod pace;
 mod release;
 mod triggers;

@@ -75,6 +75,14 @@
 //!   cut to the advertised size over TLS and to 65,535 over QUIC, or no padding where fewer than
 //!   those 4 octets are left. Over TCP no message pads.
 //!
+//! - The fixture holds three zones of [`catalog`] too: `catalog.test`, a catalog zone open to the
+//!   named client, which transfers as a primary does, `catalog.parent.test`, a catalog zone with
+//!   the `query_from` of its kind, loopback alone, and `parent.test`, a primary above it. The named
+//!   client is a stranger to `catalog.parent.test`: its transfer queries of it get the answer
+//!   outside every zone, and no answer of a name at or below it holds a record of it or carries AA
+//!   with NOERROR. A transfer of `parent.test` to the named client is REFUSED with the text of a
+//!   zone below that does not answer it.
+//!
 //! With the gate open, the rules of every answer and of a stranger hold as above, and [`ixfr`]
 //! holds the answer that each query of the named client must get. The gate open reads no session.
 
@@ -88,7 +96,7 @@ use dns_proto::{
     Rcode, RecordType,
 };
 
-use super::{ENCRYPTED_ONLY, NEEDS_DOT, NEEDS_TLS_13};
+use super::{DESCENDANT, ENCRYPTED_ONLY, NEEDS_DOT, NEEDS_TLS_13};
 use super::{HTTP3_FROM, fuzz_control};
 use crate::{
     Alpn, DnsService, Ended, QueryContext, Relays, Response, Session, Stop, Streamed, TlsVersion,
@@ -122,12 +130,21 @@ pub(crate) enum Outcome {
     Incremental,
 }
 
+mod catalog;
 #[cfg(debug_assertions)]
 mod ixfr;
 
 /// The zones that give a transfer to [`NAMED`]: `home.arpa`, a primary, `copy.test`, the copy of a
-/// secondary, and the zones of a channel, each on its own channel alone.
-const SERVING: [&str; 5] = ["home.arpa", "copy.test", WIDE, ENCRYPTED, PINNED];
+/// secondary, the zones of a channel, each on its own channel alone, and the catalog zone open to
+/// [`NAMED`].
+const SERVING: [&str; 6] = [
+    "home.arpa",
+    "copy.test",
+    WIDE,
+    ENCRYPTED,
+    PINNED,
+    catalog::OPEN,
+];
 
 /// A zone open to [`NAMED`] over TLS or QUIC alone (`encrypted = true`).
 const ENCRYPTED: &str = "tls.test";
@@ -232,9 +249,9 @@ fn copy_of(apex: &str) -> Option<zone::Zone> {
     )
 }
 
-/// `home.arpa`, open to a transfer from [`NAMED`], and the three secondaries of the module
-/// documentation, open to it too. Built once, because a zone per input would measure the reader of
-/// a zone.
+/// `home.arpa`, open to a transfer from [`NAMED`], the three secondaries of the module
+/// documentation, open to it too, and the zones of [`catalog`]. Built once, because a zone per
+/// input would measure the reader of a zone.
 fn zones() -> Arc<zone::Zones> {
     static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
     ZONES
@@ -268,6 +285,7 @@ fn zones() -> Arc<zone::Zones> {
                 [home, copy_of("copy.test"), corp, copy_of("gone.test"), wide]
                     .into_iter()
                     .chain(channels)
+                    .chain(catalog::zones(false))
                     .collect();
             let gone = named_zone("gone.test").map(|(id, _)| (id, Arc::from("expired")));
             Arc::new(
@@ -434,13 +452,14 @@ fn expire_of_stream(
     Ok(())
 }
 
-/// The EXPIRE field of the SOA of the primary zone at `apex`, which EDNS EXPIRE gives for it, or
-/// `None` for `copy.test`, the copy of a secondary, whose EXPIRE is at most a day.
+/// The EXPIRE field of the SOA of the primary or the catalog zone at `apex`, which EDNS EXPIRE gives
+/// for it, or `None` for `copy.test`, the copy of a secondary, whose EXPIRE is at most a day.
 fn primary_expire(apex: &Name<'_>) -> Option<u32> {
     let is = |name: &str| Name::from_text(name).is_some_and(|name| &name == apex);
     match () {
         () if is("home.arpa") || is(ENCRYPTED) || is(PINNED) => Some(HOME_EXPIRE),
         () if is(WIDE) => Some(DAY),
+        () if is(catalog::OPEN) => Some(catalog::CATALOG_EXPIRE),
         () => None,
     }
 }
@@ -623,7 +642,8 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         &mut out,
     )
     .await;
-    let outside = match named {
+    // The named client is a stranger to the catalog zone that answers loopback alone.
+    let outside = match named && !catalog::asks_closed(query) {
         true => None,
         false => {
             let fresh = DnsService::new()
@@ -987,7 +1007,9 @@ enum Due {
 /// and the ALPN of its transport. The text names TLS 1.3 or the ALPN `dot` over TLS alone. For
 /// the named client, a query of [`ENCRYPTED`] on a plain channel is refused with the text of a
 /// zone that transfers over TLS or QUIC alone. A query of [`PINNED`] with no [`PIN`], and a name
-/// below the apex of either zone on a channel that its rules refuse, is refused with no text.
+/// below the apex of either zone on a channel that its rules refuse, is refused with no text. A
+/// query of the apex of `parent.test` is refused with the text of a zone below that does not answer
+/// the client.
 fn due(
     request: &Message<'_>,
     transport: Transport,
@@ -1022,7 +1044,7 @@ fn due(
         () if name == &pinned && !channel_allows(&pinned, channel) => Some(Due::Refused("")),
         () if below(&encrypted) && !channel_allows(&encrypted, channel) => Some(Due::Refused("")),
         () if below(&pinned) && !channel_allows(&pinned, channel) => Some(Due::Refused("")),
-        () => None,
+        () => catalog::due(name),
     }
 }
 
@@ -1311,13 +1333,15 @@ fn check(
             }
             let (request, answer) = answer_checked(query, out, transport, server_limit)?;
             let rcode = answer.rcode();
+            catalog::leaks_nothing(&request, &answer)?;
             let Some(qtype) = transfer_asked(&request) else {
                 return Ok(Outcome::Once(rcode));
             };
             if let Some(due) = due {
                 holds_due(&request, &answer, due)?;
             }
-            if !named {
+            // The named client is a stranger to the catalog zone that answers loopback alone too.
+            if !named || catalog::under_closed(&request.questions[0].name) {
                 stranger_learns_nothing(&answer, outside)?;
                 return Ok(Outcome::Once(rcode));
             }

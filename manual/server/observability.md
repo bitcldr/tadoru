@@ -1072,6 +1072,49 @@ Each state is on the page, at 0 where no zone is in it, so the states add up to 
 zones of the revision. A state changes at the next turn of the task, which wakes at each time that
 a zone comes due. The gauge reads 0 once the task ends.
 
+### Catalog zones
+
+A secondary catalog zone makes and removes member zones from the list that its primary publishes
+([A secondary catalog zone](zones.md#a-secondary-catalog-zone)). The refresh task plans each catalog
+zone in rounds, and each plan that changes the members is a sync.
+
+| Metric                    | Type    | Labels    | What it counts                                                           |
+| ------------------------- | ------- | --------- | ------------------------------------------------------------------------ |
+| `dns_catalog_syncs_total` | counter | `outcome` | Each plan of a round that ended in an outcome. The outcomes are below    |
+| `dns_catalog_zones`       | gauge   | `state`   | The secondary catalog zones of the revision, by the state of their last plan |
+| `dns_catalog_refused`     | gauge   | `reason`  | The members that the last plan of each secondary catalog zone refused, summed by reason |
+| `dns_catalog_members`     | gauge   |           | The member zones of every secondary catalog zone, on or off               |
+
+The outcomes of `dns_catalog_syncs_total`:
+
+- `applied`: the sync made its revision.
+- `unchanged`: the plan adds, removes and changes nothing.
+- `held`: the plan waits for you, because it removes at least 3 members and more than half of
+  them, or because the members changed by another way.
+- `paced`: the plan waits for a bound of the day, or until the task reads the syncs of the day
+  again.
+- `failed`: the sync was refused, and nothing of it runs. The next try waits for its backoff.
+- `unknown`: the sync ended in a way that does not say whether its revision runs.
+
+Each round plans every catalog zone outside its gap of 60 seconds. So a plan that waits counts again
+at each round that plans it: `held` until you release it, `paced` until its bound frees, and
+`unchanged` while nothing changes. A round counts nothing for a catalog zone inside its gap or its
+backoff, or with no plan, as when it is broken, expired, stopped, off, unloaded or past
+`max_members`. A sync that counted `unknown` and did make its revision never counts `applied`: the
+next round finds its members in force, and counts `unchanged`.
+
+The states of `dns_catalog_zones` are the states of `catalog.state` in `GET /api/zones/{id}`, which
+[What the read shows](zones.md#a-secondary-catalog-zone) lists: `valid`, `broken`, `expired`,
+`unloaded`, `stopped`, `off`, `over-limit`, `held`, `paced`, `failed`, and `pending` until the
+first plan. The reasons of `dns_catalog_refused` are the reasons of `catalog.refused`: `reserved`,
+`out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`, `above-forward`,
+`above-stub`, `below-dname`, `id-taken` and `witness-budget`. The read of the zone keeps the first
+100 refusals, and the gauge counts every refusal of the last plan.
+
+Each state and each reason is on the page, at 0 where no catalog zone counts, and the three gauges
+read 0 once the task ends. No label names a zone. A secondary catalog zone and each of its members
+are secondary zones too, so each also counts in `dns_secondary_zones`.
+
 ### ZONEMD
 
 A secondary zone checks each copy that a transfer brings against the ZONEMD record of its apex,

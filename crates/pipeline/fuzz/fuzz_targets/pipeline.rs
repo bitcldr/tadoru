@@ -50,6 +50,11 @@
 //!   `home.arpa` or `copy.test` in class IN, to such a query, with AA set, TC clear and an OPT
 //!   record, carries it: the EXPIRE field of the SOA of `home.arpa`, and at most a day for
 //!   `copy.test`.
+//! - The service holds a catalog zone too, `catalog.invalid`, which `zone::catalog::build` makes
+//!   with two members and whose `query_from` is the one of its kind, loopback alone. Both senders
+//!   of the target are outside it. An answer for a name at or below it holds no record whose owner
+//!   is at or below it, in any section, and does not carry AA with NOERROR. An update of it gets
+//!   the REFUSED of a name outside every zone, with no code 18.
 //! - A query over TCP or TLS, or over QUIC with a session below, whose first
 //!   byte divided by 5 is odd goes through
 //!   `DnsService::handle_stream`, the entry of a stream transport, and divided
@@ -139,6 +144,30 @@ const SECONDARIES: [(&str, bool); 3] = [
 /// `gone.test` expired.
 const STOPPED: [&str; 2] = ["corp.test", "gone.test"];
 
+/// The catalog zone of [`zones`], which answers loopback alone.
+const CATALOG: &str = "catalog.invalid";
+
+/// The catalog zone [`CATALOG`] as `config` builds it, with two members and the `query_from` of its
+/// kind, loopback alone.
+fn catalog() -> zone::Zone {
+    let epoch = zone::catalog::Epoch::default();
+    let listings = [
+        zone::catalog::Listing::new(name("one.example"), epoch),
+        zone::catalog::Listing::new(name("two.example"), epoch),
+    ];
+    let loopback = ["127.0.0.0/8", "::1/128"]
+        .map(|range| dns_proto::IpNet::parse(range).expect("a range this target writes"));
+    zone::catalog::build(
+        id_of(CATALOG),
+        name(CATALOG),
+        &listings,
+        dns_proto::Serial::new(1),
+        zone::catalog::Timers::new(3_600, 600),
+    )
+    .expect("a catalog zone this target writes")
+    .with_overrides(zone::Overrides::new(None, None, Some(loopback.to_vec())))
+}
+
 /// The longest EDNS EXPIRE of an answer of `copy.test`: its deadline is a day ahead when the
 /// fixture is built.
 const DAY: u32 = 86_400;
@@ -208,8 +237,9 @@ fn copy_of(apex: &str, only_named: bool) -> zone::Zone {
 }
 
 /// `home.arpa`, whose policy lets the client of every input change the A records below its apex,
-/// over UDP too, and the [`SECONDARIES`]: `copy.test`, `corp.test` with no copy, and `gone.test`,
-/// whose copy is stopped `expired`. Built once, because a zone per input would measure the reader.
+/// over UDP too, the [`SECONDARIES`]: `copy.test`, `corp.test` with no copy, and `gone.test`,
+/// whose copy is stopped `expired`, and the catalog zone [`CATALOG`]. Built once, because a zone
+/// per input would measure the reader.
 fn zones() -> Arc<zone::Zones> {
     static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
     ZONES
@@ -235,6 +265,7 @@ fn zones() -> Arc<zone::Zones> {
                 zone::Zone::unloaded(id_of("corp.test"), name("corp.test"))
                     .with_overrides(of_a_secondary(false)),
                 copy_of("gone.test", false),
+                catalog(),
             ];
             let set = zone::Zones::new(held, zone::Served::Upstream)
                 .expect("the zones this target writes");
@@ -354,7 +385,33 @@ fuzz_target!(|data: &[u8]| {
         panic!("{failure}");
     }
     check_secondaries(query, &out);
+    check_catalog(&out);
 });
+
+/// The rule of the catalog zone in the module documentation, over an answer that keeps the rules of
+/// every answer, so it reads.
+fn check_catalog(out: &[u8]) {
+    let answer = Message::parse(out).expect("an answer we wrote reads");
+    let Some(question) = answer.questions.first() else {
+        return;
+    };
+    let under = |owner: &Name<'_>| owner.is_subdomain_of(&name(CATALOG));
+    if !under(&question.name) {
+        return;
+    }
+    let sections = [&answer.answers, &answer.authorities, &answer.additionals];
+    if let Some(record) = sections.into_iter().flatten().find(|record| under(&record.name)) {
+        panic!(
+            "an answer of {} holds the record {} of a catalog zone that answers loopback alone",
+            question.name, record.name
+        );
+    }
+    assert!(
+        !(answer.flags.authoritative() && answer.rcode() == Rcode::NOERROR),
+        "an answer of {} carries AA with NOERROR from a catalog zone that answers loopback alone",
+        question.name
+    );
+}
 
 /// Whether `request` is a plain query, which a zone answers by its state: opcode QUERY, one
 /// question in class IN of a type of data, no DS, which the zone above answers, no record outside

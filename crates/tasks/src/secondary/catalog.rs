@@ -12,7 +12,7 @@
 //!
 //! [`Syncs`] keeps the sync of the members of each secondary catalog zone: the triggers, one round
 //! at a time over every catalog zone ([`round`]), the pace of the bounds of a day ([`pace`]), and
-//! the report `zone::CatalogReports`.
+//! the report `zone::CatalogReports`, with its metrics ([`meters`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -35,6 +35,7 @@ use round::{Done, Seen, wall_of};
 use super::{REMOVAL_RETRY, Wall};
 
 mod logged;
+mod meters;
 mod pace;
 mod release;
 mod round;
@@ -140,6 +141,11 @@ pub(super) struct Syncs {
     releases: release::Queue,
     /// What the log remembers of each catalog zone.
     logs: BTreeMap<ZoneId, logged::Logged>,
+    /// Every refusal of the last plan of each catalog zone, by reason, past the first that its
+    /// report keeps.
+    refused: BTreeMap<ZoneId, meters::Refusals>,
+    /// The member zones of the secondary catalog zones of the revision that the task follows.
+    members: usize,
 }
 
 impl Syncs {
@@ -163,6 +169,8 @@ impl Syncs {
             states: BTreeMap::new(),
             releases: release::Queue::default(),
             logs: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            members: 0,
         }
     }
 
@@ -184,7 +192,9 @@ impl Syncs {
         self.looks.retain(|id, _| ids.contains(id));
         self.states.retain(|id, _| ids.contains(id));
         self.logs.retain(|id, _| ids.contains(id));
+        self.refused.retain(|id, _| ids.contains(id));
         round::locked(&self.pace).keep(&|id| ids.contains(id));
+        self.members = members_of(published);
         self.ids = ids;
         self.wanted = true;
         self.publish();
@@ -311,17 +321,24 @@ impl Syncs {
             let report = self.states.remove(&id);
             let logged = logs.entry(id.clone()).or_default();
             let mut budget = false;
+            let mut refusals = None;
             let Some(report) = self.report(
                 &id,
                 seen,
                 report,
-                (detail, logged),
+                (detail, logged, &mut refusals),
                 now,
                 &mut due,
                 &mut budget,
             ) else {
+                // A catalog zone with no report, as one that is gone, keeps no refusal in the
+                // gauge.
+                self.refused.remove(&id);
                 continue;
             };
+            if let Some(refusals) = refusals {
+                self.refused.insert(id.clone(), refusals);
+            }
             if budget && let Some(frees) = round::locked(&self.pace).window_frees(now.1) {
                 due.push(frees);
                 let frees = super::seconds(wall_of(frees, now)).to_string();
@@ -348,15 +365,20 @@ impl Syncs {
     }
 
     /// The report of `id` after the round saw `seen`, from the report before, or `None` where the
-    /// catalog zone is gone. It adds the moments that a round is due at to `due`, and notes in
-    /// `budget` a name that waits for the window.
+    /// catalog zone is gone. It adds the moments that a round is due at to `due`, notes in
+    /// `budget` a name that waits for the window, and gives in `refusals` every refusal of a plan
+    /// whose refusals the report takes. It counts each plan that ended in an outcome.
     #[allow(clippy::too_many_arguments)]
     fn report(
         &self,
         id: &ZoneId,
         seen: Seen,
         before: Option<CatalogReport>,
-        (detail, logged): (Detail<'_>, &mut logged::Logged),
+        (detail, logged, refusals): (
+            Detail<'_>,
+            &mut logged::Logged,
+            &mut Option<meters::Refusals>,
+        ),
         now: (SystemTime, Instant),
         due: &mut Vec<Instant>,
         budget: &mut bool,
@@ -425,7 +447,7 @@ impl Syncs {
                         done: Box::new(Done::Over(over)),
                     },
                     Some(report),
-                    (detail, logged),
+                    (detail, logged, refusals),
                     now,
                     due,
                     budget,
@@ -441,6 +463,7 @@ impl Syncs {
                     CatalogState::Held,
                     Some(String::from(held.reason().word())),
                 );
+                meters::synced(SyncOutcome::Held);
                 report.last_sync = Some(sync(SyncOutcome::Held, &planned, None));
                 report.held = Some(held);
                 planned
@@ -449,8 +472,9 @@ impl Syncs {
                 if report.state != CatalogState::Failed {
                     set(&mut report, CatalogState::Valid, None);
                 }
-                // A plan that changes nothing is no sync: it keeps the last sync that applied, and
-                // takes the place of any other outcome.
+                // A plan that changes nothing counts each time, but it keeps the last sync that
+                // applied in the report, and takes the place of any other outcome.
+                meters::synced(SyncOutcome::Unchanged);
                 let applied = report
                     .last_sync
                     .as_ref()
@@ -474,6 +498,7 @@ impl Syncs {
                     let at = super::seconds(wall_of(frees, now)).to_string();
                     logged.paced(id, logged::Daily::Syncs, &at);
                 }
+                meters::synced(SyncOutcome::Paced);
                 report.last_sync = Some(sync(SyncOutcome::Paced, &planned, None));
                 planned
             }
@@ -485,6 +510,7 @@ impl Syncs {
             Done::Applied { planned, revision } => {
                 logged.applied(id, serial, revision, &planned);
                 set(&mut report, CatalogState::Valid, None);
+                meters::synced(SyncOutcome::Applied);
                 report.last_sync = Some(sync(SyncOutcome::Applied, &planned, Some(revision)));
                 report.held = None;
                 planned
@@ -492,6 +518,7 @@ impl Syncs {
             Done::Failed { planned, words } => {
                 tracing::warn!(target: TARGET, catalog = %id, serial = serial.value(), refusal = %words, "the sync of a catalog zone failed");
                 set(&mut report, CatalogState::Failed, Some(words));
+                meters::synced(SyncOutcome::Failed);
                 report.last_sync = Some(sync(SyncOutcome::Failed, &planned, None));
                 if let Some(until) = round::locked(&self.pace).backoff_end(id) {
                     due.push(until);
@@ -505,6 +532,7 @@ impl Syncs {
                      again: {words}"
                 );
                 set(&mut report, CatalogState::Failed, Some(words));
+                meters::synced(SyncOutcome::Unknown);
                 report.last_sync = Some(sync(SyncOutcome::Unknown, &planned, None));
                 planned
             }
@@ -518,11 +546,13 @@ impl Syncs {
                 .any(|refused| *refused.reason() == Reason::WitnessBudget);
         logged.refused(id, serial, &planned);
         report.set_refused(planned.refused());
+        *refusals = Some(meters::refusals(planned.refused()));
         report.leaving = planned.moving().to_vec();
         Some(report)
     }
 
-    /// Store the report of every catalog zone where it changed.
+    /// Store the report of every catalog zone where it changed, and set every label of the gauges,
+    /// also where no report changed, as after a follow.
     fn publish(&self) {
         let reports = CatalogReports {
             catalogs: self.states.clone(),
@@ -530,7 +560,36 @@ impl Syncs {
         if **self.reports.load() != reports {
             self.reports.store(Arc::new(reports));
         }
+        meters::set(
+            &meters::states(&self.ids, &self.states),
+            self.refused.values(),
+            self.members,
+        );
     }
+}
+
+/// The gauges read 0 once the task that owns the sync ends, however it ends.
+impl Drop for Syncs {
+    fn drop(&mut self) {
+        meters::zeroed();
+    }
+}
+
+/// The member zones of the secondary catalog zones of `published`: each zone of the operator whose
+/// `member_of` names one, on or off.
+fn members_of(published: &config::Snapshot) -> usize {
+    published
+        .zones
+        .iter()
+        .filter(|zone| zone.origin() == zone::Origin::Operator)
+        .filter(|zone| {
+            zone.overrides().consumer().is_some_and(|consumer| {
+                published
+                    .secondary_catalogs
+                    .contains_key(consumer.catalog())
+            })
+        })
+        .count()
 }
 
 /// Whether the pace waits for its first read since the start.
