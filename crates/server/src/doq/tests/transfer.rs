@@ -6,11 +6,11 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use arc_swap::ArcSwap;
-use dns_proto::transfer::{Limits, Mode, Reader, Step, TransferError, Transferred};
-use dns_proto::{Message, Name, Rcode, RecordType};
-use tadoru_core::tsig::{Asked, Replays, StreamCheck};
-use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
+use crate::testing::transfer::{
+    self, SECRET, checked, id_of, keyed, records_of, signing, texts, whole,
+};
+use dns_proto::transfer::{Step, TransferError, Transferred};
+use dns_proto::{Message, Rcode, RecordType};
 
 use super::*;
 
@@ -19,23 +19,6 @@ const BOUND: Duration = Duration::from_secs(10);
 
 /// The stream window of a client that holds about two messages of a transfer.
 const SMALL: u32 = 32 * 1024;
-
-/// The zone of these tests: `example.test` with `texts` TXT records of about 1,000 octets each,
-/// so about 15 of them fill a message of 16,000 octets.
-fn texts(texts: usize) -> String {
-    let mut text = String::from(
-        "$TTL 300\n\
-         @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
-         @  IN NS  ns.example.test.\n\
-         @  IN A   127.0.0.1\n\
-         ns IN A   127.0.0.1\n",
-    );
-    let strings = vec![format!("\"{}\"", "t".repeat(250)); 4].join(" ");
-    for n in 0..texts {
-        text.push_str(&format!("text{n} IN TXT {strings}\n"));
-    }
-    text
-}
 
 /// The zone of `texts(20)` with one record of 65,501 octets, which fits no message.
 fn too_large() -> String {
@@ -47,34 +30,9 @@ fn too_large() -> String {
     format!("{}big IN TXT {strings}\n", texts(20))
 }
 
-/// How many records other than the SOA a whole transfer of the zone of `texts(n)` holds.
-const fn records_of(texts: usize) -> usize {
-    // The NS record, the two A records, and the TXT records.
-    texts + 3
-}
-
 /// A service that holds the zone of `text`, open to a transfer from 127.0.0.1.
 fn open(text: &str) -> DnsService {
-    let read = zone::Zone::read(
-        zone::ZoneId::new("example-test").unwrap(),
-        Name::from_text("example.test.").unwrap(),
-        text,
-    )
-    .unwrap()
-    .with_overrides(testing::every_address());
-    let zones = Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).unwrap());
-    let rule =
-        zone::TransferRule::new(vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()]).unwrap();
-    let service = DnsService::new();
-    service.reload(
-        tadoru_core::Revision::new(1),
-        pipeline::Settings {
-            zones,
-            zone_transfer: zone::TransferRules::new(vec![rule]).unwrap(),
-            ..service.settings()
-        },
-    );
-    service
+    transfer::open(text, &["127.0.0.1"])
 }
 
 /// A query for `example.test` of `qtype` with the ID 0, and an OPT record of 1,232 octets where
@@ -166,11 +124,6 @@ fn framed_messages(mut stream: &[u8]) -> Vec<Vec<u8>> {
     messages
 }
 
-/// The ID of a message.
-fn id_of(message: &[u8]) -> u16 {
-    u16::from_be_bytes([message[0], message[1]])
-}
-
 /// The records of the answer section of a message.
 fn answers_of(message: &[u8]) -> u64 {
     u64::from(u16::from_be_bytes([message[6], message[7]]))
@@ -184,16 +137,7 @@ fn rcode_of(message: &[u8]) -> Rcode {
 /// The messages of a transfer, read as a secondary reads them. The message that ends the read, the
 /// closing SOA or an error, must be the last of the stream.
 fn read_back(messages: &[Vec<u8>]) -> Result<Transferred, TransferError> {
-    let mut reader = Reader::new(
-        0,
-        Name::from_text("example.test.").unwrap(),
-        Mode::Axfr,
-        Limits {
-            records: 1_000_000,
-            messages: 100_000,
-            octets: 1 << 30,
-        },
-    );
+    let mut reader = transfer::axfr_reader(0);
     for (at, message) in messages.iter().enumerate() {
         let after = messages.len() - at - 1;
         match reader.read(message) {
@@ -320,14 +264,6 @@ fn count() -> &'static std::sync::atomic::AtomicUsize {
 /// A notice of the test, which lives as long as the test binary, for a seam of `Waits`.
 fn notice() -> &'static tokio::sync::Notify {
     Box::leak(Box::new(tokio::sync::Notify::new()))
-}
-
-/// The records of a whole transfer, or the error that ended it.
-fn whole(read: Result<Transferred, TransferError>) -> Result<usize, TransferError> {
-    match read? {
-        Transferred::Whole { records, .. } => Ok(records.len()),
-        other => panic!("not a whole zone: {other:?}"),
-    }
 }
 
 /// The Extended DNS Errors of a message.
@@ -1122,73 +1058,6 @@ fn the_hold_after_the_fin_lasts_to_the_deadline_and_ends_at_the_acknowledgement(
                 .expect("the acknowledgement ended the hold");
         });
     });
-}
-
-/// The key of the service and of its clients.
-const KEY: &str = "xfr.example.test.";
-
-const SECRET: &[u8] = b"the secret of a test, 32 octets.";
-
-fn key(secret: &[u8]) -> Arc<TsigKey> {
-    Arc::new(
-        TsigKey::new(
-            &Name::from_text(KEY).unwrap(),
-            TsigAlgorithm::HmacSha256,
-            secret,
-        )
-        .unwrap(),
-    )
-}
-
-/// `service` with [`KEY`] in its set, and a book of its own.
-fn keyed(service: DnsService) -> DnsService {
-    let mut keys = TsigKeys::new();
-    keys.add(
-        TsigKey::new(
-            &Name::from_text(KEY).unwrap(),
-            TsigAlgorithm::HmacSha256,
-            SECRET,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    service.with_tsig(
-        Arc::new(ArcSwap::from_pointee(keys)),
-        Arc::new(Replays::new()),
-    )
-}
-
-/// The seconds of the wall clock.
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
-/// `query` signed by [`KEY`] with `secret`, and the client side that checks its answer.
-fn signing(mut query: Vec<u8>, secret: &[u8]) -> (Vec<u8>, Asked) {
-    let asked = Asked::sign(&mut query, key(secret), now()).unwrap();
-    (query, asked)
-}
-
-/// The messages that `check` gives back for `messages`, each checked in order. Every message
-/// carries a TSIG record: a check of a stream takes unsigned messages between signed ones.
-fn checked(check: &mut StreamCheck, messages: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    messages
-        .iter()
-        .enumerate()
-        .map(|(at, message)| {
-            assert!(
-                dns_proto::tsig::find(message).unwrap().is_some(),
-                "message {at} carries no TSIG record"
-            );
-            check
-                .next(message, now())
-                .unwrap_or_else(|fault| panic!("message {at} does not check: {fault:?}"))
-                .into_owned()
-        })
-        .collect()
 }
 
 /// A signed AXFR over DoQ signs every message right before its write, so the client checks each

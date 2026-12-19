@@ -5,63 +5,19 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-use arc_swap::ArcSwap;
+use crate::testing::transfer::{SECRET, checked, keyed, now};
 use dns_proto::Rcode;
-use tadoru_core::tsig::{Asked, Replays, StreamCheck};
-use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
+use tadoru_core::tsig::{Asked, StreamCheck};
 use tokio::io::DuplexStream;
 
 use super::*;
 
-/// The key of the service and of its clients.
-const KEY: &str = "xfr.example.test.";
-
-const SECRET: &[u8] = b"the secret of a test, 32 octets.";
-
 /// The bound of every wait of these tests, so a test that hangs fails.
 const BOUND: Duration = Duration::from_secs(60);
 
-fn key() -> Arc<TsigKey> {
-    Arc::new(
-        TsigKey::new(
-            &Name::from_text(KEY).unwrap(),
-            TsigAlgorithm::HmacSha256,
-            SECRET,
-        )
-        .unwrap(),
-    )
-}
-
-/// `service` with [`KEY`] in its set, and a book of its own.
-fn keyed(service: DnsService) -> DnsService {
-    let mut keys = TsigKeys::new();
-    keys.add(
-        TsigKey::new(
-            &Name::from_text(KEY).unwrap(),
-            TsigAlgorithm::HmacSha256,
-            SECRET,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    service.with_tsig(
-        Arc::new(ArcSwap::from_pointee(keys)),
-        Arc::new(Replays::new()),
-    )
-}
-
-/// The seconds of the wall clock.
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
 /// `query` signed by [`KEY`] now, and the client side that checks its answer.
-fn signing(mut query: Vec<u8>) -> (Vec<u8>, Asked) {
-    let asked = Asked::sign(&mut query, key(), now()).unwrap();
-    (query, asked)
+fn signing(query: Vec<u8>) -> (Vec<u8>, Asked) {
+    crate::testing::transfer::signing(query, SECRET)
 }
 
 /// `wanted`, or a failure past [`BOUND`].
@@ -95,25 +51,6 @@ async fn begun_signed(
         Streamed::Transfer(transfer) => (transfer, asked),
         Streamed::Once(response) => panic!("no transfer: {response:?}"),
     }
-}
-
-/// The messages that `check` gives back for `messages`, each checked in order. Every message
-/// carries a TSIG record.
-fn checked(check: &mut StreamCheck, messages: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    messages
-        .iter()
-        .enumerate()
-        .map(|(at, message)| {
-            assert!(
-                dns_proto::tsig::find(message).unwrap().is_some(),
-                "message {at} carries no TSIG record"
-            );
-            check
-                .next(message, now())
-                .unwrap_or_else(|fault| panic!("message {at} does not check: {fault:?}"))
-                .into_owned()
-        })
-        .collect()
 }
 
 /// The records of the answer sections of `messages`.

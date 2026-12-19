@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, DuplexStream};
 
 use super::*;
 use crate::tcp::{Relayed, plain, read_message, serve_connection, write_answers, write_message};
+use crate::testing::transfer::{axfr_reader, id_of, open, records_of, texts, whole};
 
 // The transfers of a signed request: each message signed by the writer, in the order of its
 // writes.
@@ -23,51 +24,6 @@ mod tls;
 
 /// The peer of every connection of these tests, and the address the rules open the zone to.
 pub(super) const PEER: &str = "192.0.2.1:53535";
-
-/// The zone of these tests: `example.test` with `texts` TXT records of about 1,000 octets each,
-/// so about 15 of them fill a message of 16,000 octets.
-pub(super) fn texts(texts: usize) -> String {
-    let mut text = String::from(
-        "$TTL 300\n\
-         @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
-         @  IN NS  ns.example.test.\n\
-         @  IN A   127.0.0.1\n\
-         ns IN A   127.0.0.1\n",
-    );
-    let strings = vec![format!("\"{}\"", "t".repeat(250)); 4].join(" ");
-    for n in 0..texts {
-        text.push_str(&format!("text{n} IN TXT {strings}\n"));
-    }
-    text
-}
-
-/// A service that holds the zone of `text`, open to a transfer from the addresses in `from`.
-pub(super) fn open(text: &str, from: &[&str]) -> DnsService {
-    let read = zone::Zone::read(
-        zone::ZoneId::new("example-test").unwrap(),
-        Name::from_text("example.test.").unwrap(),
-        text,
-    )
-    .unwrap()
-    .with_overrides(crate::testing::every_address());
-    let zones = Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).unwrap());
-    let rule = zone::TransferRule::new(
-        from.iter()
-            .map(|network| dns_proto::IpNet::parse(network).unwrap())
-            .collect(),
-    )
-    .unwrap();
-    let service = DnsService::new();
-    service.reload(
-        tadoru_core::Revision::new(1),
-        pipeline::Settings {
-            zones,
-            zone_transfer: zone::TransferRules::new(vec![rule]).unwrap(),
-            ..service.settings()
-        },
-    );
-    service
-}
 
 /// A query for `example.test` of `qtype`, in octets written by hand: no flag set, one question.
 pub(super) fn asked(id: u16, qtype: RecordType) -> Vec<u8> {
@@ -172,23 +128,9 @@ pub(super) async fn until_closed(client: &mut (impl AsyncRead + Unpin)) -> Vec<V
     read
 }
 
-/// The ID of a message.
-pub(super) fn id_of(message: &[u8]) -> u16 {
-    u16::from_be_bytes([message[0], message[1]])
-}
-
 /// The messages of `id` among `messages`, read as a secondary reads them.
 pub(super) fn read_back(id: u16, messages: &[Vec<u8>]) -> Result<Transferred, TransferError> {
-    let mut reader = Reader::new(
-        id,
-        Name::from_text("example.test.").unwrap(),
-        Mode::Axfr,
-        Limits {
-            records: 1_000_000,
-            messages: 100_000,
-            octets: 1 << 30,
-        },
-    );
+    let mut reader = axfr_reader(id);
     for message in messages.iter().filter(|message| id_of(message) == id) {
         match reader.read(message)? {
             Step::More(next) => reader = next,
@@ -196,20 +138,6 @@ pub(super) fn read_back(id: u16, messages: &[Vec<u8>]) -> Result<Transferred, Tr
         }
     }
     Err(reader.finish())
-}
-
-/// How many records other than the SOA a whole transfer of the zone of `texts(n)` holds.
-pub(super) const fn records_of(texts: usize) -> usize {
-    // The NS record, the two A records, and the TXT records.
-    texts + 3
-}
-
-/// The records of a whole transfer, or the error that ended it.
-pub(super) fn whole(read: Result<Transferred, TransferError>) -> Result<usize, TransferError> {
-    match read? {
-        Transferred::Whole { records, .. } => Ok(records.len()),
-        other => panic!("not a whole zone: {other:?}"),
-    }
 }
 
 /// A transfer of `service`, as the pipeline hands it to a stream transport, on a connection whose

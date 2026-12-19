@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock};
 
 use rustls::sign::CertifiedKey;
 
+pub(crate) mod transfer;
+
 /// The one zone the transport tests ask for, compiled the way a generation compiles it.
 pub(crate) fn zones() -> Arc<zone::Zones> {
     let read = zone::Zone::read(
