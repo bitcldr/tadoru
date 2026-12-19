@@ -485,7 +485,8 @@ fn a_busy_root_turns_the_log_off_once() {
         "{:?}",
         second.store.flow()
     );
-    assert_eq!(shared.dropped.ever(), 2);
+    // The log turns off before the start counts its queue as lost.
+    until("the queue counted as lost", || shared.dropped.ever() == 2);
     assert!(first.store.flow().is_ok());
     let Running { placer, .. } = first;
     drop(placer);
