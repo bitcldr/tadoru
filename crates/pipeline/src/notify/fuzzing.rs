@@ -73,27 +73,36 @@ const STRANGER: [u8; 4] = [203, 0, 113, 7];
 const BALANCER: [u8; 4] = [192, 0, 2, 200];
 
 /// The TSIG key that the service holds, and that `key.test` names for its primaries.
-const KEY: &str = "key.fuzz.test.";
+pub(crate) const KEY: &str = "key.fuzz.test.";
 
 /// The second since 1970 at which the mode holds the clock of the TSIG step, and at which the oracle
 /// judges each query. A seed signed at it passes the check of the time, whenever the target runs.
-const NOW: u64 = 1_800_000_000;
+pub(crate) const NOW: u64 = 1_800_000_000;
 
 /// The secret of [`KEY`], 32 octets.
 const SECRET: &[u8] = b"the secret of the fuzz key, 32 o";
 
 /// [`KEY`], of `hmac-sha256`.
-fn key() -> Option<TsigKey> {
+pub(crate) fn key() -> Option<TsigKey> {
     TsigKey::new(&Name::from_text(KEY)?, TsigAlgorithm::HmacSha256, SECRET).ok()
 }
 
 /// The set of the service: [`KEY`].
-fn keys() -> TsigKeys {
+pub(crate) fn keys() -> TsigKeys {
     let mut keys = TsigKeys::new();
     if let Some(key) = key() {
         let _ = keys.add(key);
     }
     keys
+}
+
+/// `service` with [`KEY`] in its set and a book of its own, as the modes of a query and of a
+/// transfer hold it. The caller holds the clock at [`NOW`] with `FixedNow`.
+pub(crate) fn keyed(service: DnsService) -> DnsService {
+    service.with_tsig(
+        Arc::new(ArcSwap::from_pointee(keys())),
+        Arc::new(Replays::new()),
+    )
 }
 
 /// The three secondaries of the module documentation, built once.
@@ -426,19 +435,19 @@ fn secondary_at(apex: &Name<'_>) -> bool {
 }
 
 /// What the TSIG step of the service gives a query, as the oracle reads it.
-struct Verdict {
+pub(crate) struct Verdict {
     /// The request carries no TSIG record.
-    unsigned: bool,
+    pub(crate) unsigned: bool,
     /// The key that signed a request that passed, and the octets of the record of its answer.
-    signer: Option<(Name<'static>, usize)>,
+    pub(crate) signer: Option<(Name<'static>, usize)>,
     /// The refusal of a request that failed a check.
-    refusal: Option<TsigRefusal>,
+    pub(crate) refusal: Option<TsigRefusal>,
 }
 
 impl Verdict {
     /// The verdict of `query` over `transport` with the key of the service, at [`NOW`], the second
     /// at which the step of the service reads its clock.
-    fn of(query: &[u8], transport: Transport) -> Self {
+    pub(crate) fn of(query: &[u8], transport: Transport) -> Self {
         let judged = tadoru_core::tsig::judge(query, &keys(), &Replays::new(), transport, NOW);
         let mut verdict = Self {
             unsigned: false,
@@ -478,7 +487,7 @@ impl Verdict {
 /// header.
 // The rules read the fixture of the client of `tadoru-core`, which a release build lacks.
 #[cfg(any(fuzzing, debug_assertions))]
-fn signature_rules(
+pub(crate) fn signature_rules(
     query: &[u8],
     out: &[u8],
     rcode: Rcode,
@@ -559,14 +568,14 @@ fn signature_rules(
 
 /// A release build has no fixture of the client of `tadoru-core`, so its tests check no record.
 #[cfg(not(any(fuzzing, debug_assertions)))]
-fn signature_rules(_: &[u8], _: &[u8], _: Rcode, _: &Verdict) -> Result<(), String> {
+pub(crate) fn signature_rules(_: &[u8], _: &[u8], _: Rcode, _: &Verdict) -> Result<(), String> {
     Ok(())
 }
 
 /// The check of the client that signed `query` with [`KEY`], and a copy of `out` whose header ID
 /// is the Original ID of `request`.
 #[cfg(any(fuzzing, debug_assertions))]
-fn asked_of(
+pub(crate) fn asked_of(
     query: &[u8],
     request: Option<&dns_proto::tsig::Found<'_>>,
     out: &[u8],

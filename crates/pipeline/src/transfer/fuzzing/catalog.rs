@@ -360,6 +360,7 @@ mod tests {
             query,
             outside,
             session: None,
+            signed: None,
         }
     }
 
