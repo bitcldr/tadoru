@@ -6,6 +6,9 @@ use super::*;
 use crate::quic;
 use crate::testing;
 
+// The zone transfers on the streams of a connection.
+mod transfer;
+
 /// A query for `example.test` A with the ID `id`, as the client writes it, without the length.
 fn query(id: u16) -> Vec<u8> {
     let mut bytes = query_for(b"\x07example\x04test\x00");
@@ -83,7 +86,11 @@ fn serving_bound(
                 address,
                 serving.clone(),
                 1232,
-                read_timeout,
+                Waits {
+                    read: read_timeout,
+                    ..Waits::SERVED
+                },
+                TRANSFERS,
             )
         },
     ));
@@ -99,11 +106,151 @@ async fn connect(
     let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
     let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
     client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
-    client
-        .connect(address, "example.test")
-        .unwrap()
+    let connecting = client.connect(address, "example.test").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), connecting)
         .await
+        .expect("the handshake ends within its bound")
         .unwrap()
+}
+
+/// The tuning of the endpoints of these tests.
+const TUNING: quic::Tuning = quic::Tuning {
+    idle_timeout: Duration::from_secs(30),
+    max_streams: 100,
+    backlog: 256,
+};
+
+/// The stream window of a client that takes every zone of these tests with no read, 4 MiB.
+const LARGE: u32 = 4 << 20;
+
+/// The window of a connection with no bound of its own.
+const UNBOUNDED: u32 = u32::MAX;
+
+/// A DoQ endpoint on loopback that serves `service` under `waits`, with the switch `transfers`,
+/// and the root a client trusts. The task of the endpoint comes back too, so a test can retire it.
+fn endpoint(
+    service: DnsService,
+    waits: Waits,
+    transfers: Transfers,
+) -> (
+    SocketAddr,
+    rustls::pki_types::CertificateDer<'static>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (certified, root) = testing::another_certified();
+    let crypto = quic::crypto(certified, Protocol::Doq).unwrap();
+    let config = quic::server_config(crypto, TUNING, Protocol::Doq);
+    let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let endpoint = bound.endpoint(Some(config)).unwrap();
+    let serving = service.clone();
+    let task = tokio::spawn(quic::accept(
+        endpoint,
+        Protocol::Doq,
+        service,
+        quic::Places::default(),
+        move |connection, admission| {
+            serve_within(
+                connection,
+                admission,
+                address,
+                serving.clone(),
+                1232,
+                waits,
+                transfers,
+            )
+        },
+    ));
+    (address, root, task)
+}
+
+/// A connection to the endpoint at `address` from a client that trusts `root`, offers `alpn`,
+/// and gives the server `stream_window` octets of credit for each stream and `connection_window`
+/// for the connection. It gives more only as it reads.
+async fn connect_with(
+    address: SocketAddr,
+    root: rustls::pki_types::CertificateDer<'static>,
+    alpn: &[u8],
+    stream_window: u32,
+    connection_window: u32,
+) -> quinn::Connection {
+    let tls = testing::client_trusting(root, &[alpn]);
+    let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let mut transport = quinn::TransportConfig::default();
+    transport
+        .stream_receive_window(quinn::VarInt::from_u32(stream_window))
+        .receive_window(quinn::VarInt::from_u32(connection_window));
+    let mut config = quinn::ClientConfig::new(Arc::new(quic));
+    config.transport_config(Arc::new(transport));
+    let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    client.set_default_client_config(config);
+    let connecting = client.connect(address, "example.test").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), connecting)
+        .await
+        .expect("the handshake ends within its bound")
+        .unwrap()
+}
+
+/// A query that the client resets before its end gets a reset back, `DOQ_REQUEST_CANCELLED`, and
+/// no empty answer with an end. The client resets with another code, so an echo of its code shows.
+/// The connection answers the next query.
+///
+/// Break: the read error of a reset drops the send half, which quinn then finishes.
+#[tokio::test]
+async fn a_request_reset_before_its_end_gets_a_reset() {
+    let (address, root) = serving(service());
+    let connection = connect(address, root).await;
+    let framed = frame(query(0)).unwrap();
+    let reset = tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&framed[..5]).await.unwrap();
+        send.reset(quinn::VarInt::from_u32(0x7)).unwrap();
+        recv.received_reset().await
+    })
+    .await
+    .expect("the stream ends one way or the other");
+    // The number of `DOQ_REQUEST_CANCELLED` itself.
+    assert_eq!(reset.unwrap(), Some(quinn::VarInt::from_u32(0x3)));
+
+    let answer = ask(&connection, &framed).await.unwrap();
+    assert_eq!(rcode(&answer), dns_proto::Rcode::NOERROR);
+}
+
+/// An answer that does not leave within the write wait resets its stream with
+/// `DOQ_INTERNAL_ERROR`, so the client never reads part of an answer and an end. The client
+/// gives 64 octets of credit and reads nothing, and the answer pads to 468. It waits for the
+/// reset itself, so it gives no more credit. The control with the default window answers.
+///
+/// Break: the answer that passes its wait is dropped, which quinn finishes.
+#[tokio::test]
+async fn an_answer_that_passes_its_write_wait_is_reset() {
+    let waits = Waits {
+        write: Duration::from_millis(500),
+        ..Waits::SERVED
+    };
+    let (address, root, _endpoint) = endpoint(service(), waits, TRANSFERS);
+    // With an OPT record, because an answer over DoQ pads with the option alone.
+    let mut padded = query(0);
+    padded[10..12].copy_from_slice(&1u16.to_be_bytes());
+    padded.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+    let framed = frame(padded).unwrap();
+
+    let stingy = connect_with(address, root.clone(), b"doq", 64, UNBOUNDED).await;
+    let reset = tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut send, mut recv) = stingy.open_bi().await.unwrap();
+        send.write_all(&framed).await.unwrap();
+        send.finish().unwrap();
+        recv.received_reset().await
+    })
+    .await
+    .expect("the answer was reset within its bound");
+    // The number of `DOQ_INTERNAL_ERROR` itself, so a change of the constant shows.
+    assert_eq!(reset.unwrap(), Some(quinn::VarInt::from_u32(0x1)));
+
+    let control = connect(address, root).await;
+    let answer = ask(&control, &framed).await.unwrap();
+    assert_eq!(answer.len(), 2 + 468);
+    assert_eq!(rcode(&answer), dns_proto::Rcode::NOERROR);
 }
 
 /// Migration is off, so a connection does not move to a path in the mapped form: a stream that
@@ -166,12 +313,15 @@ async fn ask(
     connection: &quinn::Connection,
     stream: &[u8],
 ) -> Result<Vec<u8>, quinn::ReadToEndError> {
-    let (mut send, mut recv) = connection.open_bi().await.unwrap();
-    send.write_all(stream).await.unwrap();
-    send.finish().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(LARGEST_STREAM))
-        .await
-        .expect("the stream ends one way or the other")
+    // The whole exchange has its bound, the open of the stream and the write included.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(stream).await.unwrap();
+        send.finish().unwrap();
+        recv.read_to_end(LARGEST_STREAM).await
+    })
+    .await
+    .expect("the stream ends one way or the other")
 }
 
 fn service() -> DnsService {
@@ -252,7 +402,7 @@ async fn the_write_of_an_answer_past_the_length_field_resets_the_stream_and_send
                     0 => 65_536,
                     _ => 65_535,
                 };
-                write(&mut send, vec![0xAB; len]).await;
+                write(&mut send, vec![0xAB; len], Waits::SERVED.write).await;
             });
         }
     });
@@ -1236,7 +1386,11 @@ fn a_task_of_a_doq_stream_holds_the_place() {
                     address,
                     serving.clone(),
                     1232,
-                    Duration::from_secs(30),
+                    Waits {
+                        read: Duration::from_secs(30),
+                        ..Waits::SERVED
+                    },
+                    TRANSFERS,
                 )
             },
         ));

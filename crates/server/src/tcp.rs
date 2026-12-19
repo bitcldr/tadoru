@@ -249,8 +249,8 @@ pub(crate) struct Profile<C> {
 pub(crate) enum Transfers {
     /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
     /// the transport: REFUSED, with Extended DNS Error 18 where the query carries an OPT record.
-    /// The listener of DNS over TLS that the binary runs takes this until the primary side of zone
-    /// transfers over TLS opens. The tests of zone transfers over TLS take [`Transfers::Streamed`].
+    /// The listeners of DNS over TLS and over QUIC that the binary runs take this until the primary
+    /// side of zone transfers over TLS and QUIC opens. Their tests take [`Transfers::Streamed`].
     Refused,
     /// Every query goes through `DnsService::handle_stream`, and a transfer streams. The listener
     /// of plain TCP that [`serve_bound`] runs takes this: the binary opens the serial witness
