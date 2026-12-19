@@ -162,7 +162,7 @@ impl Gate {
 fn a_placed_store_makes_its_tree_and_reads_back_a_row() {
     let root = tempfile::tempdir().unwrap();
     let (mut running, _clock, _ticking) = unplaced();
-    running.log.record(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 1));
     assert_eq!(running.store.flow().unwrap_err(), Unready::Starting);
     crate::testing::place_on_disk(&mut running.placer, root.path(), Privacy::STORE_ALL);
     crate::testing::until_ready(&running.store);
@@ -224,8 +224,8 @@ fn a_stop_does_not_wait_for_a_start_that_hangs() {
             .unwrap()
             .shared(),
     );
-    running.log.record(row(NOW, 1));
-    running.log.record(row(NOW, 2));
+    running.log.record_stamped(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 2));
     let gate = Arc::new(Gate::default());
     {
         let gate = Arc::clone(&gate);
@@ -243,7 +243,7 @@ fn a_stop_does_not_wait_for_a_start_that_hangs() {
     );
     assert!(shared.closed.load(Ordering::SeqCst), "the queue is open");
     assert_eq!(shared.dropped.ever(), 2, "the items that waited");
-    log.record(row(NOW, 3));
+    log.record_stamped(row(NOW, 3));
     assert_eq!(shared.dropped.ever(), 3, "a send after the stop");
     assert_eq!(shared.queued.load(Ordering::SeqCst), 0);
     assert!(matches!(store.flow(), Err(Unready::Off(None))));
@@ -342,10 +342,10 @@ fn the_drop_of_the_placer_ends_by_its_deadline() {
 fn the_privacy_of_the_place_holds_from_the_first_row() {
     let root = tempfile::tempdir().unwrap();
     let (mut running, clock, _ticking) = unplaced();
-    running.log.record(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 1));
     crate::testing::place_on_disk(&mut running.placer, root.path(), NO_NAMES);
     crate::testing::until_ready(&running.store);
-    running.log.record(row(NOW, 2));
+    running.log.record_stamped(row(NOW, 2));
     crate::testing::until_rows(&running.store, 2);
     crate::testing::step_store(&clock, crate::flow::FLUSH_EVERY);
     let telemetry = root.path().join("telemetry");
@@ -372,13 +372,13 @@ fn a_reload_during_the_start_is_never_lost() {
         let gate = Arc::clone(&gate);
         hooks::set(Step::Settle, root.path(), move || gate.wait());
     }
-    running.log.record(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 1));
     crate::testing::place_on_disk(&mut running.placer, root.path(), Privacy::STORE_ALL);
     until("the start reaches its hook", || gate.reached());
     running.store.set_privacy(NO_NAMES);
     gate.open();
     crate::testing::until_ready(&running.store);
-    running.log.record(row(NOW, 2));
+    running.log.record_stamped(row(NOW, 2));
     crate::testing::until_rows(&running.store, 2);
     crate::testing::step_store(&clock, crate::flow::FLUSH_EVERY);
     let telemetry = root.path().join("telemetry");
@@ -411,7 +411,7 @@ fn a_reload_between_the_second_phase_and_the_publish_is_never_lost() {
     }
     crate::testing::place_on_disk(&mut running.placer, root.path(), Privacy::STORE_ALL);
     crate::testing::until_ready(&running.store);
-    running.log.record(row(NOW, 2));
+    running.log.record_stamped(row(NOW, 2));
     crate::testing::until_rows(&running.store, 1);
     crate::testing::step_store(&clock, crate::flow::FLUSH_EVERY);
     let telemetry = root.path().join("telemetry");
@@ -432,7 +432,7 @@ fn a_second_place_keeps_the_privacy_of_the_first() {
     let other = tempfile::tempdir().unwrap();
     crate::testing::place_on_disk(&mut running.placer, other.path(), Privacy::STORE_ALL);
     crate::testing::until_ready(&running.store);
-    running.log.record(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 1));
     crate::testing::until_rows(&running.store, 1);
     crate::testing::step_store(&clock, crate::flow::FLUSH_EVERY);
     let telemetry = root.path().join("telemetry");
@@ -471,8 +471,8 @@ fn a_busy_root_turns_the_log_off_once() {
             .unwrap()
             .shared(),
     );
-    second.log.record(row(NOW, 1));
-    second.log.record(row(NOW, 2));
+    second.log.record_stamped(row(NOW, 1));
+    second.log.record_stamped(row(NOW, 2));
     crate::testing::place_on_disk(&mut second.placer, root.path(), Privacy::STORE_ALL);
     until("the second start ends", || {
         second.store.lifecycle() == Lifecycle::Failed
@@ -713,8 +713,8 @@ fn the_wait_for_the_publish_holds_each_row_that_the_intake_took() {
     let root = tempfile::tempdir().unwrap();
     let clock = Manual::at(NOW);
     let running = crate::testing::store_on_disk_at(root.path(), Privacy::STORE_ALL, &clock);
-    running.log.record(row(NOW, 1));
-    running.log.record(row(NOW, 2));
+    running.log.record_stamped(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 2));
     crate::testing::until_published(&running.store, &clock);
     let flow = running.store.flow().unwrap();
     assert_eq!(flow.published_snapshot().waiting().count(), 2);
@@ -734,7 +734,7 @@ fn a_hold_of_the_intake_keeps_the_items_in_the_queue() {
         "the intake never reached the hold"
     );
     for n in 0..5 {
-        running.log.record(row(NOW, n));
+        running.log.record_stamped(row(NOW, n));
     }
     assert_eq!(crate::testing::queued(&running.store), Some(5));
     drop(held);
@@ -811,8 +811,8 @@ fn a_stop_does_not_wait_for_a_send_on_its_way() {
             .unwrap()
             .shared(),
     );
-    running.log.record(row(NOW, 1));
-    running.log.record(row(NOW, 2));
+    running.log.record_stamped(row(NOW, 1));
+    running.log.record_stamped(row(NOW, 2));
     let settle = Arc::new(Gate::default());
     {
         let settle = Arc::clone(&settle);
@@ -826,7 +826,7 @@ fn a_stop_does_not_wait_for_a_send_on_its_way() {
         shared.let_in.set(move || send.wait());
     }
     let Running { store, placer, log } = running;
-    let sender = std::thread::spawn(move || log.record(row(NOW, 3)));
+    let sender = std::thread::spawn(move || log.record_stamped(row(NOW, 3)));
     until("the send is on its way", || send.reached());
     // A drop that waits for the send meets it only once this lets it go.
     let opener = {
@@ -886,7 +886,7 @@ fn a_stop_closes_the_queue_of_a_flow_that_is_not_published() {
     let stopping = std::thread::spawn(move || drop(placer));
     until("the stop is asked", || store.inner.stop.asked());
     let before = shared.dropped.ever();
-    log.record(row(NOW, 1));
+    log.record_stamped(row(NOW, 1));
     assert_eq!(shared.dropped.ever(), before + 1, "a send after the stop");
     assert_eq!(shared.queued.load(Ordering::SeqCst), 0);
     stopping.join().unwrap();
@@ -920,7 +920,7 @@ fn a_stop_stops_a_published_flow_before_it_waits_for_the_start() {
     crate::testing::until_ready(&running.store);
     until("the start reaches its last step", || gate.reached());
     for n in 0..3 {
-        running.log.record(row(NOW, n));
+        running.log.record_stamped(row(NOW, n));
     }
     crate::testing::until_taken(&running.store);
     let telemetry = root.path().join("telemetry");

@@ -24,7 +24,7 @@ use tadoru_core::{ClientName, Destination, GroupName, Transport, UnixMillis, Val
 
 use crate::{
     BlockOrigin, Kind, MAX_CHAIN_TEXT, MAX_NAME_TEXT, MAX_PATH_TEXT, MAX_ROW_CODES, MAX_ROW_TEXT,
-    MAX_RULE_TEXT, OneIn, PolicyState, Privacy, Source, cut,
+    MAX_RULE_TEXT, OneIn, PolicyState, Privacy, Source, count::Stamp, cut,
 };
 
 /// What the query path knows of one answered query, before the privacy settings.
@@ -204,6 +204,9 @@ pub struct QueryRow {
     /// The N of the sample that kept this question, set by [`QueryRow::kept_one_in`]. `None` for
     /// every other row, an update or a transfer, which takes no part in the runs of N.
     pub(crate) one_in: Option<OneIn>,
+    /// The flow that made the row, and its count of the offs of `store_clients` then. `None` for a
+    /// row of [`QueryRow::new`], whose client the store never keeps.
+    pub(crate) stamp: Option<Stamp>,
 }
 
 /// The facts of a row that `store_names` covers: each is a name, or names part of one.
@@ -239,6 +242,9 @@ impl QueryRow {
     /// bounds of their columns, on a character boundary, because the queue bounds rows and this
     /// makes it bound memory as well. A path past [`MAX_PATH_TEXT`] is left out whole: a cut JSON
     /// object is a column that no reader can parse.
+    ///
+    /// The row carries no proof of a flow, so the store keeps no client of it. The query path
+    /// makes its rows with [`crate::QueryLog::row_of`].
     pub fn new(facts: QueryFacts<'_>, privacy: Privacy) -> Self {
         // Every field by name, so a new fact does not build until it says where it goes.
         let QueryFacts {
@@ -308,6 +314,7 @@ impl QueryRow {
             names,
             clients,
             one_in: None,
+            stamp: None,
         }
     }
 
@@ -494,6 +501,7 @@ impl fmt::Debug for QueryRow {
             names,
             clients,
             one_in,
+            stamp,
         } = self;
         out.debug_struct("QueryRow")
             .field("at", at)
@@ -512,6 +520,7 @@ impl fmt::Debug for QueryRow {
             .field("names", names)
             .field("clients", clients)
             .field("one_in", one_in)
+            .field("stamp", stamp)
             .finish()
     }
 }

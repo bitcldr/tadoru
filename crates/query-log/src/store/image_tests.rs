@@ -276,7 +276,7 @@ fn the_run(recorded: &Recorded) -> (History, usize, i64) {
     let clock = Manual::at(NOW);
     let mut running = LogStore::start_unplaced_on(Arc::clone(&clock));
     for n in 1..=3 {
-        running.log.record(row(NOW, n));
+        running.log.record_stamped(row(NOW, n));
     }
     crate::testing::place_on_disk(
         &mut running.placer,
@@ -298,7 +298,7 @@ fn the_run(recorded: &Recorded) -> (History, usize, i64) {
         .unwrap()
         .due_for_tests();
     for n in 4..=6 {
-        running.log.record(row(NOW + 1, n));
+        running.log.record_stamped(row(NOW + 1, n));
     }
     sync_rows(&running, &clock, recorded, &mut history, 6);
     assert!(
@@ -312,7 +312,7 @@ fn the_run(recorded: &Recorded) -> (History, usize, i64) {
     );
     // Rows that wait, which a page gives and no sync covers yet.
     for n in 7..=8 {
-        running.log.record(row(NOW + 2, n));
+        running.log.record_stamped(row(NOW + 2, n));
     }
     shown(&running, &clock, 8);
     history.gave(&recorded.recorder, &rows(&running.store));
@@ -461,7 +461,7 @@ fn start_again(image: &Image, part: &Path, wall: i64, history: &History) -> Agai
         );
     }
     // A new row gets an id that no page gave.
-    running.log.record(row(wall, NEW));
+    running.log.record_stamped(row(wall, NEW));
     let began = Instant::now();
     let newest = loop {
         let now = rows_stepping(&running.store, Some(&clock));

@@ -49,6 +49,8 @@ mod names_tests;
 #[cfg(test)]
 mod rank_tests;
 #[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
 mod split_tests;
@@ -97,6 +99,16 @@ const _: () = assert!(READ_THREADS * INDEX_HELD <= INDEX_CACHE);
 
 /// The most time of one page, checked between frames.
 pub const READ_TIME: Duration = Duration::from_secs(10);
+
+/// The tries of one page at most: a page that showed the client of a row in memory after an off of
+/// `store_clients` came is walked once more, on the rest of the bounds of the first walk. Both
+/// tries together stay within [`READ_TIME`] and the rows that a page may examine.
+pub(crate) const PAGE_TRIES: usize = 2;
+
+/// The walks of the snapshots of one page at most, over its tries: a walk that meets a segment
+/// that went starts again once, passing gone segments over, and each walk after it passes them over
+/// too.
+pub(crate) const PAGE_WALKS: usize = PAGE_TRIES + 1;
 
 /// The most frames and chunks that a page holds decoded at once.
 pub const READ_FRAMES: usize = 2;
@@ -241,6 +253,14 @@ fn ended(error: ReadError) -> Result<Option<Vec<u8>>, ReadError> {
         }
         _ => Err(error),
     }
+}
+
+/// The walks of the snapshots of one page so far, and whether a segment went in one of them, so
+/// each walk after it passes gone segments over.
+#[derive(Debug, Default)]
+struct Walks {
+    count: usize,
+    pass_gone: bool,
 }
 
 /// The bounds of one page.
@@ -455,6 +475,7 @@ impl Reads {
     ///
     /// A cursor of another order. [`ReadError::Busy`] where the cache has no room, or where the page certified no row and
     /// cannot move its cursor. A read of a file that failed.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn page<C>(
         &self,
         slot: &Slot,
@@ -462,7 +483,26 @@ impl Reads {
         view: &View<'_, C>,
         ask: &Ask<'_>,
     ) -> Result<Page, ReadError> {
-        self.page_within(slot, take, view, ask, Bounds::PAGE)
+        self.page_within(slot, take, view, ask, Bounds::PAGE, &|| true)
+    }
+
+    /// [`Self::page`], where `stands` says whether a page that the walk built may be given. Where
+    /// it says no, the walk runs once more, on the rest of the bounds of the first walk: its rows
+    /// examined and its time. Where it says no again, or where the first walk left no bound for a
+    /// second, the read is busy, and the caller asks again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::page`], and [`Busy::NoProgress`] where no page stands.
+    pub(crate) fn page_standing<C>(
+        &self,
+        slot: &Slot,
+        take: &dyn Fn() -> Arc<Published<C>>,
+        view: &View<'_, C>,
+        ask: &Ask<'_>,
+        stands: &dyn Fn() -> bool,
+    ) -> Result<Page, ReadError> {
+        self.page_within(slot, take, view, ask, Bounds::PAGE, stands)
     }
 
     /// The bytes of the frame at `position` of the log, for a read of the stats on a thread of
@@ -581,6 +621,7 @@ impl Reads {
         view: &View<'_, C>,
         ask: &Ask<'_>,
         bounds: Bounds,
+        stands: &dyn Fn() -> bool,
     ) -> Result<Page, ReadError> {
         self.admit(slot)?;
         if let Cursor::Before(position) = ask.cursor
@@ -591,18 +632,54 @@ impl Reads {
             )));
         }
         let limit = ask.limit.clamp(1, MAX_PAGE);
-        let mut pass_gone = false;
-        // The second walk, after a segment went, goes on from the rows and the time of the first.
+        // The second try, after a page that did not stand, goes on from the rows, the time and the
+        // walks of the first, so one page never spends the bounds twice, and it passes over the
+        // segments that the first found gone.
         let mut spent = walk::Spent::new();
+        let mut walks = Walks::default();
+        for _ in 0..PAGE_TRIES {
+            let page = self.walk_page(take, view, ask, bounds, limit, &mut spent, &mut walks)?;
+            if stands() {
+                return Ok(page);
+            }
+        }
+        Err(ReadError::Busy(Busy::NoProgress))
+    }
+
+    /// The walk of one page of [`Self::page_within`], with what it spent so far in `spent`, and
+    /// the walks of its snapshots so far in `walks`.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_page<C>(
+        &self,
+        take: &dyn Fn() -> Arc<Published<C>>,
+        view: &View<'_, C>,
+        ask: &Ask<'_>,
+        bounds: Bounds,
+        limit: usize,
+        spent: &mut walk::Spent,
+        walks: &mut Walks,
+    ) -> Result<Page, ReadError> {
+        // A walk after the first, after a segment went or a page that did not stand, goes on from
+        // the rows and the time of the walks before it. It starts only within both, whatever they
+        // did, and its time counts at each step of its work, a decode or not. The first walk keeps
+        // its grace: its time counts once it did some work, so a page makes progress.
         loop {
+            if walks.count > 0 {
+                if walks.count == PAGE_WALKS || spent.reached(&bounds) || spent.time_up(&bounds) {
+                    return Err(ReadError::Busy(Busy::NoProgress));
+                }
+                spent.again();
+            }
+            walks.count += 1;
+            let pass_gone = walks.pass_gone;
             let published = take();
-            let walk = walk::Walk::new(self, &published, view, ask, bounds, pass_gone, &mut spent);
+            let walk = walk::Walk::new(self, &published, view, ask, bounds, pass_gone, spent);
             let answer = match ask.cursor {
                 Cursor::After(after) => walk.newer(after, limit),
                 Cursor::Newest | Cursor::Before(_) => walk.older(limit),
             };
             match answer {
-                Err(walk::Fault::Gone) if !pass_gone => pass_gone = true,
+                Err(walk::Fault::Gone) if !pass_gone => walks.pass_gone = true,
                 Err(walk::Fault::Read(error)) => return Err(error),
                 // A walk that passes gone segments over, counts a segment with no head as
                 // unreadable and ends its page where a walk of frames stopped gives none of these.

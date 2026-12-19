@@ -42,7 +42,7 @@ fn a_full_queue_drops_each_item_past_its_depth_and_counts_it() {
     let (feed, taken, shared, _clock) = feed();
     for n in 0..QUEUE_DEPTH as u64 + 10 {
         match n % 2 {
-            0 => feed.record(row(NOW, n)),
+            0 => feed.record_stamped(row(NOW, n)),
             _ => feed.count(count(NOW, 1)),
         }
     }
@@ -57,7 +57,7 @@ fn the_bytes_of_the_queue_bound_it_before_its_depth() {
     let (feed, taken, shared, _clock) = feed();
     let sent = 3_000;
     for n in 0..sent {
-        feed.record(long_row(NOW + n, 8_000));
+        feed.record_stamped(long_row(NOW + n, 8_000));
     }
     let held = shared.queued_bytes.load(Ordering::Acquire);
     assert!(held <= QUEUE_BYTES, "{held}");
@@ -74,7 +74,7 @@ fn the_bytes_of_the_queue_bound_it_before_its_depth() {
 fn a_queue_that_nobody_reads_any_more_counts_its_items_as_off() {
     let (feed, taken, shared, _clock) = feed();
     drop(taken);
-    feed.record(row(NOW, 1));
+    feed.record_stamped(row(NOW, 1));
     assert_eq!(shared.dropped.total(), 1);
     assert_eq!(shared.dropped.lost_to_a_full_queue(), 0);
     assert_eq!(shared.queued.load(Ordering::Acquire), 0);
@@ -89,7 +89,7 @@ fn rows_show_in_the_snapshot_at_256_rows_and_each_second() {
     let feed = flow.feed();
     let rows = |from: u64, count: u64| {
         for n in from..from + count {
-            feed.record(row(NOW, n));
+            feed.record_stamped(row(NOW, n));
         }
     };
     let waiting = || flow.snapshot().waiting().count();
@@ -139,7 +139,7 @@ fn a_row_that_the_ids_refuse_drops_and_is_counted() {
         std::thread::spawn(move || intake::run(shared, &taken))
     };
     for n in 0..5 {
-        feed.record(row(NOW, n));
+        feed.record_stamped(row(NOW, n));
     }
     feed.count(count(NOW, 1));
     until("five rows dropped", || shared.dropped.total() == 5);
@@ -162,9 +162,9 @@ fn a_row_that_the_ids_refuse_drops_and_is_counted() {
 fn lag_shows_the_age_of_the_oldest_item_in_the_queue() {
     let (feed, taken, shared, clock) = feed();
     assert_eq!(health_of(&shared).lag, None);
-    feed.record(row(NOW, 1));
+    feed.record_stamped(row(NOW, 1));
     clock.step(Duration::from_millis(400));
-    feed.record(row(NOW, 2));
+    feed.record_stamped(row(NOW, 2));
     assert_eq!(health_of(&shared).lag, None, "younger than a second");
     clock.step(Duration::from_secs(2));
     assert_eq!(

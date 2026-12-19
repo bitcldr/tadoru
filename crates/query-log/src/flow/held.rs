@@ -9,7 +9,7 @@ use tadoru_core::{ClientName, GroupName, Transport};
 
 use crate::frame::{Client, Dnssec, Row};
 use crate::row::{self, QueryRow};
-use crate::{BlockOrigin, Kind, OneIn, PolicyState, Privacy, Source};
+use crate::{BlockOrigin, Kind, OneIn, PolicyState, Privacy, Source, Switched};
 
 /// An upper bound of the bytes that a row adds to the unpacked body of a frame of rows, past its
 /// texts: its 27 streams, at 10 bytes a varint, and the length of each text in a dictionary.
@@ -35,6 +35,9 @@ struct Clients {
     via: Option<IpAddr>,
     block_group: Option<GroupName>,
     transport: Option<Transport>,
+    /// The count of the offs of `store_clients` at which the intake checked them. A later off
+    /// finds them older, and a frame or a page then leaves them out.
+    offs: u64,
 }
 
 /// A row that waits: its id, its columns, and its bytes in memory.
@@ -119,6 +122,7 @@ impl Held {
                 via: clients.via,
                 block_group: clients.block_group.clone(),
                 transport: clients.transport,
+                offs: 0,
             }),
             one_in: row.one_in,
         }
@@ -188,6 +192,29 @@ impl Held {
                 .extended_errors
                 .as_ref()
                 .map_or(0, |codes| codes.len() * 3)
+    }
+
+    /// The row with its client checked at the count of the offs `offs`, as the intake read it.
+    #[must_use]
+    pub(crate) fn checked_at(mut self, offs: u64) -> Self {
+        if let Some(clients) = self.clients.as_mut() {
+            clients.offs = offs;
+        }
+        self
+    }
+
+    /// The row as a frame or a page holds it under `reading`: the names under its switch, and the
+    /// client only where the switch is on and no off came since the intake checked it. So a row
+    /// that waited through an off loses its client, also where the switch is on again.
+    pub(crate) fn view_at(&self, reading: Switched) -> Row<'_> {
+        let store_clients = self
+            .clients
+            .as_ref()
+            .is_some_and(|clients| reading.keeps_transport_of(clients.offs));
+        self.view(Privacy {
+            store_clients,
+            ..reading.privacy
+        })
     }
 
     /// The row as a frame holds it, under `privacy` read at this moment: a switch that went off

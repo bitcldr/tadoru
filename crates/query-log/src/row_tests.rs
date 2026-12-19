@@ -292,7 +292,7 @@ fn a_caller_cannot_queue_a_string_past_the_bound() {
     let huge = "a".repeat(MAX_CHAIN_TEXT * 2);
     let most = "a".repeat(ClientName::MAX);
 
-    running.log.record(t::row(QueryFacts {
+    running.log.record_stamped(t::row(QueryFacts {
         client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
         name: Some(t::longest_name(0)),
         client_name: Some(t::client(&most)),
@@ -366,7 +366,7 @@ fn a_rule_the_length_of_a_pattern_is_not_cut() {
     let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
     let pattern = format!("^{}$", "a".repeat(MAX_RULE_TEXT - 2));
 
-    running.log.record(t::row(QueryFacts {
+    running.log.record_stamped(t::row(QueryFacts {
         block_rule: Some(pattern.clone()),
         ..cut_row(1_000, "192.0.2.10", "ads.example.com")
     }));
@@ -404,7 +404,7 @@ fn a_name_the_length_of_its_escaped_form_is_not_cut() {
         "the name bound holds the longest name whole"
     );
 
-    running.log.record(t::row(QueryFacts {
+    running.log.record_stamped(t::row(QueryFacts {
         block_name: Some(escaped.clone()),
         ..cut_row(1_000, "192.0.2.10", &escaped)
     }));
@@ -431,11 +431,11 @@ fn a_path_past_the_bound_is_left_out_whole() {
         )
     };
     assert_eq!(path(MAX_PATH_TEXT).len(), MAX_PATH_TEXT);
-    running.log.record(t::row(QueryFacts {
+    running.log.record_stamped(t::row(QueryFacts {
         path: Some(path(MAX_PATH_TEXT)),
         ..t::facts(1000, 1, 0, Source::Recursed)
     }));
-    running.log.record(t::row(QueryFacts {
+    running.log.record_stamped(t::row(QueryFacts {
         path: Some(path(MAX_PATH_TEXT + 1)),
         ..t::facts(2000, 1, 0, Source::Recursed)
     }));

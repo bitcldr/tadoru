@@ -167,7 +167,7 @@ fn send_carrying(run: &Run, count: u64, at: i64) {
         let mut facts = crate::testing::facts(at, 1, 0, Source::Cache);
         facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
         facts.client = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)));
-        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+        feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
     }
 }
 
@@ -467,7 +467,7 @@ fn a_top_list_reads_the_lists_of_the_segment_that_the_start_took_up() {
     let mut run = Run::started();
     let feed = run.flow().feed();
     for _ in 0..3 {
-        feed.record(super::testing::row_named(NOW + 5, "listed.example."));
+        feed.record_stamped(super::testing::row_named(NOW + 5, "listed.example."));
     }
     taken(&run);
     on_disk(&run, 3);
@@ -577,7 +577,7 @@ fn a_roll_between_the_two_reads_of_a_count_loses_no_row() {
             for n in 0..3 {
                 let mut facts = crate::testing::facts(NOW + 3, 1, 0, Source::Cache);
                 facts.name = Some(crate::testing::name(&format!("late-{n}.example.")));
-                feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+                feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
             }
             let began = Instant::now();
             while !shared

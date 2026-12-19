@@ -98,7 +98,7 @@ fn a_segment_that_retention_deletes_during_a_backup_stays_in_the_archive() {
             hold.lock().unwrap().take();
             let mark = refused.load(Ordering::Acquire);
             // A row, whose flush ends with a turn of the prune.
-            feed.record(row(shared.clock.wall_ms(), from));
+            feed.record_stamped(row(shared.clock.wall_ms(), from));
             let began = Instant::now();
             let refusal = loop {
                 if refused.load(Ordering::Acquire) > mark {

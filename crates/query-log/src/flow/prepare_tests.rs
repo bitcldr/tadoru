@@ -116,7 +116,7 @@ fn the_items_of_the_first_phase_read_back_once_and_in_order() {
     let prepared = prepared(&run);
     let feed = prepared.feed();
     for n in 0..5 {
-        feed.record(row(NOW, n));
+        feed.record_stamped(row(NOW, n));
     }
     start(&mut run, prepared);
     run.until_started();
@@ -146,7 +146,7 @@ fn a_full_queue_before_the_second_phase_drops_as_it_drops_any_item() {
     metrics::with_local_recorder(recorder.as_ref(), || {
         let feed = prepared.feed();
         for n in 0..QUEUE_DEPTH as u64 + 3 {
-            feed.record(row(NOW, n));
+            feed.record_stamped(row(NOW, n));
         }
     });
     assert_eq!(dropped(&recorder, crate::telemetry::QUEUE_FULL), 3);
@@ -168,11 +168,11 @@ fn a_refused_start_counts_each_item_once_as_log_off() {
     let shared = Arc::clone(prepared.shared());
     let feed = prepared.feed();
     metrics::with_local_recorder(recorder.as_ref(), || {
-        feed.record(row(NOW, 0));
-        feed.record(row(NOW, 1));
+        feed.record_stamped(row(NOW, 0));
+        feed.record_stamped(row(NOW, 1));
         prepared.refuse();
         assert_eq!(dropped(&recorder, crate::telemetry::LOG_OFF), 2);
-        feed.record(row(NOW, 2));
+        feed.record_stamped(row(NOW, 2));
     });
     assert_eq!(dropped(&recorder, crate::telemetry::LOG_OFF), 3);
     assert_eq!(dropped(&recorder, crate::telemetry::QUEUE_FULL), 0);
@@ -408,14 +408,14 @@ fn a_thread_that_does_not_spawn_gives_the_queue_back_whole() {
         let _listed = spawn_fails(list, &tree);
         metrics::with_local_recorder(recorder.as_ref(), || {
             for n in 0..3 {
-                feed.record(row(NOW, n));
+                feed.record_stamped(row(NOW, n));
             }
             let Err((prepared, _)) = prepared.start(tree, run.part_at(), settings_of(&run)) else {
                 panic!("the start began with a thread that did not spawn");
             };
             prepared.refuse();
             assert_eq!(dropped(&recorder, crate::telemetry::LOG_OFF), 3);
-            feed.record(row(NOW, 3));
+            feed.record_stamped(row(NOW, 3));
         });
         assert_eq!(dropped(&recorder, crate::telemetry::LOG_OFF), 4);
         assert_eq!(dropped(&recorder, crate::telemetry::QUEUE_FULL), 0);
@@ -482,14 +482,14 @@ fn a_job_that_resumes_at_the_start_covers_the_items_of_the_first_phase() {
     let shared = Arc::clone(prepared.shared());
     let feed = prepared.feed();
     for n in 0..3 {
-        feed.record(row(NOW, n));
+        feed.record_stamped(row(NOW, n));
     }
     let gate = Arc::new(Gate::default());
     {
         let gate = Arc::clone(&gate);
         shared.admitted.set(move || gate.wait());
     }
-    let held = std::thread::spawn(move || feed.record(row(NOW, 3)));
+    let held = std::thread::spawn(move || feed.record_stamped(row(NOW, 3)));
     until("the held send counted in the epoch", || gate.reached());
     let before = shared.epoch_now();
     // A job of the tests waits after its step 4 until the test lets it go on.
@@ -606,7 +606,7 @@ fn the_rows_of_a_ticket_are_the_rows_of_its_record() {
         ]));
         run.flow()
             .feed()
-            .record(crate::QueryRow::new(facts, Privacy::STORE_ALL));
+            .record_stamped(crate::QueryRow::new(facts, Privacy::STORE_ALL));
     }
     taken(&run);
     shown(&run, 3);
@@ -736,14 +736,14 @@ fn a_refusal_never_waits_for_a_send_on_its_way() {
     let prepared = prepared(&run);
     let shared = Arc::clone(prepared.shared());
     let feed = prepared.feed();
-    feed.record(row(NOW, 0));
-    feed.record(row(NOW, 1));
+    feed.record_stamped(row(NOW, 0));
+    feed.record_stamped(row(NOW, 1));
     let gate = Arc::new(Gate::default());
     {
         let gate = Arc::clone(&gate);
         shared.let_in.set(move || gate.wait());
     }
-    let sender = std::thread::spawn(move || feed.record(row(NOW, 2)));
+    let sender = std::thread::spawn(move || feed.record_stamped(row(NOW, 2)));
     until("the send is on its way", || gate.reached());
     // A refusal that waits for the send meets it only once this lets it go.
     let opener = {

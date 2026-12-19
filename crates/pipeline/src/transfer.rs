@@ -983,6 +983,7 @@ impl DnsService {
         }
         if let Some(log) = &self.inner.queries {
             log.record(row_for(
+                log,
                 request,
                 &response,
                 ctx,

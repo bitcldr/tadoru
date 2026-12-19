@@ -187,7 +187,7 @@ impl DnsService {
             }
         }
         if let Some(log) = &self.inner.queries {
-            log.record(refusal_row(query, out, ctx, policy));
+            log.record(refusal_row(log, query, out, ctx, policy));
         }
         let meters = self.inner.meters.now();
         meters.count_response(ctx.transport(), refusal.rcode());
@@ -282,6 +282,7 @@ impl Seal {
 /// with its type, or none. An update and a NOTIFY name the SOA of their zone, as their other rows
 /// do. The row has no N, as the rows of an update and of a NOTIFY have none.
 fn refusal_row(
+    log: &query_log::QueryLog,
     query: &[u8],
     out: &[u8],
     ctx: &QueryContext,
@@ -301,7 +302,7 @@ fn refusal_row(
         _ => question.map(|question| question.qtype),
     };
     let name = question.map(|question| question.name.borrowed());
-    update::written_row(name, (kind, qtype), false, out, ctx, &policy.settings)
+    update::written_row(log, name, (kind, qtype), false, out, ctx, &policy.settings)
 }
 
 /// The opcode of `query`, where its header reads.

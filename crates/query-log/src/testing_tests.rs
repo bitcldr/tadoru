@@ -18,7 +18,7 @@ fn the_rows_of_the_frames_and_the_rows_that_wait_come_back_once_each() {
     let clock = crate::flow::Manual::at(3_600_000);
     let running = t::store_on_disk_at(dir.path(), Privacy::STORE_ALL, &clock);
     let record = |n: i64| {
-        running.log.record(t::row(QueryFacts {
+        running.log.record_stamped(t::row(QueryFacts {
             name: Some(t::name(&format!("host-{n}.example."))),
             ..t::facts(3_600_000 + n, 1, 0, Source::Forwarded)
         }));

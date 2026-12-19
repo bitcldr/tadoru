@@ -1328,26 +1328,7 @@ fn tokens_but_tests(source: &str) -> Vec<At> {
             at += 1;
             continue;
         }
-        at += 7;
-        let mut depth = 0usize;
-        while let Some(token) = all.get(at) {
-            if token.is_mark('(') || token.is_mark('[') || token.is_mark('{') {
-                depth += 1;
-            } else if token.is_mark(')') || token.is_mark(']') || token.is_mark('}') {
-                let Some(inside) = depth.checked_sub(1) else {
-                    break;
-                };
-                depth = inside;
-                if depth == 0 && token.is_mark('}') {
-                    at += 1;
-                    break;
-                }
-            } else if depth == 0 && (token.is_mark(';') || token.is_mark(',')) {
-                at += 1;
-                break;
-            }
-            at += 1;
-        }
+        at = reader::item_end(&all, at + 7);
     }
     kept
 }

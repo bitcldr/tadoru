@@ -55,6 +55,8 @@ pub(super) struct Spent {
     /// Whether the page loaded an index from the disk, or its filters searched a dictionary or
     /// checked blooms, which counts against its time as a decode does.
     worked: bool,
+    /// Whether a walk after the first runs: its time counts at each step of its work.
+    again: bool,
 }
 
 impl Spent {
@@ -64,19 +66,32 @@ impl Spent {
             examined: 0,
             decodes: 0,
             worked: false,
+            again: false,
         }
+    }
+
+    /// A walk after the first starts: the time of the page counts from now on, whatever it did.
+    pub(super) fn again(&mut self) {
+        self.again = true;
     }
 
     /// Whether a bound of `bounds` stops the page before its next decode: its rows, or its time,
     /// checked between frames once one frame decoded.
-    fn reached(&self, bounds: &Bounds) -> bool {
+    pub(super) fn reached(&self, bounds: &Bounds) -> bool {
         self.examined >= bounds.examined || self.out_of_time(bounds)
     }
 
+    /// Whether the time of `bounds` is up, whatever the page did: a second walk of a page starts
+    /// only within it.
+    pub(super) fn time_up(&self, bounds: &Bounds) -> bool {
+        self.started.elapsed() >= bounds.time
+    }
+
     /// Whether the time of `bounds` is up, checked once one frame decoded, an index loaded from
-    /// the disk, or the filters did a step of their work.
+    /// the disk, or the filters did a step of their work, and at each step of a walk after the
+    /// first.
     fn out_of_time(&self, bounds: &Bounds) -> bool {
-        (self.decodes > 0 || self.worked) && self.started.elapsed() >= bounds.time
+        (self.decodes > 0 || self.worked || self.again) && self.started.elapsed() >= bounds.time
     }
 
     /// [`Spent::out_of_time`] after a step of the work of the filters.
@@ -241,7 +256,9 @@ impl<'w, C> Walk<'w, C> {
         self.spent.reached(&self.bounds)
     }
 
-    /// The chunks of rows that wait, with their ranges, past the synced id.
+    /// The chunks of rows that wait, with their ranges, past the synced id. In the first walk,
+    /// the view of each chunk does not start the time of the page, so a page makes progress before
+    /// its time ends. The time it takes counts before a walk after the first, and in that walk.
     pub(super) fn chunks(&self) -> Vec<ChunkRef> {
         let synced = self.published.synced;
         let mut refs = Vec::new();

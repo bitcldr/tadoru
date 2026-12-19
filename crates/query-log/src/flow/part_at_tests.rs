@@ -114,7 +114,7 @@ fn a_reservation_that_waits_in_the_queue_holds_the_flush_and_counts_the_drops() 
     let sent = QUEUE_DEPTH as u64 + 100;
     let feed = run.flow().feed();
     for n in 0..sent {
-        feed.record(row(NOW + 2, 10 + n));
+        feed.record_stamped(row(NOW + 2, 10 + n));
     }
     let counted = || {
         (
@@ -211,7 +211,7 @@ fn run_apart(state: &Path, runtime: &Path, from: u64, count: u64) -> Vec<u64> {
     until("the start", || !flow.health().starting);
     let feed = flow.feed();
     for n in from..from + count {
-        feed.record(row(NOW + 1, n));
+        feed.record_stamped(row(NOW + 1, n));
     }
     drop(feed);
     let began = Instant::now();

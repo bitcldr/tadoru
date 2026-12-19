@@ -68,6 +68,7 @@ flow.rs - const QUEUE_DEPTH
 flow.rs - const RETRY_ROOM
 flow.rs Feed count
 flow.rs Feed record
+flow.rs Feed record_stamped
 flow.rs Feed stamp
 flow.rs impl std fmt Debug for Feed
 flow.rs impl std fmt Debug for What
@@ -152,6 +153,8 @@ handle.rs QueryLog count
 handle.rs QueryLog count_of
 handle.rs QueryLog keeps
 handle.rs QueryLog record
+handle.rs QueryLog record_stamped
+handle.rs QueryLog row_of
 handle.rs impl Default for Slot
 handle.rs impl Drop for InSlot
 index/cache.rs impl Drop for Pending

@@ -354,7 +354,7 @@ fn flow_ids(run: &Run, filter: &Filter) -> BTreeSet<i64> {
 fn named_frame(run: &Run, frame: u64) {
     let feed = run.flow().feed();
     for n in 0..20 {
-        feed.record(crate::flow::testing::row_named(
+        feed.record_stamped(crate::flow::testing::row_named(
             NOW,
             &format!("r{n}.f{frame}.flow.test."),
         ));
@@ -417,7 +417,7 @@ fn a_page_of_the_flow_reads_the_dictionary_and_falls_back_after_a_panic() {
         .set(|| panic!("the writer panics before its sync"));
     let feed = run.flow().feed();
     for n in 0..5 {
-        feed.record(crate::flow::testing::row_named(
+        feed.record_stamped(crate::flow::testing::row_named(
             NOW,
             &format!("late{n}.f4.flow.test."),
         ));

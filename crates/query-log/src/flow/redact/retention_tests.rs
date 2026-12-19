@@ -283,7 +283,7 @@ fn the_log_stays_under_its_limit_through_a_redaction() {
     let mut flood = |run: &Run| {
         let at = run.clock.wall_ms();
         for one in n..n + BATCH {
-            feed.record(path_row(&pool, at, one));
+            feed.record_stamped(path_row(&pool, at, one));
         }
         n += BATCH;
         stepped_until_taken(run);

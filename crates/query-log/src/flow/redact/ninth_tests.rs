@@ -566,7 +566,7 @@ fn client_row(at: i64, n: u64) -> QueryRow {
 fn send_clients(run: &Run, numbers: impl IntoIterator<Item = u64>, at: i64) {
     let feed = run.flow().feed();
     for n in numbers {
-        feed.record(client_row(at, n));
+        feed.record_stamped(client_row(at, n));
     }
     taken(run);
     synced(run);

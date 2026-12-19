@@ -125,7 +125,7 @@ pub(super) fn with_client_rows() -> Run {
     let run = Run::started();
     let feed = run.flow().feed();
     for n in 0..10 {
-        feed.record(client_row(n, NOW));
+        feed.record_stamped(client_row(n, NOW));
     }
     taken(&run);
     synced(&run);

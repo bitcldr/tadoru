@@ -14,7 +14,7 @@ fn written(rows: &[QueryRow]) -> (tempfile::TempDir, crate::Running, Vec<i64>) {
     let dir = tempfile::tempdir().unwrap();
     let running = t::store_on_disk(dir.path(), crate::Privacy::STORE_ALL);
     for row in rows {
-        running.log.record(row.clone());
+        running.log.record_stamped(row.clone());
     }
     let mut times: Vec<i64> = t::rows(&running.store, rows.len())
         .iter()

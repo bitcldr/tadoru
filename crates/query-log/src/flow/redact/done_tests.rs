@@ -387,7 +387,7 @@ fn record_with_clients(run: &Run, from: u64, count: u64, at: i64) {
         let mut facts = crate::testing::facts(at, 1, 0, crate::Source::Cache);
         facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
         facts.client = Some(std::net::IpAddr::from([192, 0, 2, (n % 250) as u8 + 1]));
-        feed.record(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
+        feed.record_stamped(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
     }
 }
 
@@ -738,7 +738,7 @@ fn every_field_row(n: u64, at: i64) -> crate::QueryRow {
 fn record_every_field(run: &Run, numbers: impl IntoIterator<Item = u64>, at: i64) {
     let feed = run.flow().feed();
     for n in numbers {
-        feed.record(every_field_row(n, at));
+        feed.record_stamped(every_field_row(n, at));
     }
 }
 
@@ -1039,7 +1039,7 @@ fn each_cut_of_a_job_of(column: Column) {
             facts.client = Some(std::net::IpAddr::from([10, 9, 8, 7]));
             run.flow()
                 .feed()
-                .record(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
+                .record_stamped(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
             taken(&run);
             run.step(Duration::from_millis(
                 u64::try_from((after + HOUR + 60_000 - now).max(0)).unwrap(),

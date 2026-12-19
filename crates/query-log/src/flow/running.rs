@@ -665,10 +665,40 @@ impl Flow {
                         false => ReadError::Busy(Busy::NoProgress),
                     });
                 }
-                let privacy = shared.switches.reading();
-                let take = || published(&shared);
+                // A page that shows the client of a row in memory stands only where no off of
+                // `store_clients` came since its read of the switches, by a read ordered with
+                // each set, as a frame of rows is accepted. Else it is walked again, its filters
+                // of the client too. Each walk reads the switches after it takes its snapshot, so
+                // no row of the snapshot holds a count of the offs past that read, and a row made
+                // after an on keeps its client. The view also runs for the bounds of the chunks,
+                // so a page of the disk alone can pay that one ordered read.
+                let reading = std::cell::Cell::new(shared.switches.read());
+                let clients = std::cell::Cell::new(false);
+                let take = || {
+                    let snapshot = page_snapshot(&shared);
+                    reading.set(shared.switches.read());
+                    snapshot
+                };
                 let view: &View<'_, Arc<Chunk>> = &|chunk: &Arc<Chunk>| {
-                    chunk.rows().iter().map(|held| held.view(privacy)).collect()
+                    let rows: Vec<_> = chunk
+                        .rows()
+                        .iter()
+                        .map(|held| held.view_at(reading.get()))
+                        .collect();
+                    if rows.iter().any(crate::frame::Row::holds_client) {
+                        clients.set(true);
+                    }
+                    rows
+                };
+                let stands = || {
+                    #[cfg(test)]
+                    shared.in_page.run();
+                    if !clients.get() {
+                        return true;
+                    }
+                    let stands = shared.switches.read_in_order().offs == reading.get().offs;
+                    clients.set(false);
+                    stands
                 };
                 let ask = Ask {
                     from,
@@ -678,7 +708,7 @@ impl Flow {
                     limit,
                     filter: &filter,
                 };
-                let page = reads.page(slot, &take, view, &ask)?;
+                let page = reads.page_standing(slot, &take, view, &ask, &stands)?;
                 // The lease of the slot is out until the job returns, so its share is too.
                 let lease = slot.lease().ok_or(ReadError::Clearing)?.share();
                 Ok((page, lease))
@@ -1264,6 +1294,14 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
 impl Flow {
     #[allow(dead_code)]
     fn start_manual_for_tests() {}
+}
+
+/// [`published`] for a walk of a page, which reads the switches after it. A test build runs the
+/// hook `before_snapshot` first, so a read of the switches above the snapshot comes before it.
+fn page_snapshot(shared: &Shared) -> Arc<Published<Arc<Chunk>>> {
+    #[cfg(test)]
+    shared.before_snapshot.run();
+    published(shared)
 }
 
 /// What the reads of a page see of the flow: the snapshot, with `issued`, the last id of the ids

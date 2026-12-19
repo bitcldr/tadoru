@@ -197,18 +197,19 @@ impl Pending {
         settings: &crate::Settings,
     ) -> Self {
         Self {
+            // The row of the arrival, stamped now: an off of `store_clients` while the update
+            // waits drops its client, on every path that writes it.
             row: log.map(|log| {
                 let name = Some(update.zone().name.borrowed());
-                (
-                    log,
-                    unanswered(
-                        name,
-                        (query_log::Kind::Update, Some(RecordType::SOA)),
-                        false,
-                        ctx,
-                        settings,
-                    ),
-                )
+                let row = unanswered(
+                    &log,
+                    name,
+                    (query_log::Kind::Update, Some(RecordType::SOA)),
+                    false,
+                    ctx,
+                    settings,
+                );
+                (log, row)
             }),
             count: true,
             received_at: ctx.received_at(),
@@ -224,6 +225,11 @@ impl Pending {
         if let Some((log, row)) = self.row {
             log.record(answered(row, self.received_at, answer.rcode, Vec::new()));
         }
+    }
+
+    /// The row of the arrival, where it is still to be written, for the query path to write.
+    fn into_row(self) -> Option<query_log::QueryRow> {
+        self.row.map(|(_, row)| row)
     }
 }
 
@@ -297,13 +303,17 @@ impl Drop for Reply {
     }
 }
 
-/// What [`Updates::ask`] came to: the answer for the client, and who counts the update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [`Updates::ask`] came to: the answer for the client, who counts the update, and the row
+/// of its arrival for the query path to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Asked {
     pub(crate) answer: UpdateAnswer,
     /// Whether the applier counts the update, because the deadline passed while it held the
     /// request. The caller counts it otherwise.
     pub(crate) counted_later: bool,
+    /// The row that [`Pending::new`] made at the arrival, which the query path writes with the
+    /// answer. `None` where the server keeps no log.
+    pub(crate) row: Option<query_log::QueryRow>,
 }
 
 impl Asked {
@@ -312,8 +322,32 @@ impl Asked {
         Self {
             answer,
             counted_later: false,
+            row: None,
         }
     }
+
+    /// This answer, with the row of the arrival of `pending`.
+    fn with_row(self, pending: Option<Pending>) -> Self {
+        Self {
+            row: pending.and_then(Pending::into_row),
+            ..self
+        }
+    }
+}
+
+/// The row of an update that the query path writes once it has its answer.
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value for each update, moved once from the ask to the write of its row"
+)]
+pub(crate) enum Logged {
+    /// The update never entered [`Updates::ask`]: it did not read, or its verdict refused it.
+    /// The query path builds its row now, with no wait since.
+    NotAsked,
+    /// The update entered [`Updates::ask`], which gave back the row of its arrival: the query
+    /// path writes that row, and builds none. `None` where there is no row to write.
+    Asked(Option<query_log::QueryRow>),
 }
 
 /// The query path's end of one request, while it waits for the code.
@@ -336,26 +370,20 @@ impl Waiting {
             None => self.answer.try_recv(),
         };
         let asked = match late {
-            Ok(answer) => {
-                pending.take();
-                Asked::now(answer)
-            }
+            Ok(answer) => Asked::now(answer).with_row(pending.take()),
             // The applier dropped the request unanswered, or the channel gave it back.
             Err(oneshot::error::TryRecvError::Closed) => {
-                pending.take();
-                Asked::now(UpdateAnswer::failed())
+                Asked::now(UpdateAnswer::failed()).with_row(pending.take())
             }
             Err(oneshot::error::TryRecvError::Empty) => {
-                let counted_later = match pending.as_mut() {
-                    Some(owed) => {
-                        owed.row = None;
-                        owed.count
-                    }
-                    None => false,
+                let (counted_later, row) = match pending.as_mut() {
+                    Some(owed) => (owed.count, owed.row.take().map(|(_, row)| row)),
+                    None => (false, None),
                 };
                 Asked {
                     answer: UpdateAnswer::failed(),
                     counted_later,
+                    row,
                 }
             }
         };
@@ -447,18 +475,19 @@ impl Updates {
         deadline: Instant,
         pending: Option<Pending>,
     ) -> Asked {
+        // Each early answer gives back the row of the arrival, as `finish` does.
         if deadline <= Instant::now() {
-            return Asked::now(UpdateAnswer::failed());
+            return Asked::now(UpdateAnswer::failed()).with_row(pending);
         }
         let place = match Place::take(&self.queues, &zone, deadline) {
             Ok(place) => place,
             Err(Shut::Full) => {
                 tracing::debug!(%zone, "an update found the queue of its zone full");
-                return Asked::now(UpdateAnswer::failed());
+                return Asked::now(UpdateAnswer::failed()).with_row(pending);
             }
             Err(Shut::Freezing) => {
                 tracing::debug!(%zone, "an update came while the zone freezes");
-                return Asked::now(UpdateAnswer::frozen());
+                return Asked::now(UpdateAnswer::frozen()).with_row(pending);
             }
         };
         let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
@@ -857,8 +886,9 @@ pub(crate) fn result_of(verdict: Verdict, rcode: Rcode) -> UpdateResult {
 /// update that did not read. Type 6, SOA, which is the type of every zone section that reads, and
 /// the code and the Extended DNS Errors of the answer. `source` is `local`, because this server
 /// answered, and `policy` is `applied`, which means nothing for an update: blocking reads no
-/// update. [`query_log::QueryRow::new`] applies the privacy settings, as for a question.
+/// update. [`query_log::QueryLog::row_of`] applies the privacy settings, as for a question.
 pub(crate) fn row(
+    log: &query_log::QueryLog,
     update: Option<&Update<'_>>,
     answer: &[u8],
     ctx: &crate::QueryContext,
@@ -867,6 +897,7 @@ pub(crate) fn row(
     let name = update.map(|update| update.zone().name.borrowed());
     let soa = Some(RecordType::SOA);
     written_row(
+        log,
         name,
         (query_log::Kind::Update, soa),
         false,
@@ -880,14 +911,30 @@ pub(crate) fn row(
 /// bit `authoritative` that it sent: [`row`] for an update, the row of a NOTIFY, and the row of a
 /// refusal of the TSIG step. `qtype` is the type of the question that the row names: SOA for the
 /// zone section of an update and for a NOTIFY, and the type of the copied question, or none, for a
-/// refusal.
+/// refusal. The log stamps the row, so a row that waits through an off of `store_clients` loses
+/// its client.
 pub(crate) fn written_row(
+    log: &query_log::QueryLog,
     name: Option<dns_proto::Name<'_>>,
     (kind, qtype): (query_log::Kind, Option<RecordType>),
     authoritative: bool,
     answer: &[u8],
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
+) -> query_log::QueryRow {
+    with_answer_of(
+        unanswered(log, name, (kind, qtype), authoritative, ctx, settings),
+        ctx,
+        answer,
+    )
+}
+
+/// `row`, made when its message arrived, with the time since, and the code and the codes of
+/// `answer`, the response that this server wrote.
+pub(crate) fn with_answer_of(
+    row: query_log::QueryRow,
+    ctx: &crate::QueryContext,
+    answer: &[u8],
 ) -> query_log::QueryRow {
     // The answer this server wrote, read back for its code and its codes. A header alone reads
     // as a message with no question, and a header that does not read keeps the low bits.
@@ -908,12 +955,7 @@ pub(crate) fn written_row(
             Vec::new(),
         ),
     };
-    answered(
-        unanswered(name, (kind, qtype), authoritative, ctx, settings),
-        ctx.received_at(),
-        rcode,
-        extended_errors,
-    )
+    answered(row, ctx.received_at(), rcode, extended_errors)
 }
 
 /// The row of an update with what its query says, and no time, code or Extended DNS Error yet.
@@ -922,6 +964,7 @@ pub(crate) fn written_row(
 /// answer: none for an update, whose answer carries no AA bit, and the bit that was sent for a
 /// NOTIFY, whose row shares this one.
 fn unanswered(
+    log: &query_log::QueryLog,
     name: Option<dns_proto::Name<'_>>,
     (kind, qtype): (query_log::Kind, Option<RecordType>),
     authoritative: bool,
@@ -966,7 +1009,7 @@ fn unanswered(
             query_log::Source::Local,
         )
     };
-    query_log::QueryRow::new(facts, settings.privacy)
+    log.row_of(facts, settings.privacy)
 }
 
 /// `row` with the time from `received_at` to now, and the code and the codes of its answer.

@@ -345,7 +345,7 @@ async fn a_purge_leaves_no_value_in_any_route() {
     let log = state.query_log.clone().expect("a writer");
     let router = crate::testing::router(state, crate::Door::Socket);
     wait_for_rows(&router, 2).await;
-    log.record(hushed("hush-day.example.", writer.now_ms()));
+    log.record_stamped(hushed("hush-day.example.", writer.now_ms()));
     wait_for_rows(&router, 3).await;
     // The hourly lists of the hour go into the segment of the day.
     writer.close_hour();
@@ -374,10 +374,10 @@ async fn a_purge_leaves_no_value_in_any_route() {
     assert!(body.contains(CLIENT_VALUES[0]), "control: {body}");
     assert!(body.contains(ROUNDED), "{body}");
 
-    log.record(hushed("hush-closed.example.", writer.now_ms()));
+    log.record_stamped(hushed("hush-closed.example.", writer.now_ms()));
     wait_for_rows(&router, 1).await;
     writer.close_hour();
-    log.record(hushed("hush-open.example.", writer.now_ms()));
+    log.record_stamped(hushed("hush-open.example.", writer.now_ms()));
     wait_for_rows(&router, 2).await;
     writer.step(query_log::flow::FLUSH_EVERY);
 

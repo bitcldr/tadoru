@@ -73,7 +73,7 @@ fn copy_of(original: &Roots) -> Roots {
 /// A store in memory with a row under `roots`, stopped: its record and its directory.
 fn in_memory_with_a_row(roots: &Roots) -> (Recorded, PathBuf) {
     let telemetry = started(asked(roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let record = recorded(roots);
@@ -95,7 +95,7 @@ fn a_copy_in_memory_beside_its_original_gets_a_store_of_its_own() {
     let a = roots();
     let _fake = tmpfs(&a);
     let original = started(asked(&a, Storage::Memory));
-    original.log.record(named(1_000));
+    original.log.record_stamped(named(1_000));
     assert_eq!(rows(&original.store, 1), 1);
     let a_record = recorded(&a);
     let b = copy_of(&a);
@@ -135,7 +135,7 @@ fn a_copy_on_the_disk_reports_nothing_of_the_store_of_its_original() {
         let a = roots();
         let _fake = tmpfs(&a);
         let original = started(asked(&a, Storage::Memory));
-        original.log.record(named(1_000));
+        original.log.record_stamped(named(1_000));
         assert_eq!(rows(&original.store, 1), 1);
         let a_record = recorded(&a);
         let a_directory = directory(&a, a_record.place.id());
@@ -156,7 +156,7 @@ fn a_copy_on_the_disk_reports_nothing_of_the_store_of_its_original() {
         assert_eq!(b_record.place.root(), Root::State, "{running}");
         assert_ne!(b_record.place.id(), a_record.place.id(), "{running}");
         assert_eq!(b_record.cleanup, None, "{running}");
-        copy.log.record(named(2_000));
+        copy.log.record_stamped(named(2_000));
         assert_eq!(rows(&copy.store, 1), 1, "{running}");
         assert_eq!(copy.store.old_copy(), None, "{running}");
         assert_eq!(recorded(&b).cleanup, None, "{running}");
@@ -384,7 +384,7 @@ fn a_record_of_the_state_root_of_another_identity_runs_on_the_disk_when_its_writ
             "{step:?}: {:?}",
             super::place_file_start_tests::off_of(&telemetry.store)
         );
-        telemetry.log.record(named(1_000));
+        telemetry.log.record_stamped(named(1_000));
         assert_eq!(rows(&telemetry.store, 1), 1, "{step:?}");
     }
 }
@@ -470,7 +470,7 @@ fn a_link_to_the_state_root_and_a_rename_keep_the_store() {
 fn a_record_on_the_disk_of_another_identity_takes_a_new_id_and_runs() {
     let a = roots();
     let telemetry = started(asked(&a, Storage::Disk));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let before = recorded(&a);

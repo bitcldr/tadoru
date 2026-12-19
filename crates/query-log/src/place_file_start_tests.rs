@@ -158,7 +158,7 @@ fn a_missing_file_is_the_state_root_and_a_restart_keeps_it() {
         id: IdFrom::None,
         ..asked(&roots, Storage::Disk)
     });
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     assert_eq!(place_file::read(&roots.state), PlaceFile::Missing);
@@ -200,7 +200,7 @@ fn a_damaged_file_on_the_disk_runs_the_state_root_and_deletes_nothing() {
 
     let telemetry = started(asked(&roots, Storage::Disk));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     assert!(matches!(
         telemetry.store.old_copy(),
@@ -244,7 +244,7 @@ fn a_start_in_memory_records_its_place_and_a_restart_keeps_its_rows() {
     let _fake = tmpfs(&roots);
     let telemetry = started(asked(&roots, Storage::Memory));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     let first = recorded(&roots);
     let id = first.place.id();
@@ -279,7 +279,7 @@ fn after_a_reboot_the_store_in_memory_starts_empty_with_the_same_id() {
     let _fake = tmpfs(&roots);
     boot_for_tests::set(&roots.state, Some(BootId::from_bytes([5; 16])));
     let telemetry = started(asked(&roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let before = recorded(&roots);
@@ -310,7 +310,7 @@ fn a_directory_of_this_id_with_another_identity_is_taken() {
     let roots = roots();
     let _fake = tmpfs(&roots);
     let telemetry = started(asked(&roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let id = recorded(&roots).place.id();
@@ -337,7 +337,7 @@ fn a_change_each_way_records_the_old_place_and_deletes_nothing() {
     let roots = roots();
     let _fake = tmpfs(&roots);
     let telemetry = started(asked(&roots, Storage::Disk));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let on_disk = files_of(&roots.state.join(super::mount::TREE));
@@ -366,7 +366,7 @@ fn a_change_each_way_records_the_old_place_and_deletes_nothing() {
     );
     assert!(left.bytes > 0);
     assert!(!left.boot_unknown);
-    telemetry.log.record(named(2_000));
+    telemetry.log.record_stamped(named(2_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     assert_eq!(files_of(&roots.state.join(super::mount::TREE)), on_disk);
@@ -443,7 +443,7 @@ fn a_crash_in_the_write_of_a_change_is_finished_by_the_next_start() {
 
     let telemetry = started(asked(&roots, Storage::Memory));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     assert!(!roots.state.join(PLACE_FILE_NEW).exists());
     let after = recorded(&roots);
@@ -463,7 +463,7 @@ fn an_equal_identity_in_another_boot_is_no_proof_of_the_old_directory() {
     let second = BootId::from_bytes([2; 16]);
     boot_for_tests::set(&roots.state, Some(first));
     let telemetry = started(asked(&roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let telemetry = started(asked(&roots, Storage::Disk));
@@ -623,7 +623,7 @@ fn a_restart_on_the_same_mount_keeps_telemetry_on_and_its_rows() {
     let telemetry = started(at(id));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
     for n in 0..20 {
-        telemetry.log.record(t::row(QueryFacts {
+        telemetry.log.record_stamped(t::row(QueryFacts {
             name: Some(t::name(&format!("host-{n}.example.com."))),
             ..t::facts(1_000 + n, 1, 0, Source::Forwarded)
         }));
@@ -684,9 +684,9 @@ fn two_state_roots_on_one_runtime_root_keep_their_own_rows() {
     assert_eq!(first.store.lifecycle(), Lifecycle::Ready);
     assert_eq!(second.store.lifecycle(), Lifecycle::Ready);
     for n in 0..3 {
-        first.log.record(named(1_000 + n));
+        first.log.record_stamped(named(1_000 + n));
     }
-    second.log.record(named(5_000));
+    second.log.record_stamped(named(5_000));
     assert_eq!(rows(&first.store, 3), 3);
     assert_eq!(rows(&second.store, 1), 1);
     let (first_at, second_at) = (

@@ -117,7 +117,7 @@ fn send_named(run: &Run, name: &str, count: u64, at: i64, source: Source, client
         let mut facts = crate::testing::facts(at, 1, 0, source);
         facts.name = Some(crate::testing::name(name));
         facts.client = Some(client);
-        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+        feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
     }
 }
 
@@ -125,7 +125,7 @@ fn send_named(run: &Run, name: &str, count: u64, at: i64, source: Source, client
 fn send_many(run: &Run, from: u64, count: u64, at: i64) {
     let feed = run.flow().feed();
     for n in from..from + count {
-        feed.record(crate::flow::testing::row(at, n));
+        feed.record_stamped(crate::flow::testing::row(at, n));
     }
 }
 
@@ -260,7 +260,7 @@ fn with_long_names(source: Source) -> (Run, std::path::PathBuf) {
     for key in 0..60 {
         let mut facts = crate::testing::facts(NOW + 5, 1, 0, source);
         facts.name = Some(crate::testing::longest_name(key));
-        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+        feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
     }
     drop(feed);
     viewed(&run, 60);

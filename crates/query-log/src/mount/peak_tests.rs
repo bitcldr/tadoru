@@ -246,7 +246,9 @@ fn peak_child_store_full() {
     measure("store_full", unplaced, |mut running| {
         let n = crate::flow::QUEUE_DEPTH as u64;
         for at in 0..n {
-            running.log.record(long_row(NOW + 1, 2_000_000 + at, 8_000));
+            running
+                .log
+                .record_stamped(long_row(NOW + 1, 2_000_000 + at, 8_000));
         }
         place(&mut running, &root);
         crate::testing::until_ready(&running.store);
@@ -291,7 +293,9 @@ fn under_the_worst_rows(name: &str, running: &crate::Running, root: &std::path::
         if shared.dropped.total() > before {
             break;
         }
-        running.log.record(long_row(NOW + 2, 3_000_000 + n, 8_000));
+        running
+            .log
+            .record_stamped(long_row(NOW + 2, 3_000_000 + n, 8_000));
     }
     assert!(
         shared.dropped.total() > before,
@@ -868,7 +872,7 @@ fn flow((): ()) {
         if shared.dropped.total() > 0 {
             break;
         }
-        feed.record(long_row(NOW + 1, 1_000_000 + n, 8_000));
+        feed.record_stamped(long_row(NOW + 1, 1_000_000 + n, 8_000));
     }
     assert!(shared.dropped.total() > 0, "the queue drops by its bytes");
     let queued = shared.queued_bytes.load(Ordering::Acquire);

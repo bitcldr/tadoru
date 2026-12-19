@@ -75,6 +75,16 @@ pub struct Client<'u> {
 }
 
 impl Row<'_> {
+    /// Whether the row holds a fact that `store_clients` covers, in any of its six columns: the
+    /// client with its address, its name and its group, `via`, the group of a blocked row, and the
+    /// transport.
+    pub(crate) const fn holds_client(&self) -> bool {
+        self.client.is_some()
+            || self.via.is_some()
+            || self.block_group.is_some()
+            || self.transport.is_some()
+    }
+
     const fn texts(&self) -> [Option<&str>; 7] {
         [
             self.upstream,

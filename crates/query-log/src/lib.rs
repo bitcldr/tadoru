@@ -411,7 +411,9 @@ impl Switches {
     ///
     /// One row asks once. Two reads can straddle a change, and a switch covers several
     /// columns, so two reads wrote a row that held the address of a client and dropped
-    /// its name. Found by review.
+    /// its name. Found by review. The flow reads [`Self::read`], which holds the count of the offs
+    /// too; this stays for the tests of the switches.
+    #[cfg(test)]
     pub(crate) fn reading(&self) -> Privacy {
         Self::reading_of(self.switches.load(Ordering::Relaxed)).privacy
     }

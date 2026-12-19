@@ -225,7 +225,7 @@ fn a_cut_after_step_three_at_the_exact_admission_ends_the_job() {
 fn send_random(run: &Run, count: u64, at: i64) {
     let feed = run.flow().feed();
     for _ in 0..count {
-        feed.record(crate::flow::testing::row_named(
+        feed.record_stamped(crate::flow::testing::row_named(
             at,
             &format!("{}.example.", crate::flow::testing::letters()),
         ));

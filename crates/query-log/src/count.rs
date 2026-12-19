@@ -51,8 +51,8 @@ pub struct QueryCount {
     pub(crate) stamp: Option<Stamp>,
 }
 
-/// The proof that a flow gave a count at its construction: the serial of the flow, and its count
-/// of the offs of `store_clients` at that moment.
+/// The proof that a flow gave a count or a row at its construction: the serial of the flow, and
+/// its count of the offs of `store_clients` at that moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
     /// Not zero, so an `Option` of a stamp takes no more room than the stamp.

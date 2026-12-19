@@ -199,7 +199,7 @@ async fn the_hour_that_holds_now_is_counting() {
     writer.close_hour();
     let now = writer.now_ms();
     for _ in 0..3 {
-        log.record(query_log::testing::row(query_log::testing::facts(
+        log.record_stamped(query_log::testing::row(query_log::testing::facts(
             now,
             1,
             0,
@@ -271,7 +271,7 @@ async fn a_purge_reaches_the_shared_count_of_the_statistics() {
     writer.close_hour();
     let now = writer.now_ms();
     let hour = now / HOUR_MS * HOUR_MS;
-    log.record(query_log::testing::row(query_log::QueryFacts {
+    log.record_stamped(query_log::testing::row(query_log::QueryFacts {
         name: Some(query_log::testing::name("secret.example.")),
         client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
         ..query_log::testing::facts(now, 1, 0, query_log::Source::Blocked)
@@ -524,7 +524,7 @@ async fn an_hour_answers_its_devices_sources_failures_and_transports() {
         } else {
             (None, [198, 51, 100, 1 + at % 8])
         };
-        log.record(query_log::testing::row(query_log::QueryFacts {
+        log.record_stamped(query_log::testing::row(query_log::QueryFacts {
             client: Some(std::net::IpAddr::from(client)),
             client_name: (client_name).as_deref().map(query_log::testing::client),
             name: Some(query_log::testing::name("example.com.")),
@@ -773,7 +773,7 @@ async fn an_hour_answers_its_types_and_codes_by_name() {
                 .flat_map(|(rcode, many)| std::iter::repeat_n(*rcode, *many)),
         );
     for (at, (qtype, rcode)) in (0..).zip(rows) {
-        log.record(query_log::testing::row(query_log::testing::facts(
+        log.record_stamped(query_log::testing::row(query_log::testing::facts(
             hour + at,
             qtype,
             rcode,
@@ -783,7 +783,7 @@ async fn an_hour_answers_its_types_and_codes_by_name() {
     let wide = hour + 3_600_000;
     for qtype in 1..=40_u16 {
         for at in 0..(41 - qtype) {
-            log.record(query_log::testing::row(query_log::testing::facts(
+            log.record_stamped(query_log::testing::row(query_log::testing::facts(
                 wide + i64::from(qtype) * 100 + i64::from(at),
                 qtype,
                 0,
@@ -849,7 +849,7 @@ async fn an_hourly_range_holds_744_hours_at_most() {
     let start = 2 * hour;
     writer.step_to(start + 746 * hour);
     for at in 0..=744 {
-        log.record(query_log::testing::row(query_log::testing::facts(
+        log.record_stamped(query_log::testing::row(query_log::testing::facts(
             start + at * hour,
             1,
             0,
@@ -906,7 +906,7 @@ async fn the_parts_of_a_long_hourly_range_meet_without_a_gap_or_a_repeat() {
     let start = 2 * hour;
     writer.step_to(start + 802 * hour);
     for at in 0..=800 {
-        log.record(query_log::testing::row(query_log::testing::facts(
+        log.record_stamped(query_log::testing::row(query_log::testing::facts(
             start + at * hour,
             1,
             0,
@@ -980,7 +980,7 @@ async fn an_hourly_read_with_no_start_answers_the_last_31_days() {
     let now = writer.now_ms();
     let to = now - now.rem_euclid(hour) - 10 * hour + hour / 2;
     for (back, qtype) in [(1, 1), (743, 28), (744, 2), (746, 15)] {
-        log.record(query_log::testing::row(query_log::testing::facts(
+        log.record_stamped(query_log::testing::row(query_log::testing::facts(
             to - back * hour,
             qtype,
             0,
@@ -1120,12 +1120,12 @@ async fn the_stats_answers_say_how_their_rows_were_kept() {
     // The three hours are in the past of the clock of the log, sealed by one close.
     writer.step_to(H12 + 2 * HOUR_MS);
     for at in [H10 + 1, H10 + 11] {
-        log.record(QueryRow::new(facts(at), Privacy::STORE_ALL).kept_one_in(OneIn::of(10)));
+        log.record_stamped(QueryRow::new(facts(at), Privacy::STORE_ALL).kept_one_in(OneIn::of(10)));
         for step in 1..10 {
             log.count(QueryCount::new(&facts(at + step), Privacy::STORE_ALL));
         }
     }
-    log.record(QueryRow::new(facts(H11 + 1), Privacy::STORE_ALL).kept_one_in(OneIn::EVERY));
+    log.record_stamped(QueryRow::new(facts(H11 + 1), Privacy::STORE_ALL).kept_one_in(OneIn::EVERY));
     for step in 1..4 {
         log.count(QueryCount::new(&facts(H12 + step), Privacy::STORE_ALL));
     }

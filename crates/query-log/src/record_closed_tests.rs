@@ -36,7 +36,7 @@ fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
             let roots = roots();
             let _fake = tmpfs(&roots);
             let telemetry = started(asked(&roots, from));
-            telemetry.log.record(named(1_000));
+            telemetry.log.record_stamped(named(1_000));
             assert_eq!(rows(&telemetry.store, 1), 1);
             drop(telemetry);
             let before = recorded(&roots);
@@ -48,7 +48,7 @@ fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
                 super::place_file_start_tests::off_of(&telemetry.store)
             );
             assert_ne!(telemetry.store.lifecycle(), Lifecycle::Ready);
-            telemetry.log.record(named(2_000));
+            telemetry.log.record_stamped(named(2_000));
             drop(telemetry);
             match step {
                 Step::BeforeRename => assert_eq!(recorded(&roots), before, "{from:?}"),
@@ -82,7 +82,7 @@ fn a_new_identity_after_a_reboot_that_is_not_durable_keeps_the_log_off() {
     let _fake = tmpfs(&roots);
     boot_for_tests::set(&roots.state, Some(BOOT));
     let telemetry = started(asked(&roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let before = recorded(&roots);
@@ -97,7 +97,7 @@ fn a_new_identity_after_a_reboot_that_is_not_durable_keeps_the_log_off() {
         "{:?}",
         super::place_file_start_tests::off_of(&telemetry.store)
     );
-    telemetry.log.record(named(2_000));
+    telemetry.log.record_stamped(named(2_000));
     drop(telemetry);
     assert_eq!(recorded(&roots), before);
     let telemetry = started(asked(&roots, Storage::Memory));
@@ -216,7 +216,7 @@ fn on_the_disk_another_identity_of_the_state_root_keeps_the_log_ready() {
             "{step:?}: {:?}",
             super::place_file_start_tests::off_of(&telemetry.store)
         );
-        telemetry.log.record(named(1_000));
+        telemetry.log.record_stamped(named(1_000));
         assert_eq!(rows(&telemetry.store, 1), 1, "{step:?}");
     }
     let roots = roots();

@@ -75,7 +75,7 @@ fn write_rows(placed: &PlacedTree, from: u64, count: u64) {
     )
     .unwrap();
     for n in from..from + count {
-        feed.record(row(at, n));
+        feed.record_stamped(row(at, n));
     }
     assert!(flow.stop(PATIENCE), "the flow did not stop");
 }
@@ -672,7 +672,7 @@ fn rows_and_health(placed: &PlacedTree) -> crate::flow::Health {
     )
     .unwrap();
     for n in 0..5 {
-        feed.record(row(at, n));
+        feed.record_stamped(row(at, n));
     }
     let health = flow.health();
     assert!(flow.stop(PATIENCE), "the flow did not stop");

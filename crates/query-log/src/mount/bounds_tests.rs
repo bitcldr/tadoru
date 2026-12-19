@@ -59,7 +59,7 @@ pub(super) fn at_the_bound() -> (Run, Still) {
         // Each row is taken before the next is sent, so the queue stays empty until the intake
         // stops at its bound.
         while shared.pending() < TAKE_BOUND {
-            feed.record(long_row(NOW, n, 8_000));
+            feed.record_stamped(long_row(NOW, n, 8_000));
             n += 1;
             until("the intake takes the row or stops", || {
                 shared.queued.load(Ordering::Acquire) == 0 || shared.pending() >= TAKE_BOUND
@@ -74,7 +74,7 @@ pub(super) fn at_the_bound() -> (Run, Still) {
         // The flush that the bound woke may free the bytes of rows that it encoded: the bound
         // holds once a probe stays in the queue with the writer still on the disk.
         let before = shared.queued.load(Ordering::Acquire);
-        feed.record(row(NOW, n));
+        feed.record_stamped(row(NOW, n));
         n += 1;
         std::thread::sleep(Duration::from_millis(200));
         if shared.pending() >= TAKE_BOUND && shared.queued.load(Ordering::Acquire) > before {
@@ -105,7 +105,7 @@ fn the_queue_drops_long_items_by_its_bytes_before_its_items() {
         let bytes = item.queue_bytes();
         assert!(bytes > 4_096, "{bytes}");
         let (_, held_before, dropped_before) = queue_of(&run);
-        feed.record(item);
+        feed.record_stamped(item);
         let (queued, held, dropped) = queue_of(&run);
         assert!(held <= 16 << 20, "the queue held {held} bytes");
         match dropped > dropped_before {
@@ -148,7 +148,7 @@ fn the_queue_drops_small_items_past_its_items() {
     let sent = (QUEUE_DEPTH - queued) as u64 + past;
     for n in 0..sent {
         match n % 2 {
-            0 => feed.record(row(NOW + 1, 2_000_000 + n)),
+            0 => feed.record_stamped(row(NOW + 1, 2_000_000 + n)),
             _ => feed.count(count(NOW + 1, 1)),
         }
     }
@@ -202,7 +202,7 @@ fn burst(run: &Run, items: u64) -> Duration {
     std::thread::spawn(move || {
         for n in 0..items {
             match n % 2 {
-                0 => feed.record(row(NOW + 1, 4_000_000 + n)),
+                0 => feed.record_stamped(row(NOW + 1, 4_000_000 + n)),
                 _ => feed.count(count(NOW + 1, 1)),
             }
         }
@@ -224,7 +224,7 @@ fn the_hand_off_never_waits_while_the_writer_and_the_reads_are_held() {
     let feed = run.flow().feed();
     let (queued, _, _) = queue_of(&run);
     for n in 0..(QUEUE_DEPTH - queued) as u64 {
-        feed.record(row(NOW + 1, 5_000_000 + n));
+        feed.record_stamped(row(NOW + 1, 5_000_000 + n));
     }
     let release = Arc::new(Barrier::new(crate::reads::READ_THREADS + 1));
     let (reads, held, _folder) = four_reads_held(&run, &release);

@@ -149,7 +149,7 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
     let at = hour_of(shared.clock.wall_ms()) + crate::flow::testing::HOUR + 60_000;
     let feed = run.flow().feed();
     for n in 0..3 {
-        feed.record(after_row(at, n));
+        feed.record_stamped(after_row(at, n));
     }
     taken(&run);
     synced(&run);

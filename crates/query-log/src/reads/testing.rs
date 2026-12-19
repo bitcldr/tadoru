@@ -469,7 +469,7 @@ fn started(
         let keep = Arc::clone(&asked.keep);
         let page = || {
             super::hooks::keeping(Box::new(move |row| keep(row)), || {
-                held.page_within(slot, &take, view, &ask, asked.bounds)
+                held.page_within(slot, &take, view, &ask, asked.bounds, &|| true)
             })
         };
         match decoded {

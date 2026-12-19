@@ -40,7 +40,7 @@ fn bytes_under(directory: &Path) -> Vec<(String, Vec<u8>)> {
 fn in_memory_with_a_row(roots: &Roots) -> PathBuf {
     boot_for_tests::set(&roots.state, Some(BOOT));
     let telemetry = started(asked(roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     directory(roots, recorded(roots).place.id())
@@ -337,7 +337,7 @@ fn an_upgrade_that_fails_runs_the_store_only_where_the_file_names_it() {
         hook::arm(&roots.state, step, hook::Outcome::Fail);
         let telemetry = started(asked(&roots, Storage::Memory));
         assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{step:?}");
-        telemetry.log.record(named(2_000));
+        telemetry.log.record_stamped(named(2_000));
         assert_eq!(rows(&telemetry.store, 2), 2, "{step:?}");
         drop(telemetry);
         let expected = match step {

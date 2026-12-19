@@ -294,7 +294,7 @@ fn leased_page(
     for n in 0..rows {
         let mut facts = query_log::testing::facts(1_000 + n as i64, 1, 0, query_log::Source::Cache);
         facts.name = Some(query_log::testing::name(&format!("host-{n}.example.")));
-        running.log.record(query_log::testing::row(facts));
+        running.log.record_stamped(query_log::testing::row(facts));
     }
     query_log::testing::until_rows(&running.store, usize::try_from(rows).unwrap());
     let flow = running.store.flow().unwrap();

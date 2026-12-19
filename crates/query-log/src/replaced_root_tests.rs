@@ -52,7 +52,7 @@ fn bytes_under(directory: &Path) -> Vec<(String, Vec<u8>)> {
 fn in_memory_with_a_row(roots: &Roots) -> PathBuf {
     boot_for_tests::set(&roots.state, Some(BOOT));
     let telemetry = started(asked(roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     directory(roots, recorded(roots).place.id())
@@ -276,7 +276,7 @@ fn a_record_that_keeps_a_copy_on_the_disk_says_that_it_cannot_keep_another() {
     let _fake = tmpfs(&roots);
     boot_for_tests::set(&roots.state, Some(BOOT));
     let telemetry = started(asked(&roots, Storage::Disk));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let store = in_memory_with_a_row(&roots);

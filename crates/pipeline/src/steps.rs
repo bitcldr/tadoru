@@ -96,6 +96,7 @@ impl DnsService {
         read: &Option<dns_proto::Update<'_>>,
         verdict: update::Verdict,
         counted_later: bool,
+        logged: update::Logged,
         ctx: &QueryContext,
         policy: &Policy,
         out: &mut Vec<u8>,
@@ -109,9 +110,19 @@ impl DnsService {
             &self.inner.meters.now(),
         );
         // A row for each update, an update that did not read included, as the query log
-        // keeps one for each question.
+        // keeps one for each question. An update that entered the ask writes the row of its
+        // arrival, whose stamp holds every off of `store_clients` since: a row built now would
+        // hide an off and an on of the wait.
         if let Some(log) = &self.inner.queries {
-            log.record(update::row(read.as_ref(), out, ctx, &policy.settings));
+            let row = match logged {
+                update::Logged::NotAsked => {
+                    Some(update::row(log, read.as_ref(), out, ctx, &policy.settings))
+                }
+                update::Logged::Asked(row) => row.map(|row| update::with_answer_of(row, ctx, out)),
+            };
+            if let Some(row) = row {
+                log.record(row);
+            }
         }
         // Every update, one that did not read included, by what the server did with it.
         if !counted_later {

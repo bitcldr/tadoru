@@ -45,7 +45,7 @@ fn send_spread(run: &Run, from: u64, count: u64, at: i64) {
     while n < from + count {
         let end = (n + 1_000).min(from + count);
         for one in n..end {
-            feed.record(spread_row(at, one));
+            feed.record_stamped(spread_row(at, one));
         }
         taken(run);
         n = end;
@@ -772,7 +772,7 @@ fn a_start_with_no_room_never_holds_a_query_and_stops_within_its_limit() {
     let feed = run.flow().feed();
     let began = Instant::now();
     for n in 0..20_000 {
-        feed.record(spread_row(NOW + 2_000, n));
+        feed.record_stamped(spread_row(NOW + 2_000, n));
     }
     assert!(began.elapsed() < PATIENCE / 4);
     run.step(Duration::from_secs(5));

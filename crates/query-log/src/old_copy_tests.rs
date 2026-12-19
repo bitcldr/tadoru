@@ -45,7 +45,7 @@ fn store_bytes(state: &Path) -> Vec<(String, Vec<u8>)> {
 /// A store on the disk with a row, then a start in memory: the state root holds the old copy.
 fn moved_to_memory(roots: &Roots) -> (crate::Running, Vec<(String, Vec<u8>)>) {
     let telemetry = started(asked(roots, Storage::Disk));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let kept = store_bytes(&roots.state);
@@ -55,7 +55,7 @@ fn moved_to_memory(roots: &Roots) -> (crate::Running, Vec<(String, Vec<u8>)>) {
 /// A store in memory with a row, then a start on the disk: the runtime root holds the old copy.
 fn moved_to_disk(roots: &Roots) -> (crate::Running, PathBuf) {
     let telemetry = started(asked(roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let id = recorded(roots).place.id();
@@ -385,7 +385,7 @@ fn a_copy_deleted_by_hand_ends_the_record_at_the_next_start() {
     };
     let _fake = tmpfs(&roots);
     let (telemetry, _) = moved_to_memory(&roots);
-    telemetry.log.record(named(2_000));
+    telemetry.log.record_stamped(named(2_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     let left = left(&telemetry);
     assert_eq!(left.directory, roots.state);
@@ -493,7 +493,7 @@ fn an_old_place_around_or_inside_the_state_root_is_never_reported() {
     let (roots, old) = nested(Some("state"));
     let telemetry = started(asked(&roots, Storage::Disk));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     assert_eq!(telemetry.store.old_copy(), None);
     assert_eq!(recorded(&roots).cleanup, None);
@@ -526,7 +526,7 @@ fn an_old_place_around_or_inside_the_state_root_is_never_reported() {
 fn a_new_place_that_fails_reports_nothing_and_keeps_the_record() {
     let roots = roots();
     let telemetry = started(asked(&roots, Storage::Disk));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let before = recorded(&roots);
@@ -551,7 +551,7 @@ fn a_new_place_that_fails_reports_nothing_and_keeps_the_record() {
     let roots = self::roots();
     let _fake = tmpfs(&roots);
     let telemetry = started(asked(&roots, Storage::Memory));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
     let before = recorded(&roots);
@@ -578,7 +578,7 @@ fn the_directory_that_runs_is_never_reported() {
     let (roots, _) = nested(None);
     let telemetry = started(asked(&roots, Storage::Disk));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
+    telemetry.log.record_stamped(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     assert_eq!(telemetry.store.old_copy(), None);
     assert_eq!(recorded(&roots).cleanup, None);
@@ -719,7 +719,7 @@ fn a_step_five_that_fails_keeps_the_log_off_and_the_next_start_reports_the_copy(
         let roots = roots();
         let _fake = tmpfs(&roots);
         let telemetry = started(asked(&roots, Storage::Disk));
-        telemetry.log.record(named(1_000));
+        telemetry.log.record_stamped(named(1_000));
         assert_eq!(rows(&telemetry.store, 1), 1);
         drop(telemetry);
         let before = recorded(&roots);

@@ -603,9 +603,9 @@ Each hour also says how the questions were answered and how they came:
 - `failures` counts the answers that `failure=true` finds. `failed` counts SERVFAIL alone.
 - `transports` counts the questions that came over `udp`, `tcp`, `tls`, `https`, `quic` and `h3`.
   A row written with `store_clients` off has no transport, so the sum can be less than `queries`.
-  When you turn `store_clients` off, a question with no row that waits has no transport either. It
-  waits until the writer accepts the encoded frame of its count. An on again before then does not
-  give the transport back.
+  When you turn `store_clients` off, a question that waits has no transport either, with a row or
+  without one. It waits until the writer accepts the encoded frame of its row or of its count. An
+  on again before then does not give the transport back.
 - `qtypes` counts the questions by record type, such as `A`, `AAAA` or `TYPE65280` for a type with
   no name. `rcodes` counts them by response code, such as `NOERROR` or `RCODE23`. Each hour holds
   its 32 most frequent types, or its 16 most frequent codes. `other` holds the rest, so each sums
@@ -782,6 +782,13 @@ Each of the two covers every column that holds the same fact:
 
 Clearing `name` clears the upstream and the path as well. The count of rows that still carry the
 name counts a row that holds an upstream or a path alone.
+
+When you turn `store_clients` off, a row that waits loses each value that `store_clients` covers:
+the address, the client name, `via`, the group of the client, the group of a blocked row, and the
+transport. A row waits from its making until the writer accepts its encoded frame. An update waits
+from its arrival. An on again before then does not give the values back. A page can hide the client
+of a row whose frame the writer accepted before the off, until the sync of that frame. After the
+sync, the page shows that client again, from the disk.
 
 Turning a setting off does not erase the rows already there. The answer to that change says how
 many rows still carry the value. Saying nothing leaves you believing the rows are clean. To clear

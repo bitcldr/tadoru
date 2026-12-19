@@ -1206,8 +1206,9 @@ async fn a_frozen_zone_refuses_an_update_with_code_18() {
         assert!(!reached, "nothing reached the channel, {transport:?}");
         let read = Update::parse(query).unwrap();
         let ctx = context("192.0.2.1", transport);
-        let logged =
-            query_log::testing::stored(row(Some(&read), &out, &ctx, &crate::Settings::default()));
+        let logged = query_log::testing::stored_of(|log| {
+            row(log, Some(&read), &out, &ctx, &crate::Settings::default())
+        });
         let codes = match transport {
             Transport::Udp => vec![],
             _ if query == &plain => vec![],
@@ -1283,8 +1284,9 @@ async fn an_update_that_the_applier_finds_frozen_gets_code_18() {
         assert_eq!(found, errors, "{transport:?}");
         let read = Update::parse(&query).unwrap();
         let ctx = context("192.0.2.1", transport);
-        let logged =
-            query_log::testing::stored(row(Some(&read), &out, &ctx, &crate::Settings::default()));
+        let logged = query_log::testing::stored_of(|log| {
+            row(log, Some(&read), &out, &ctx, &crate::Settings::default())
+        });
         assert_eq!(logged.extended_errors, Some(codes), "{transport:?}");
     }
 }
@@ -1978,4 +1980,268 @@ fn over(address: IpAddr, transport: Transport) -> zone::Sender {
         _ => zone::Transport::Stream,
     };
     zone::Sender::new(address, way)
+}
+
+/// `store_clients` off, with the names on.
+const CLIENTS_OFF: query_log::Privacy = query_log::Privacy {
+    store_names: true,
+    store_clients: false,
+};
+
+/// `store_clients` off and on again on `store`, with no step between.
+fn off_and_on(store: &query_log::LogStore) {
+    store.set_privacy(CLIENTS_OFF);
+    store.set_privacy(query_log::Privacy::STORE_ALL);
+}
+
+/// Whether `row` holds no fact that `store_clients` covers.
+fn holds_no_client(row: &query_log::StoredRow) -> bool {
+    row.client.is_none()
+        && row.client_name.is_none()
+        && row.client_group.is_none()
+        && row.via.is_none()
+        && row.block_group.is_none()
+        && row.transport.is_none()
+}
+
+/// The one row of `rows` with the code `rcode`.
+fn the_row_of(rows: &[query_log::StoredRow], rcode: Rcode) -> &query_log::StoredRow {
+    let found: Vec<_> = rows
+        .iter()
+        .filter(|row| row.rcode == rcode.value())
+        .collect();
+    assert_eq!(found.len(), 1, "one row of {rcode:?}: {rows:?}");
+    found[0]
+}
+
+/// A service of [`zones`] with a query log in `dir`, for the tests of the client of a row.
+fn logged_zones(
+    dir: &std::path::Path,
+) -> (
+    query_log::Running,
+    DnsService,
+    mpsc::UnboundedReceiver<UpdateRequest>,
+) {
+    logged(
+        dir,
+        crate::Settings {
+            zones: zones(),
+            ..crate::Settings::default()
+        },
+    )
+}
+
+/// An update that arrives with `store_clients` on, waits at the applier through an off and an
+/// on, and is answered: its row is the row of its arrival, and holds no fact of its client. The
+/// update of the sentinel arrives after the on and keeps its client. Breaks: `update_written`
+/// builds a new row for an update that entered the ask; the row of the arrival is built with
+/// `QueryRow::new`, and the sentinel keeps no client.
+#[tokio::test]
+async fn an_answered_update_that_waited_through_an_off_keeps_no_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, service, mut requests) = logged_zones(dir.path());
+    let task = spawn(&service, inside("example.test"));
+    let request = requests.recv().await.unwrap();
+    off_and_on(&telemetry.store);
+    request.reply.send(reply_of(Rcode::YXRRSET));
+    assert_eq!(task.await.unwrap(), Rcode::YXRRSET);
+    applied(&service, &mut requests, SENTINEL).await;
+    let (rows, _) = rows_to_sentinel(&telemetry.store);
+    assert!(
+        holds_no_client(the_row_of(&rows, Rcode::YXRRSET)),
+        "{rows:?}"
+    );
+    let sentinel = the_row_of(&rows, SENTINEL);
+    assert_eq!(sentinel.client, Some("192.0.2.1".parse().unwrap()));
+    assert_eq!(sentinel.transport, Some(Transport::Tcp));
+}
+
+/// An update whose query goes while it waits, and an off and an on before the applier answers:
+/// the applier writes the row of the arrival, with no fact of its client. Break: `Reply::send`
+/// builds the row again with `row_of`.
+#[tokio::test]
+async fn an_update_whose_query_went_keeps_no_client_after_an_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, service, mut requests) = logged_zones(dir.path());
+    let held = gone(&service, &mut requests, None).await.unwrap();
+    off_and_on(&telemetry.store);
+    held.reply.send(reply_of(Rcode::NXRRSET));
+    applied(&service, &mut requests, SENTINEL).await;
+    let (rows, _) = rows_to_sentinel(&telemetry.store);
+    assert!(
+        holds_no_client(the_row_of(&rows, Rcode::NXRRSET)),
+        "{rows:?}"
+    );
+}
+
+/// An update whose deadline passes while the applier holds it, after an off and an on: the query
+/// path writes the row of the arrival, SERVFAIL, once, with no fact of its client. Break:
+/// `finish` gives back no row at the deadline, and the update has none.
+#[tokio::test(start_paused = true)]
+async fn an_update_past_its_deadline_keeps_no_client_after_an_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, service, mut requests) = logged_zones(dir.path());
+    let late = spawn(&service, inside("example.test"));
+    let held = requests.recv().await.unwrap();
+    off_and_on(&telemetry.store);
+    assert_eq!(late.await.unwrap(), Rcode::SERVFAIL);
+    held.reply.send(reply_of(Rcode::NXRRSET));
+    applied(&service, &mut requests, SENTINEL).await;
+    let (rows, codes) = rows_to_sentinel(&telemetry.store);
+    assert_eq!(codes, [Rcode::SERVFAIL, SENTINEL].map(Rcode::value));
+    assert!(
+        holds_no_client(the_row_of(&rows, Rcode::SERVFAIL)),
+        "{rows:?}"
+    );
+}
+
+/// An update that the applier drops unanswered while its query waits, after an off and an on:
+/// `finish` reads the closed channel, and the query path writes the row of the arrival, SERVFAIL,
+/// once, with no fact of its client. Break: the closed arm of `finish` gives back no row.
+#[tokio::test]
+async fn an_update_dropped_unanswered_keeps_no_client_after_an_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, service, mut requests) = logged_zones(dir.path());
+    let task = spawn(&service, inside("example.test"));
+    let request = requests.recv().await.unwrap();
+    off_and_on(&telemetry.store);
+    drop(request);
+    assert_eq!(task.await.unwrap(), Rcode::SERVFAIL);
+    applied(&service, &mut requests, SENTINEL).await;
+    let (rows, codes) = rows_to_sentinel(&telemetry.store);
+    assert_eq!(codes, [Rcode::SERVFAIL, SENTINEL].map(Rcode::value));
+    assert!(
+        holds_no_client(the_row_of(&rows, Rcode::SERVFAIL)),
+        "{rows:?}"
+    );
+}
+
+/// How an ask of [`Updates::ask`] ends early.
+#[derive(Debug, Clone, Copy)]
+enum Early {
+    /// The deadline passed before the ask.
+    Expired,
+    /// A freeze closed the queue of the zone.
+    Frozen,
+    /// The queue of the zone holds [`UPDATES_PER_ZONE`].
+    Full,
+    /// The channel to the applier is closed, and gives the request back.
+    Closed,
+}
+
+/// An ask that ends as `early`, of an update whose `Pending` row was made with the switch on,
+/// with an off and an on after it where `off` says so. The row that the ask gives back, written
+/// as the query path writes it, and read back from the store.
+async fn early_row(early: Early, off: bool) -> query_log::StoredRow {
+    let dir = tempfile::tempdir().unwrap();
+    // The service writes the answer and the row as the query path does, and its own channel takes
+    // the update of the sentinel. The early ask goes through a channel of its own.
+    let (telemetry, service, mut applier) = logged_zones(dir.path());
+    let (channel, mut requests) = mpsc::unbounded_channel();
+    let updates = Updates::new(channel);
+    let zone = ZoneId::new("example-test").unwrap();
+    let query = inside("example.test");
+    let update = Update::parse(&query).unwrap().into_owned();
+    let ctx = context("192.0.2.1", Transport::Tcp);
+    let settings = crate::Settings {
+        zones: zones(),
+        ..crate::Settings::default()
+    };
+    let sender = || zone::Sender::new("192.0.2.1".parse().unwrap(), zone::Transport::Stream);
+    let later = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (mut waiting, mut held) = (Vec::new(), Vec::new());
+    let deadline = match early {
+        Early::Expired => tokio::time::Instant::now(),
+        Early::Frozen => {
+            updates.queue().close(&zone);
+            later
+        }
+        Early::Full => {
+            for _ in 0..UPDATES_PER_ZONE {
+                let (updates, zone, update) = (updates.clone(), zone.clone(), update.clone());
+                waiting.push(tokio::spawn(async move {
+                    updates
+                        .ask(zone, update, sender(), Transport::Tcp, later, None)
+                        .await
+                }));
+            }
+            // The applier holds each request, so each keeps its place.
+            for _ in 0..UPDATES_PER_ZONE {
+                held.push(requests.recv().await.unwrap());
+            }
+            later
+        }
+        Early::Closed => {
+            requests.close();
+            later
+        }
+    };
+    let pending = Pending::new(Some(telemetry.log.clone()), &update, &ctx, &settings);
+    if off {
+        off_and_on(&telemetry.store);
+    }
+    let read = Some(update.clone());
+    let asked = updates
+        .ask(
+            zone,
+            update,
+            sender(),
+            Transport::Tcp,
+            deadline,
+            Some(pending),
+        )
+        .await;
+    let rcode = match early {
+        Early::Frozen => Rcode::REFUSED,
+        Early::Expired | Early::Full | Early::Closed => Rcode::SERVFAIL,
+    };
+    assert_eq!(asked.answer.rcode, rcode, "{early:?}");
+    assert!(
+        asked.row.is_some(),
+        "the ask gives back the row of the arrival"
+    );
+    let policy = service.inner.policy.load_full();
+    let mut out = Vec::new();
+    let _ = service.update_written(
+        &query,
+        &read,
+        Verdict::Applied(asked.answer),
+        asked.counted_later,
+        Logged::Asked(asked.row),
+        &ctx,
+        &policy,
+        &mut out,
+    );
+    assert_eq!(Message::parse(&out).unwrap().rcode(), rcode, "{early:?}");
+    for task in waiting {
+        task.abort();
+    }
+    drop(held);
+    // The row of the sentinel comes after it, so a second row of the early ask would show.
+    applied(&service, &mut applier, SENTINEL).await;
+    let (rows, codes) = rows_to_sentinel(&telemetry.store);
+    let mut want = [rcode.value(), SENTINEL.value()];
+    want.sort_unstable();
+    assert_eq!(codes, want, "{early:?}");
+    the_row_of(&rows, rcode).clone()
+}
+
+/// Each early end of an ask gives back the row of the arrival: a deadline that passed, a frozen
+/// zone, a full queue and a closed channel. The query path writes it with the code of its answer,
+/// once. After an off and an on, the row holds no fact of its client. With no off, the row of the
+/// deadline keeps it, the control. Break: an early return of `Updates::ask`, or the closed arm of
+/// `finish`, gives back no row.
+#[tokio::test(start_paused = true)]
+async fn each_early_end_of_an_ask_gives_back_the_row_of_the_arrival() {
+    for early in [Early::Expired, Early::Frozen, Early::Full, Early::Closed] {
+        let row = early_row(early, true).await;
+        assert!(holds_no_client(&row), "{early:?}: {row:?}");
+        assert_eq!(row.name.as_deref(), Some("example.test."), "{early:?}");
+    }
+    let row = early_row(Early::Expired, false).await;
+    assert_eq!(
+        row.client,
+        Some("192.0.2.1".parse().unwrap()),
+        "the control"
+    );
 }

@@ -351,7 +351,9 @@ fn a_row_of_a_later_time_that_the_drain_takes_after_a_panic_is_inside_the_second
     // A send at the first read of the queue at the stop, of a time a day after the stop.
     let later = shared.clock.wall_ms() + 24 * 3_600_000;
     let feed = run.flow().feed();
-    shared.each_read.set(move || feed.record(row(later, 99)));
+    shared
+        .each_read
+        .set(move || feed.record_stamped(row(later, 99)));
     assert!(run.stop());
     assert_eq!(panic_gaps(&run).len(), 2);
     assert!(!whole(&run, later, later));
@@ -673,7 +675,9 @@ fn a_late_row_that_the_drain_takes_after_a_panic(at: i64) {
     assert_eq!(panic_gaps(&run)[0].0, NOW + 5_000);
     // A send at the first read of the queue at the stop, of a time before the first gap.
     let feed = run.flow().feed();
-    shared.each_read.set(move || feed.record(row(at, 99)));
+    shared
+        .each_read
+        .set(move || feed.record_stamped(row(at, 99)));
     assert!(run.stop());
     assert!(!whole(&run, at, at));
 }

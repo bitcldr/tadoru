@@ -75,7 +75,7 @@ use crate::rollup::{
 };
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::telemetry;
-use crate::{HOUR_MS, OneIn, Privacy};
+use crate::{HOUR_MS, OneIn};
 pub(crate) use redact::TICK;
 pub(crate) use retain::{Retain, not_in_full, uncounted};
 
@@ -112,21 +112,25 @@ enum Fault {
     NoRoom,
 }
 
-/// How a pass of the counts frames ended.
+/// How a pass of the counts frames, or of the rows frames, ended.
 enum Pass {
     /// Each frame went, or waits for the next turn for a reason of its own.
     Written,
     /// An off of `store_clients` came after the check of the pass: a frame went back with the
-    /// frames after it, for a pass that holds no transport.
+    /// frames after it, for a pass that holds no transport and no client.
     Stale,
 }
 
-/// Whether `body` holds no transport of a count, so no off can make it wrong to write.
+/// Whether `body` holds no transport of a count and no fact of a client of a row, so no off can
+/// make it wrong to write. A row holds a fact of a client in each of the six columns that
+/// `store_clients` covers: the address, the name and the group of the client, `via`, the group of
+/// a blocked row, and the transport.
 fn holds_no_transport(body: &Body<'_>) -> bool {
     match body {
         Body::Counts(groups) => groups
             .iter()
             .all(|group| group.counters.transports.iter().all(|count| *count == 0)),
+        Body::Rows(rows) => !rows.iter().any(crate::frame::Row::holds_client),
         _ => true,
     }
 }
@@ -1130,14 +1134,14 @@ impl Writer {
         // takes input, or a frame finds no room, the rest of the input of the turn drops.
         let ready = self.open_next().and_then(|()| self.roll_day());
         let done = self.refused(ready).and_then(|()| {
-            let (chunks, privacy) = self.take();
+            let chunks = self.take();
             match self.short {
                 true => {
                     self.drop_rows(&chunks);
                     Ok(())
                 }
                 false => {
-                    let written = self.write_rows(&chunks, privacy);
+                    let written = self.write_rows(&chunks);
                     if matches!(written, Err(Fault::NoRoom)) {
                         self.drop_rows(&chunks);
                     }
@@ -1377,7 +1381,7 @@ impl Writer {
     }
 
     /// Take what waits: the chunks to write, the count groups and the drops.
-    fn take(&mut self) -> (Vec<Arc<Chunk>>, Privacy) {
+    fn take(&mut self) -> Vec<Arc<Chunk>> {
         let mut state = self.shared.lock();
         // The marks take the times of what the flush takes before any of it leaves the shared
         // state: a panic that loses it from the locals of the writer finds its times there.
@@ -1424,12 +1428,43 @@ impl Writer {
                 self.shared.taken.widen(window.first_at, window.last_at);
             }
         }
-        (chunks, self.shared.switches.reading())
+        chunks
     }
 
-    /// The frames of the rows of `chunks` past the last one written: 4,096 rows, 4 MiB of rows,
-    /// and 24 hours of `at` at most each.
-    fn write_rows(&mut self, chunks: &[Arc<Chunk>], privacy: Privacy) -> Result<(), Fault> {
+    /// The frames of the rows of `chunks` past the last one written, as [`Self::write_rows_pass`]
+    /// writes them. A second pass runs where an off of `store_clients` came after the read of the
+    /// first: it holds no client, so its frames pass.
+    ///
+    /// Why the second pass holds no client. Both passes walk the same `chunks`, which the take
+    /// cloned under the lock, and the intake set the count of the offs of each row before it gave
+    /// the row to that lock. So no row of them holds a count past that of the first read. The check
+    /// that refused a frame of the first pass is a read-modify-write, so it read the newest word in
+    /// the order of the sets, and the read of the second pass comes after it. So the second read
+    /// holds a count past that of every row, and no view of the second pass keeps a client.
+    fn write_rows(&mut self, chunks: &[Arc<Chunk>]) -> Result<(), Fault> {
+        for _ in 0..2 {
+            let reading = self.shared.switches.read();
+            if let Pass::Written = self.write_rows_pass(chunks, reading)? {
+                return Ok(());
+            }
+        }
+        // A pass with no client is always accepted, so this is not reached: the rows wait for the
+        // next turn.
+        self.more = true;
+        Ok(())
+    }
+
+    /// One pass of [`Self::write_rows`]: the frames of the rows of `chunks` past the last one
+    /// written, 4,096 rows, 4 MiB of rows, and 24 hours of `at` at most each, each row under
+    /// `reading`. A frame that holds a fact of a client is accepted only where no off of
+    /// `store_clients` came since `reading`, by a read ordered with each set. A frame that is not
+    /// accepted is not written, and the pass is [`Pass::Stale`]: the frames before it stay, and
+    /// the next pass starts after them.
+    fn write_rows_pass(
+        &mut self,
+        chunks: &[Arc<Chunk>],
+        reading: crate::Switched,
+    ) -> Result<Pass, Fault> {
         let after = self.written.unwrap_or(0);
         let mut rows = chunks
             .iter()
@@ -1460,7 +1495,7 @@ impl Writer {
                     break;
                 }
                 one_in = one_in.or(row.one_in());
-                frame.push(row.view(privacy));
+                frame.push(row.view_at(reading));
                 (bytes, least, most) = (bytes + more, least.min(at), most.max(at));
                 rows.next();
             }
@@ -1473,16 +1508,25 @@ impl Writer {
                 self.more = true;
                 #[cfg(test)]
                 self.shared.splits.fetch_add(1, Ordering::AcqRel);
-                return Ok(());
+                return Ok(Pass::Written);
             }
             let one_in =
                 one_in.unwrap_or_else(|| self.runs.map_or(OneIn::EVERY, |runs| runs.one_in()));
             let body = Body::Rows(frame);
             self.rows_one_in = Some(one_in);
-            let appended = self.append(&body);
+            let shared = Arc::clone(&self.shared);
+            // The check after the encode is a read-modify-write of the switches, so it is ordered
+            // with each set: an off that a set made before it is never missed, as for a page.
+            let accept = |body: &Body<'_>| {
+                holds_no_transport(body) || shared.switches.read_in_order().offs == reading.offs
+            };
+            let appended = self.append_with(&body, accept);
             self.rows_one_in = None;
             match appended {
-                Ok(at) => {
+                // An off came after `reading`: nothing was written, and the rows of this frame
+                // and after it go in the next pass, with no client.
+                Ok(None) => return Ok(Pass::Stale),
+                Ok(Some(at)) => {
                     // A roll that the append needed came before the frame, so its head needs
                     // no hour of it, and a frame that dropped raises nothing.
                     self.latest = self.latest.with(latest_of(&body));
@@ -1505,7 +1549,7 @@ impl Writer {
         if let Some(hour) = past {
             self.close_first(hour);
         }
-        Ok(())
+        Ok(Pass::Written)
     }
 
     /// Count the rows of `chunks` past `after` and up to `last` as dropped, and take them out of

@@ -250,7 +250,7 @@ async fn a_walk_older_and_a_poll_newer_give_each_row_once() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let log = state.query_log.clone().expect("a query log");
     let record = |at: i64, name: &str| {
-        log.record(query_log::testing::row(query_log::QueryFacts {
+        log.record_stamped(query_log::testing::row(query_log::QueryFacts {
             name: (Some(name.to_string()))
                 .as_deref()
                 .map(query_log::testing::name),
@@ -335,7 +335,7 @@ async fn the_sort_walks_each_row_once_in_its_order() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Viewer);
     let log = state.query_log.clone().expect("a query log");
     let record = |at: i64, elapsed_us: u64, name: &str| {
-        log.record(query_log::testing::row(query_log::QueryFacts {
+        log.record_stamped(query_log::testing::row(query_log::QueryFacts {
             name: (Some(name.to_string()))
                 .as_deref()
                 .map(query_log::testing::name),
@@ -453,7 +453,7 @@ async fn rows_of_the_current_second_come_with_no_to() {
     )
     .unwrap();
     let record = |at: i64, name: &str| {
-        log.record(query_log::testing::row(query_log::QueryFacts {
+        log.record_stamped(query_log::testing::row(query_log::QueryFacts {
             name: (Some(name.to_string()))
                 .as_deref()
                 .map(query_log::testing::name),
@@ -1205,7 +1205,7 @@ async fn a_redaction_while_the_log_opens_clears_nothing() {
     for at in [1_000, 2_000] {
         telemetry
             .log
-            .record(query_log::testing::row(query_log::QueryFacts {
+            .record_stamped(query_log::testing::row(query_log::QueryFacts {
                 name: Some(query_log::testing::name("www.example.com.")),
                 ..query_log::testing::facts(at, 1, 0, query_log::Source::Forwarded)
             }));
@@ -1437,7 +1437,7 @@ async fn the_upstream_comes_back_and_the_name_covers_it() {
         .query_log
         .as_ref()
         .expect("a query log")
-        .record(query_log::testing::row(query_log::QueryFacts {
+        .record_stamped(query_log::testing::row(query_log::QueryFacts {
             upstream: Some(query_log::testing::upstream("192.0.2.54:53")),
             ..query_log::testing::facts(3_000, 1, 0, query_log::Source::Forwarded)
         }));
@@ -1523,7 +1523,7 @@ async fn top_blocked_is_not_exact_after_an_hour_counted_with_names_off() {
 
     call(&router, patch(r#"{"store_names":false}"#)).await;
     // A new hour, after the hour of the fixture.
-    log.record(query_log::testing::row(query_log::testing::facts(
+    log.record_stamped(query_log::testing::row(query_log::testing::facts(
         3_600_000 + 1_500,
         1,
         0,

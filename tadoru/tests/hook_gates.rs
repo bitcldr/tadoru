@@ -60,6 +60,21 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
         "`testing`, which builds the rows of a test. No path of production calls it",
     ),
     (
+        "crates/query-log/src/flow.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`Feed::record_stamped`, which gives a row of `QueryRow::new` that a test or a bench made \
+         the stamp of the flow before its send. `Feed::record` does not call it, and no path of \
+         production calls it: the query path makes its rows with `QueryLog::row_of`",
+    ),
+    (
+        "crates/query-log/src/handle.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`QueryLog::record_stamped`, which hands a row of a test to `Feed::record_stamped`. \
+         `QueryLog::record` does not call it, and no path of production calls it",
+    ),
+    (
         "crates/tasks/src/aname.rs",
         "any(test, feature = \"test-support\")",
         1,

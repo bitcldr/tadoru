@@ -32,13 +32,15 @@ pub(crate) fn record_question(
     });
     if transfer {
         log.record(row_for(
-            request, response, ctx, settings, asker, outcome, waited,
+            log, request, response, ctx, settings, asker, outcome, waited,
         ));
         return;
     }
     let one_in = settings.sample;
     if log.keeps(one_in) {
-        let row = row_for(request, response, ctx, settings, asker, outcome, waited);
+        let row = row_for(
+            log, request, response, ctx, settings, asker, outcome, waited,
+        );
         log.record(row.kept_one_in(one_in));
     } else {
         log.count(count_for(
@@ -78,7 +80,9 @@ fn count_for(
 /// The redaction happens here, where the row is made, and not on the way out:
 /// what is not written cannot leak, through a backup or through an endpoint
 /// somebody adds in two years.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn row_for(
+    log: &query_log::QueryLog,
     request: &Message<'_>,
     response: &Message<'_>,
     ctx: &QueryContext,
@@ -177,8 +181,9 @@ pub(crate) fn row_for(
         authoritative: Some(response.flags.authoritative()),
         ..query_log::QueryFacts::new(arrived, None, response.rcode(), source)
     };
-    // Which switch covers which column is the shape of the row, so this names no field.
-    query_log::QueryRow::new(facts, privacy)
+    // Which switch covers which column is the shape of the row, so this names no field. The log
+    // stamps the row, so a row that waits through an off of `store_clients` loses its client.
+    log.row_of(facts, privacy)
 }
 
 /// Now, in milliseconds since the Unix epoch.

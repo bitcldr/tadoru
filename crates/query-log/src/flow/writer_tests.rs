@@ -224,7 +224,7 @@ fn a_flush_comes_at_4_mib_of_rows_and_its_frames_stay_within_it() {
     let feed = run.flow().feed();
     let sent = FLUSH_ROWS as u64;
     for n in 0..sent {
-        feed.record(long_row(NOW + n as i64, len));
+        feed.record_stamped(long_row(NOW + n as i64, len));
     }
     taken(&run);
     // The flush comes before its 60 s and before 4,096 rows, at 4 MiB of rows.
@@ -251,7 +251,7 @@ fn a_flush_comes_at_the_bound_of_the_intake_while_the_rest_waits_in_the_queue() 
     let feed = run.flow().feed();
     let sent = 700u64;
     for n in 0..sent {
-        feed.record(long_row(NOW + n as i64, 8_000));
+        feed.record_stamped(long_row(NOW + n as i64, 8_000));
     }
     // The intake stops at its bound with rows in the queue, and wakes the writer.
     run.step_until("the first long rows", Duration::from_secs(5), |_| {
@@ -345,7 +345,7 @@ fn a_second_failed_sync_stops_the_writes_and_items_then_drop() {
     let feed = run.flow().feed();
     let sent = 4_000u64;
     for n in 0..sent {
-        feed.record(long_row(NOW + n as i64, 8_000));
+        feed.record_stamped(long_row(NOW + n as i64, 8_000));
         if n % 500 == 0 {
             run.step(Duration::from_secs(1));
         }
@@ -501,7 +501,7 @@ fn a_disk_held_still_keeps_the_query_path_moving_and_loses_no_kept_row() {
                     let at = NOW + n as i64;
                     match n % 8 {
                         0 => feed.count(count(at, 1)),
-                        _ => feed.record(row(at, thread * each + n)),
+                        _ => feed.record_stamped(row(at, thread * each + n)),
                     }
                 }
                 done.fetch_add(1, Ordering::AcqRel);
@@ -849,7 +849,7 @@ fn the_frames_of_a_retry_keep_all_that_waits_within_its_bound_with_rows_that_bar
                         .collect();
                     let mut facts = facts(NOW + n as i64, 1, 0, Source::Forwarded);
                     facts.path = Some(format!("{thread}-{n}-{path}"));
-                    feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+                    feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
                 }
                 done.fetch_add(1, Ordering::AcqRel);
             })

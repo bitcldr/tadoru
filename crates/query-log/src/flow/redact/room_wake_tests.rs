@@ -88,7 +88,7 @@ fn path_flushes(run: &Run, flushes: u64, at: i64) {
             let mut facts = crate::testing::facts(at, 1, 0, crate::Source::Forwarded);
             facts.name = Some(crate::testing::name(&format!("p{flush}-{n}.example.")));
             facts.path = Some(path);
-            feed.record(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
+            feed.record_stamped(crate::QueryRow::new(facts, crate::Privacy::STORE_ALL));
         }
         crate::flow::testing::taken(run);
         super::fault_tests::synced(run);

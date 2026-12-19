@@ -46,7 +46,7 @@ fn client_row(at: i64, n: u64) -> QueryRow {
 pub(super) fn send_clients(run: &Run) {
     let feed = run.flow().feed();
     for n in 0..10 {
-        feed.record(client_row(NOW, n));
+        feed.record_stamped(client_row(NOW, n));
     }
     taken(run);
     synced(run);

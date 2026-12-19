@@ -1149,7 +1149,7 @@ pub(crate) mod testing {
             facts.name = Some(query_log::testing::name(&format!(
                 "host-{n}-{long}.example."
             )));
-            running.log.record(query_log::testing::row(facts));
+            running.log.record_stamped(query_log::testing::row(facts));
         }
         let store = running.store.clone();
         tokio::task::spawn_blocking(move || query_log::testing::until_rows(&store, 1000))
@@ -1664,7 +1664,7 @@ pub(crate) mod testing {
             (2_000, "two.example.", query_log::Source::Forwarded),
         ] {
             let blocked = source == query_log::Source::Blocked;
-            telemetry.log.record(query_log::testing::row(query_log::QueryFacts {
+            telemetry.log.record_stamped(query_log::testing::row(query_log::QueryFacts {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
                 // The name of that client as well as its address, so a test about the
                 // client column is a test about both columns the switch covers. Without

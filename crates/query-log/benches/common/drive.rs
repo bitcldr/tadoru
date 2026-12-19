@@ -221,8 +221,9 @@ impl Drive {
     fn send(&mut self, item: Item) {
         FED.fetch_add(1, Ordering::Relaxed);
         match item {
+            // The stamp of the flow at the drive, as the query path makes each row.
             Item::Row(row) => {
-                self.feed.record(row);
+                self.feed.record_stamped(row);
                 self.rows += 1;
             }
             // The stamp of the flow at the drive, as the query path makes each count.

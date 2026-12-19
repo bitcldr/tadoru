@@ -29,6 +29,8 @@ mod aside_room_tests;
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
+mod client_tests;
+#[cfg(test)]
 mod counts_tests;
 #[cfg(test)]
 mod damage_tests;
@@ -229,18 +231,68 @@ impl Feed {
         if count.stamp.is_some() {
             return count;
         }
-        let reading = self.shared.switches.read();
-        let count = match reading.keeps_transport_of(reading.offs) {
+        let (stamp, keeps) = self.proof();
+        let count = match keeps {
             true => count,
             false => count.without_transport(),
         };
         QueryCount {
-            stamp: Some(crate::count::Stamp {
-                flow: self.shared.serial,
-                offs: reading.offs,
-            }),
+            stamp: Some(stamp),
             ..count
         }
+    }
+
+    /// The row of the query that `facts` describe, with the stamp of the flow. Its names follow
+    /// `privacy` alone here, and the intake applies the switch of the names. It holds its client
+    /// only where `privacy` and the switches of the flow at this moment both let it, so a row of a
+    /// flow or of a caller that is off never copies the facts of its client. The intake and the
+    /// frame keep the client only where no off of `store_clients` came since.
+    pub(crate) fn row_of(&self, facts: crate::QueryFacts<'_>, privacy: crate::Privacy) -> QueryRow {
+        let (stamp, keeps) = self.proof();
+        let privacy = crate::Privacy {
+            store_clients: privacy.store_clients && keeps,
+            ..privacy
+        };
+        QueryRow {
+            stamp: Some(stamp),
+            ..QueryRow::new(facts, privacy)
+        }
+    }
+
+    /// The proof of the flow at this moment, for a count or a row made now: its stamp, and
+    /// whether the flow keeps a client now. One read of the switches gives both.
+    fn proof(&self) -> (crate::count::Stamp, bool) {
+        let reading = self.shared.switches.read();
+        let stamp = crate::count::Stamp {
+            flow: self.shared.serial,
+            offs: reading.offs,
+        };
+        (stamp, reading.keeps_transport_of(reading.offs))
+    }
+
+    /// [`Self::record`] for a row of [`QueryRow::new`], which a test or a bench made: it takes the
+    /// stamp of the flow at this moment first, so the store keeps its client where the switches
+    /// let it now. Its client goes where the flow keeps none at this moment. A row that holds a
+    /// stamp keeps it.
+    ///
+    /// A stamp at the send hides each off that came between the making of the row and the send:
+    /// a row made before an off and sent after an on keeps its client. So only a fixture may send
+    /// a row so, in a build of the tests or with `test-support`. The query path makes its rows
+    /// with [`Self::row_of`], and [`Self::record`] does not call this.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_stamped(&self, row: QueryRow) {
+        let row = match row.stamp {
+            Some(_) => row,
+            None => {
+                let (stamp, keeps) = self.proof();
+                QueryRow {
+                    clients: row.clients.filter(|_| keeps),
+                    stamp: Some(stamp),
+                    ..row
+                }
+            }
+        };
+        self.record(row);
     }
 
     /// Hand the count of a question that the log keeps no row of, or drop it and count it.

@@ -126,10 +126,10 @@ fn a_run_frame_comes_where_the_n_of_the_rows_changes() {
     let run = Run::started();
     let feed = run.flow().feed();
     for n in 0..3 {
-        feed.record(row(NOW + 1, n).kept_one_in(OneIn::of(4)));
+        feed.record_stamped(row(NOW + 1, n).kept_one_in(OneIn::of(4)));
     }
     for n in 3..5 {
-        feed.record(row(NOW + 2, n).kept_one_in(OneIn::EVERY));
+        feed.record_stamped(row(NOW + 2, n).kept_one_in(OneIn::EVERY));
     }
     taken(&run);
     step_shown(&run, ONE_HOUR);
@@ -226,7 +226,7 @@ fn a_seal_that_waits_holds_the_rows_taken_before_it() {
         }
         fed = true;
         for n in 10..12 {
-            feed.record(row(NOW + 5, n));
+            feed.record_stamped(row(NOW + 5, n));
         }
         until("the intake took the rows", || {
             shared.handled.load(Ordering::Acquire) == shared.sent.load(Ordering::Acquire)
@@ -503,14 +503,14 @@ fn start_len(bytes: &[u8]) -> usize {
 fn two_sampled_frames(run: &mut Run) {
     let feed = run.flow().feed();
     for n in 0..3 {
-        feed.record(row(NOW + 1, n).kept_one_in(OneIn::of(4)));
+        feed.record_stamped(row(NOW + 1, n).kept_one_in(OneIn::of(4)));
     }
     taken(run);
     run.flush_until("the rows of the open hour", |_| {
         run.ids_on_disk().len() == 3
     });
     for n in 3..6 {
-        feed.record(row(NOW + 2 * HOUR_MS + 5, n).kept_one_in(OneIn::of(4)));
+        feed.record_stamped(row(NOW + 2 * HOUR_MS + 5, n).kept_one_in(OneIn::of(4)));
     }
     taken(run);
     run.flush_until("the rows two hours on", |_| run.ids_on_disk().len() == 6);
@@ -568,7 +568,7 @@ fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
     let now = NOW + 3 * HOUR_MS;
     let feed = run.flow().feed();
     for n in 6..9 {
-        feed.record(row(now + 5, n).kept_one_in(OneIn::of(4)));
+        feed.record_stamped(row(now + 5, n).kept_one_in(OneIn::of(4)));
     }
     drop(feed);
     taken(&run);

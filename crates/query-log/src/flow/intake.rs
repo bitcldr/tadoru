@@ -225,7 +225,18 @@ impl Intake {
                 true
             }
             What::Row(row) => {
-                let held = Held::of(&row, shared.switches.reading());
+                // The row keeps its client only with the proof of this flow, and where no off came
+                // since its construction, as a count keeps its transport. A row with no proof
+                // keeps none. The frame and the page check the count of the offs again.
+                let reading = shared.switches.read();
+                let proven = row.stamp.is_some_and(|stamp| {
+                    stamp.flow == shared.serial && reading.keeps_transport_of(stamp.offs)
+                });
+                let privacy = crate::Privacy {
+                    store_clients: proven,
+                    ..reading.privacy
+                };
+                let held = Held::of(&row, privacy).checked_at(reading.offs);
                 self.keep(held, now);
                 true
             }

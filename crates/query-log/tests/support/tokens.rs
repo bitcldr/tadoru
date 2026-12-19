@@ -330,3 +330,28 @@ pub fn visible_use(tokens: &[At], at: usize) -> bool {
         look -= 1;
     }
 }
+
+/// The index past the item that starts at `at`, as a guard leaves out an item under a `cfg`: to its
+/// `;` or the end of its braces. The depth counts over `()`, `[]` and `{}` from the start of the
+/// item. A field or a parameter has neither end: it ends at a comma of depth 0, or at a closing
+/// delimiter below the depth of its start, which closes what holds it and stays.
+pub fn item_end(all: &[At], mut at: usize) -> usize {
+    let mut depth = 0usize;
+    while let Some(token) = all.get(at) {
+        if token.is_mark('(') || token.is_mark('[') || token.is_mark('{') {
+            depth += 1;
+        } else if token.is_mark(')') || token.is_mark(']') || token.is_mark('}') {
+            let Some(inside) = depth.checked_sub(1) else {
+                return at;
+            };
+            depth = inside;
+            if depth == 0 && token.is_mark('}') {
+                return at + 1;
+            }
+        } else if depth == 0 && (token.is_mark(';') || token.is_mark(',')) {
+            return at + 1;
+        }
+        at += 1;
+    }
+    at
+}

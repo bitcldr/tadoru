@@ -119,7 +119,7 @@ fn fixture(daily: bool) -> Run {
     let feed = run.flow().feed();
     let split = if daily { 14 } else { BEFORE.end };
     for n in BEFORE.start..split {
-        feed.record(client_row(n, NOW));
+        feed.record_stamped(client_row(n, NOW));
     }
     taken(&run);
     synced(&run);
@@ -139,7 +139,7 @@ fn fixture(daily: bool) -> Run {
         let at = run.flow().shared().clock.wall_ms();
         let feed = run.flow().feed();
         for n in split..BEFORE.end {
-            feed.record(client_row(n, at));
+            feed.record_stamped(client_row(n, at));
         }
         taken(&run);
         synced(&run);
@@ -147,7 +147,7 @@ fn fixture(daily: bool) -> Run {
     let at = run.flow().shared().clock.wall_ms();
     let feed = run.flow().feed();
     for n in QUEUED {
-        feed.record(client_row(n, at));
+        feed.record_stamped(client_row(n, at));
     }
     run
 }
@@ -439,7 +439,7 @@ fn cut_after_the_answer(column: Column, purge: bool) {
     let boundary = job.boundary.unwrap();
     let feed = run.flow().feed();
     for n in AFTER {
-        feed.record(client_row(n, at));
+        feed.record_stamped(client_row(n, at));
     }
     taken(&run);
     synced(&run);

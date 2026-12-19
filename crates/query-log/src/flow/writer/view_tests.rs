@@ -81,7 +81,7 @@ fn send_secret(run: &Run, count: u64, at: i64) {
     for _ in 0..count {
         let mut facts = crate::testing::facts(at, 1, 0, Source::Cache);
         facts.name = Some(crate::testing::name(SECRET));
-        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+        feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
     }
 }
 

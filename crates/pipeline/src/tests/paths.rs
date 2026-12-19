@@ -1213,17 +1213,19 @@ fn row_for_leaves_out_the_upstream_with_names_off() {
             },
             ..settings()
         };
-        let row = row_for(
-            &request,
-            &response,
-            &context(Transport::Udp),
-            &settings,
-            asker,
-            outcome(),
-            Duration::ZERO,
-        );
         // Through the writer with both switches on, so what is missing was left out here.
-        let row = query_log::testing::stored(row);
+        let row = query_log::testing::stored_of(|log| {
+            row_for(
+                log,
+                &request,
+                &response,
+                &context(Transport::Udp),
+                &settings,
+                asker,
+                outcome(),
+                Duration::ZERO,
+            )
+        });
         assert_eq!(row.upstream.as_deref(), upstream, "names {store_names}");
     }
 }
@@ -1259,30 +1261,32 @@ fn row_for_writes_the_path_under_store_names() {
     let text = path_text::path_json(&path).unwrap();
     assert!(text.contains(r#""server":"192.0.2.53:53""#), "{text}");
     for (store_names, expected) in [(true, Some(text.as_str())), (false, None)] {
-        let row = row_for(
-            &request,
-            &response,
-            &context(Transport::Udp),
-            &Settings {
-                privacy: query_log::Privacy {
-                    store_names,
-                    ..query_log::Privacy::STORE_ALL
+        let row = query_log::testing::stored_of(|log| {
+            row_for(
+                log,
+                &request,
+                &response,
+                &context(Transport::Udp),
+                &Settings {
+                    privacy: query_log::Privacy {
+                        store_names,
+                        ..query_log::Privacy::STORE_ALL
+                    },
+                    ..settings()
                 },
-                ..settings()
-            },
-            asker,
-            Outcome {
-                source: Source::Forwarded,
-                validation: None,
-                upstream: None,
-                path: Some(Arc::clone(&path)),
-                blocked: None,
-                policy: query_log::PolicyState::default(),
-                extended_errors: Vec::new(),
-            },
-            Duration::ZERO,
-        );
-        let row = query_log::testing::stored(row);
+                asker,
+                Outcome {
+                    source: Source::Forwarded,
+                    validation: None,
+                    upstream: None,
+                    path: Some(Arc::clone(&path)),
+                    blocked: None,
+                    policy: query_log::PolicyState::default(),
+                    extended_errors: Vec::new(),
+                },
+                Duration::ZERO,
+            )
+        });
         assert_eq!(row.path.as_deref(), expected, "names {store_names}");
     }
 }

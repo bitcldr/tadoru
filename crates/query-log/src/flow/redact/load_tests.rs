@@ -84,7 +84,7 @@ fn senders(
             std::thread::spawn(move || {
                 let mut n = 0;
                 while !stop.load(Ordering::Acquire) && n < SPAN {
-                    feed.record(load_row(thread * SPAN + n, len));
+                    feed.record_stamped(load_row(thread * SPAN + n, len));
                     sent.fetch_add(1, Ordering::AcqRel);
                     n += 1;
                     if n % 100 == 0 {
@@ -265,7 +265,7 @@ fn send_rows(run: &Run, numbers: std::ops::Range<u64>, at: i64) -> BTreeSet<u64>
     let before: BTreeSet<u64> = run.ids_on_disk().into_iter().collect();
     let feed = run.flow().feed();
     for n in numbers.clone() {
-        feed.record(client_row(n, at));
+        feed.record_stamped(client_row(n, at));
     }
     taken(run);
     synced(run);

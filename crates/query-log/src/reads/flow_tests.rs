@@ -97,7 +97,7 @@ fn send_long(run: &Run, from: u32, count: u32) {
     for key in from..from + count {
         let mut facts = crate::testing::facts(NOW, 1, 0, Source::Cache);
         facts.name = Some(crate::testing::longest_name(key));
-        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+        feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
     }
 }
 

@@ -157,7 +157,7 @@ pub(super) fn send(run: &Run, rows: std::ops::Range<u64>) {
     let on_disk = run.ids_on_disk().len() + usize::try_from(rows.end - rows.start).unwrap();
     let feed = run.flow().feed();
     for n in rows {
-        feed.record(row_of(n));
+        feed.record_stamped(row_of(n));
     }
     taken(run);
     synced(run, on_disk);

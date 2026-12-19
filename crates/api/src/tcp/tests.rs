@@ -1295,7 +1295,7 @@ async fn a_leased_page_keeps_its_lease_until_tls_flushed_it() {
     for n in 0..3_i64 {
         let mut facts = query_log::testing::facts(1_000 + n, 1, 0, query_log::Source::Cache);
         facts.name = Some(query_log::testing::name(&format!("host-{n}.example.")));
-        running.log.record(query_log::testing::row(facts));
+        running.log.record_stamped(query_log::testing::row(facts));
     }
     let store = running.store.clone();
     tokio::task::spawn_blocking(move || query_log::testing::until_rows(&store, 3))

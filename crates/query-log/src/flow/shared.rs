@@ -424,6 +424,12 @@ pub(crate) struct Shared {
     /// What the writer runs in a flush for each counts frame, before its append.
     #[cfg(test)]
     pub(crate) in_counts: Hook,
+    /// What a page of the reads runs once its walk is built, before the check that it stands.
+    #[cfg(test)]
+    pub(crate) in_page: Hook,
+    /// What a page of the reads runs before each walk takes its snapshot.
+    #[cfg(test)]
+    pub(crate) before_snapshot: Hook,
     /// What the intake runs in a run before each wait for the queue.
     #[cfg(test)]
     pub(crate) before_wait: Hook,
@@ -732,6 +738,10 @@ impl Shared {
             drain_limit: std::sync::Mutex::new(crate::reads::READ_TIME),
             #[cfg(test)]
             in_counts: Hook::default(),
+            #[cfg(test)]
+            in_page: Hook::default(),
+            #[cfg(test)]
+            before_snapshot: Hook::default(),
             #[cfg(test)]
             before_wait: Hook::default(),
             #[cfg(test)]

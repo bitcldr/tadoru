@@ -151,7 +151,7 @@ fn client_flushes(run: &Run, count: u64, at: i64) {
     for flush in 0..count {
         let feed = run.flow().feed();
         for n in 0..BATCH {
-            feed.record(client_row(at, flush * BATCH + n));
+            feed.record_stamped(client_row(at, flush * BATCH + n));
         }
         taken(run);
         synced(run);

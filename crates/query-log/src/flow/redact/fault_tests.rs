@@ -98,7 +98,7 @@ pub(super) fn spread_row(at: i64, n: u64) -> QueryRow {
 pub(super) fn spread_synced(run: &Run, count: u64, at: i64) {
     let feed = run.flow().feed();
     for n in 0..count {
-        feed.record(spread_row(at, n));
+        feed.record_stamped(spread_row(at, n));
     }
     taken(run);
     synced(run);

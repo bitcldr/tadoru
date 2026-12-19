@@ -2076,12 +2076,24 @@ impl DnsService {
             // Whether the command applier counts the update, which it does where the deadline
             // passed while it held the request (`update::Pending`).
             let mut counted_later = false;
+            // The row of an update that entered the ask is the row of its arrival.
+            let mut logged = update::Logged::NotAsked;
             if let Some(asking) = asking {
                 let asked = asking.ask(ctx.transport(), deadline).await;
                 verdict = update::Verdict::Applied(asked.answer);
                 counted_later = asked.counted_later;
+                logged = update::Logged::Asked(asked.row);
             }
-            return self.update_written(query, &read, verdict, counted_later, &ctx, &policy, out);
+            return self.update_written(
+                query,
+                &read,
+                verdict,
+                counted_later,
+                logged,
+                &ctx,
+                &policy,
+                out,
+            );
         }
 
         let Some(request) = self.parsed(query, &ctx) else {

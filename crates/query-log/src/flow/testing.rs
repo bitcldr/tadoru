@@ -332,7 +332,7 @@ impl Drop for Run {
 pub(crate) fn send(run: &Run, from: u64, count: u64, at: i64) {
     let feed = run.flow().feed();
     for n in from..from + count {
-        feed.record(row(at, n));
+        feed.record_stamped(row(at, n));
     }
 }
 

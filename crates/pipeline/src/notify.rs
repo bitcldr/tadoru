@@ -580,6 +580,7 @@ impl DnsService {
             let name = read.map(|read| read.apex().borrowed());
             let authoritative = Header::parse(out).is_ok_and(|header| header.flags.authoritative());
             log.record(crate::update::written_row(
+                log,
                 name,
                 (query_log::Kind::Query, Some(RecordType::SOA)),
                 authoritative,

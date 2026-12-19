@@ -1,7 +1,8 @@
 //! Short ways to build rows in tests, here and in the tests of other crates (`test-support`).
 //!
 //! Every row goes through [`QueryRow::new`], with both privacy settings on. A test of a setting
-//! that is off calls the constructor itself.
+//! that is off calls the constructor itself. Such a row holds no proof of a flow, so the store
+//! keeps its client only where the test sends it with [`crate::QueryLog::record_stamped`].
 
 #![allow(clippy::expect_used, reason = "a test fails where a fixture is wrong")]
 
@@ -141,8 +142,15 @@ pub fn codes(codes: Vec<u16>) -> Vec<InfoCode> {
 /// store of the log of segments of its own, which writes the row into a frame as it stops, and a
 /// new store on the same state root, which reads it back ([`rows_on_disk`]). So the fields are the
 /// ones that a page reads of a synced frame. For a test of a caller that makes rows and does not
-/// keep a store.
+/// keep a store. The row takes the stamp of that store where it holds none, so it keeps its
+/// client. A row that another log stamped keeps no client there.
 pub fn stored(row: QueryRow) -> StoredRow {
+    stored_of(|_| row)
+}
+
+/// [`stored`] for a row that `make` builds with the log of the store, as the query path makes
+/// its rows with [`crate::QueryLog::row_of`].
+pub fn stored_of(make: impl FnOnce(&crate::QueryLog) -> QueryRow) -> StoredRow {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "query-log-stored-{}-{}",
@@ -151,7 +159,8 @@ pub fn stored(row: QueryRow) -> StoredRow {
     ));
     std::fs::create_dir_all(&dir).expect("a directory for the store");
     let running = store_on_disk(&dir, Privacy::STORE_ALL);
-    running.log.record(row);
+    let row = make(&running.log);
+    running.log.record_stamped(row);
     let mut rows = rows_on_disk(&dir, running, Privacy::STORE_ALL, 1);
     assert_eq!(
         rows.len(),

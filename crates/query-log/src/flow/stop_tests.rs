@@ -67,7 +67,7 @@ fn a_stop_at_the_bound_of_the_intake_after_a_failed_write_ends_with_every_row_on
     for n in 0..sent {
         let mut facts = facts(NOW + n as i64, 1, 0, Source::Forwarded);
         facts.path = Some(format!("{n}-{}", "p".repeat(8_000)));
-        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+        feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
     }
     let failed = format!("write {SEGMENT} failed");
     run.step_until("the failed write", Duration::from_secs(5), |_| {
@@ -185,7 +185,9 @@ fn a_send_after_the_last_read_of_the_drain_is_counted_as_dropped() {
     let shared = Arc::clone(run.flow().shared());
     // The intake read the queue empty and closed it: a send now finds no one to take its item.
     let feed = run.flow().feed();
-    shared.after_drain.set(move || feed.record(row(NOW, 99)));
+    shared
+        .after_drain
+        .set(move || feed.record_stamped(row(NOW, 99)));
     send(&run, 0, 3, NOW);
     taken(&run);
     assert!(run.stop());
@@ -240,7 +242,7 @@ fn sends_that_go_on_through_a_stop_are_each_on_the_disk_or_counted() {
         std::thread::spawn(move || {
             let mut n = 0;
             while sending.load(Ordering::Acquire) {
-                feed.record(row(NOW, n));
+                feed.record_stamped(row(NOW, n));
                 n += 1;
                 sent.store(n, Ordering::Release);
                 if n % 64 == 0 {
@@ -338,7 +340,7 @@ fn a_frame_that_waits_for_room_at_a_stop_goes_at_once_with_no_gap_of_a_failed_st
                 .collect();
             let mut facts = facts(NOW + sent as i64, 1, 0, Source::Forwarded);
             facts.path = Some(format!("{sent}-{path}"));
-            feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+            feed.record_stamped(QueryRow::new(facts, Privacy::STORE_ALL));
             sent += 1;
         }
         taken(&run);
@@ -438,7 +440,7 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
     let shared = Arc::clone(flow.shared());
     let feed = flow.feed();
     for n in 0..5 {
-        feed.record(row(NOW, n));
+        feed.record_stamped(row(NOW, n));
     }
     // The stop comes just after a try of the start, so the next try is a second away, and the one
     // after it past the limit.
@@ -494,7 +496,7 @@ fn a_frame_of_rows_that_waits_for_room_at_a_stop_goes_at_once() {
     for n in 1..=4_096 {
         let one = wide(n, width);
         assert_eq!(Held::of(&one, Privacy::STORE_ALL).encoded_bytes(), 1_024);
-        feed.record(one);
+        feed.record_stamped(one);
     }
     taken(&run);
     run.until("the rows show", |flow| {
@@ -541,7 +543,7 @@ fn a_send_after_the_close_counts_its_item_and_touches_no_count_of_the_queue() {
     let before = shared.dropped.ever();
     let feed = run.flow().feed();
     feed.count(count(NOW, 1));
-    feed.record(row(NOW, 0));
+    feed.record_stamped(row(NOW, 0));
     shared.admitted.clear();
     assert!(
         !counted_in.load(Ordering::Acquire),
@@ -577,7 +579,7 @@ fn a_drop_for_the_bytes_of_the_queue_at_a_stop_gets_its_gap_frame() {
     });
     let sender = {
         let feed = run.flow().feed();
-        std::thread::spawn(move || feed.record(row(NOW, 99)))
+        std::thread::spawn(move || feed.record_stamped(row(NOW, 99)))
     };
     until("the refused send", || {
         shared.queued.load(Ordering::Acquire) == 1
@@ -680,7 +682,7 @@ fn a_send_that_looked_before_the_close_and_counts_its_item_after_it_drops_it_as_
     });
     let sender = {
         let feed = run.flow().feed();
-        std::thread::spawn(move || feed.record(row(NOW, 99)))
+        std::thread::spawn(move || feed.record_stamped(row(NOW, 99)))
     };
     until("the send", || shared.queued.load(Ordering::Acquire) == 1);
     assert!(run.stop());
@@ -710,7 +712,7 @@ fn a_send_on_its_way_when_the_queue_closes_reaches_the_disk() {
     });
     let sender = {
         let feed = run.flow().feed();
-        std::thread::spawn(move || feed.record(row(NOW, 99)))
+        std::thread::spawn(move || feed.record_stamped(row(NOW, 99)))
     };
     until("the send", || shared.queued.load(Ordering::Acquire) == 1);
     assert!(run.stop());

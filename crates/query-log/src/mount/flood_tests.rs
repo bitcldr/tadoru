@@ -146,7 +146,7 @@ fn a_flood_fills_the_half_of_the_least_room_and_never_passes_it() {
     while shared.dropped.ever() == 0 {
         assert!(n < MOST_ROWS, "the log never filled: {n} rows");
         for one in n..n + BATCH {
-            feed.record(spread_row(&pool, NOW + 1_000, one));
+            feed.record_stamped(spread_row(&pool, NOW + 1_000, one));
         }
         n += BATCH;
         steps += stepped_until_taken(&run);

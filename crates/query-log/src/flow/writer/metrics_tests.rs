@@ -292,7 +292,7 @@ fn the_gauges_follow_the_last_drain_at_a_stop() {
     let feed = run.flow().feed();
     for _ in 0..200 {
         let name = format!("{}.{}.{}.example.", letters(), letters(), letters());
-        feed.record(crate::flow::testing::row_named(NOW, &name));
+        feed.record_stamped(crate::flow::testing::row_named(NOW, &name));
     }
     taken(&run);
     shown(&run, 200);
