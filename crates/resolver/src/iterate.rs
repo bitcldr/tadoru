@@ -290,7 +290,7 @@ fn unwalkable_reply(
         return false;
     };
     counter!(UNWALKABLE_ANSWERS, "fault" => fault.label()).increment(1);
-    tracing::debug!(%socket, fault = fault.label(), "name server sent an alias chain that cannot be walked");
+    tracing::debug!(%socket, name = %asked.name, fault = fault.label(), "name server sent an alias chain that cannot be walked");
     true
 }
 

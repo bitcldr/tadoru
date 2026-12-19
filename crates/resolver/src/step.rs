@@ -585,13 +585,18 @@ fn exists(reply: &Message<'_>, name: &Name<'_>) -> bool {
 enum Alias<'r, 'a> {
     None,
     One(&'r Record<'a>),
-    /// Two aliases of one name with two targets. A name owns one CNAME (RFC 1034 section 3.6.2),
-    /// and which of two the walk followed would be the order of the section.
-    Many,
+    /// Two aliases of one name with two targets, and the one the walk follows. A name owns one
+    /// CNAME (RFC 1034 section 3.6.2), but some name servers send two, and public resolvers follow
+    /// one of them. The walk follows the target first in the canonical order
+    /// (as `alias_chain` chooses it), so the order of the section decides nothing, and it
+    /// keeps that alias alone. Refused, such a reply made the name answer SERVFAIL in the recursive
+    /// mode alone. Below a DNAME the reply is still refused.
+    Many(&'r Record<'a>),
 }
 
 fn alias_at<'r, 'a>(reply: &'r Message<'a>, name: &Name<'_>) -> Alias<'r, 'a> {
     let mut found: Option<&'r Record<'a>> = None;
+    let mut several = false;
     for record in reply.answers.iter().filter(|record| {
         record.class == Class::IN
             && record.record_type() == RecordType::CNAME
@@ -601,12 +606,27 @@ fn alias_at<'r, 'a>(reply: &'r Message<'a>, name: &Name<'_>) -> Alias<'r, 'a> {
             None => found = Some(record),
             // The same alias twice is one alias, and a reply that repeats itself is not lying.
             Some(first) if first.rdata == record.rdata => {}
-            Some(_) => return Alias::Many,
+            Some(first) => {
+                several = true;
+                found = Some(match (&first.rdata, &record.rdata) {
+                    (RData::Cname(known), RData::Cname(target))
+                        if target.canonical_cmp(known).is_lt() =>
+                    {
+                        record
+                    }
+                    (RData::Cname(_), RData::Cname(_)) => first,
+                    // A record of the type whose payload is not a name has no target. It stays
+                    // the one found, so the link below refuses it whatever the order.
+                    (RData::Cname(_), _) => record,
+                    _ => first,
+                });
+            }
         }
     }
-    match found {
-        Some(record) => Alias::One(record),
-        None => Alias::None,
+    match (found, several) {
+        (Some(record), false) => Alias::One(record),
+        (Some(record), true) => Alias::Many(record),
+        (None, _) => Alias::None,
     }
 }
 
@@ -660,8 +680,7 @@ fn link_at(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> Link {
     let Some((dname, to)) = found else {
         return match alias {
             Alias::None => Link::None,
-            Alias::Many => Link::Broken,
-            Alias::One(record) => match &record.rdata {
+            Alias::One(record) | Alias::Many(record) => match &record.rdata {
                 RData::Cname(target) => Link::Alias {
                     link: vec![record.clone().into_owned()],
                     target: target.clone().into_owned(),
@@ -678,7 +697,7 @@ fn link_at(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> Link {
         Rewrite::TooLong => {
             return match alias {
                 Alias::None => Link::TooLong(dname.clone().into_owned()),
-                Alias::One(_) | Alias::Many => Link::Broken,
+                Alias::One(_) | Alias::Many(_) => Link::Broken,
             };
         }
         // The filter above keeps only a DNAME strictly above the name.
@@ -694,7 +713,7 @@ fn link_at(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> Link {
         Alias::One(record) if matches!(&record.rdata, RData::Cname(sent) if *sent == target) => {
             record.clone().into_owned()
         }
-        Alias::One(_) | Alias::Many => return Link::Broken,
+        Alias::One(_) | Alias::Many(_) => return Link::Broken,
     };
     Link::Alias {
         link: vec![dname.clone().into_owned(), cname],
