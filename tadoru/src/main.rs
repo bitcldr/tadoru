@@ -22,6 +22,7 @@ use tasks::learned;
 mod local_root;
 mod logging;
 mod metric_descriptions;
+mod process_memory;
 use front::outbound_ways;
 use front::release_check;
 use front::renewal;
@@ -1907,6 +1908,7 @@ fn spawn_watches(
     // On its own clock, because reading the size costs a read lock on every
     // shard and the query path must not pay for reporting.
     report_cache_size(opened.runtime.handle(), Arc::clone(&path.cache));
+    process_memory::report(opened.runtime.handle());
     report_log_loss(opened.runtime.handle(), pipe.clone());
     report_journals(opened.runtime.handle(), Arc::clone(manager));
 
