@@ -3798,6 +3798,17 @@ most, each name of each rule counted. The name past them is refused at its place
   the key of its tables again.
 - A key that this server does not hold fails each try of each member that takes it, with
   `tsig-no-key`, and sends nothing. The other members and the catalog go on.
+- Each revision warns of a key of a table that this server does not hold. It warns at the
+  `zone.toml` of the catalog and the place of the key, such as "catalog `<id>` names the key `<name>` in
+  `group[1].primary_key`, which this server does not hold, so each member that takes it rejects
+  NOTIFY and checks and transfers nothing". A member that takes the key does not warn of it.
+- Each revision warns of a secondary catalog zone that is on and names no `primary_key` (code
+  `catalog_unsigned`): "catalog `<id>` takes its members over an unsigned transfer". Where it names
+  one and `[member]` names none, it warns `catalog_members_unsigned`: a member with no key of its own
+  and none of its profile transfers unsigned.
+- The log of a revision and the answers list 64 warnings at most, then one line that counts the
+  rest. The warnings of a key that this server does not hold come first, then these two, then the
+  others.
 
 `[member]` and `[[group]]` refuse `[[member.update.forward]]` and `[[group.update.forward]]`: write
 the rules in the `zone.toml` of the member.

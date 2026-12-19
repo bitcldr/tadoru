@@ -333,16 +333,19 @@ fn a_rule_of_a_missing_key_alone_warns_and_a_rule_with_from_does_not() {
                  [[update.forward]]\nfrom = [\"192.0.2.0/24\"]\nkey = [\"client.example\"]\n";
     let zones = Zones::new(vec![forwarding("corp", lines)], zone::Served::Upstream).unwrap();
     let defaults = crate::zone_defaults::ZoneDefaults::default();
-    let said: Vec<String> = crate::transfer::key_warnings(&defaults, &zones, &keys(&[]))
-        .into_iter()
-        .map(|(_, warning)| warning.to_string())
-        .collect();
+    let said: Vec<String> =
+        crate::transfer::key_warnings(&defaults, &zones, &Default::default(), &keys(&[]))
+            .into_iter()
+            .map(|(_, warning)| warning.to_string())
+            .collect();
     assert_eq!(
         said,
         ["zone corp names the key gone.example, which this server does not hold"]
     );
     let held = keys(&["gone.example"]);
-    assert!(crate::transfer::key_warnings(&defaults, &zones, &held).is_empty());
+    assert!(
+        crate::transfer::key_warnings(&defaults, &zones, &Default::default(), &held).is_empty()
+    );
 }
 
 /// The warning of a held key is logged at a revision, with the set of that moment. Break: the

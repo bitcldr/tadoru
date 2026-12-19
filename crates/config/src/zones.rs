@@ -99,11 +99,11 @@ use consumer_member::{ConsumerMember, Consumers};
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };
-pub(crate) use secondary_catalog::secondary_catalogs_in_set;
 pub use secondary_catalog::{
     DEFAULT_MAX_MEMBERS, MAX_MEMBER_NAMES, MAX_MEMBERS, MAX_PROFILE_KEYS, MAX_PROFILES,
     MemberSettings, Profile, SecondaryCatalog,
 };
+pub(crate) use secondary_catalog::{profile_keys, secondary_catalogs_in_set};
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
 

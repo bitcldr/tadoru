@@ -6237,6 +6237,10 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tsig_uses_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod catalog_key_warnings_tests;
+
 /// What projecting a generation into the config root did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Projected {

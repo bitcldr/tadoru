@@ -236,10 +236,15 @@ fn a_notify_key_that_the_set_does_not_hold_warns() {
         zone::Served::Upstream,
     )
     .unwrap();
-    let said: Vec<(PathBuf, String)> = key_warnings(&zones_table, &set, &keys(&["held.example"]))
-        .into_iter()
-        .map(|(path, warning)| (path, warning.to_string()))
-        .collect();
+    let said: Vec<(PathBuf, String)> = key_warnings(
+        &zones_table,
+        &set,
+        &Default::default(),
+        &keys(&["held.example"]),
+    )
+    .into_iter()
+    .map(|(path, warning)| (path, warning.to_string()))
+    .collect();
     assert_eq!(
         said,
         [
@@ -273,7 +278,7 @@ fn a_notify_key_that_the_set_does_not_hold_warns() {
         ]
     );
     let every = keys(&["held.example", "gone.example", "lost.example"]);
-    assert!(key_warnings(&zones_table, &set, &every).is_empty());
+    assert!(key_warnings(&zones_table, &set, &Default::default(), &every).is_empty());
 }
 
 /// The words of a `notify_key` that the set does not hold, for a zone and for `[zones]`.

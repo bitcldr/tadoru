@@ -901,7 +901,7 @@ first time for each primary and reason.
 | `tsig-badkey`   | The primary does not hold a key of that name and algorithm, or signed with another key | Add the key to the primary with the same name, algorithm and secret              |
 | `tsig-badsig`   | The MAC does not match, most often because the two secrets differ. Another ID or a record that does not read gives it too | Give both sides the same secret. `tadoru tsig list` shows the name and the algorithm |
 | `tsig-badtime`  | The time in the record of the answer lies outside the fudge of that record from the clock here. Most often the clocks of the two servers differ by more than 5 minutes. A BADTIME of the primary claims a time of its own, which the server logs and does not check | Set the clock of the machine that is wrong. The server never moves its own clock |
-| `tsig-no-key`   | This server does not hold the key that `primary_key` names, so it sent nothing | Add the key with `tadoru tsig add`, or correct the name. The server warns of it at each revision |
+| `tsig-no-key`   | This server does not hold the key of the primaries, so it sent nothing. The key comes from `primary_key` of the zone, or for a member of a secondary catalog zone from `[member]` or a `[[group]]` of its catalog | Add the key with `tadoru tsig add`, or correct the name in the file that the warning of the revision names. The server warns of it at each revision |
 
 A change of `primary_key` starts a try at once. A try that started before the change loads nothing.
 The file of the copy names the key that signed its transfer. Where the key in force did not sign

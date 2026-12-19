@@ -9381,7 +9381,7 @@ warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates
 that take the default of `query_from` and of the exposures of the node, and one for the entry
 that counts the warnings past the cap.
 
-One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `transfer_unheld_primary_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `transfer_mixed_channels`, `transfer_unproven_client`, `transfer_no_encrypted_listener`, `zone_reach_default`, `zone_reach_uncovered`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
+One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `transfer_unheld_primary_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `catalog_unsigned`, `catalog_members_unsigned`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `transfer_mixed_channels`, `transfer_unproven_client`, `transfer_no_encrypted_listener`, `zone_reach_default`, `zone_reach_uncovered`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
 
 <a id="schema-witnessstopcode"></a>
 

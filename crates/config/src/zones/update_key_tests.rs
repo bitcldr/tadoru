@@ -137,11 +137,15 @@ fn a_key_of_the_rules_of_updates_that_the_set_lacks_warns_once() {
     .with_policy(policy);
     let zones = Zones::new(vec![home], zone::Served::Upstream).unwrap();
     let defaults = crate::zone_defaults::ZoneDefaults::default();
-    let said: Vec<(PathBuf, String)> =
-        crate::transfer::key_warnings(&defaults, &zones, &keys(&["held.test"]))
-            .into_iter()
-            .map(|(path, warning)| (path, warning.to_string()))
-            .collect();
+    let said: Vec<(PathBuf, String)> = crate::transfer::key_warnings(
+        &defaults,
+        &zones,
+        &Default::default(),
+        &keys(&["held.test"]),
+    )
+    .into_iter()
+    .map(|(path, warning)| (path, warning.to_string()))
+    .collect();
     let file = PathBuf::from("zones/home/zone.toml");
     assert_eq!(
         said,
@@ -157,5 +161,7 @@ fn a_key_of_the_rules_of_updates_that_the_set_lacks_warns_once() {
         ]
     );
     let every = keys(&["held.test", "gone.test", "both.test"]);
-    assert!(crate::transfer::key_warnings(&defaults, &zones, &every).is_empty());
+    assert!(
+        crate::transfer::key_warnings(&defaults, &zones, &Default::default(), &every).is_empty()
+    );
 }

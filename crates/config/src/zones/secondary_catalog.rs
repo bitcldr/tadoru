@@ -518,6 +518,63 @@ fn settings_of(
     })
 }
 
+/// One place of `[member]` or of a `[[group]]` of a secondary catalog zone that names a TSIG key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProfileKey<'a> {
+    /// The table, `member` or `group[i]`.
+    pub(crate) table: String,
+    /// The setting as its file spells it, such as `member.primary_key` or
+    /// `group[1].transfer.allow[0].key`.
+    pub(crate) setting: String,
+    /// Whether the setting is the `key` of a rule.
+    pub(crate) rule: bool,
+    pub(crate) key: &'a Name<'static>,
+}
+
+/// Every place of `[member]` and of each `[[group]]` of `catalog` that names a TSIG key, in the
+/// order of the file: in each table, the keys of its rules in their order, then `notify_key`, then
+/// `primary_key`. A profile that makes no member counts: it names the key where it is written.
+pub(crate) fn profile_keys(catalog: &SecondaryCatalog) -> Vec<ProfileKey<'_>> {
+    let tables = std::iter::once((String::from("member"), &catalog.member)).chain(
+        catalog
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(at, profile)| (format!("group[{at}]"), &profile.settings)),
+    );
+    let mut out = Vec::new();
+    for (table, settings) in tables {
+        let rules = settings
+            .transfer
+            .as_ref()
+            .map_or(&[][..], TransferRules::rules);
+        for (at, rule) in rules.iter().enumerate() {
+            for key in rule.keys() {
+                out.push(ProfileKey {
+                    table: table.clone(),
+                    setting: format!("{table}.transfer.allow[{at}].key"),
+                    rule: true,
+                    key,
+                });
+            }
+        }
+        for (name, key) in [
+            ("notify_key", settings.notify_key.as_ref()),
+            ("primary_key", settings.primary_key.as_ref()),
+        ] {
+            if let Some(key) = key {
+                out.push(ProfileKey {
+                    table: table.clone(),
+                    setting: format!("{table}.{name}"),
+                    rule: false,
+                    key,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The refusal of a key of a secondary catalog zone, `member_names`, `max_members`, `[member]`
 /// or `[[group]]`, on a zone of the kind `kind`, which reads none of them.
 pub(super) fn refuse_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {

@@ -322,6 +322,54 @@ fn a_setting_reads_only_in_a_form_that_names_a_key() {
     }
 }
 
+/// The places of `[member]` and of a profile of a secondary catalog zone read in a zone, with the
+/// index of a profile and of a rule of 0 to 15 and the index of a name of 0 to 7, and the replies of
+/// a list and of a refused remove read with them. Each other form is refused: a rule of updates
+/// under a table, an index past its bound or with a zero before it, a table twice, and a table in
+/// `server.toml`. Breaks: a parser that refuses `member.primary_key`, and one that takes
+/// `group[16].`.
+#[test]
+fn a_place_of_a_profile_reads_in_a_zone() {
+    for good in [
+        "member.primary_key",
+        "member.notify_key",
+        "member.transfer.allow[0].key",
+        "member.transfer.allow[15].key[7]",
+        "group[0].primary_key",
+        "group[15].notify_key",
+        "group[3].transfer.allow[2].key",
+        "group[15].transfer.allow[15].key",
+    ] {
+        assert_eq!(setting(good, true), Some(good), "{good}");
+        assert_eq!(setting(good, false), None, "{good}");
+    }
+    for bad in [
+        "member.update.allow[0].key",
+        "member.update.forward[0].key",
+        "group[16].primary_key",
+        "group[01].primary_key",
+        "group[].primary_key",
+        "group[0]primary_key",
+        "member.transfer.allow[16].key",
+        "member.transfer.allow[0].key[8]",
+        "member.transfer.allow[0].key[07]",
+        "member.member.primary_key",
+        "member.zonemd",
+        "group[0].group[0].primary_key",
+    ] {
+        assert_eq!(setting(bad, true), None, "{bad}");
+        assert_eq!(setting(bad, false), None, "{bad}");
+    }
+    let listed = format!(
+        r#"{{"keys":[{{"name":"a.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"created_at":1,"used_by":[{}]}}],"fault":null}}"#,
+        r#"{"zone":"catalog","setting":"member.primary_key"},{"zone":"catalog","setting":"group[2].transfer.allow[0].key"}"#
+    );
+    let read = list(listed.as_bytes()).expect("a list with the places of a profile");
+    assert_eq!(read.keys[0].used_by.len(), 2);
+    let in_use = r#"{"type":"/problems/tsig-key-in-use","title":"t","status":409,"detail":"d","used_by":[{"zone":"catalog","setting":"group[0].notify_key"}]}"#;
+    assert!(super::in_use(in_use.as_bytes()).is_some());
+}
+
 fn reply_kind(body: &str) -> Option<Kind> {
     kind(body.as_bytes())
 }
@@ -427,10 +475,11 @@ fn each_setting_that_used_by_writes_reads() {
 
 /// The bound of the uses counts each setting of a key that the configuration can hold: the rules
 /// of transfers in `server.toml` and in each zone, the rules of updates in each zone, the rules of
-/// `[[update.forward]]` in each zone, the `notify_key` of each file, and the `primary_key` of each
-/// zone. The test of the largest list below reads `MOST_USES`, so it cannot see a term left out of
-/// it. Breaks: the term of the rules of updates, the term of the rules of forwards, the term of
-/// `notify_key` and the term of `primary_key`, each left out of `MOST_USES`.
+/// `[[update.forward]]` in each zone, the `notify_key` of each file, the `primary_key` of each
+/// zone, and the places of the tables of each secondary catalog zone. The test of the largest list
+/// below reads `MOST_USES`, so it cannot see a term left out of it. Breaks: the term of the rules
+/// of updates, the term of the rules of forwards, the term of `notify_key`, the term of
+/// `primary_key` and the term of the tables, each left out of `MOST_USES`.
 #[test]
 fn the_bound_of_the_uses_counts_the_rules_of_updates() {
     use super::super::online::MOST_USES;
@@ -441,11 +490,13 @@ fn the_bound_of_the_uses_counts_the_rules_of_updates() {
     let forwards = zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS;
     let notify_keys = zone::MAX_ZONES + 1;
     let primary_keys = zone::MAX_ZONES;
+    let tables =
+        zone::MAX_ZONES * (config::zones::MAX_PROFILE_KEYS + 2 * (1 + config::zones::MAX_PROFILES));
     assert_eq!(
         MOST_USES,
-        transfers + updates + forwards + notify_keys + primary_keys
+        transfers + updates + forwards + notify_keys + primary_keys + tables
     );
-    assert_eq!(MOST_USES, 64_529);
+    assert_eq!(MOST_USES, 77_729);
 }
 
 /// The largest list that the constants allow reads within the bound of the answer and of its
@@ -467,7 +518,7 @@ fn the_largest_list_reads_within_its_bounds() {
             at if at % 2 == 0 => {
                 format!(r#"{{"zone":"{zone}","setting":"update.allow[4294967295].key"}}"#)
             }
-            _ => format!(r#"{{"zone":"{zone}","setting":"transfer.allow[15].key"}}"#),
+            _ => format!(r#"{{"zone":"{zone}","setting":"group[15].transfer.allow[15].key"}}"#),
         })
         .collect();
     let used = used.join(",");

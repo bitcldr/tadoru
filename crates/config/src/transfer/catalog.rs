@@ -51,6 +51,50 @@ pub enum CatalogWarning {
         old: Name<'static>,
         new: Name<'static>,
     },
+    /// The secondary catalog zone names no `primary_key`, so it takes its members over a transfer
+    /// that no key signs (RFC 9432 section 7).
+    #[error(
+        "catalog {catalog} takes its members over an unsigned transfer. Name a TSIG key in \
+         primary_key, so that a forged copy cannot add or remove members"
+    )]
+    Unsigned { catalog: ZoneId },
+    /// The secondary catalog zone names a `primary_key`, and its `[member]` names none.
+    #[error(
+        "catalog {catalog} takes its copy signed, and [member] gives its members no default key. \
+         A member with no key of its own and none of its profile transfers unsigned. Name \
+         primary_key in [member]"
+    )]
+    MembersUnsigned { catalog: ZoneId },
+}
+
+/// The warnings of each secondary catalog zone of `snapshot` that is on and whose transfers no key
+/// signs: [`CatalogWarning::Unsigned`] where it names no `primary_key`, and else
+/// [`CatalogWarning::MembersUnsigned`] where its `[member]` names none, in the order of the ids. A
+/// key that the set does not hold warns as a missing key, not here.
+pub fn unsigned_catalog_warnings(snapshot: &crate::Snapshot) -> Vec<(PathBuf, CatalogWarning)> {
+    snapshot
+        .secondary_catalogs
+        .iter()
+        .filter(|(id, _)| {
+            snapshot
+                .zones
+                .iter()
+                .any(|zone| zone.origin() == Origin::Operator && zone.id() == *id && zone.enabled())
+        })
+        .filter_map(|(id, catalog)| {
+            let catalog_id = id.clone();
+            let warning = match (catalog.primary_key(), catalog.member().primary_key()) {
+                (None, _) => CatalogWarning::Unsigned {
+                    catalog: catalog_id,
+                },
+                (Some(_), None) => CatalogWarning::MembersUnsigned {
+                    catalog: catalog_id,
+                },
+                (Some(_), Some(_)) => return None,
+            };
+            Some((meta_of(id), warning))
+        })
+        .collect()
 }
 
 /// One way that the rules of a zone let a consumer in: a network with no key, a network with a

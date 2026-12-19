@@ -325,6 +325,11 @@ const CODE_WORDS: &[(WarningCode, &str)] = &[
     (WarningCode::CatalogAname, "catalog_aname"),
     (WarningCode::CatalogUnread, "catalog_unread"),
     (WarningCode::CatalogRenamed, "catalog_renamed"),
+    (WarningCode::CatalogUnsigned, "catalog_unsigned"),
+    (
+        WarningCode::CatalogMembersUnsigned,
+        "catalog_members_unsigned",
+    ),
     (WarningCode::NotifyRefused, "notify_refused"),
     (WarningCode::NotifyAname, "notify_aname"),
     (WarningCode::NotifyNoSource, "notify_no_source"),

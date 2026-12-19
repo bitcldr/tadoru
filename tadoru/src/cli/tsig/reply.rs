@@ -230,10 +230,21 @@ fn uses(value: &Json<'_>) -> Option<Vec<Use>> {
 
 /// `text`, where it is a setting that names a key: `notify_key` or `primary_key` in `zone.toml`, or
 /// the `key` of a rule of `transfer.allow`, `update.allow` or `update.forward` there, as in
-/// `transfer.allow[0].key`, or one name of it, as in `transfer.allow[0].key[1]`. In `server.toml`,
-/// where `in_zone` is false, only `zones.notify_key` and the `key` of `zones.transfer.allow` name
-/// one. Anything else is `None`, so no other text of the server is printed.
+/// `transfer.allow[0].key`, or one name of it, as in `transfer.allow[0].key[1]`. A secondary
+/// catalog zone names them in `[member]` and in a profile too, as in `member.primary_key` or
+/// `group[1].transfer.allow[0].key[2]`, with the index of a profile and of a rule of 0 to 15 and
+/// no rules of updates. In `server.toml`, where `in_zone` is false, only `zones.notify_key` and
+/// the `key` of `zones.transfer.allow` name one. Anything else is `None`, so no other text of the
+/// server is printed.
 fn setting(text: &str, in_zone: bool) -> Option<&str> {
+    if in_zone && let Some(rest) = profile_rest(text) {
+        if rest == "notify_key" || rest == "primary_key" {
+            return Some(text);
+        }
+        let after = rest.strip_prefix("transfer.allow[")?;
+        let (_, after) = small_index(after, 15)?;
+        return key_rest(after).then_some(text);
+    }
     let rest = match in_zone {
         true => text,
         false => text.strip_prefix("zones.")?,
@@ -249,11 +260,42 @@ fn setting(text: &str, in_zone: bool) -> Option<&str> {
     if !rules.contains(&list) {
         return None;
     }
-    // A rule names 1 to 8 keys, so the index of one name is a digit of 0 to 7.
-    match index(after)?.strip_prefix(".key")? {
-        "" => Some(text),
-        "[0]" | "[1]" | "[2]" | "[3]" | "[4]" | "[5]" | "[6]" | "[7]" => Some(text),
-        _ => None,
+    key_rest(index(after)?).then_some(text)
+}
+
+/// What follows the table of a setting of `[member]` or of a profile, as in `primary_key` of
+/// `member.primary_key` or of `group[3].primary_key`, or `None` where `text` names no such table.
+fn profile_rest(text: &str) -> Option<&str> {
+    if let Some(rest) = text.strip_prefix("member.") {
+        return Some(rest);
+    }
+    let after = text.strip_prefix("group[")?;
+    let (_, rest) = small_index(after, 15)?;
+    rest.strip_prefix('.')
+}
+
+/// The number of `text` up to `]`, of 0 to `most`, with no zero before another digit, and what
+/// follows the `]`.
+fn small_index(text: &str, most: usize) -> Option<(usize, &str)> {
+    let (digits, rest) = text.split_once(']')?;
+    let good = !digits.is_empty()
+        && digits.len() <= 2
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
+    let value: usize = digits.parse().ok().filter(|_| good)?;
+    (value <= most).then_some((value, rest))
+}
+
+/// Whether `text`, what follows the index of a rule, is `.key` or `.key[N]`: a rule names 1 to 8
+/// keys, so the index of one name is a digit of 0 to 7.
+fn key_rest(text: &str) -> bool {
+    match text.strip_prefix(".key") {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('[')
+            .and_then(|rest| small_index(rest, 7))
+            .is_some_and(|(_, rest)| rest.is_empty()),
+        None => false,
     }
 }
 

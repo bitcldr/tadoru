@@ -77,6 +77,11 @@ pub enum WarningCode {
     CatalogUnread,
     /// A catalog zone has another name than in the revision in force before.
     CatalogRenamed,
+    /// A secondary catalog zone names no `primary_key`, so a forged copy can add or remove members.
+    CatalogUnsigned,
+    /// A secondary catalog zone names a `primary_key`, and its `[member]` names none, so a member
+    /// with no key of its own and none of its profile transfers unsigned.
+    CatalogMembersUnsigned,
     /// Targets of the NOTIFY of a zone that its rules or its `query_from` refuse.
     NotifyRefused,
     /// The zone holds an ANAME, so it sends no NOTIFY.
@@ -128,6 +133,8 @@ impl WarningCode {
         Self::CatalogAname,
         Self::CatalogUnread,
         Self::CatalogRenamed,
+        Self::CatalogUnsigned,
+        Self::CatalogMembersUnsigned,
         Self::NotifyRefused,
         Self::NotifyAname,
         Self::NotifyNoSource,
@@ -174,10 +181,15 @@ pub fn key_revision_warnings(
     let Some(keys) = keys else {
         return Vec::new();
     };
-    crate::transfer::key_warnings(snapshot.server.zone_defaults(), &snapshot.zones, keys)
-        .into_iter()
-        .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning))
-        .collect()
+    crate::transfer::key_warnings(
+        snapshot.server.zone_defaults(),
+        &snapshot.zones,
+        &snapshot.secondary_catalogs,
+        keys,
+    )
+    .into_iter()
+    .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning))
+    .collect()
 }
 
 /// The warnings of `snapshot` about each TSIG key that a rule of `[[update.forward]]` names and
@@ -203,6 +215,11 @@ pub fn unkeyed_revision_warnings(
     snapshot: &crate::Snapshot,
 ) -> Vec<RevisionWarning> {
     let defaults = snapshot.server.zone_defaults();
+    // The catalogs whose members come over a transfer that no key signs come first, so only the
+    // warnings of a missing key come before them under the cap.
+    let unsigned = crate::transfer::unsigned_catalog_warnings(snapshot)
+        .into_iter()
+        .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
     let transfers = crate::transfer::warnings(defaults, &snapshot.zones)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
@@ -215,7 +232,8 @@ pub fn unkeyed_revision_warnings(
     let notifies = crate::notify::warnings(defaults, &snapshot.node, &snapshot.zones)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
-    transfers
+    unsigned
+        .chain(transfers)
         .chain(channels)
         .chain(catalogs)
         .chain(notifies)
@@ -366,6 +384,12 @@ impl TransferWarning {
             Self::UnheldKey { .. } => WarningCode::TransferUnheldKey,
             Self::UnheldNotifyKey { .. } => WarningCode::TransferUnheldNotifyKey,
             Self::UnheldPrimaryKey { .. } => WarningCode::TransferUnheldPrimaryKey,
+            // The code of the kind of the setting, so a reader of the codes knows what stops.
+            Self::UnheldMemberKey { setting, .. } => match setting.rsplit('.').next() {
+                Some("primary_key") => WarningCode::TransferUnheldPrimaryKey,
+                Some("notify_key") => WarningCode::TransferUnheldNotifyKey,
+                _ => WarningCode::TransferUnheldKey,
+            },
         }
     }
 }
@@ -378,6 +402,8 @@ impl CatalogWarning {
             Self::Aname { .. } => WarningCode::CatalogAname,
             Self::Unread { .. } => WarningCode::CatalogUnread,
             Self::Renamed { .. } => WarningCode::CatalogRenamed,
+            Self::Unsigned { .. } => WarningCode::CatalogUnsigned,
+            Self::MembersUnsigned { .. } => WarningCode::CatalogMembersUnsigned,
         }
     }
 }

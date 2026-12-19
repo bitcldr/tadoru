@@ -122,8 +122,8 @@ pub(super) enum Why {
     Zonemd(Refusal),
     /// The check or the transfer took no answer whose TSIG record checked: the first fault.
     Tsig(ReplyFault),
-    /// The zone names a key in `primary_key` that the key set does not hold, so the try sent
-    /// nothing.
+    /// The key of the primaries of the zone, from its `primary_key` or from a table of its
+    /// catalog zone, is not in the key set, so the try sent nothing.
     NoKey(Name<'static>),
     /// Any other failure, in the words that a viewer of the zone reads.
     Other(String),
@@ -141,8 +141,9 @@ impl fmt::Display for Why {
             Self::Tsig(fault) => write!(out, "{}: {fault}", fault.reason()),
             Self::NoKey(key) => write!(
                 out,
-                "tsig-no-key: the zone names the TSIG key {} in primary_key, which this server \
-                 does not hold, so the try sent nothing",
+                "tsig-no-key: the zone takes the TSIG key {} for its primaries. It comes from its \
+                 own zone.toml, or from [member] or a [[group]] of its catalog zone. This server \
+                 does not hold it, so the try sent nothing",
                 config::transfer::shown_key(key)
             ),
             Self::Other(words) => out.write_str(words),

@@ -208,10 +208,15 @@ fn a_primary_key_that_the_set_does_not_hold_warns() {
         ),
     ]);
     let defaults = crate::zone_defaults::ZoneDefaults::default();
-    let said: Vec<(PathBuf, String)> = key_warnings(&defaults, &zones, &keys(&["held.example"]))
-        .into_iter()
-        .map(|(path, warning)| (path, warning.to_string()))
-        .collect();
+    let said: Vec<(PathBuf, String)> = key_warnings(
+        &defaults,
+        &zones,
+        &Default::default(),
+        &keys(&["held.example"]),
+    )
+    .into_iter()
+    .map(|(path, warning)| (path, warning.to_string()))
+    .collect();
     let primaries = |id: &str| {
         format!(
             "Zone {id} names TSIG key lost.example in primary_key. This server does not hold \
@@ -233,7 +238,7 @@ fn a_primary_key_that_the_set_does_not_hold_warns() {
         ]
     );
     let every = keys(&["held.example", "lost.example"]);
-    assert!(key_warnings(&defaults, &zones, &every).is_empty());
+    assert!(key_warnings(&defaults, &zones, &Default::default(), &every).is_empty());
     let alone = TransferWarning::UnheldPrimaryKey {
         id: ZoneId::new("home").unwrap(),
         key: name("xfr.example."),

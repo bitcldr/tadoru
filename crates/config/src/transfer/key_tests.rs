@@ -308,7 +308,7 @@ fn a_key_that_the_set_does_not_hold_warns_once_for_each_file() {
         zone("plain", "", None, None),
     ]);
     let held = keys(&["held.example"]);
-    let said: Vec<(PathBuf, String)> = key_warnings(&defaults, &zones, &held)
+    let said: Vec<(PathBuf, String)> = key_warnings(&defaults, &zones, &Default::default(), &held)
         .into_iter()
         .map(|(path, warning)| (path, warning.to_string()))
         .collect();
@@ -337,7 +337,7 @@ fn a_key_that_the_set_does_not_hold_warns_once_for_each_file() {
         ]
     );
     let every = keys(&["held.example", "gone.example", "lost.example"]);
-    assert!(key_warnings(&defaults, &zones, &every).is_empty());
+    assert!(key_warnings(&defaults, &zones, &Default::default(), &every).is_empty());
 }
 
 /// The snapshot of revision `revision` with `zones`.

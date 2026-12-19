@@ -19,7 +19,7 @@ use crate::zone_defaults::ZoneDefaults;
 mod catalog;
 mod channel;
 
-pub use catalog::{CatalogWarning, catalog_warnings};
+pub use catalog::{CatalogWarning, catalog_warnings, unsigned_catalog_warnings};
 pub(crate) use channel::pins_of;
 pub use channel::{ChannelWarning, channel_warnings};
 
@@ -463,6 +463,16 @@ pub enum TransferWarning {
     /// the zone takes no NOTIFY, and checks and transfers nothing.
     #[error("{}", unheld_primary(id, key))]
     UnheldPrimaryKey { id: ZoneId, key: Name<'static> },
+    /// `[member]` or a `[[group]]` of the secondary catalog zone `catalog` names, at `setting`, a
+    /// TSIG key that the key set does not hold, so each member that takes it fails closed:
+    /// `setting` is `member.primary_key`, `group[1].notify_key` or the key of a rule of a table, such
+    /// as `member.transfer.allow[0].key`.
+    #[error("{}", unheld_member(catalog, setting, key))]
+    UnheldMemberKey {
+        catalog: ZoneId,
+        setting: String,
+        key: Name<'static>,
+    },
 }
 
 /// The words of a key that the set does not hold, named by the rules of `id`, or of `[zones]`.
@@ -501,6 +511,23 @@ pub fn unheld_primary(id: &ZoneId, key: &Name<'_>) -> String {
     )
 }
 
+/// The words of a key that `[member]` or a `[[group]]` of the secondary catalog zone `catalog` names
+/// at `setting`, and the set does not hold, with what stops for a member that takes it.
+pub fn unheld_member(catalog: &ZoneId, setting: &str, key: &Name<'_>) -> String {
+    let stops = match setting.rsplit('.').next() {
+        Some("primary_key") => {
+            "each member that takes it rejects NOTIFY and checks and transfers nothing"
+        }
+        Some("notify_key") => "each member that takes it sends no NOTIFY",
+        _ => "the rule allows nobody by it",
+    };
+    format!(
+        "catalog {catalog} names the key {} in {setting}, which this server does not hold, so \
+         {stops}",
+        shown_key(key)
+    )
+}
+
 /// The warnings of each key that a rule of `defaults` or of a zone of `zones` names and `keys` does
 /// not hold: those of `server.toml` first, then each zone of an operator in the order of the set,
 /// a zone turned off included. Each name once for each file, in the order of its first rule: the
@@ -508,18 +535,22 @@ pub fn unheld_primary(id: &ZoneId, key: &Name<'_>) -> String {
 /// alone, which forward nobody without the key. The `notify_key` of a file comes after its rules,
 /// with words of its own, also where a rule of the file names the same key: the NOTIFY stops. The
 /// `primary_key` of a secondary comes last, with words of its own too: the NOTIFY in, the checks
-/// and the transfers stop.
+/// and the transfers stop. A member warns of the keys of its own file alone. A secondary catalog
+/// zone of `catalogs` then warns of the keys of `[member]` and of each `[[group]]`, in the order of
+/// its file, once for each place and key, a rule at its index ([`TransferWarning::UnheldMemberKey`]).
 pub fn key_warnings(
     defaults: &ZoneDefaults,
     zones: &Zones,
+    catalogs: &crate::live::SecondaryCatalogs,
     keys: &tadoru_core::TsigKeys,
 ) -> Vec<(PathBuf, TransferWarning)> {
     let mut out = Vec::new();
-    let mut of = |id: Option<&ZoneId>,
-                  named_keys: Vec<&Name<'static>>,
-                  notify_key: Option<&Name<'static>>,
-                  primary_key: Option<&Name<'static>>,
-                  path: PathBuf| {
+    let of = |out: &mut Vec<(PathBuf, TransferWarning)>,
+              id: Option<&ZoneId>,
+              named_keys: Vec<&Name<'static>>,
+              notify_key: Option<&Name<'static>>,
+              primary_key: Option<&Name<'static>>,
+              path: PathBuf| {
         let mut named: Vec<&Name<'static>> = Vec::new();
         for key in named_keys {
             if keys.get(key).is_none() && !named.contains(&key) {
@@ -556,6 +587,7 @@ pub fn key_warnings(
         rules.rules().iter().flat_map(TransferRule::keys).collect()
     }
     of(
+        &mut out,
         None,
         transfer_keys(defaults.transfer()),
         defaults.notify_key(),
@@ -566,9 +598,11 @@ pub fn key_warnings(
         .iter()
         .filter(|zone| zone.origin() == Origin::Operator)
     {
+        // A member names the rules and the keys of its own file. Those that it takes from its
+        // catalog warn at the catalog, once.
         let mut named = zone
             .overrides()
-            .transfer()
+            .transfer_written()
             .map(transfer_keys)
             .unwrap_or_default();
         if let Some(policy) = zone.policy() {
@@ -577,13 +611,44 @@ pub fn key_warnings(
         if let Some(rules) = zone.overrides().update_forward() {
             named.extend(crate::zones::update_forward::keys_alone(rules));
         }
-        let notify_key = zone.overrides().notify_key();
-        let primary_key = zone.overrides().notifiers().and_then(zone::Notifiers::key);
+        let notify_key = zone.overrides().notify_key_written();
+        let primary_key = zone.overrides().primary_key_written();
+        let path = Path::new(crate::zones::DIR)
+            .join(zone.id().as_str())
+            .join(crate::zones::META);
         if !named.is_empty() || notify_key.is_some() || primary_key.is_some() {
-            let path = Path::new(crate::zones::DIR)
-                .join(zone.id().as_str())
-                .join(crate::zones::META);
-            of(Some(zone.id()), named, notify_key, primary_key, path);
+            of(
+                &mut out,
+                Some(zone.id()),
+                named,
+                notify_key,
+                primary_key,
+                path.clone(),
+            );
+        }
+        let Some(catalog) = catalogs.get(zone.id()) else {
+            continue;
+        };
+        // Once for each key of each place, each rule at its own index, as the uses name it.
+        let mut seen: Vec<(String, &Name<'static>)> = Vec::new();
+        for place in crate::zones::profile_keys(catalog) {
+            let setting = place.setting;
+            if keys.get(place.key).is_some()
+                || seen
+                    .iter()
+                    .any(|(at, key)| *at == setting && *key == place.key)
+            {
+                continue;
+            }
+            out.push((
+                path.clone(),
+                TransferWarning::UnheldMemberKey {
+                    catalog: zone.id().clone(),
+                    setting: setting.clone(),
+                    key: place.key.clone(),
+                },
+            ));
+            seen.push((setting, place.key));
         }
     }
     out

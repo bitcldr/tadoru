@@ -1516,3 +1516,85 @@ fn a_remove_of_the_key_of_the_primaries_warns_that_the_zone_stops() {
         "{text}"
     );
 }
+
+/// A snapshot of revision `revision` whose secondary catalog zone `partner` names the key `key` in
+/// the profile `g`, for the primaries of its members, and in a rule of `[member]`.
+fn of_a_profile(revision: u64, key: &str) -> config::Snapshot {
+    let text = format!(
+        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+         primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n[member]\n\
+         [[member.transfer.allow]]\nkey = [\"{key}\"]\n[[group]]\nname = \"g\"\n\
+         primary_key = \"{key}\"\n"
+    );
+    let raw: config::raw::Zone = toml::from_str(&text).unwrap();
+    let meta = config::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
+    let config::zones::ZoneKind::SecondaryCatalog(catalog) = meta.kind().clone() else {
+        panic!("a secondary catalog zone");
+    };
+    let id = zone::ZoneId::new("partner").unwrap();
+    let primaries = vec!["10.0.0.4:53".parse().unwrap()];
+    let zone = zone::Zone::unloaded(
+        id.clone(),
+        Name::from_text("catalog.partner.example").unwrap(),
+    )
+    .with_overrides(
+        zone::Overrides::default().with_notifiers(zone::Notifiers::new(primaries, None)),
+    );
+    let raw: config::raw::Server = toml::from_str("").unwrap();
+    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    config::Snapshot::new(
+        revision,
+        config::Node::default(),
+        server,
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
+    )
+    .with_secondary_catalogs(Arc::new(std::collections::BTreeMap::from([(id, *catalog)])))
+}
+
+/// A remove held at its rename, and a revision landed meanwhile whose secondary catalog zone names
+/// the key in a profile and in a rule of `[member]`: after the remove, each place warns in the
+/// words of the warning of a revision, with its setting, and not in the words of the primaries of a
+/// zone. Break: the words of the zone for a place of a profile.
+#[test]
+fn a_remove_of_the_key_of_a_profile_warns_at_its_place() {
+    let text = traced(false, |kept| async move {
+        let rig = Arc::new(rig().await);
+        let key = "xfr.example";
+        let (status, body) = rig.add(serde_json::json!({"name": key})).await;
+        assert_eq!(status, 201, "{body}");
+        let (reached, release) = rig.files.faults.hold(Step::Rename);
+        let removing = tokio::spawn({
+            let rig = Arc::clone(&rig);
+            async move { rig.remove(key).await }
+        });
+        tokio::time::timeout(DEADLINE, reached)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.live.publish(of_a_profile(2, key));
+        release.send(()).unwrap();
+        logged_within(
+            &kept,
+            "catalog partner names the key xfr.example in group[0].primary_key, which this server \
+             does not hold, so each member that takes it rejects NOTIFY and checks and transfers \
+             nothing",
+        )
+        .await;
+        logged_within(
+            &kept,
+            "catalog partner names the key xfr.example in member.transfer.allow[0].key, which this \
+             server does not hold, so the rule allows nobody by it",
+        )
+        .await;
+        let (status, body) = tokio::time::timeout(DEADLINE, removing)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 200, "{body}");
+        Arc::into_inner(rig).unwrap().stop().await;
+    });
+    assert!(!text.contains("Zone partner names TSIG key"), "{text}");
+}

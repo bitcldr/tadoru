@@ -1996,6 +1996,48 @@ async fn a_remove_of_the_key_of_the_primaries_answers_its_place() {
     assert_eq!(json(&body)["keys"][0]["used_by"], places);
 }
 
+/// Through the real router, a `DELETE` of a key that only a profile of a secondary catalog zone
+/// names, for the primaries of its members, answers 409 `tsig-key-in-use` with the place of the
+/// profile in the file of the catalog, and the list names it in `used_by`. A member that takes the
+/// key names no place. It reaches no task. Break: `KeyUses::of` that skips the tables.
+#[tokio::test]
+async fn a_remove_of_the_key_of_a_profile_answers_its_place() {
+    let (_dir, state, manager, token, script) = served_listing(&["group.key"]);
+    applied(
+        &manager,
+        "profiles",
+        vec![
+            created(
+                "zones/catalog/zone.toml",
+                "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+                 primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n\
+                 [[group]]\nname = \"g\"\nprimary_key = \"Group.Key\"\n",
+            ),
+            created(
+                "zones/shop/zone.toml",
+                "name = \"shop.partner.example\"\nkind = \"secondary\"\nmember_of = \
+                 \"catalog\"\nmember_label = \"xcagvnti\"\nmember_groups = [\"g\"]\n",
+            ),
+        ],
+    );
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (status, _, body) = call(
+        &router,
+        request("DELETE", "/api/tsig-keys/group.key", proof, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body = json(&body);
+    assert_eq!(body["type"], "/problems/tsig-key-in-use");
+    let places = serde_json::json!([{"zone": "catalog", "setting": "group[0].primary_key"}]);
+    assert_eq!(body["used_by"], places);
+    assert!(script.seen().is_empty(), "no task met the refused remove");
+    let (status, _, body) = call(&router, request("GET", "/api/tsig-keys", proof, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["keys"][0]["used_by"], places);
+}
+
 /// An update of `home.arpa` that adds `a.home.arpa` A 192.0.2.9, signed by `key` over TCP.
 fn update_of_key(key: &str) -> config::Command {
     let apex = b"\x04home\x04arpa\x00";

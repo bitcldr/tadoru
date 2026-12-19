@@ -39,17 +39,22 @@ pub(super) const KEYS_BYTES: usize = 256 * 1024;
 /// The most settings that the uses of every key of one list hold together: one for each name of a
 /// key in each rule of transfers, in `server.toml` and in the `zone.toml` of each zone, in each
 /// rule of updates with `key` of each zone, in each rule of `[[update.forward]]` of each zone, one
-/// for the `notify_key` of each file, and one for the `primary_key` of each zone.
-pub(super) const MOST_USES: usize =
-    (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS
-        + zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS
-        + zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS
-        + (zone::MAX_ZONES + 1)
-        + zone::MAX_ZONES;
+/// for the `notify_key` of each file, and one for the `primary_key` of each zone. Each zone can be
+/// a secondary catalog zone too, whose `[member]` and profiles name the keys of their rules, at
+/// most `MAX_PROFILE_KEYS` together, and a `notify_key` and a `primary_key` each.
+pub(super) const MOST_USES: usize = (zone::MAX_ZONES + 1)
+    * zone::TransferRules::MAX_RULES
+    * zone::TransferRule::MAX_KEYS
+    + zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS
+    + zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS
+    + (zone::MAX_ZONES + 1)
+    + zone::MAX_ZONES
+    + zone::MAX_ZONES * (config::zones::MAX_PROFILE_KEYS + 2 * (1 + config::zones::MAX_PROFILES));
 
-/// The longest setting that names a key. A setting of the rules of updates, whose index has up to
-/// [`super::reply::INDEX_DIGITS`] digits, is no longer.
-const LONGEST_SETTING: &str = "zones.transfer.allow[15].key";
+/// The longest setting that names a key: a rule of a profile of a secondary catalog zone. A setting
+/// of the rules of updates, whose index has up to [`super::reply::INDEX_DIGITS`] digits, is no
+/// longer.
+const LONGEST_SETTING: &str = "group[15].transfer.allow[15].key";
 
 const _: () = assert!(
     "update.allow[".len() + super::reply::INDEX_DIGITS + "].key".len() <= LONGEST_SETTING.len()

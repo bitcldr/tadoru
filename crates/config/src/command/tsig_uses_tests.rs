@@ -309,3 +309,73 @@ fn the_key_of_the_primaries_is_named_in_both_reads() {
         [KeyRole::Notify, KeyRole::Primaries]
     );
 }
+
+/// A secondary catalog zone names the keys of its own copy and those of its tables, each at its
+/// place in its file, a profile that makes no member included: its own rules, its `primary_key`,
+/// then the rules, `notify_key` and `primary_key` of `[member]`, then of each profile. A member
+/// names the keys of its own file alone, and not those that it takes from its catalog. Both reads
+/// give the same places, and each place its role. Breaks: the snapshot that lists a taken key at
+/// the member, and the read of the generation that skips the profiles.
+#[test]
+fn the_keys_of_the_tables_of_a_catalog_are_named_in_both_reads() {
+    let (_dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager.with_live(Arc::clone(&live));
+    let catalog = "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+                   primaries = [\"192.0.2.53\"]\nmember_names = [\"partner.example\"]\n\
+                   primary_key = \"xfr.example\"\n\n[[transfer.allow]]\nkey = [\"xfr.example\"]\n\n\
+                   [member]\nprimary_key = \"XFR.example\"\n\n[[member.transfer.allow]]\n\
+                   from = [\"192.0.2.1\"]\n\n[[member.transfer.allow]]\nkey = [\"other.example\", \
+                   \"xfr.example\"]\n\n[[group]]\nname = \"off\"\ntake = false\n\
+                   notify_key = \"xfr.example\"\n";
+    let member = |label: &str, own: &str| {
+        format!(
+            "name = \"{label}.partner.example\"\nkind = \"secondary\"\n\
+             member_of = \"catalog\"\nmember_label = \"{label}\"\n{own}"
+        )
+    };
+    let batch = Payload::Batch(vec![
+        created("zones/catalog/zone.toml", catalog),
+        created("zones/shop/zone.toml", &member("shop", "")),
+        created(
+            "zones/own/zone.toml",
+            &member("own", "primary_key = \"xfr.example\"\n"),
+        ),
+    ]);
+    let applied = manager.submit(command("uses", batch), 100).unwrap();
+    let of_snapshot = KeyUses::of(&live.snapshot());
+    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    assert_eq!(of_snapshot, of_files);
+    let places = of_files.of_key(&named("xfr.example"));
+    assert_eq!(
+        places,
+        [
+            at(Some("catalog"), "transfer.allow[0].key"),
+            at(Some("catalog"), "primary_key"),
+            at(Some("catalog"), "member.transfer.allow[1].key"),
+            at(Some("catalog"), "member.primary_key"),
+            at(Some("catalog"), "group[0].notify_key"),
+            at(Some("own"), "primary_key"),
+        ]
+    );
+    let snapshot = live.snapshot();
+    let roles: Vec<(KeyRole, bool)> = places
+        .iter()
+        .map(|place| (place.role(&snapshot), place.profile()))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            (KeyRole::Rule, false),
+            (KeyRole::Primaries, false),
+            (KeyRole::Rule, true),
+            (KeyRole::Primaries, true),
+            (KeyRole::Notify, true),
+            (KeyRole::Primaries, false),
+        ]
+    );
+    assert_eq!(
+        of_files.of_key(&named("other.example")),
+        [at(Some("catalog"), "member.transfer.allow[1].key")]
+    );
+}

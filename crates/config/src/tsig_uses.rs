@@ -24,7 +24,9 @@ pub struct KeyUse {
     /// The setting, as it is spelled in its file: the rule that names the key, such as
     /// `transfer.allow[0].key`, `update.allow[0].key` or `update.forward[0].key`, or
     /// `zones.transfer.allow[0].key` in `server.toml`, the key of a NOTIFY, `notify_key` or
-    /// `zones.notify_key`, or the key of the primaries of a secondary, `primary_key`.
+    /// `zones.notify_key`, or the key of the primaries of a secondary, `primary_key`. A secondary
+    /// catalog zone names the keys of its tables too, such as `member.primary_key`,
+    /// `group[1].notify_key` or `group[0].transfer.allow[2].key`.
     pub setting: String,
 }
 
@@ -54,11 +56,19 @@ impl KeyUse {
                 from: self.forward_from(at, snapshot),
             };
         }
-        match self.setting.as_str() {
-            ZONE_NOTIFY | SERVER_NOTIFY => KeyRole::Notify,
-            ZONE_PRIMARIES => KeyRole::Primaries,
+        // A setting of a table of a secondary catalog zone ends as the setting of a zone does.
+        match self.setting.rsplit('.').next() {
+            Some(ZONE_NOTIFY) => KeyRole::Notify,
+            Some(ZONE_PRIMARIES) => KeyRole::Primaries,
             _ => KeyRole::Rule,
         }
+    }
+
+    /// Whether the setting is of `[member]` or of a `[[group]]` of a secondary catalog zone, which
+    /// a member takes where it names none of its own.
+    pub fn profile(&self) -> bool {
+        self.zone.is_some()
+            && (self.setting.starts_with("member.") || self.setting.starts_with("group["))
     }
 
     /// Whether the rule `at` of `[[update.forward]]` of the zone of the setting has `from` in
@@ -126,7 +136,9 @@ impl KeyUses {
             .collect();
         zones.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
         for zone in zones {
-            if let Some(rules) = zone.overrides().transfer() {
+            // A member names the rules and the keys of its own file, and its catalog names those
+            // of its tables.
+            if let Some(rules) = zone.overrides().transfer_written() {
                 uses.add(Some(zone.id()), ZONE_RULES, rules);
             }
             if let Some(policy) = zone.policy() {
@@ -137,9 +149,15 @@ impl KeyUses {
                 let keys = rules.rules().iter().map(TransferRule::keys);
                 uses.add_keys(Some(zone.id()), FORWARD_RULES, keys);
             }
-            uses.add_notify(Some(zone.id()), ZONE_NOTIFY, zone.overrides().notify_key());
-            let primaries = zone.overrides().notifiers().and_then(zone::Notifiers::key);
+            let notify = zone.overrides().notify_key_written();
+            uses.add_notify(Some(zone.id()), ZONE_NOTIFY, notify);
+            let primaries = zone.overrides().primary_key_written();
             uses.add_notify(Some(zone.id()), ZONE_PRIMARIES, primaries);
+            if let Some(catalog) = snapshot.secondary_catalogs.get(zone.id()) {
+                for place in crate::zones::profile_keys(catalog) {
+                    uses.add_place(Some(zone.id()), place.setting, place.key);
+                }
+            }
         }
         uses
     }
@@ -189,8 +207,46 @@ impl KeyUses {
             uses.add_notify(Some(&id), ZONE_NOTIFY, key.as_ref());
             let key = notify_key_in(&path, ZONE_PRIMARIES, table.get(ZONE_PRIMARIES))?;
             uses.add_notify(Some(&id), ZONE_PRIMARIES, key.as_ref());
+            for (place, settings) in profiles_in(&path, &table)? {
+                uses.add_profile(&id, &path, &place, &settings)?;
+            }
         }
         Ok(uses)
+    }
+
+    /// The places of `settings`, the table `place` (`member` or `group[i]`) of the `zone.toml` at
+    /// `path` of the zone `id`, through the readers of the file, in the order of
+    /// [`crate::zones::profile_keys`]: its rules, then `notify_key`, then `primary_key`.
+    fn add_profile(
+        &mut self,
+        id: &ZoneId,
+        path: &Path,
+        place: &str,
+        settings: &raw::MemberSettings,
+    ) -> Result<(), ConfigError> {
+        let rules = format!("{place}.{ZONE_RULES}");
+        if let Some(read) = crate::transfer::rules_of(path, &rules, settings.transfer.as_ref())? {
+            self.add(Some(id), &rules, &read);
+        }
+        for (key, text) in [
+            (ZONE_NOTIFY, settings.notify_key.as_deref()),
+            (ZONE_PRIMARIES, settings.primary_key.as_deref()),
+        ] {
+            let setting = format!("{place}.{key}");
+            if let Some(text) = text {
+                let name = crate::notify::key_of_text(path, &setting, text)?;
+                self.add_place(Some(id), setting, &name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The place `setting` of the file of `zone`, which names `key`.
+    fn add_place(&mut self, zone: Option<&ZoneId>, setting: String, key: &Name<'static>) {
+        self.by_key.entry(folded(key)).or_default().push(KeyUse {
+            zone: zone.cloned(),
+            setting,
+        });
     }
 
     /// The places that name `name`, in any case. Empty where no rule names it.
@@ -232,6 +288,35 @@ impl KeyUses {
             }
         }
     }
+}
+
+/// The tables `[member]` and each `[[group]]` of the `zone.toml` `table` at `path`, each read as
+/// `raw::MemberSettings` and named by its place, in the order of the file. Only the tables are
+/// read.
+fn profiles_in(
+    path: &Path,
+    table: &toml::Table,
+) -> Result<Vec<(String, raw::MemberSettings)>, ConfigError> {
+    let read = |place: &str, value: &toml::Value| -> Result<raw::MemberSettings, ConfigError> {
+        value
+            .clone()
+            .try_into()
+            .map_err(|error: toml::de::Error| ConfigError::invalid(path, place, error.to_string()))
+    };
+    let mut out = Vec::new();
+    if let Some(member) = table.get("member") {
+        out.push((String::from("member"), read("member", member)?));
+    }
+    if let Some(groups) = table.get("group") {
+        let groups = groups
+            .as_array()
+            .ok_or_else(|| ConfigError::invalid(path, "group", "is not a list of tables"))?;
+        for (at, group) in groups.iter().enumerate() {
+            let place = format!("group[{at}]");
+            out.push((place.clone(), read(&place, group)?));
+        }
+    }
+    Ok(out)
 }
 
 /// The wire octets of `name` in lower case, the key of the map.

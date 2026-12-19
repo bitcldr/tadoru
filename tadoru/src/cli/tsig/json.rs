@@ -24,7 +24,7 @@ const MEMBERS: usize = 64;
 /// The most values in one answer. The largest list holds three at the top, eight for each of 256
 /// keys (its object and its seven members), and three for each of its settings of `used_by` (its
 /// object, `zone` and `setting`).
-const VALUES: usize = 200_000;
+const VALUES: usize = 250_000;
 
 const _: () = assert!(3 + tadoru_core::TsigKeys::MAX * 8 + 3 * super::online::MOST_USES <= VALUES);
 

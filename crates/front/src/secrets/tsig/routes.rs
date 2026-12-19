@@ -236,6 +236,9 @@ fn may_be_gone(answer: &KeyAnswer) -> bool {
 /// while the key goes, either this read sees the revision or the revision sees the set without the
 /// key, and a revision that names a removed key always warns.
 ///
+/// A setting of `[member]` or of a `[[group]]` of a secondary catalog zone warns once, each rule at
+/// its own index, in the words of the warning of a revision, after the files.
+///
 /// A file warns once for its rules, once for the key of its NOTIFY and once for the key of its
 /// primaries, each in the words of the warning of a revision, so the words of a NOTIFY and of the
 /// primaries say what stops. A rule of `[[update.forward]]` with `from` gives no warning here:
@@ -246,7 +249,17 @@ fn named_after_remove(live: &config::Live, name: &Name<'static>) {
     let snapshot = live.snapshot();
     let uses = config::tsig_uses::KeyUses::of(&snapshot);
     let mut files: Vec<(Option<&zone::ZoneId>, KeyRole)> = Vec::new();
+    let mut profiles: Vec<(&zone::ZoneId, String)> = Vec::new();
     for place in uses.of_key(name) {
+        // A place of `[member]` or of a `[[group]]` warns in the words of the revision, once for
+        // each setting, each rule at its own index.
+        if let (true, Some(zone)) = (place.profile(), place.zone.as_ref()) {
+            let setting = place.setting.clone();
+            if !profiles.contains(&(zone, setting.clone())) {
+                profiles.push((zone, setting));
+            }
+            continue;
+        }
         // A rule of `[[update.forward]]` of `key` alone warns in the words of a rule, once with
         // the other rules of its file, and one with `from` does not warn.
         let role = match place.role(&snapshot) {
@@ -267,6 +280,10 @@ fn named_after_remove(live: &config::Live, name: &Name<'static>) {
                 config::transfer::unheld(zone, name)
             }
         };
+        tracing::warn!(target: TARGET, key = %shown(name), "{words}");
+    }
+    for (catalog, setting) in profiles {
+        let words = config::transfer::unheld_member(catalog, &setting, name);
         tracing::warn!(target: TARGET, key = %shown(name), "{words}");
     }
 }
