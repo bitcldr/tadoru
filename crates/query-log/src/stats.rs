@@ -27,6 +27,8 @@ mod top;
 mod view;
 
 #[cfg(test)]
+mod allocations_top_tests;
+#[cfg(test)]
 mod body_tests;
 #[cfg(test)]
 mod catalog_tests;

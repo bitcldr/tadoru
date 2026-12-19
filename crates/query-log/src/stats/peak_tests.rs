@@ -4,8 +4,8 @@
 //!
 //! A counting allocator replaces the global one of the test binary of the crate. It counts only
 //! on a thread that turned it on, so every other test allocates as before. A process that runs one
-//! test alone can also count every thread at once. To read the counts,
-//! run `cargo test -p query-log --lib -- stats::peak_tests --nocapture`.
+//! test alone can also count every thread at once, and a thread can count its blocks apart. To
+//! read the counts, run `cargo test -p query-log --lib -- stats::peak_tests --nocapture`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -27,6 +27,9 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static HELD: Cell<i64> = const { Cell::new(0) };
     static MOST: Cell<i64> = const { Cell::new(0) };
+    /// Whether this thread counts the blocks that it allocates, into [`BLOCKS`].
+    static COUNT_BLOCKS: Cell<bool> = const { Cell::new(false) };
+    static BLOCKS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Whether every thread counts, into [`ALL_HELD`] and [`ALL_MOST`].
@@ -50,6 +53,13 @@ fn count(bytes: i64) {
     }
 }
 
+/// Count one block more on this thread, an allocation or a move of one, where it counts them.
+fn block() {
+    if COUNT_BLOCKS.with(Cell::get) {
+        BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
+    }
+}
+
 /// The size of `layout` as a count.
 fn size(layout: Layout) -> i64 {
     i64::try_from(layout.size()).unwrap_or(i64::MAX)
@@ -60,6 +70,7 @@ fn size(layout: Layout) -> i64 {
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        block();
         count(size(layout));
         // SAFETY: the caller holds the contract of `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
@@ -72,6 +83,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        block();
         count(i64::try_from(new_size).unwrap_or(i64::MAX) - size(layout));
         // SAFETY: the caller holds the contract of `GlobalAlloc::realloc`.
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -101,6 +113,19 @@ pub(crate) fn most_of_all<T>(run: impl FnOnce() -> T) -> (T, i64) {
     let out = run();
     ALL.store(false, Ordering::SeqCst);
     (out, ALL_MOST.load(Ordering::Relaxed))
+}
+
+/// Count from zero the blocks that this thread allocates, until [`blocks_counted`].
+pub(crate) fn count_blocks() {
+    BLOCKS.with(|blocks| blocks.set(0));
+    COUNT_BLOCKS.with(|on| on.set(true));
+}
+
+/// The blocks that this thread allocated since [`count_blocks`], each move of a block one more,
+/// and the count stops.
+pub(crate) fn blocks_counted() -> u64 {
+    COUNT_BLOCKS.with(|on| on.set(false));
+    BLOCKS.with(Cell::get)
 }
 
 /// The most bytes that this thread held while [`most_of`] counts, so far.
