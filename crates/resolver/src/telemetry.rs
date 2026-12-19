@@ -176,6 +176,17 @@ pub const THROTTLED: &str = "dns_throttled_addresses_total";
 /// average to reply.
 pub const HEDGED: &str = "dns_hedged_queries_total";
 
+/// Queries that the walk sent for a zone below the root, labelled by `purpose`: `answer` for the
+/// question of the walk, `lookup` for the address of a name server, and `chain` for a question of
+/// the chain of trust. Counted as the query log counts the queries of a step:
+/// those that the exchange charged, so a truncated datagram and the stream after it count two, and
+/// a try that failed before it left counts with its exchange. An exchange that sent nothing and
+/// heard nothing is no step, and counts nothing. It counts when the step is recorded, at the end
+/// of its exchange. It reads the zone of the exchange, not the address of the server, so a query
+/// for the root zone, a reply of the local copy of the root and a question to a forwarder count
+/// nothing here, and a query for a zone below the root counts at any address.
+pub const BELOW_ROOT_QUERIES: &str = "dns_below_root_queries_total";
+
 /// Queries the walk sent with an EDNS Client Subnet option (RFC 7871).
 pub const ECS_SENT: &str = "dns_ecs_sent_total";
 
@@ -311,6 +322,7 @@ mod tests {
         LOCAL_ROOT_ANSWERS,
         LOCAL_ROOT_FALLBACKS,
         LOCAL_ROOT_WITHDRAWALS,
+        BELOW_ROOT_QUERIES,
         TSIG_REPLIES,
     ];
     const ALL: &[&str] = &[
@@ -342,6 +354,7 @@ mod tests {
         LOCAL_ROOT_WITHDRAWALS,
         LOCAL_ROOT_IN_USE,
         LOCAL_ROOT_SERIAL,
+        BELOW_ROOT_QUERIES,
         TSIG_REPLIES,
     ];
 
@@ -423,6 +436,7 @@ mod tests {
         assert_eq!(LOCAL_ROOT_WITHDRAWALS, "dns_local_root_withdrawals_total");
         assert_eq!(LOCAL_ROOT_IN_USE, "dns_local_root_in_use");
         assert_eq!(LOCAL_ROOT_SERIAL, "dns_local_root_serial");
+        assert_eq!(BELOW_ROOT_QUERIES, "dns_below_root_queries_total");
         assert_eq!(TSIG_REPLIES, "dns_tsig_replies_total");
     }
 

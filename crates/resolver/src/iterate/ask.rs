@@ -9,6 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant as StdInstant};
 
 use dns_proto::{Message, Name};
+use metrics::counter;
 use tokio::time::Instant;
 
 use super::group::Member;
@@ -20,11 +21,12 @@ use crate::allowance::{Allowance, BoundStep, Reserved};
 use crate::client::{Exchange, OnMismatch};
 use crate::delegation::Delegation;
 use crate::error::UpstreamError;
-use crate::path::Outcome;
+use crate::path::{Outcome, Purpose};
 use crate::request::Request;
 use crate::resolution::{error_outcome, outcome_of};
 use crate::selection::Server;
 use crate::step::{Asked, Query, Step};
+use crate::telemetry::BELOW_ROOT_QUERIES;
 use crate::upstream::UpstreamProtocol;
 use crate::walk::{Bound, Walk};
 
@@ -938,4 +940,20 @@ impl<'z> Round<'z> {
             },
         }
     }
+}
+
+/// Count `queries`, which an exchange with a server of `zone` charged for `purpose`, where `zone` is
+/// below the root. A query for the root zone counts nothing here, whatever the address of its
+/// server. Each label is a literal, so the count allocates nothing.
+pub(super) fn sent_below_root(zone: &Name<'_>, purpose: Purpose, queries: u32) {
+    if zone.is_root() {
+        return;
+    }
+    let counter = match purpose {
+        Purpose::Answer => counter!(BELOW_ROOT_QUERIES, "purpose" => "answer"),
+        Purpose::Lookup => counter!(BELOW_ROOT_QUERIES, "purpose" => "lookup"),
+        Purpose::Chain => counter!(BELOW_ROOT_QUERIES, "purpose" => "chain"),
+        Purpose::Probe => counter!(BELOW_ROOT_QUERIES, "purpose" => "probe"),
+    };
+    counter.increment(u64::from(queries));
 }

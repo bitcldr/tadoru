@@ -945,6 +945,8 @@ impl Iteration {
             .seeing(seen)
             .tracing(path.nested())
             .fetching_chain();
+        // A chain question of another driver, so its steps and its count are those of a chain.
+        walk.replace_purpose(Purpose::Chain);
         let resolved = self.walk(&mut walk, request, deadline, None).await;
         path.absorb(walk.take_path(), Purpose::Answer);
         Ok((reply_of(request, resolved?), walk.replace_copy(None)))
@@ -1189,6 +1191,11 @@ impl Iteration {
         // validated, so the chase that validates it spends from what is left. The first version
         // never charged it, and the chase could take a walk past its bound. Found by review.
         walk.charge(socket, &request.question, exchange.used);
+        // The exchange is a step of the walk, whose path is off, so its queries count as those of
+        // every step do.
+        if let Some(step) = Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, now.elapsed()) {
+            step.record(&mut walk, zone.apex(), request, outcome_of(&exchange.reply));
+        }
         let reply = exchange.reply.ok()?;
         let asked = Asked {
             name: &request.question.name,
@@ -3678,7 +3685,8 @@ impl Exchanged {
     }
 
     /// Record it in the path of `walk` as `outcome`: the question of `asking`, sent to a server
-    /// of `zone`, with the purpose the walk has now.
+    /// of `zone`, with the purpose the walk has now. Each step counts its queries where `zone` is
+    /// below the root, whether the path records or not.
     fn record(self, walk: &mut Walk, zone: &Name<'_>, asking: &Request<'_>, outcome: Outcome) {
         let purpose = walk.purpose();
         self.record_as(walk, zone, asking, outcome, purpose);
@@ -3694,6 +3702,7 @@ impl Exchanged {
         outcome: Outcome,
         purpose: Purpose,
     ) {
+        ask::sent_below_root(zone, purpose, self.queries);
         walk.path_mut().record(|| crate::path::Step {
             server: tadoru_core::Destination::Address(self.server),
             protocol: self.protocol,

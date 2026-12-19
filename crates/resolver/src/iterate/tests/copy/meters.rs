@@ -56,6 +56,27 @@ impl Meters {
     fn withdrawals(&self) -> u64 {
         self.value("dns_local_root_withdrawals_total")
     }
+
+    /// Every series of the queries below the root, as the exporter writes them, in the order of
+    /// their text.
+    fn every_below_root(&self) -> Vec<String> {
+        self.handle
+            .render()
+            .lines()
+            .filter(|line| line.starts_with("dns_below_root_queries_total{"))
+            .map(String::from)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// The sum of the queries below the root over every purpose.
+    fn below_root(&self) -> u64 {
+        self.every_below_root()
+            .iter()
+            .map(|line| line.rsplit(' ').next().unwrap().parse::<f64>().unwrap() as u64)
+            .sum()
+    }
 }
 
 /// Each reply that the walk takes from the copy counts once, and no question falls back: a walk
@@ -301,4 +322,70 @@ async fn a_question_asked_again_counts_no_second_fallback() {
         "{:?}",
         meters.every_fallback()
     );
+}
+
+/// With the copy in force, a walk of `www.com` counts the queries that the server of `com` heard,
+/// and no more: the question as `answer` and the keys of `com` as `chain`, one each, with no
+/// lookup. The referral, the keys of the root and the DS set of `com` come from the copy, which
+/// counts nothing here. Then a TLD that does not exist gets NXDOMAIN from the copy with no query at
+/// all: no series moves, and neither server hears anything. Breaks: no count in `record_as`.
+/// Count a reply of the copy. Every query counted as `answer`.
+#[tokio::test]
+async fn a_walk_on_the_copy_counts_only_the_queries_below_the_root() {
+    let meters = Meters::new();
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(scratch.com.queries(), 2, "the question and the keys of com");
+    assert_eq!(
+        meters.every_below_root(),
+        [
+            "dns_below_root_queries_total{purpose=\"answer\"} 1",
+            "dns_below_root_queries_total{purpose=\"chain\"} 1",
+        ]
+    );
+    let heard = scratch.com.queries();
+    let walked = walk(&namespace, "no-such-tld", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+    assert_eq!(meters.below_root(), 2);
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(scratch.com.queries(), heard);
+}
+
+/// With no copy, the walk of `www.com` asks the root servers and the server of `com`, and only the
+/// queries that the server of `com` heard count. Break: count the queries to the root servers too.
+#[tokio::test]
+async fn the_queries_to_the_root_servers_count_nothing_below_the_root() {
+    let meters = Meters::new();
+    let scratch = Scratch::new().await;
+    let slot = LocalRoot::new();
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert!(scratch.root.queries() > 0);
+    assert!(scratch.com.queries() > 0);
+    assert_eq!(meters.below_root(), scratch.com.queries() as u64);
+}
+
+/// The probe of a negative trust anchor at `com`, with the copy in force: the walk of the probe
+/// and the query of the probe to each server of `com` count, as many as the server heard. Break:
+/// no step and no count in `probe_step`.
+#[tokio::test]
+async fn the_probe_of_a_tld_counts_its_queries_below_the_root() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let meters = Meters::new();
+    let states = namespace
+        .iteration
+        .probe(&name("com"), Instant::now() + Duration::from_secs(3))
+        .await;
+    assert_eq!(states, [Some(Validation::Secure), Some(Validation::Secure)]);
+    let heard = scratch.com.queries() as u64;
+    assert!(heard >= 2, "the walk and the probe of com");
+    assert_eq!(meters.below_root(), heard);
+    assert_eq!(scratch.root.queries(), 0);
 }

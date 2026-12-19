@@ -5,6 +5,7 @@ mod alias_denial;
 mod alias_trust;
 mod ask_paths;
 mod bare;
+mod below_root;
 mod copy;
 mod fallback;
 mod forwarded;

@@ -105,6 +105,8 @@ ROOT_SUBNET=192.0.2.0/24
 ROOT_GATEWAY=192.0.2.254
 # Where this server gives its metrics, on loopback.
 METRICS_PORT=5303
+# The counter of the queries that the walk sends to a name server below the root.
+BELOW_ROOT=dns_below_root_queries_total
 # The most seconds from the stop of BIND to the expiry of the copy: the expire of 70 seconds after
 # the last check, which comes each minute, and the slack of a retry.
 EXPIRY_BOUND=120
@@ -219,7 +221,8 @@ start_fake_roots() {
 }
 
 # This server, with the scratch root as its local root from BIND, the fake root servers as its
-# hints, the key of the scratch root as its one trust anchor, and the least timers of [zones].
+# hints, the key of the scratch root as its one trust anchor, and the least timers of [zones]. The
+# walk asks over IPv4 alone, so no query of the control of step 2 goes to the IPv6 glue of ns.com.
 start_with_local_root() {
 	mkdir -p "$SCRATCH/config/zones/root" "$SCRATCH/state" "$SCRATCH/run"
 	printf 'listen = ["127.0.0.1:%s"]\nallow_recursion = ["127.0.0.0/8", "::1/128"]\nmetrics_listen = "127.0.0.1:%s"\nclock_grace_minutes = 0\n' \
@@ -228,6 +231,7 @@ start_with_local_root() {
 		echo 'resolution = "recurse"'
 		echo "root_hints = [\"${FAKE_ROOTS[0]}\", \"${FAKE_ROOTS[1]}\"]"
 		echo 'qname_minimization = "off"'
+		echo 'ipv6 = "disabled"'
 		echo
 		echo '[zones]'
 		echo 'min_refresh = 60'
@@ -258,20 +262,44 @@ quiet_for() {
 # Both counts of the fake root servers stay as they are, and so do dns_upstream_queries_total and
 # dns_local_root_fallbacks_total, which counts each question of the root that the walk sends to
 # the root servers. dns_local_root_answers_total rises by one reply of the copy at least for each
-# question. No counter counts a query of the walk below the root, such as one to the server of a
-# TLD, so the run does not prove that there was none.
+# question. The counter of the queries below the root stays too, so the copy answered with no
+# query at all. A query counts when its exchange ends, at the latest a timeout of 2 seconds after
+# it left. So the window starts only once that counter held still for STILL seconds, and the quiet
+# check of the copy comes after that wait, so the window keeps its QUIET_WINDOW seconds. The last
+# check of the counter in the window waits STILL seconds too, so a late count of a query that the
+# answer did not wait for is seen.
+# Then the control of that counter: www.net. A takes the referral to net from the copy, and the
+# walk asks ns.net at 192.0.2.20, where no server answers on the internal network. That query
+# leaves and gets no reply, so the counter must rise. So a wrong name of the counter in this script
+# fails the run rather than reads as 0 before and after the window. The control comes after the
+# window, so its walk, which goes on to its deadline, adds nothing to the window.
 QUIET_WINDOW=15
+STILL=3
+
+# Whether the counter of the queries below the root holds still for STILL seconds.
+below_root_still() {
+	local before
+	before=$(metric_sum "$BELOW_ROOT")
+	sleep "$STILL"
+	[ "$(metric_sum "$BELOW_ROOT")" = "$before" ]
+}
+# Whether the counter held still, and then no try of the copy runs and the next is QUIET_WINDOW
+# seconds away at least.
+window_ready() { below_root_still && quiet_for "$QUIET_WINDOW"; }
+# Whether the counter of the queries below the root is above COUNT.
+below_root_above() { [ "$(metric_sum "$BELOW_ROOT")" -gt "$1" ]; }
 step_in_force() {
-	local before first second upstream fallbacks read tried
+	local before first second upstream fallbacks read tried below
 	before=$(queries_of "${ROOT_CONTAINERS[0]}")
 	root_answers "${FAKE_ROOTS[0]}" || fail "the fake root server at ${FAKE_ROOTS[0]} does not answer the control"
 	wait_for 5 queries_are "${ROOT_CONTAINERS[0]}" $((before + 1)) ||
 		fail "the count of the fake root server at ${FAKE_ROOTS[0]} went from $before to $(queries_of "${ROOT_CONTAINERS[0]}") for one query, so it cannot show a query of the walk"
 	echo "the control: one query to ${FAKE_ROOTS[0]} moved its count from $before to $((before + 1))"
 	# The refresh of the copy is 60 seconds, so a window of QUIET_WINDOW comes within a minute.
-	wait_for 75 quiet_for "$QUIET_WINDOW" ||
-		fail "no window of $QUIET_WINDOW seconds with no try of the copy came within 75 seconds: running '$(row_field root secondary.running)', next_check_at '$(row_field root secondary.next_check_at)'"
+	wait_for 75 window_ready ||
+		fail "no window of $QUIET_WINDOW seconds with no try of the copy, after $BELOW_ROOT held still for $STILL seconds, came within 75 seconds: running '$(row_field root secondary.running)', next_check_at '$(row_field root secondary.next_check_at)', $BELOW_ROOT $(metric_sum "$BELOW_ROOT")"
 	tried=$(row_field root secondary.last_try.at)
+	below=$(metric_sum "$BELOW_ROOT")
 	first=$(queries_of "${ROOT_CONTAINERS[0]}")
 	second=$(queries_of "${ROOT_CONTAINERS[1]}")
 	upstream=$(metric_sum dns_upstream_queries_total)
@@ -287,11 +315,20 @@ step_in_force() {
 		fail "dns_local_root_fallbacks_total went from $fallbacks to $(metric_sum dns_local_root_fallbacks_total) while the copy is in force"
 	[ "$(metric_sum dns_upstream_queries_total)" = "$upstream" ] ||
 		fail "dns_upstream_queries_total went from $upstream to $(metric_sum dns_upstream_queries_total) while the copy is in force"
+	# A query of the walk counts when its exchange ends, so a late count is seen after STILL seconds.
+	sleep "$STILL"
+	[ "$(metric_sum "$BELOW_ROOT")" = "$below" ] ||
+		fail "$BELOW_ROOT went from $below to $(metric_sum "$BELOW_ROOT") while the copy is in force, so the walk sent a query for a zone below the root"
 	[ "$(metric_sum dns_local_root_answers_total)" -ge $((read + 2)) ] ||
 		fail "dns_local_root_answers_total went from $read to $(metric_sum dns_local_root_answers_total) for two questions, so the walk did not read the copy for each"
 	quiet_for 0 && [ "$(row_field root secondary.last_try.at)" = "$tried" ] ||
 		fail "a try of the copy ran in the window of step 2, so the window does not hold the questions of the walk alone"
-	echo "this server: NXDOMAIN and the DS set of com with AD from the copy, which answered $(($(metric_sum dns_local_root_answers_total) - read)) replies, with no question to the root servers or to a forwarder, and no try of the copy in the window"
+	echo "this server: NXDOMAIN and the DS set of com with AD from the copy, which answered $(($(metric_sum dns_local_root_answers_total) - read)) replies, with no query at all: none to the root servers, none below the root and none to a forwarder, and no try of the copy in the window"
+	# The control of the counter of the queries below the root. The answer does not matter.
+	ask_ours www.net. A >/dev/null
+	wait_for 10 below_root_above "$below" ||
+		fail "$BELOW_ROOT stayed at $below after a question that the walk sends to ns.net at 192.0.2.20, so the run cannot show a query below the root"
+	echo "the control: www.net. A moved $BELOW_ROOT from $below to $(metric_sum "$BELOW_ROOT")"
 }
 
 # Steps 3 and 4: BIND stops, the copy expires, and after a flush the walk asks the fake root servers.

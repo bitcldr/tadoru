@@ -117,6 +117,7 @@ pub(crate) fn register() {
         resolver::MINIMISED => "Queries sent with a shortened name.",
         resolver::MINIMISATION_FALLBACKS => "Failed shortened queries retried once with the full name in relaxed mode.",
         resolver::HEDGED => "Queries also sent to a second name server because the first server is slow.",
+        resolver::BELOW_ROOT_QUERIES => "Queries that the walk sent for a zone below the root, as the query log counts them, by purpose: answer, lookup, or chain.",
         resolver::LAME_ANSWERS => "Replies from a name server that does not hold the zone it was asked about.",
         resolver::UNWALKABLE_ANSWERS => "Authoritative replies whose alias chain cannot be followed, by fault.",
         resolver::ALL_LAME => "Times every server of a zone reports that it does not hold that zone.",

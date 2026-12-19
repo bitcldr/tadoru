@@ -174,9 +174,10 @@ Then this server runs with that BIND as the one source of its local root, and th
   a Docker network of their own, `--internal`, with no port published: only this host and that
   network reach them. The run stops where a network of Docker already holds 192.0.2.0/24, and
   where this host gets no answer from either of them. It counts only the `query:` lines of a log.
-- This server gets `resolution = "recurse"`, the two fake root servers as `root_hints`, the key
-  of the scratch root as its one trust anchor, a local root whose `primaries` is BIND, the least
-  timers of `[zones]` (`min_refresh = 60`, `min_retry = 10`), and its metrics on 127.0.0.1:5303.
+- This server gets `resolution = "recurse"`, `ipv6 = "disabled"`, the two fake root servers as
+  `root_hints`, the key of the scratch root as its one trust anchor, a local root whose
+  `primaries` is BIND, the least timers of `[zones]` (`min_refresh = 60`, `min_retry = 10`), and
+  its metrics on 127.0.0.1:5303.
 - The copy goes in force within 30 seconds, at the serial of BIND. One query of the run to
   192.0.2.1 must raise its count by one, which shows that a count can move. The run then waits
   until no try of the copy runs and the next is 15 seconds away at least, and checks afterwards
@@ -184,8 +185,15 @@ Then this server runs with that BIND as the one source of its local root, and th
   `com. DS` gets its DS set with AD, each asked once, because a second time the cache answers.
   Neither count moves, nor do `dns_upstream_queries_total` and `dns_local_root_fallbacks_total`,
   which counts each question of the root that the walk sends to the root servers.
-  `dns_local_root_answers_total` rises by two at least. No counter counts a question of the walk
-  below the root, such as one to the server of a TLD, so the run cannot show that there was none.
+  `dns_below_root_queries_total` does not move either, so the copy answered with no query at all.
+  A query counts when its exchange ends. So the window starts only once that counter held still
+  for 3 seconds, before the check that no try of the copy runs, and the window keeps its 15
+  seconds. The last check of that counter waits 3 seconds too, so it sees the late count of a
+  query that an answer did not wait for. `dns_local_root_answers_total` rises by two at least.
+- The control of `dns_below_root_queries_total` comes after the window. `www.net. A` takes the
+  referral to `net` from the copy, and the walk asks `ns.net` at 192.0.2.20, where no server
+  answers. That query leaves, so the counter must rise within 10 seconds. A wrong name of the
+  counter in the script then fails the run, rather than reading as 0 before and after the window.
 - BIND stops. The SOA has a refresh of 60, a retry of 10 and an expire of 70, so the copy expires
   within 120 seconds, and its row says `in_use` false with the reason `expired`. After
   `POST /api/cache/flush`, another TLD that does not exist gets NXDOMAIN with AD, now from the fake
