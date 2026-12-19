@@ -155,7 +155,7 @@ pub use node::without_whole_family_refusal;
 pub use blocking::Blocking;
 pub use certificate::{Acme, AcmeChallenge, AcmeSettings, CertificateSource, ChallengeKind};
 pub use defaults::ConfigFile;
-pub use edit::replaced_whole;
+pub use edit::{PROTECTED, TAKEN_OUT, replaced_whole};
 pub use error::{ConfigError, Rule};
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use live::{Live, Snapshot, Unserved};

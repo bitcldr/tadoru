@@ -1814,6 +1814,17 @@ the transfers of its members, and a profile with no `transfer` leaves them to `[
 `[zones]`. Where you wrote the file by hand with another table between a profile and its rules,
 `PATCH` refuses it with `422 invalid-configuration`: edit the whole file.
 
+A `PATCH` drops no key of a table that stays with no sign. A table of the file can hold
+`primary_key`, `notify_key`, or a `transfer` with a rule of `key`. A table sent whole that leaves it out is
+then refused with `422 invalid-configuration` at its place, such as `member.primary_key`. The
+table is `[member]`, or a profile of the same `name`. Send the setting with
+its value to keep it, or as `null` to take it out, such as `{"member": {"min_refresh": 600,
+"primary_key": null}}`. A profile is matched by its `name`, wherever it stands in the list. Some
+changes still drop a key, because you name them. A profile that the list leaves out goes with its
+keys, and so does a table sent as `null`. A profile sent under another `name` is a new profile with
+the keys that it sends. A sent `transfer` replaces the rules whole, so a rule that keeps `from` and
+loses `key` is a new rule.
+
 **What the read shows.** `GET /api/zones` gives a secondary catalog zone the `kind`
 `secondary_catalog`, and each member `made_by`, the id of its catalog. `member_of` stays the id of a
 catalog zone of this server that lists the zone. `GET /api/zones/{id}` of the catalog adds the

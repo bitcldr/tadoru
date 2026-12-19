@@ -834,6 +834,7 @@ a route refuses:
 | 422    | `invalid-zone`   | A convert to `kind` `secondary_catalog`, with `setting` `kind`                                          | Make the secondary catalog zone with `POST /api/zones`                                     |
 | 422    | `zone-key`       | `PATCH` of a key inside `member` or `group`, such as `member.query_from`. `setting` names the key     | Send `member` or `group` whole, as the read of the catalog gives it                       |
 | 422    | `invalid-configuration` | `PATCH` of `member` or `group` of a file whose layout was written by hand, such as another table between a profile and its rules | Edit the whole file with `tadoru config edit`                                    |
+| 422    | `invalid-configuration` | `PATCH` of `member` or `group` that leaves out a `primary_key`, a `notify_key` or a keyed `transfer` that the table of the file holds. `setting` names it, such as `member.primary_key` | Send the setting with its value to keep it, or as `null` to take it out |
 
 The release of a plan that waits, `POST /api/zones/{id}/catalog/release`, answers:
 

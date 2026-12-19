@@ -221,3 +221,113 @@ fn a_member_turns_its_key_with_its_profile() {
         "the key of b did not change"
     );
 }
+
+/// The newest row of a revision of `server`.
+fn newest_row(server: &Server) -> state::Recorded {
+    server
+        .manager()
+        .control
+        .revisions(None, 1)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+}
+
+/// The row of a change of `[member]` that takes `primary_key` out names the setting first, then
+/// the table without `taken_out`, and the file holds neither the key nor `taken_out`. Break: the
+/// summary of the raw value.
+#[test]
+fn the_row_of_a_change_names_the_key_taken_out() {
+    let server = Server::new("[member]\nprimary_key = \"m.key\"\n");
+    server
+        .revise(Payload::Set {
+            path: meta_path(&catalog_id()),
+            setting: String::from("member"),
+            value: String::from("{ min_refresh = 600, taken_out = [\"primary_key\"] }"),
+        })
+        .unwrap();
+    let row = newest_row(&server);
+    assert!(!row.summary.contains("taken_out"), "{}", row.summary);
+    assert!(
+        row.summary.starts_with(
+            "take out member.primary_key in zones/catalog-test/zone.toml, and set member to "
+        ),
+        "{}",
+        row.summary
+    );
+    let meta = server.meta(&catalog_id()).unwrap();
+    assert!(
+        !meta.contains("m.key") && !meta.contains("taken_out"),
+        "{meta}"
+    );
+    assert!(meta.contains("min_refresh = 600"), "{meta}");
+}
+
+/// A change of 16 profiles, each with 64 networks, takes out the key of the last one: its text
+/// passes the 4,096 octets of a row, and the stored row still names the key, before the table. In
+/// a batch, where the change comes after the cut of the members that the row shows, the row names
+/// the key first too. Breaks: the key after the table, and a batch that names the key of no member
+/// past its cut.
+#[test]
+fn a_long_change_keeps_the_key_taken_out_in_its_row() {
+    let profiles = |keyed: bool| -> String {
+        (0..16)
+            .map(|at| {
+                let key = match (keyed, at) {
+                    (true, 15) => "primary_key = \"last.key\"\n",
+                    _ => "",
+                };
+                format!("[[group]]\nname = \"g{at}\"\n{key}")
+            })
+            .collect()
+    };
+    let networks: Vec<String> = (0..64).map(|at| format!("\"10.{at}.0.0/16\"")).collect();
+    let tables: Vec<String> = (0..16)
+        .map(|at| {
+            let out = match at {
+                15 => ", taken_out = [\"primary_key\"]",
+                _ => "",
+            };
+            format!(
+                "{{ name = \"g{at}\", query_from = [{}]{out} }}",
+                networks.join(", ")
+            )
+        })
+        .collect();
+    let value = format!("[{}]", tables.join(", "));
+    assert!(value.len() > state::control::MAX_TEXT, "{}", value.len());
+    let server = Server::new(&profiles(true));
+    let set = |value: &str| Payload::Set {
+        path: meta_path(&catalog_id()),
+        setting: String::from("group"),
+        value: value.to_owned(),
+    };
+    server.revise(set(&value)).unwrap();
+    let row = newest_row(&server);
+    assert!(
+        row.summary
+            .starts_with("take out group[15].primary_key in zones/catalog-test/zone.toml"),
+        "{}",
+        &row.summary[..200.min(row.summary.len())]
+    );
+    assert!(!server.meta(&catalog_id()).unwrap().contains("last.key"));
+
+    let server = Server::new(&profiles(true));
+    let first = Payload::Set {
+        path: meta_path(&catalog_id()),
+        setting: String::from("max_members"),
+        value: String::from("40"),
+    };
+    server
+        .revise(Payload::Batch(vec![first, set(&value)]))
+        .unwrap();
+    let row = newest_row(&server);
+    assert!(
+        row.summary.starts_with(
+            "batch of 2, which take out group[15].primary_key in zones/catalog-test/zone.toml: "
+        ),
+        "{}",
+        &row.summary[..200.min(row.summary.len())]
+    );
+}

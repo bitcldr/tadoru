@@ -156,3 +156,19 @@ async fn a_secondary_catalog_takes_its_primary_key() {
     assert_eq!(key_in_force(&served), None);
     assert_eq!(read_key(&served, "catalog").await, Value::Null);
 }
+
+/// A member that takes the key of `[member]` of its catalog shows no `replication.primary_key`
+/// and no `replication.notify_key`: the keys are not in its file, so the row sent back writes
+/// none there. Break: the row of a member that shows the keys in force.
+#[tokio::test]
+async fn a_member_shows_no_key_of_its_catalog() {
+    let catalog = format!(
+        "{CATALOG}\n[member]\nprimary_key = \"member.key\"\nnotify_key = \"member.notify\"\n"
+    );
+    let served = served_with(Role::Operator, &[("catalog", &catalog), ("shop", MEMBER)]);
+    let (status, _, body) = call(&served.router(), get("/api/zones/shop")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let read: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(read["replication"]["primary_key"], Value::Null, "{read}");
+    assert_eq!(read["replication"]["notify_key"], Value::Null, "{read}");
+}

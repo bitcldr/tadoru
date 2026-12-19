@@ -66,6 +66,17 @@ const KEYS: &[&str] = &[
     "serial",
 ];
 
+/// The settings of a table that a change cannot drop with no sign: a key that the table of the
+/// file holds, or a `transfer` of the file with a rule of `key`, is refused where the sent table
+/// leaves it out and does not name it in [`TAKEN_OUT`]. The pins of a profile join it when a
+/// profile takes them.
+pub const PROTECTED: &[&str] = &["primary_key", "notify_key", "transfer"];
+
+/// The member of a sent table that names the settings of [`PROTECTED`] that the change takes out:
+/// the `null` members of a `PATCH` body, which the API writes here. No file holds it, since
+/// `raw::MemberSettings` refuses it, and the writer takes it out before it writes.
+pub const TAKEN_OUT: &str = "taken_out";
+
 /// The keys of one transfer rule, in the order of `raw::TransferAllow`. A profile refuses
 /// `encrypted` and `client_certificate` in this build, so they are written for the check of the
 /// file to refuse at their place, as `key` is.
@@ -93,7 +104,11 @@ pub(super) fn replace(
     which: Which,
     value: Option<&str>,
 ) -> Result<String, ConfigError> {
-    let entries = entries_of(file, which, value)?;
+    let mut entries = entries_of(file, which, value)?;
+    let taken_out = taken_out_of(file, which, &mut entries)?;
+    if value.is_some() {
+        no_silent_drop(file, text, which, &entries, &taken_out)?;
+    }
     let changed = written(file, text, which, value.map(|_| entries.as_slice()))?;
     // A table sent that checks to the one of the file, as a read sent back gives it, keeps the
     // file. An `Unset` takes the table out where the file holds one, also an empty one that
@@ -173,6 +188,10 @@ fn entries_of(
                 check_transfer(file, &format!("{place}.transfer"), value)?;
                 continue;
             }
+            // The names that the change takes out, which `taken_out_of` reads.
+            if key == TAKEN_OUT {
+                continue;
+            }
             // `take` says whether a profile makes the members of its group. `[member]` holds the
             // settings of every member, so it takes no `take`, not even the default: a write that
             // left `take = true` out would replace the table with one that the operator did not
@@ -201,6 +220,189 @@ fn entries_of(
         }
     }
     Ok(entries)
+}
+
+/// The place of the entry `at` of `which` in a sent body: `member`, or `group[at]`.
+fn place_of_entry(which: Which, at: usize) -> String {
+    match which {
+        Which::Member => String::from("member"),
+        Which::Group => format!("group[{at}]"),
+    }
+}
+
+/// The names of [`TAKEN_OUT`] of each entry, which this takes out of the entry. Each is a list of
+/// distinct names of [`PROTECTED`], none of which the entry also sends with a value. An entry with
+/// no such member takes out nothing.
+fn taken_out_of(
+    file: &Path,
+    which: Which,
+    entries: &mut [toml_edit::InlineTable],
+) -> Result<Vec<Vec<String>>, ConfigError> {
+    let mut out = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter_mut().enumerate() {
+        let place = format!("{}.{TAKEN_OUT}", place_of_entry(which, at));
+        let Some(value) = entry.remove(TAKEN_OUT) else {
+            out.push(Vec::new());
+            continue;
+        };
+        let shape = || {
+            refused(
+                file,
+                &place,
+                format!(
+                    "takes a list of the settings that the change takes out, each once, of {}",
+                    PROTECTED.join(", ")
+                ),
+            )
+        };
+        let mut names: Vec<String> = Vec::new();
+        for item in value.as_array().ok_or_else(shape)?.iter() {
+            let name = item.as_str().ok_or_else(shape)?;
+            if !PROTECTED.contains(&name) || names.iter().any(|seen| seen == name) {
+                return Err(shape());
+            }
+            if entry.contains_key(name) {
+                return Err(refused(
+                    file,
+                    &place,
+                    format!("names {name}, which the same table sends with a value"),
+                ));
+            }
+            names.push(name.to_owned());
+        }
+        out.push(names);
+    }
+    Ok(out)
+}
+
+/// The settings of [`PROTECTED`] that `table`, a table of the file, holds: each key, and a
+/// `transfer` that holds a rule of `key`.
+fn protected_in(table: &toml::Table) -> Vec<&'static str> {
+    PROTECTED
+        .iter()
+        .copied()
+        .filter(|setting| match *setting {
+            "transfer" => table
+                .get("transfer")
+                .and_then(|transfer| transfer.get("allow"))
+                .and_then(toml::Value::as_array)
+                .is_some_and(|rules| rules.iter().any(|rule| rule.get("key").is_some())),
+            key => table.contains_key(key),
+        })
+        .collect()
+}
+
+/// Refuse a change that leaves out a setting of [`PROTECTED`] that the table of `text`, the file
+/// as the base holds it, holds today, where the sent table does not name it in [`TAKEN_OUT`]. A
+/// profile is the profile of the file of the same `name`, octet by octet, wherever it stands in
+/// the list. A profile that the list leaves out goes, and so does a sent `transfer` in place of
+/// the one of the file: the client named both.
+fn no_silent_drop(
+    file: &Path,
+    text: &str,
+    which: Which,
+    entries: &[toml_edit::InlineTable],
+    taken_out: &[Vec<String>],
+) -> Result<(), ConfigError> {
+    // The base checked as a file of the set, so a text that does not read holds no table to keep.
+    let Ok(document) = toml::from_str::<toml::Table>(text) else {
+        return Ok(());
+    };
+    let empty = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let old = match which {
+            Which::Member => document.get("member").and_then(toml::Value::as_table),
+            Which::Group => {
+                let Some(name) = entry.get("name").and_then(toml_edit::Value::as_str) else {
+                    continue;
+                };
+                document
+                    .get("group")
+                    .and_then(toml::Value::as_array)
+                    .and_then(|profiles| {
+                        profiles.iter().find_map(|profile| {
+                            let profile = profile.as_table()?;
+                            (profile.get("name")?.as_str()? == name).then_some(profile)
+                        })
+                    })
+            }
+        };
+        let Some(old) = old else {
+            continue;
+        };
+        let named = taken_out.get(at).unwrap_or(&empty);
+        for setting in protected_in(old) {
+            if entry.contains_key(setting) || named.iter().any(|name| name == setting) {
+                continue;
+            }
+            let table = match (which, entry.get("name").and_then(toml_edit::Value::as_str)) {
+                (Which::Group, Some(name)) => format!("profile {name:?}"),
+                _ => String::from("[member]"),
+            };
+            return Err(refused(
+                file,
+                &format!("{}.{setting}", place_of_entry(which, at)),
+                format!(
+                    "{table} holds {setting} in the file, and this change leaves it out. Send it \
+                     with its value to keep it, or send it as null to take it out"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The tables of a `Set` of `setting` of the file at `path` to `value`, without [`TAKEN_OUT`], and
+/// the words of the settings that it takes out, such as "take out member.primary_key in
+/// zones/x/zone.toml". `None` where it is no `Set` of `member` or `group` of `zone.toml`, or takes
+/// nothing out.
+fn taken_out_of_set(
+    path: &Path,
+    setting: &str,
+    value: &str,
+) -> Option<(Which, Vec<toml_edit::InlineTable>, String)> {
+    let which = named(path, setting)?;
+    let mut entries = entries_of(path, which, Some(value)).ok()?;
+    let taken = taken_out_of(path, which, &mut entries).ok()?;
+    if taken.iter().all(Vec::is_empty) {
+        return None;
+    }
+    let places: Vec<String> = taken
+        .iter()
+        .enumerate()
+        .flat_map(|(at, names)| {
+            names
+                .iter()
+                .map(move |name| format!("{}.{name}", place_of_entry(which, at)))
+        })
+        .collect();
+    let words = format!("take out {} in {}", places.join(", "), path.display());
+    Some((which, entries, words))
+}
+
+/// The words of the settings that a `Set` takes out, as [`taken_out_summary`] starts with them, for
+/// a batch that names the `Set` with no words of its own. `None` where it takes nothing out.
+pub(crate) fn taken_out_places(path: &Path, setting: &str, value: &str) -> Option<String> {
+    taken_out_of_set(path, setting, value).map(|(_, _, words)| words)
+}
+
+/// The words of the audit row of a `Set` of `setting` of the file at `path` to `value`, where it
+/// is `member` or `group` of `zone.toml` and a table names settings in [`TAKEN_OUT`]: each setting
+/// that the change takes out first, so a cut of a long row keeps them, then the value without
+/// [`TAKEN_OUT`]. `None` for any other `Set`, whose words are those of its value.
+pub(crate) fn taken_out_summary(path: &Path, setting: &str, value: &str) -> Option<String> {
+    let (which, entries, words) = taken_out_of_set(path, setting, value)?;
+    let shown = match which {
+        Which::Member => entries.first()?.to_string(),
+        Which::Group => {
+            let mut list = toml_edit::Array::new();
+            for entry in entries {
+                list.push(toml_edit::Value::InlineTable(entry));
+            }
+            list.to_string()
+        }
+    };
+    Some(format!("{words}, and set {setting} to {}", shown.trim()))
 }
 
 /// Refuse a `transfer` that is not one table that holds at most `allow`, a list of rules, each
@@ -609,3 +811,8 @@ fn read_back(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "profiles/key_tests.rs"]
+mod key_tests;

@@ -424,15 +424,19 @@ pub struct ReplicationRow {
     pub notify: Option<Vec<String>>,
     /// The TSIG key that signs the NOTIFY of the zone: the `notify_key` of `zone.toml`, in lower
     /// case and without its last dot, such as `notify.example.com`. `null` where the file names
-    /// none, so the zone takes `zones.notify_key` of `server.toml`, and its NOTIFY goes unsigned
-    /// where that names none either. A zone whose key the server does not hold sends no NOTIFY.
+    /// none. The zone then takes `zones.notify_key` of `server.toml`, and a member of a secondary
+    /// catalog zone first the key of its profile or of `member` of its catalog. Its NOTIFY goes
+    /// unsigned where no place names one. A zone whose key the server does not hold sends no
+    /// NOTIFY. A member shows the key of its own file alone, not the key that it takes from its
+    /// catalog, so the row sent back writes no key there.
     #[schema(required = true)]
     pub notify_key: Option<String>,
     /// The TSIG key of the primaries of a secondary zone: the `primary_key` of `zone.toml`, in
     /// lower case and without its last dot, such as `xfr.example.com`. The zone signs its checks
     /// and its transfers with it, and takes a NOTIFY only where it signed it. `null` where the file
-    /// names none, and for a zone of another kind. A member of a secondary catalog zone shows the
-    /// key of its own file, since it never takes one of its catalog.
+    /// names none, and for a zone of another kind. A secondary catalog zone shows the key of its
+    /// own copy. A member of one shows the key of its own file alone, not the key that it takes
+    /// from `member` or a profile of its catalog, so the row sent back writes no key there.
     #[schema(required = true)]
     pub primary_key: Option<String>,
 }
@@ -1140,10 +1144,11 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
         notify: overrides
             .notify_written()
             .map(|list| list.targets().iter().map(ToString::to_string).collect()),
-        notify_key: overrides.notify_key().map(config::transfer::shown_key),
+        notify_key: overrides
+            .notify_key_written()
+            .map(config::transfer::shown_key),
         primary_key: overrides
-            .notifiers()
-            .and_then(zone::Notifiers::key)
+            .primary_key_written()
             .map(config::transfer::shown_key),
     }
 }

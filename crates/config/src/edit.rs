@@ -15,6 +15,8 @@ mod blocks;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod depth_tests;
 mod profiles;
+pub use profiles::{PROTECTED, TAKEN_OUT};
+pub(crate) use profiles::{taken_out_places, taken_out_summary};
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

@@ -1386,12 +1386,22 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
         // `member` and `group` of a secondary catalog zone go whole, with `transfer` as an object
         // inside each table: the writer of the file judges their shape.
         if config::replaced_whole(std::path::Path::new(file), setting) {
-            let Some(toml) = nested_as_value(value) else {
+            // The member that names the settings taken out is the server's own, made from the
+            // `null` members of a table alone, so a body cannot send it as intent.
+            if tables_of(value).any(|table| table.contains_key(config::TAKEN_OUT)) {
+                return Err(Problem::bad_request(format!(
+                    "{setting} holds {}, which is no setting of a table. Send a setting as null to \
+                     take it out",
+                    config::TAKEN_OUT
+                )));
+            }
+            let Some(mut toml) = nested_as_value(value) else {
                 return Err(Problem::bad_request(format!(
                     "{setting} was sent as a value this body cannot carry: null inside a list, or \
                      a number past what TOML holds"
                 )));
             };
+            mark_taken_out(&mut toml, value);
             members.push(Payload::Set {
                 path: PathBuf::from(file),
                 setting: setting.clone(),
@@ -1667,6 +1677,53 @@ fn holds_null(value: &serde_json::Value) -> bool {
 /// text that TOML then refused. Found by review.
 fn json_as_toml(value: &serde_json::Value) -> Option<String> {
     Some(json_as_value(value)?.to_string())
+}
+
+/// The objects of a body of `member` or `group`: the object of `member`, and each object of the
+/// list of `group`.
+fn tables_of(
+    value: &serde_json::Value,
+) -> impl Iterator<Item = &serde_json::Map<String, serde_json::Value>> {
+    let objects: Box<dyn Iterator<Item = &serde_json::Value>> = match value {
+        serde_json::Value::Array(items) => Box::new(items.iter()),
+        other => Box::new(std::iter::once(other)),
+    };
+    objects.filter_map(serde_json::Value::as_object)
+}
+
+/// Write into each table of `toml`, the TOML of `sent`, the settings of [`config::PROTECTED`] that
+/// its object of `sent` sends as `null`, as the member [`config::TAKEN_OUT`]. The writer of the
+/// file refuses to drop such a setting where the table does not name it so.
+fn mark_taken_out(toml: &mut toml_edit::Value, sent: &serde_json::Value) {
+    let mark = |table: &mut toml_edit::InlineTable, object: &serde_json::Map<String, _>| {
+        let names: toml_edit::Array = config::PROTECTED
+            .iter()
+            .filter(|setting| {
+                object
+                    .get(**setting)
+                    .is_some_and(serde_json::Value::is_null)
+            })
+            .copied()
+            .collect();
+        if !names.is_empty() {
+            table.insert(config::TAKEN_OUT, toml_edit::Value::Array(names));
+        }
+    };
+    match (toml, sent) {
+        (toml_edit::Value::InlineTable(table), serde_json::Value::Object(object)) => {
+            mark(table, object);
+        }
+        (toml_edit::Value::Array(list), serde_json::Value::Array(items)) => {
+            for (entry, item) in list.iter_mut().zip(items) {
+                if let (toml_edit::Value::InlineTable(table), serde_json::Value::Object(object)) =
+                    (entry, item)
+                {
+                    mark(table, object);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// One JSON value as a TOML value, an object as an inline table, with each key sent as `null`

@@ -248,6 +248,17 @@ pub struct MemberSettingsRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub notify_from: Option<Vec<String>>,
+    /// The TSIG key of the primaries of a member: it signs the checks and the transfers, and a
+    /// NOTIFY in must carry it. In lower case without the last dot. A `PATCH` that leaves it out of
+    /// a table that holds it is refused: send it as `null` to take it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub primary_key: Option<String>,
+    /// The TSIG key that signs the NOTIFY of a member, in lower case without the last dot. A `PATCH`
+    /// that leaves it out of a table that holds it is refused: send it as `null` to take it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub notify_key: Option<String>,
     /// `min_refresh` of a member, in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -280,6 +291,8 @@ impl MemberSettingsRow {
                 .map(|list| list.targets().iter().map(ToString::to_string).collect()),
             transfer: settings.transfer().map(ProfileTransferRow::of),
             notify_from: settings.notify_from().map(strings),
+            primary_key: settings.primary_key().map(config::transfer::shown_key),
+            notify_key: settings.notify_key().map(config::transfer::shown_key),
             min_refresh,
             max_refresh,
             min_retry,
@@ -715,6 +728,9 @@ pub(crate) fn health_of(
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod channel_tests;
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod patch_tests;

@@ -39,6 +39,9 @@
 //! - `member` and `group` of `zone.toml`, in any spelling ([`WHOLE_TABLES`]), take any value: an
 //!   object, a list, objects inside either at any depth. The `Set` holds the value sent, each
 //!   object as an inline table less its `null` keys, and the writer of the file judges its shape.
+//!   The object of `member`, and each object of the list of `group`, gain `taken_out`: the list of
+//!   its keys of [`PROTECTED`] sent as `null`, where it names one. A body that sends `taken_out` in
+//!   one of those objects is refused.
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
@@ -129,6 +132,50 @@ fn same(json: &Value, toml: &toml_edit::Value) -> bool {
 
 /// The tables of `zone.toml` that a `Set` replaces whole, by their key paths, written here by hand.
 pub const WHOLE_TABLES: [&str; 2] = ["member", "group"];
+
+/// The settings of a table that a `null` names as taken out, and the member that names them,
+/// written here by hand.
+pub const PROTECTED: [&str; 3] = ["primary_key", "notify_key", "transfer"];
+const TAKEN_OUT: &str = "taken_out";
+
+/// The objects of a value of a whole table that gain [`TAKEN_OUT`]: the value itself, or each item
+/// of the list.
+fn marked_objects(value: &Value) -> Vec<&serde_json::Map<String, Value>> {
+    match value {
+        Value::Array(items) => items.iter().filter_map(Value::as_object).collect(),
+        other => other.as_object().into_iter().collect(),
+    }
+}
+
+/// `value`, a whole table as sent, with the [`TAKEN_OUT`] that the route writes into each of its
+/// objects of [`marked_objects`].
+fn with_marks(value: &Value) -> Value {
+    let mark = |object: &serde_json::Map<String, Value>| {
+        let mut object = object.clone();
+        let names: Vec<Value> = PROTECTED
+            .iter()
+            .filter(|key| object.get(**key).is_some_and(Value::is_null))
+            .map(|key| Value::String((*key).to_owned()))
+            .collect();
+        if !names.is_empty() {
+            object.insert(String::from(TAKEN_OUT), Value::Array(names));
+        }
+        Value::Object(object)
+    };
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| match item.as_object() {
+                    Some(object) => mark(object),
+                    None => item.clone(),
+                })
+                .collect(),
+        ),
+        Value::Object(object) => mark(object),
+        other => other.clone(),
+    }
+}
 
 /// Whether `name`, read as a TOML key path, is a table of `file` that a `Set` replaces whole.
 fn whole_table(file: &str, name: &str) -> bool {
@@ -304,7 +351,11 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
                 !object.is_empty()
                     && object.iter().all(|(name, value)| {
                         carriable(value, true)
-                            || (whole_table(input.file, name) && carriable_whole(value))
+                            || (whole_table(input.file, name)
+                                && carriable_whole(value)
+                                && !marked_objects(value)
+                                    .iter()
+                                    .any(|object| object.contains_key(TAKEN_OUT)))
                     })
                     && !object.keys().any(|name| held_table(input.file, name))
                     && !repeats(&input.body)
@@ -370,8 +421,20 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             .get("value")
             .and_then(toml_edit::Item::as_value)
             .unwrap_or_else(|| panic!("{name} = {value} holds no value"));
+        let expected = match whole_table(input.file, name) {
+            true => {
+                assert!(
+                    !marked_objects(sent)
+                        .iter()
+                        .any(|object| object.contains_key(TAKEN_OUT)),
+                    "{name} sent {TAKEN_OUT} and was taken"
+                );
+                with_marks(sent)
+            }
+            false => sent.clone(),
+        };
         assert!(
-            same(sent, read),
+            same(&expected, read),
             "{name} was sent as {sent} and set to {value}"
         );
         if sent

@@ -415,11 +415,14 @@ pub(crate) const SYNC_SUMMARY: &str = "sync the members of the secondary catalog
 /// What the audit log shows for a payload.
 pub(crate) fn summarize(payload: &Payload) -> String {
     match payload {
+        // A table of a secondary catalog zone that takes settings out shows them, and not the
+        // member of the body that names them, which no file holds.
         Payload::Set {
             path,
             setting,
             value,
-        } => format!("set {setting} to {value} in {}", path.display()),
+        } => crate::edit::taken_out_summary(path, setting, value)
+            .unwrap_or_else(|| format!("set {setting} to {value} in {}", path.display())),
         Payload::Unset { path, setting } => {
             format!("put {setting} back to its default in {}", path.display())
         }
@@ -448,10 +451,31 @@ pub(crate) fn summarize(payload: &Payload) -> String {
             }
             let rest = members.len().saturating_sub(inner.len());
             let shown = inner.join(", ");
-            if rest == 0 {
-                format!("batch of {}: {shown}", members.len())
-            } else {
-                format!("batch of {}: {shown} and {rest} more", members.len())
+            // A key that a member past the cut takes out of a table of a catalog is named all the
+            // same, first, so a cut of a long row keeps it: the row says each key that the
+            // revision drops.
+            let dropped: Vec<String> = members
+                .iter()
+                .skip(inner.len())
+                .filter_map(|member| match member {
+                    Payload::Set {
+                        path,
+                        setting,
+                        value,
+                    } => crate::edit::taken_out_places(path, setting, value),
+                    _ => None,
+                })
+                .collect();
+            let dropped = match dropped.is_empty() {
+                true => String::new(),
+                false => format!(", which {}", dropped.join(", ")),
+            };
+            match rest {
+                0 => format!("batch of {}: {shown}", members.len()),
+                rest => format!(
+                    "batch of {}{dropped}: {shown} and {rest} more",
+                    members.len()
+                ),
             }
         }
         Payload::Rollback { to } => format!("roll back to revision {to}"),
