@@ -294,15 +294,15 @@ fn a_copy_that_does_not_read_goes_aside() {
     load(root, 1, at(600));
     let good = std::fs::read_to_string(path(root, &id())).unwrap();
     let mark = "secondary.zone: line 6 does not hold `;zonemd=` with a value that reads";
-    let form = "secondary.zone: line 1 is not `;tadoru secondary copy, form 1` or \
-                `;tadoru secondary copy, form 2`";
+    let form = "secondary.zone: line 1 is not `;tadoru secondary copy, form 1`, \
+                `;tadoru secondary copy, form 2` or `;tadoru secondary copy, form 3`";
     let cases: [(Vec<u8>, &str); 9] = [
         (
             good.replace(";serial=1\n", ";serial=one\n").into_bytes(),
             "secondary.zone: line 2 does not hold `;serial=` with a value that reads",
         ),
         (good.replacen(";tadoru", ";other", 1).into_bytes(), form),
-        (good.replacen("form 2", "form 3", 1).into_bytes(), form),
+        (good.replacen("form 2", "form 4", 1).into_bytes(), form),
         (
             good.replace(";zonemd=absent\n", ";zonemd=verified 1 3\n")
                 .into_bytes(),
@@ -405,7 +405,7 @@ fn a_file_past_the_bound_of_a_copy_is_damaged() {
         else {
             panic!("{unread}");
         };
-        assert_eq!((*found, *limit), (length, 13_214_000_512));
+        assert_eq!((*found, *limit), (length, 13_214_001_539));
         assert!(unread.damaged());
     }
 }
@@ -950,4 +950,38 @@ fn set_expires_follows_no_link() {
     std::os::unix::fs::symlink(&aside, &path).unwrap();
     assert!(staged.set_expires(at(900)).is_err());
     assert_eq!(std::fs::read(&aside).unwrap(), bytes);
+}
+
+/// A copy that a TSIG key signed stages in form 3, its deadline still moves in place, and a start
+/// reads the key back from its header.
+#[test]
+fn a_keyed_stage_names_its_key_and_its_deadline_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let key = Name::from_text("xfr.corp.").unwrap();
+    let mut staged = stage_keyed(
+        root,
+        &id(),
+        &copy(1),
+        from(),
+        at(0),
+        at(600),
+        MARK,
+        Some(&key),
+    )
+    .unwrap();
+    staged.set_expires(at(900)).unwrap();
+    staged.install().unwrap();
+    let text = std::fs::read_to_string(path(root, &id())).unwrap();
+    assert!(
+        text.starts_with(
+            ";tadoru secondary copy, form 3\n;serial=1\n;from=10.0.0.53:53\n\
+             ;transferred=2026-11-29T10:00:00Z\n;expires=2026-11-29T10:15:00Z\n;zonemd=absent\n\
+             ;tsig=xfr.corp.\n"
+        ),
+        "{text}"
+    );
+    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    assert_eq!(stored.header().key(), Some(&key));
+    assert_eq!(stored.deadline(), at(900));
 }

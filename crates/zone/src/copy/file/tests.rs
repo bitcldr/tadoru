@@ -127,11 +127,11 @@ fn with_line(line: usize, with: &str) -> String {
 }
 
 /// Each fault of the first line refuses the text with `Form`: a form that this build does not
-/// know, such as form 3 of a newer build, and each change of the line of form 1 or form 2.
+/// know, such as form 4 of a newer build, and each change of the line of form 1 or form 2.
 #[test]
 fn a_first_line_of_another_form_does_not_read() {
     for first in [
-        ";tadoru secondary copy, form 3",
+        ";tadoru secondary copy, form 4",
         ";tadoru secondary copy, form 0",
         ";tadoru secondary copy, form 12",
         ";tadoru secondary copy, form 21",
@@ -169,7 +169,8 @@ fn a_first_line_of_another_form_does_not_read() {
     }
     assert_eq!(
         CopyHeaderError::Form.to_string(),
-        "line 1 is not `;tadoru secondary copy, form 1` or `;tadoru secondary copy, form 2`"
+        "line 1 is not `;tadoru secondary copy, form 1`, `;tadoru secondary copy, form 2` or \
+         `;tadoru secondary copy, form 3`"
     );
 }
 
@@ -691,7 +692,8 @@ fn the_longest_line_of_a_copy_is_within_its_bound() {
         "{}",
         Copy::MAX_LINE - line.len()
     );
-    assert_eq!(Copy::MAX_TEXT, 512 + 100_000 * Copy::MAX_LINE as u64);
+    // The header lines with the line of the longest key.
+    assert_eq!(Copy::MAX_TEXT, 1_539 + 100_000 * Copy::MAX_LINE as u64);
     // A text whose text form is four octets for each octet of its data goes in the generic form,
     // which is shorter, so it stays within the bound too.
     let mut escapes = Vec::new();

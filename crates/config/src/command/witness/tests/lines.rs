@@ -105,6 +105,7 @@ fn each_case_of_list_gives_its_words() {
                 old: state::OldSerials::EVERY,
             }],
             uncovered: Vec::new(),
+            rekey_pending: Vec::new(),
         },
     };
     assert_eq!(

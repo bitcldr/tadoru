@@ -36,6 +36,7 @@ mod audit;
 mod intent;
 mod merge;
 mod old_serials;
+mod pending;
 mod quarantine;
 mod restore;
 mod start;
@@ -183,6 +184,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 6,
         statements: quarantine::MIGRATION_6,
     },
+    // The apexes whose copy of a secondary is in a rekey that its batch has not written yet.
+    Migration {
+        version: 7,
+        statements: pending::MIGRATION_7,
+    },
 ];
 
 /// Whether a row says what this node served.
@@ -267,6 +273,10 @@ pub struct WitnessRows {
     /// Each apex whose old serials no quarantine row holds, in order: the table `uncovered`.
     /// A restore merges them, and a reset of such an apex counts every serial.
     pub uncovered: Vec<Vec<u8>>,
+    /// Each apex whose copy of a secondary is in a rekey that its batch has not written yet, in
+    /// order: the table `rekey_pending`. A start holds the copy of such an apex with no key. A
+    /// restore takes none of an archive: the marks name copies of this node.
+    pub rekey_pending: Vec<Vec<u8>>,
 }
 
 /// The store row of the file.
@@ -340,6 +350,22 @@ pub enum WitnessWrite {
     /// version and the larger EXPIRE, as a serve does. A row with a digest of the version of the
     /// write refuses it: that row compares, so a serve at its digest is the one write it takes.
     AdoptDigest(WitnessRow),
+    /// The first whole copy of a secondary under a TSIG key of the primaries that did not sign
+    /// the copy before: the copy that the row covered came unsigned or under another key, so its
+    /// history proves nothing. The row moves to the serial and the digest of the signed copy, also
+    /// behind W or at W with another digest, and F becomes that serial. Where F moves, the batch
+    /// writes the quarantine row of the old serials of the row, from the old F to the old W, so no
+    /// IXFR answer sends a difference across the change. A fenced row refuses it, and so does a
+    /// store whose history is lost where it holds no row.
+    Rekey(WitnessRow),
+    /// The load of a rekey marks its apex before it puts its copy in place, so a start after a
+    /// crash before the batch of the rekey tells that the copy on the disk proves nothing yet. The
+    /// batch of the rekey takes the mark out ([`WitnessWrite::Rekey`]). It writes no witness row.
+    RekeyPending { apex: Vec<u8> },
+    /// The load of a zone whose copy the key did not sign yet takes the mark of its apex out, in
+    /// the batch of the row that it writes, or in a batch of its own where it writes none. So a
+    /// copy that a later whole transfer proved holds no mark. It writes no witness row.
+    RekeyCleared { apex: Vec<u8> },
 }
 
 impl WitnessWrite {
@@ -353,6 +379,9 @@ impl WitnessWrite {
             Self::Reset { .. } | Self::Forget { .. } => "reset",
             Self::Spend { .. } => "spend",
             Self::AdoptDigest(_) => "adopt-digest",
+            Self::Rekey(_) => "rekey",
+            Self::RekeyPending { .. } => "rekey-pending",
+            Self::RekeyCleared { .. } => "rekey-cleared",
         }
     }
 
@@ -364,7 +393,10 @@ impl WitnessWrite {
             | Self::Seed(_)
             | Self::Import(_)
             | Self::Spend { .. }
-            | Self::AdoptDigest(_) => None,
+            | Self::AdoptDigest(_)
+            | Self::Rekey(_)
+            | Self::RekeyPending { .. }
+            | Self::RekeyCleared { .. } => None,
             Self::Accept { .. } => Some(WitnessCommandKind::Accept),
             Self::Raise { .. } => Some(WitnessCommandKind::Raise),
             Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
@@ -383,7 +415,10 @@ impl WitnessWrite {
             | Self::Reset { .. }
             | Self::Forget { .. }
             | Self::Spend { .. }
-            | Self::AdoptDigest(_) => None,
+            | Self::AdoptDigest(_)
+            | Self::Rekey(_)
+            | Self::RekeyPending { .. }
+            | Self::RekeyCleared { .. } => None,
         }
     }
 
@@ -417,7 +452,10 @@ impl WitnessWrite {
             | Self::Seed(_)
             | Self::Import(_)
             | Self::Spend { .. }
-            | Self::AdoptDigest(_) => OldWrite::Replace(OldSerials::EVERY),
+            | Self::AdoptDigest(_)
+            | Self::Rekey(_)
+            | Self::RekeyPending { .. }
+            | Self::RekeyCleared { .. } => OldWrite::Replace(OldSerials::EVERY),
         }
     }
 
@@ -428,8 +466,13 @@ impl WitnessWrite {
             | Self::Import(row)
             | Self::Accept { row, .. }
             | Self::Raise { row, .. }
-            | Self::AdoptDigest(row) => &row.apex,
-            Self::Reset { apex } | Self::Forget { apex } | Self::Spend { apex, .. } => apex,
+            | Self::AdoptDigest(row)
+            | Self::Rekey(row) => &row.apex,
+            Self::Reset { apex }
+            | Self::Forget { apex }
+            | Self::Spend { apex, .. }
+            | Self::RekeyPending { apex }
+            | Self::RekeyCleared { apex } => apex,
         }
     }
 }
@@ -571,6 +614,30 @@ impl SerialWitness {
     /// wire form, or whose columns do not read. Such a row can stand for the row of a name, so the
     /// whole file does not read. The same for a table of more rows than the limit, which no write
     /// makes.
+    /// The quarantine row of `apex`, in lowercased wire form, or `None`: the row that a write of a
+    /// rekey left, which the manager keeps as the whole-zone time of the apex.
+    ///
+    /// # Errors
+    ///
+    /// A read that failed, or a row that does not read.
+    pub fn quarantine_of(&self, apex: &[u8]) -> Result<Option<QuarantineRow>, StoreError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self
+            .fail_read
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::failed(
+                "reading the quarantine",
+                &"the test seam failed this read",
+            ));
+        }
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        quarantine::stored(&transaction, apex)
+    }
+
     pub fn read_all(&self) -> Result<WitnessRows, StoreError> {
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if self
@@ -787,6 +854,7 @@ impl SerialWitness {
             let old = stored(transaction, write.apex())?;
             added |= apply(transaction, write, lost)?;
             if kind.is_none() {
+                rekey_quarantine(transaction, write, old.as_ref())?;
                 continue;
             }
             let new = stored(transaction, write.apex())?;
@@ -877,8 +945,8 @@ impl SerialWitness {
     #[allow(dead_code)]
     fn fail_next_write_after_commit(&self) {}
 
-    /// Make the next [`SerialWitness::read_all`] fail, as a read of a disk that fails does. It
-    /// builds as [`SerialWitness::fail_next_write`] does.
+    /// Make the next [`SerialWitness::read_all`] or [`SerialWitness::quarantine_of`] fail, as a
+    /// read of a disk that fails does. It builds as [`SerialWitness::fail_next_write`] does.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_next_read(&self) {
         self.fail_read
@@ -1101,6 +1169,7 @@ pub(crate) fn read_rows(connection: &Connection) -> Result<WitnessRows, StoreErr
     drop(statement);
     read.quarantine = quarantine::read(connection)?;
     read.uncovered = uncovered::read(connection)?;
+    read.rekey_pending = pending::read(connection)?;
     Ok(read)
 }
 
@@ -1277,7 +1346,8 @@ fn apply(
         | WitnessWrite::Import(new)
         | WitnessWrite::Accept { row: new, .. }
         | WitnessWrite::Raise { row: new, .. }
-        | WitnessWrite::AdoptDigest(new) => {
+        | WitnessWrite::AdoptDigest(new)
+        | WitnessWrite::Rekey(new) => {
             let old = old.map(inside_bound).transpose()?;
             // The arc of the quarantine row that a statement of `raise` meets.
             let standing = match write.stated_old() {
@@ -1294,6 +1364,7 @@ fn apply(
                     .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire()))
                     .and_then(|()| stated_old_fits(old.as_ref(), standing, write.stated_old())),
                 WitnessWrite::AdoptDigest(_) => adopt_allows(old.as_ref(), new),
+                WitnessWrite::Rekey(_) => rekey_allows(old.as_ref(), new, lost),
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
@@ -1305,8 +1376,12 @@ fn apply(
             let spent_at = spent_mark(old.as_ref(), new, write);
             match &old {
                 // A write that changes no serial, digest, version or state writes nothing else, so
-                // the time and the zone of the row stay as they were.
-                Some(old) if content(old) == content(new) => {
+                // the time and the zone of the row stay as they were. A rekey that moves F alone
+                // writes its row: its history starts at its serial.
+                Some(old)
+                    if content(old) == content(new)
+                        && (old.first == new.first || !matches!(write, WitnessWrite::Rekey(_))) =>
+                {
                     if (max_expire, spent_at) != (old.max_expire, old.spent_at) {
                         transaction
                             .execute(
@@ -1351,6 +1426,8 @@ fn apply(
                     params![apex],
                 )
                 .map_err(|error| StoreError::failed("resetting a row of the witness", &error))?;
+            // A reset starts the history again on purpose, so a mark of a rekey goes with it.
+            pending::clear(transaction, apex)?;
             Ok(false)
         }
         WitnessWrite::Forget { apex } => {
@@ -1360,6 +1437,9 @@ fn apply(
             transaction
                 .execute("DELETE FROM witness WHERE apex = ?1", params![apex])
                 .map_err(|error| StoreError::failed("dropping a row of the witness", &error))?;
+            // A mark of an apex with no zone names no copy, so it goes with the row, and no
+            // mark of a zone that is gone builds up.
+            pending::clear(transaction, apex)?;
             Ok(false)
         }
         WitnessWrite::Spend { apex, at } => {
@@ -1382,6 +1462,14 @@ fn apply(
                         StoreError::failed("marking a spent history in the witness", &error)
                     })?;
             }
+            Ok(false)
+        }
+        WitnessWrite::RekeyPending { apex } => {
+            pending::mark(transaction, apex)?;
+            Ok(false)
+        }
+        WitnessWrite::RekeyCleared { apex } => {
+            pending::clear(transaction, apex)?;
             Ok(false)
         }
     }
@@ -1494,6 +1582,66 @@ fn adopt_allows(old: Option<&WitnessRow>, new: &WitnessRow) -> Result<(), &'stat
         );
     }
     Ok(())
+}
+
+/// The quarantine row that a `rekey` write leaves in its batch, where a row stood: the old serials from the first serial of `old` to its last, or every serial where the apex
+/// is uncovered or the row was not served, until the time of the row plus the largest EXPIRE. So
+/// no IXFR answer sends a difference across the change, to a secondary of this one that holds a
+/// serial of the old history. A writer batch writes no other quarantine row. The row names no
+/// audited command: its id is all zeros.
+fn rekey_quarantine(
+    transaction: &Transaction<'_>,
+    write: &WitnessWrite,
+    old: Option<&WitnessRow>,
+) -> Result<(), StoreError> {
+    let WitnessWrite::Rekey(new) = write else {
+        return Ok(());
+    };
+    // The batch of the rekey ends the mark that its load set before it put the copy in place.
+    pending::clear(transaction, write.apex())?;
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let covered = !uncovered::is_uncovered(transaction, write.apex())?;
+    let old_serials = match covered && old.state == WitnessState::Served {
+        true => OldWrite::Take(OldSerials::new(old.first, old.serial)),
+        false => OldWrite::Take(OldSerials::EVERY),
+    };
+    let counted = old.max_expire.max(new.max_expire);
+    quarantine::write(
+        transaction,
+        write.apex(),
+        counted,
+        old_serials,
+        [0; 16],
+        new.served_at,
+    )?;
+    uncovered::cover(transaction, write.apex())
+}
+
+/// The rule of a `rekey` write of `new` over `old`: a served row with a digest and an EXPIRE whose
+/// F is its W, over a row that is not fenced, at any serial. With no row, a store whose history is
+/// lost refuses it, as it refuses a serve.
+fn rekey_allows(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    lost: bool,
+) -> Result<(), &'static str> {
+    if new.state != WitnessState::Served || new.digest.is_none() || new.max_expire.is_none() {
+        return Err("a load writes a served row with the digest and the EXPIRE of its copy");
+    }
+    if new.first != new.serial {
+        return Err("a rekey starts the history of its row at its serial");
+    }
+    match old {
+        None if lost => {
+            Err("the history of the witness is lost, and only accept or raise starts a row")
+        }
+        Some(old) if old.state == WitnessState::Fenced => {
+            Err("the row is fenced, and only accept, raise or reset lifts it")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The bound from H: on a zone that is frozen or `freeze-uncertain`, W stays less than 2^31 - 1
@@ -1736,6 +1884,9 @@ mod spent_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod adopt_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod rekey_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

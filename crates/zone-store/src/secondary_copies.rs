@@ -409,9 +409,34 @@ pub fn stage<C: CopyText>(
     expires: SystemTime,
     mark: CopyMark,
 ) -> Result<Staged, PlaceError> {
+    stage_text(state_root, id, copy.text(from, transferred, expires, mark))
+}
+
+/// [`stage`] for the copy of a secondary whose transfer the TSIG key `key` signed: its text names
+/// the key in its header (form 3), so a start reads which key proved the copy. With no key, the
+/// text of [`stage`].
+#[allow(clippy::too_many_arguments)]
+pub fn stage_keyed(
+    state_root: &Path,
+    id: &ZoneId,
+    copy: &Copy,
+    from: SocketAddr,
+    transferred: SystemTime,
+    expires: SystemTime,
+    mark: CopyMark,
+    key: Option<&Name<'static>>,
+) -> Result<Staged, PlaceError> {
+    stage_text(
+        state_root,
+        id,
+        copy.to_text_keyed(from, transferred, expires, mark, key),
+    )
+}
+
+/// The write of `text`, the text of a copy of zone `id`, to a temporary file, for [`stage`].
+fn stage_text(state_root: &Path, id: &ZoneId, text: String) -> Result<Staged, PlaceError> {
     // With no `openat2`, only a first copy, where no file of the store stands.
     let directory = place::zone_to_write(state_root, id, Some(restore_deletes_name))?;
-    let text = copy.text(from, transferred, expires, mark);
     let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
     // The text of a copy is at most this bound, so the reader of a start takes every file that a
     // stage writes. The check holds the writer and the reader to the same bound.

@@ -38,7 +38,14 @@ pub const TABLES: [(Part, &[&str]); 5] = [
     ),
     (
         Part::Serials,
-        &["store", "witness", "applied", "quarantine", "uncovered"],
+        &[
+            "store",
+            "witness",
+            "applied",
+            "quarantine",
+            "uncovered",
+            "rekey_pending",
+        ],
     ),
     (Part::RecordTimes, &["points", "times"]),
     (

@@ -72,6 +72,7 @@ impl Store {
                     "applied",
                     "quarantine",
                     "uncovered",
+                    "rekey_pending",
                     "commands",
                     "journal_places",
                     "journal_highest",

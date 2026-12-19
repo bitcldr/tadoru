@@ -123,7 +123,10 @@ pub(super) fn old_serials_of(
 }
 
 /// The quarantine row of `apex`, or `None`.
-fn stored(transaction: &Transaction<'_>, apex: &[u8]) -> Result<Option<QuarantineRow>, StoreError> {
+pub(super) fn stored(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+) -> Result<Option<QuarantineRow>, StoreError> {
     transaction
         .query_row(
             &format!("SELECT {COLUMNS} FROM quarantine WHERE apex = ?1"),

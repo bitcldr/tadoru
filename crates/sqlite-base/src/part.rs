@@ -113,7 +113,14 @@ impl Part {
                 "witness_since",
                 "freeze_statements",
             ],
-            Self::Serials => &["store", "witness", "applied", "quarantine", "uncovered"],
+            Self::Serials => &[
+                "store",
+                "witness",
+                "applied",
+                "quarantine",
+                "uncovered",
+                "rekey_pending",
+            ],
             Self::RecordTimes => &["points", "times"],
             Self::QueryLog => &["query_log_store", "query_log_ids", "query_log_redactions"],
         }

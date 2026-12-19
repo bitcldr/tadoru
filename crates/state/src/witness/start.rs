@@ -155,6 +155,7 @@ pub(crate) fn schema_stands(connection: &Connection) -> Result<(), StoreError> {
         format!("SELECT {} FROM applied", applied::COLUMNS),
         format!("SELECT {} FROM quarantine", quarantine::SCHEMA),
         format!("SELECT {} FROM uncovered", uncovered::SCHEMA),
+        format!("SELECT {} FROM rekey_pending", super::pending::SCHEMA),
     ];
     for read in reads {
         let lacks = match connection.prepare(&read) {

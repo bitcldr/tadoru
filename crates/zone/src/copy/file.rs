@@ -1,5 +1,5 @@
-//! The text of `secondary.zone`, the copy of a secondary on the disk: six header lines, then one
-//! line for each record of the copy.
+//! The text of `secondary.zone`, the copy of a secondary on the disk: six or seven header lines,
+//! then one line for each record of the copy.
 //!
 //! ```text
 //! ;tadoru secondary copy, form 2
@@ -14,9 +14,15 @@
 //! `expires` is the deadline that the load of the copy set. `zonemd` is the mark of the copy
 //! ([`CopyMark`]): what the ZONEMD verification of its load found. The mark is written with the
 //! copy, in the same file, so a copy and its mark never part. The writer writes this form, form 2,
-//! alone. The reader also reads form 1, which an older build wrote: the same lines with no
-//! `zonemd`, so a copy of form 1 has no mark. A copy of form 1 whose sixth line is a line of the
-//! mark is refused, because no build wrote one. Any other first line is refused.
+//! for a copy whose transfer no TSIG key signed. The reader also reads form 1, which an older build
+//! wrote: the same lines with no `zonemd`, so a copy of form 1 has no mark. A copy of form 1 whose
+//! sixth line is a line of the mark is refused, because no build wrote one.
+//!
+//! The writer writes form 3 for a copy whose transfer a TSIG key signed: the lines of form 2 under
+//! the first line `;tadoru secondary copy, form 3`, then a seventh line with the name of the key,
+//! such as `;tsig=xfr.example.`. So a start reads which key proved the copy on the disk. A copy of
+//! form 2 whose seventh line is a line of the key is refused, because no build wrote one. Any other
+//! first line is refused.
 //!
 //! Each record is a record as the primary sent it ([`Copy::received`]), on one line: the owner in
 //! full, its own lifetime, the class, the type and the data. So the text needs no `$ORIGIN` and no
@@ -58,19 +64,31 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod mark_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_tests;
+
 /// The name of the file, which a refusal of one of its lines names.
 pub const COPY_FILE: &str = "secondary.zone";
 
 /// The first line of a text of form 1, which an older build wrote: five header lines, with no mark.
 const FORM_1: &str = ";tadoru secondary copy, form 1";
 
-/// The first line of a text of form 2, the one form that this build writes: six header lines, of
-/// which the last holds the mark.
+/// The first line of a text of form 2, which this build writes for a copy of no TSIG key: six
+/// header lines, of which the last holds the mark.
 const FORM_2: &str = ";tadoru secondary copy, form 2";
 
+/// The first line of a text of form 3, which this build writes for a copy that a TSIG key signed:
+/// the six lines of form 2 and a seventh with the name of the key.
+const FORM_3: &str = ";tadoru secondary copy, form 3";
+
 /// The most octets of the header lines: six lines, of which the longest holds an IPv6 address
-/// with its zone and its port.
-const HEADER: usize = 512;
+/// with its zone and its port, and the line of a key whose name of 255 octets writes each octet
+/// as `\DDD`.
+const HEADER: usize = 512 + KEY_LINE;
+
+/// The most octets of the line of the key: `;tsig=`, the name in text and the line feed.
+const KEY_LINE: usize = 6 + 4 * 255 + 1;
 
 /// The most octets of the owner of a record in text: each octet of its 255 on the wire written as
 /// `\DDD` at most.
@@ -180,6 +198,8 @@ pub struct CopyHeader {
     expires: SystemTime,
     /// `None` for a text of form 1.
     mark: Option<CopyMark>,
+    /// The TSIG key that signed the transfer of the copy, from a text of form 3, or `None`.
+    key: Option<Name<'static>>,
 }
 
 /// A field of the header of `secondary.zone`, in the order of its lines.
@@ -189,8 +209,10 @@ pub enum CopyField {
     From,
     Transferred,
     Expires,
-    /// The mark, on line 6 of a text of form 2 alone.
+    /// The mark, on line 6 of a text of form 2 or form 3.
     Zonemd,
+    /// The TSIG key, on line 7 of a text of form 3 alone.
+    Tsig,
 }
 
 impl CopyField {
@@ -205,6 +227,7 @@ impl CopyField {
             Self::Transferred => "transferred",
             Self::Expires => "expires",
             Self::Zonemd => "zonemd",
+            Self::Tsig => "tsig",
         }
     }
 }
@@ -212,9 +235,12 @@ impl CopyField {
 /// Why the header lines of a `secondary.zone` did not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CopyHeaderError {
-    /// The first line is not the first line of a copy of form 1 or form 2, such as a copy of a
-    /// later form that a newer build wrote.
-    #[error("line 1 is not `;tadoru secondary copy, form 1` or `;tadoru secondary copy, form 2`")]
+    /// The first line is not the first line of a copy of form 1, form 2 or form 3, such as a copy
+    /// of a later form that a newer build wrote.
+    #[error(
+        "line 1 is not `;tadoru secondary copy, form 1`, `;tadoru secondary copy, form 2` or \
+         `;tadoru secondary copy, form 3`"
+    )]
     Form,
     /// The line of a field is missing, names another key, or holds a value that does not read.
     #[error("line {line} does not hold `;{}=` with a value that reads", field.key())]
@@ -243,15 +269,17 @@ pub enum CopyReadError {
 
 impl CopyHeader {
     /// The header lines at the start of `text`, the lines of the module documentation, each
-    /// ended by a line feed, with no space and no other key: six lines for form 2, and five with no
-    /// mark for form 1, whose sixth line must not be a line of the mark. A serial is decimal digits
-    /// alone, a time is `YYYY-MM-DDTHH:MM:SSZ`, and a mark is a text that [`CopyMark::parse`]
-    /// reads.
+    /// ended by a line feed, with no space and no other key: seven lines for form 3, six for form
+    /// 2, whose seventh line must not be a line of the key, and five with no mark for form 1, whose
+    /// sixth line must not be a line of the mark. A serial is decimal digits alone, a time is
+    /// `YYYY-MM-DDTHH:MM:SSZ`, a mark is a text that [`CopyMark::parse`] reads, and a key is a name
+    /// in lower case as [`Name`] writes it, with its last dot.
     pub fn read(text: &str) -> Result<Self, CopyHeaderError> {
         let mut lines = text.split_inclusive('\n');
-        let marked = match lines.next().and_then(|line| line.strip_suffix('\n')) {
-            Some(FORM_1) => false,
-            Some(FORM_2) => true,
+        let (marked, keyed) = match lines.next().and_then(|line| line.strip_suffix('\n')) {
+            Some(FORM_1) => (false, false),
+            Some(FORM_2) => (true, false),
+            Some(FORM_3) => (true, true),
             _ => return Err(CopyHeaderError::Form),
         };
         let mut value = |line: usize, field: CopyField| {
@@ -273,6 +301,11 @@ impl CopyHeader {
             true => Some(value(mark_line, CopyField::Zonemd)?),
             false => None,
         };
+        let key_line = mark_line + 1;
+        let key = match keyed {
+            true => Some(value(key_line, CopyField::Tsig)?),
+            false => None,
+        };
         // No build wrote a line of the mark into form 1. Such a line says that the first line was
         // changed from form 2, so the copy is damaged, and it must not read as a copy with no mark.
         if !marked
@@ -283,6 +316,13 @@ impl CopyHeader {
             return Err(CopyHeaderError::Field {
                 line: mark_line,
                 field: CopyField::Zonemd,
+            });
+        }
+        // No build wrote a line of the key into form 2 either.
+        if marked && !keyed && lines.next().is_some_and(|line| line.starts_with(";tsig=")) {
+            return Err(CopyHeaderError::Field {
+                line: key_line,
+                field: CopyField::Tsig,
             });
         }
         let refused = |at: usize| CopyHeaderError::Field {
@@ -304,12 +344,26 @@ impl CopyHeader {
             })?),
             None => None,
         };
+        // The name must be the very text that the writer writes, so the key reads back as itself.
+        let key = match key {
+            Some(text) => Some(
+                Name::from_text(text)
+                    .filter(|name| name.to_string() == text && !name.is_root())
+                    .filter(|_| !text.bytes().any(|byte| byte.is_ascii_uppercase()))
+                    .ok_or(CopyHeaderError::Field {
+                        line: key_line,
+                        field: CopyField::Tsig,
+                    })?,
+            ),
+            None => None,
+        };
         Ok(Self {
             serial: Serial::new(serial),
             from,
             transferred: moment(transferred),
             expires: moment(expires),
             mark,
+            key,
         })
     }
 
@@ -338,6 +392,12 @@ impl CopyHeader {
     pub fn mark(&self) -> Option<CopyMark> {
         self.mark
     }
+
+    /// The TSIG key that signed the transfer of the copy, or `None` for a text of form 1 or form
+    /// 2, which no key signed.
+    pub fn key(&self) -> Option<&Name<'static>> {
+        self.key.as_ref()
+    }
 }
 
 impl Copy {
@@ -353,8 +413,26 @@ impl Copy {
         expires: SystemTime,
         mark: CopyMark,
     ) -> String {
-        let header = header_text(self.zone.soa.serial, from, transferred, expires, mark);
-        text_of(header, self.received())
+        self.to_text_keyed(from, transferred, expires, mark, None)
+    }
+
+    /// [`Copy::to_text`] for a copy whose transfer the TSIG key `key` signed: the header lines of
+    /// form 3, with the line of the key. With no key, the text of [`Copy::to_text`].
+    pub fn to_text_keyed(
+        &self,
+        from: SocketAddr,
+        transferred: SystemTime,
+        expires: SystemTime,
+        mark: CopyMark,
+        key: Option<&Name<'static>>,
+    ) -> String {
+        let dated = Dated {
+            serial: self.zone.soa.serial,
+            from,
+            transferred,
+            expires,
+        };
+        text_of(header_text(dated, mark, key), self.received())
     }
 
     /// The copy of the zone `id` at `apex` that `text`, the text of a `secondary.zone`, holds, with
@@ -387,8 +465,13 @@ impl RootRecords {
         expires: SystemTime,
         mark: CopyMark,
     ) -> String {
-        let header = header_text(self.serial(), from, transferred, expires, mark);
-        text_of(header, self.received())
+        let dated = Dated {
+            serial: self.serial(),
+            from,
+            transferred,
+            expires,
+        };
+        text_of(header_text(dated, mark, None), self.received())
     }
 
     /// The copy of the root of the zone `id` that `text`, the text of a `secondary.zone`, holds,
@@ -403,22 +486,40 @@ impl RootRecords {
     }
 }
 
-/// The six header lines of form 2 of a copy at `serial`, each ended by a line feed, each time in
-/// whole seconds. The writer writes no other form, so every copy that it writes holds its mark.
-fn header_text(
+/// The dated fields of a header: the serial of the copy, the primary that gave it, the end of its
+/// transfer and the deadline that its load sets.
+struct Dated {
     serial: Serial,
     from: SocketAddr,
     transferred: SystemTime,
     expires: SystemTime,
-    mark: CopyMark,
-) -> String {
+}
+
+/// The header lines of a copy, each ended by a line feed, each time in whole seconds: the six lines
+/// of form 2 where `key` is `None`, and else the seven lines of form 3, whose last names the key.
+/// The writer writes no other form, so every copy that it writes holds its mark.
+fn header_text(dated: Dated, mark: CopyMark, key: Option<&Name<'static>>) -> String {
     let time = |at: SystemTime| moment_text(whole_seconds(at));
-    format!(
-        "{FORM_2}\n;serial={}\n;from={from}\n;transferred={}\n;expires={}\n;zonemd={mark}\n",
+    let Dated {
+        serial,
+        from,
+        transferred,
+        expires,
+    } = dated;
+    let form = match key {
+        Some(_) => FORM_3,
+        None => FORM_2,
+    };
+    let mut text = format!(
+        "{form}\n;serial={}\n;from={from}\n;transferred={}\n;expires={}\n;zonemd={mark}\n",
         serial.value(),
         time(transferred),
         time(expires),
-    )
+    );
+    if let Some(key) = key {
+        text.push_str(&format!(";tsig={key}\n"));
+    }
+    text
 }
 
 /// The text of a copy: the lines of `header`, then the line of each of `records` in canonical
