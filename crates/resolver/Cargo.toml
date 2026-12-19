@@ -68,6 +68,9 @@ test-flight = []
 test-lingering = []
 
 [dev-dependencies]
+# The fixture of a primary that leaves messages of a stream unsigned, and the check of a request
+# that came, for the tests of the signed check and transfer.
+tadoru-core = { workspace = true, features = ["test-support"] }
 # A certificate for the handshake tests of the TLS clients, made in the test.
 rcgen.workspace = true
 # The HTTP/2 server that the tests of DNS over HTTPS ask.

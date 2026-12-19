@@ -516,3 +516,27 @@ async fn a_source_of_another_family_counts_local() {
     );
     assert_eq!(meters.tries("failed"), 3);
 }
+
+/// A TSIG fault of a transfer counts `stream`, a TSIG error of the primary too: that error is a
+/// claim of the peer that no signature covers, and `refused` is a code of an answer that the
+/// required check passed. Break: a TSIG error of the primary counts `refused`.
+#[test]
+fn a_tsig_fault_of_a_transfer_counts_stream() {
+    use tadoru_core::tsig::ReplyFault;
+    let primary = "192.0.2.1:53".parse().unwrap();
+    for fault in [
+        ReplyFault::Unsigned,
+        ReplyFault::Mac,
+        ReplyFault::Refused {
+            error: dns_proto::tsig::TsigError::BADKEY,
+            server_time: None,
+        },
+    ] {
+        let failed = resolver::TransferFailed::Tsig { primary, fault };
+        assert_eq!(
+            crate::secondary::attempt::failure_class(&failed),
+            crate::secondary::meters::Ended::Stream,
+            "{failed}"
+        );
+    }
+}

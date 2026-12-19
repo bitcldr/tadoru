@@ -19,6 +19,18 @@ mod replays;
 mod reply;
 mod signed;
 mod stream;
+#[cfg(any(test, fuzzing, all(debug_assertions, feature = "test-support")))]
+pub mod testing;
+
+/// The twin of the fixture, which fails a release build where its gate is lost.
+#[cfg(all(
+    not(test),
+    not(fuzzing),
+    not(debug_assertions),
+    feature = "test-support"
+))]
+#[allow(dead_code)]
+mod testing {}
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

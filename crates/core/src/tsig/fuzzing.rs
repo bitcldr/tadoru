@@ -24,7 +24,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use dns_proto::tsig::{self, Tsig};
+use dns_proto::tsig;
 use dns_proto::{Name, ProtoError};
 
 use super::stream::StreamSigner;
@@ -354,8 +354,7 @@ fn by_signer(
 }
 
 /// The stream signed by the chain of RFC 8945 section 5.3.1, from the input functions alone: the
-/// first message over the request MAC, each later signed one over the prior MAC, each unsigned
-/// message since it, whole, and the timers.
+/// chain of the fixture, with the algorithm by its name on the wire.
 fn chain(
     key: &TsigKey,
     request_mac: &[u8],
@@ -366,38 +365,7 @@ fn chain(
 ) -> Result<Vec<Vec<u8>>, ProtoError> {
     let algorithm = name(&format!("{}.", key.algorithm().wire_name()))
         .map_err(|_| ProtoError::NameTooLong { offset: 0 })?;
-    let mac_len = key.algorithm().mac_len().max(request_mac.len());
-    let mut wires: Vec<Vec<u8>> = Vec::with_capacity(bodies.len());
-    let mut prior: Option<Vec<u8>> = None;
-    let mut since = Vec::new();
-    for ((body, &sign), &time) in bodies.iter().zip(signs).zip(times) {
-        if !sign {
-            since.push(body.as_slice());
-            wires.push(body.clone());
-            continue;
-        }
-        let record = Tsig::new(key.name().borrowed(), algorithm.borrowed(), time, 300, id)
-            .ok_or(ProtoError::RdataTooLong { len: 8 })?;
-        let mut hmac = key.hmac();
-        match &prior {
-            None => tsig::answer_input(request_mac, body, &record, |octets| hmac.update(octets))?,
-            Some(prior) => {
-                tsig::prior_mac_input(prior, |octets| hmac.update(octets))?;
-                for unsigned in since.drain(..) {
-                    hmac.update(unsigned);
-                }
-                tsig::later_input(body, &record, |octets| hmac.update(octets))?;
-            }
-        }
-        let mac = hmac.finish();
-        let full = mac.full();
-        let wire_mac = full.get(..mac_len).unwrap_or(full);
-        let mut wire = body.clone();
-        tsig::append(&mut wire, &record.with_mac(wire_mac))?;
-        prior = Some(wire_mac.to_vec());
-        wires.push(wire);
-    }
-    Ok(wires)
+    super::testing::chain(key, &algorithm, request_mac, id, bodies, signs, times)
 }
 
 /// The time of the check of each message: `T_k` plus its offset.

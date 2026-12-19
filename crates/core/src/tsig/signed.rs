@@ -90,6 +90,19 @@ impl Signed {
         }
         self.signer.appended_len(&head)
     }
+
+    /// The key, the algorithm name, the request MAC and the Original ID of the signer, for the
+    /// chain of the fixture.
+    #[cfg(any(test, fuzzing, all(debug_assertions, feature = "test-support")))]
+    pub(super) fn parts(&self) -> (&TsigKey, &Name<'static>, &[u8], u16) {
+        let signer = &self.signer;
+        (
+            &signer.key,
+            &signer.algorithm,
+            &signer.request_mac,
+            signer.original_id,
+        )
+    }
 }
 
 impl std::fmt::Debug for Signed {

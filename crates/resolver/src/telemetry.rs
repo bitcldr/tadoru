@@ -268,9 +268,13 @@ pub const LOCAL_ROOT_SERIAL: &str = "dns_local_root_serial";
 /// Replies to a request that this server signed with a TSIG key, each one whose record it checked,
 /// by `outcome`: `valid` where the check passed, `unsigned` for a reply with no record, `badtime`
 /// for a Time Signed outside its Fudge, `error` for a TSIG error that the peer sent, and `badsig`
-/// for any other fault (RFC 8945 section 5.4). The requests are a NOTIFY and the SOA check of a
-/// secondary. A reply that is not one to the request, by its ID, its question or its form, is not
-/// checked and not counted, and nor is a reply cut inside a record.
+/// for any other fault (RFC 8945 section 5.4). The requests are a NOTIFY, the SOA check of a
+/// secondary and a transfer in. A reply to a NOTIFY or to a check that is not one to the request,
+/// by its ID, its question or its form, is not checked and not counted, and nor is a reply cut
+/// inside a record. A message of a transfer with another ID counts as `badsig`. A connection
+/// of a transfer counts once at most: the fault of a message, or the verdict on the whole stream
+/// where the answer was whole or the reader refused a message. A stream cut short, a connection
+/// with no whole message and one past the bound of the octets count nothing.
 pub const TSIG_REPLIES: &str = "dns_tsig_replies_total";
 
 /// One count of [`TSIG_REPLIES`] for a reply whose TSIG record a check read: `None` where it

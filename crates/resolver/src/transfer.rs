@@ -15,23 +15,31 @@
 //! answer gives its value: a server that speaks EDNS puts an OPT record in the first message of a
 //! transfer (RFC 5936 section 2.2.5). A FORMERR or a NOTIMP in the first message to a query with an
 //! OPT record asks once more, on a new connection, with none (RFC 6891 section 6.2.2).
+//!
+//! With a TSIG key, the query of each connection is signed, and each message goes through the check
+//! of the stream before the reader (RFC 8945 section 5.3.1). The bound of the octets then counts
+//! each message as it came, its record included, since the reader sees it without.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use dns_proto::transfer::{Limits, Mode, Reader, Step, TransferError, Transferred};
+use dns_proto::transfer::{Bound, Limits, Mode, Reader, Step, TransferError, Transferred};
 use dns_proto::{
     Class, Edns, Expire, Message, Name, Question, RData, Rcode, Record, RecordType, Soa, Ttl,
 };
-use tadoru_core::Destination;
+use tadoru_core::tsig::{Asked as TsigAsked, ReplyFault, StreamCheck};
+use tadoru_core::{Destination, TsigKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::client::{UpstreamClient, socket_error, transaction_id};
+use crate::client::{UpstreamClient, socket_error, transaction_id, unix_now};
 use crate::connect_exact::connect_exact;
 use crate::error::UpstreamError;
 use crate::request::{Recursion, Request, Sending};
+use crate::telemetry;
 
 /// The longest pause before one message of a transfer: from the query to the first message, and
 /// from each message to the next. A message has to arrive whole within it.
@@ -146,6 +154,13 @@ pub enum TransferFailed {
     /// The answer was not whole at the end of [`TRANSFER_TIME`], or at the deadline of the caller.
     #[error("the transfer from {primary} did not end before its deadline")]
     Overran { primary: SocketAddr },
+    /// A message of the answer to a signed query whose TSIG record did not check, or a stream
+    /// whose last message carried no record. The connection closed there.
+    #[error("{primary} sent a transfer without a valid TSIG signature: {fault}")]
+    Tsig {
+        primary: SocketAddr,
+        fault: ReplyFault,
+    },
 }
 
 /// The end of one transfer that failed, and how many messages it read before, the one that failed
@@ -157,22 +172,49 @@ struct Ended {
 
 impl UpstreamClient {
     /// A whole answer to AXFR, or to IXFR from the SOA of the copy, read through
-    /// `dns_proto::transfer::Reader` under `limits`.
+    /// `dns_proto::transfer::Reader` under `limits`, with the query signed by `key` where there is
+    /// one.
     ///
     /// The source follows the source rule of a NOTIFY, as for [`Self::check_soa`]. The query
     /// carries RD clear, and EDNS EXPIRE where `ask` carries an OPT record. Each message waits
     /// [`MESSAGE_WAIT`] at most, and the whole transfer never waits past [`TRANSFER_TIME`] or
     /// `until`.
+    ///
+    /// With a key, each message goes through the check of the stream before the reader, and the
+    /// end of the stream through its `finish` before the reader decides (RFC 8945 section 5.3.1).
+    /// A message with no record is checked only by the next signed one, so nothing of the answer
+    /// is taken before `finish` passes: no whole answer, and no code of the primary.
     pub async fn transfer(
         &self,
         primary: SocketAddr,
         apex: &Name<'_>,
         ask: TransferAsk<'_>,
+        key: Option<&Arc<TsigKey>>,
         limits: Limits,
         until: Instant,
     ) -> Result<Received, TransferFailed> {
+        self.transfer_at(primary, apex, ask, key, limits, until, unix_now)
+            .await
+    }
+
+    /// [`Self::transfer`], with `clock` as the wall clock of TSIG in seconds since 1970.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transfer_at(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        ask: TransferAsk<'_>,
+        key: Option<&Arc<TsigKey>>,
+        limits: Limits,
+        until: Instant,
+        clock: fn() -> u64,
+    ) -> Result<Received, TransferFailed> {
         let until = until.min(Instant::now() + TRANSFER_TIME);
-        let rcode = match self.transfer_once(primary, apex, ask, limits, until).await {
+        let signing = Signing { key, clock };
+        let rcode = match self
+            .transfer_once(primary, apex, ask, limits, until, signing)
+            .await
+        {
             Err(Ended {
                 failed:
                     TransferFailed::Stream {
@@ -184,7 +226,7 @@ impl UpstreamClient {
             other => return other.map_err(|ended| ended.failed),
         };
         match self
-            .transfer_once(primary, apex, ask.with_edns(false), limits, until)
+            .transfer_once(primary, apex, ask.with_edns(false), limits, until, signing)
             .await
         {
             // The code is all that the primary said: the transfer with no OPT record got no
@@ -211,6 +253,7 @@ impl UpstreamClient {
         ask: TransferAsk<'_>,
         limits: Limits,
         until: Instant,
+        signing: Signing<'_>,
     ) -> Result<Received, Ended> {
         let before = |failed| Ended {
             failed,
@@ -218,7 +261,16 @@ impl UpstreamClient {
         };
         let peer = Destination::Address(primary);
         let id = transaction_id();
-        let framed = query(apex, ask, id, self.payload_size(), primary).map_err(before)?;
+        let mut body = query(apex, ask, id, self.payload_size(), primary).map_err(before)?;
+        // Signed before its length is measured and written, so the frame holds the record.
+        let asked = match signing.key {
+            None => None,
+            Some(key) => Some(
+                TsigAsked::sign(&mut body, Arc::clone(key), (signing.clock)())
+                    .map_err(|source| before(unwritable(primary, source)))?,
+            ),
+        };
+        let framed = framed(body, primary).map_err(before)?;
         let _place = self
             .budget()
             .acquire()
@@ -234,6 +286,7 @@ impl UpstreamClient {
             },
         };
         let mut reader = Reader::new(id, apex.clone().into_owned(), mode, limits);
+        let mut check = Check::new(asked.as_ref(), signing.clock);
         let mut wait = Wait::from_now(until);
         match tokio::time::timeout_at(wait.at, stream.write_all(&framed)).await {
             Ok(Ok(())) => {}
@@ -243,16 +296,24 @@ impl UpstreamClient {
             Err(_) => return Err(before(wait.passed(primary))),
         }
         let mut messages = 0;
+        let mut octets = 0usize;
         let mut expire = None;
         loop {
-            let ended = |failed| Ended { failed, messages };
+            let ended = move |failed| Ended { failed, messages };
             let message = match tokio::time::timeout_at(wait.at, next_message(&mut stream)).await {
                 Ok(Ok(Some(message))) => message,
+                // A stream cut short. Its last message vouches for the stream before the reader
+                // says that the answer is not whole. A connection with no whole message has none.
                 Ok(Ok(None)) => {
-                    return Err(ended(TransferFailed::Stream {
+                    let cut = match messages {
+                        0 => None,
+                        _ => check.finish_cut(primary),
+                    };
+                    let failed = cut.unwrap_or_else(|| TransferFailed::Stream {
                         primary,
                         source: reader.finish(),
-                    }));
+                    });
+                    return Err(ended(failed));
                 }
                 Ok(Err(error)) => {
                     return Err(ended(TransferFailed::Socket(socket_error(&peer, error))));
@@ -260,19 +321,42 @@ impl UpstreamClient {
                 Err(_) => return Err(ended(wait.passed(primary))),
             };
             messages += 1;
+            let ended = move |failed| Ended { failed, messages };
             // Each message that came in counts, also one that the reader refuses below.
             metrics::counter!(crate::telemetry::SECONDARY_TRANSFER_OCTETS)
                 .increment(message.len() as u64);
-            let step = reader.read(&message).map_err(|source| Ended {
-                failed: TransferFailed::Stream { primary, source },
-                messages,
-            })?;
+            // The octets as they came, TSIG records included, which the reader no longer sees.
+            // Unsigned, the reader sees each message whole and holds the bound itself.
+            octets = octets.saturating_add(message.len());
+            if check.signs() && octets > limits.octets {
+                return Err(ended(TransferFailed::Stream {
+                    primary,
+                    source: TransferError::TooLarge(Bound::Octets),
+                }));
+            }
+            let read = match check.next(&message, primary) {
+                Ok(read) => read,
+                Err(failed) => return Err(ended(failed)),
+            };
+            let step = match reader.read(&read) {
+                Ok(step) => step,
+                Err(source) => {
+                    // The message that the reader refused may be one that no record covers, so
+                    // the stream vouches for it first.
+                    let failed = check
+                        .finish(primary)
+                        .err()
+                        .unwrap_or(TransferFailed::Stream { primary, source });
+                    return Err(ended(failed));
+                }
+            };
             if messages == 1 && ask.edns {
-                expire = expire_of(&message);
+                expire = expire_of(&read);
             }
             match step {
                 Step::More(next) => reader = next,
                 Step::Done(transferred) => {
+                    check.finish(primary).map_err(ended)?;
                     return Ok(Received {
                         transferred,
                         expire,
@@ -282,6 +366,75 @@ impl UpstreamClient {
             }
             wait = Wait::from_now(until);
         }
+    }
+}
+
+/// The TSIG side of a transfer: the key that signs the query of each connection, and the clock of
+/// TSIG.
+#[derive(Clone, Copy)]
+struct Signing<'k> {
+    key: Option<&'k Arc<TsigKey>>,
+    clock: fn() -> u64,
+}
+
+/// The check of the messages of one connection, where its query was signed.
+///
+/// A connection counts once at most in `dns_tsig_replies_total`: the fault of a message, or the
+/// verdict of `finish` where the answer is whole or the reader refused a message. A stream cut
+/// short and a connection with no whole message count nothing, and nothing counts `valid` before
+/// `finish` passed.
+struct Check {
+    stream: Option<StreamCheck>,
+    /// Whether the query was signed, which stays after the stream check ended.
+    signed: bool,
+    clock: fn() -> u64,
+}
+
+impl Check {
+    fn new(asked: Option<&TsigAsked>, clock: fn() -> u64) -> Self {
+        Self {
+            stream: asked.map(TsigAsked::stream),
+            signed: asked.is_some(),
+            clock,
+        }
+    }
+
+    /// Whether the query of the connection was signed.
+    fn signs(&self) -> bool {
+        self.signed
+    }
+
+    /// `message` without its TSIG record, where it has one that checks, or as it is where it has
+    /// none, which a later signed message checks.
+    fn next<'m>(
+        &mut self,
+        message: &'m [u8],
+        primary: SocketAddr,
+    ) -> Result<Cow<'m, [u8]>, TransferFailed> {
+        let Some(stream) = self.stream.as_mut() else {
+            return Ok(Cow::Borrowed(message));
+        };
+        stream.next(message, (self.clock)()).map_err(|fault| {
+            self.stream = None;
+            telemetry::count_tsig_reply(Some(&fault));
+            TransferFailed::Tsig { primary, fault }
+        })
+    }
+
+    /// Whether the stream checked to its last message, which carried a record. It counts.
+    fn finish(&mut self, primary: SocketAddr) -> Result<(), TransferFailed> {
+        let Some(stream) = self.stream.take() else {
+            return Ok(());
+        };
+        let finished = stream.finish();
+        telemetry::count_tsig_reply(finished.as_ref().err());
+        finished.map_err(|fault| TransferFailed::Tsig { primary, fault })
+    }
+
+    /// The fault of a stream cut short, where its last message carried no record, with no count.
+    fn finish_cut(&mut self, primary: SocketAddr) -> Option<TransferFailed> {
+        let fault = self.stream.take()?.finish().err()?;
+        Some(TransferFailed::Tsig { primary, fault })
     }
 }
 
@@ -357,7 +510,7 @@ fn expire_of(message: &[u8]) -> Option<u32> {
     }
 }
 
-/// The octets of the query, after its length of two octets: the question of the apex, AXFR or
+/// The octets of the query: the question of the apex, AXFR or
 /// IXFR, class IN, with RD clear and CD clear. An IXFR carries the SOA of the copy in its authority
 /// section, with a lifetime of 0, which RFC 1995 gives no meaning. Where the ask carries an OPT
 /// record, it holds the payload size of the client, DO clear, and EDNS EXPIRE with no data.
@@ -398,20 +551,33 @@ fn query(
             RData::Soa(copy.clone().into_owned()),
         ));
     }
-    let unwritable = |source| {
-        TransferFailed::Socket(UpstreamError::Unparsable {
-            address: Destination::Address(primary),
-            source,
-        })
-    };
     let mut body = Vec::new();
-    query.write(&mut body).map_err(unwritable)?;
-    let length = u16::try_from(body.len())
-        .map_err(|_| unwritable(dns_proto::ProtoError::MessageTooLong { len: body.len() }))?;
+    query
+        .write(&mut body)
+        .map_err(|source| unwritable(primary, source))?;
+    Ok(body)
+}
+
+/// `body` after its length of two octets.
+fn framed(body: Vec<u8>, primary: SocketAddr) -> Result<Vec<u8>, TransferFailed> {
+    let length = u16::try_from(body.len()).map_err(|_| {
+        unwritable(
+            primary,
+            dns_proto::ProtoError::MessageTooLong { len: body.len() },
+        )
+    })?;
     let mut framed = Vec::with_capacity(body.len() + 2);
     framed.extend_from_slice(&length.to_be_bytes());
     framed.extend_from_slice(&body);
     Ok(framed)
+}
+
+/// A query that did not write, or that its key could not sign.
+fn unwritable(primary: SocketAddr, source: dns_proto::ProtoError) -> TransferFailed {
+    TransferFailed::Socket(UpstreamError::Unparsable {
+        address: Destination::Address(primary),
+        source,
+    })
 }
 
 #[cfg(any(test, fuzzing))]

@@ -252,7 +252,9 @@ async fn transfer_of(
     limits: Limits,
 ) -> Result<Received, TransferFailed> {
     let until = Instant::now() + Duration::from_secs(3600);
-    client.transfer(primary, &apex(), ask, limits, until).await
+    client
+        .transfer(primary, &apex(), ask, None, limits, until)
+        .await
 }
 
 /// An AXFR of `apex()` at `primary` under [`LIMITS`].
@@ -1096,6 +1098,7 @@ async fn a_transfer_ends_at_its_time_or_its_deadline() {
                     primary.address,
                     &apex(),
                     TransferAsk::axfr(),
+                    None,
                     LIMITS,
                     started + until,
                 )
@@ -1116,6 +1119,7 @@ async fn a_transfer_ends_at_its_time_or_its_deadline() {
                 silent.address,
                 &apex(),
                 TransferAsk::axfr(),
+                None,
                 LIMITS,
                 started + Duration::from_secs(10),
             )
@@ -1307,3 +1311,8 @@ async fn a_refused_stream_counts_each_message_that_came_in() {
     let sent = u64::try_from(*sent.lock().unwrap()).unwrap();
     assert_eq!(octets_in(&handle.render()), sent);
 }
+
+// The fake signs with the fixture of `tadoru-core`, which a release build lacks.
+#[cfg(debug_assertions)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tsig;

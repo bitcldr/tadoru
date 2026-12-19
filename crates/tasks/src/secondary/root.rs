@@ -399,7 +399,7 @@ impl<'a> With<'a> {
                 })?;
                 let ask = ask.with_edns(edns);
                 self.client
-                    .transfer(self.source, &Name::root(), ask, limits(), self.until)
+                    .transfer(self.source, &Name::root(), ask, None, limits(), self.until)
                     .await
             };
             let (turn, ended) = self.turn(transferred, incremental).await;

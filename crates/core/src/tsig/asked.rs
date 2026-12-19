@@ -103,6 +103,17 @@ impl Asked {
         })
     }
 
+    /// The check of a request that `key` signed with `request_mac` and the ID `original_id`, for
+    /// the fixture that reads a request as it went out.
+    #[cfg(any(test, fuzzing, all(debug_assertions, feature = "test-support")))]
+    pub(super) fn of_parts(key: Arc<TsigKey>, request_mac: Box<[u8]>, original_id: u16) -> Self {
+        Self {
+            key,
+            request_mac,
+            original_id,
+        }
+    }
+
     /// The exact octets that [`Self::sign`] adds with `key` to a message whose first question is
     /// `question`, written in full right after the header, as every request of this server writes
     /// it. The key name goes as a pointer into that name where the two share a suffix, and in full

@@ -387,7 +387,9 @@ pub(super) fn failure_class(failed: &TransferFailed) -> Ended {
             source: TransferError::Rcode(_),
             ..
         } => Ended::Refused,
-        TransferFailed::Stream { .. } => Ended::Stream,
+        // A TSIG fault is a fault of the stream, also a TSIG error of the primary: that error is a
+        // claim of the peer that no signature covers, and `refused` is a refusal that one does.
+        TransferFailed::Stream { .. } | TransferFailed::Tsig { .. } => Ended::Stream,
         TransferFailed::Paused { .. } | TransferFailed::Overran { .. } => Ended::Timeout,
         TransferFailed::Socket(error) => match error {
             UpstreamError::TimedOut { .. } => Ended::Timeout,
@@ -677,7 +679,14 @@ impl With<'_> {
                     false => limits(),
                 };
                 self.client
-                    .transfer(self.primary, &self.definition.apex, ask, limits, self.until)
+                    .transfer(
+                        self.primary,
+                        &self.definition.apex,
+                        ask,
+                        None,
+                        limits,
+                        self.until,
+                    )
                     .await
             };
             let (turn, ended) = self.turn(transferred, incremental, start, copy).await;

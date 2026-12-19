@@ -412,7 +412,7 @@ async fn checked(input: &Input<'_>) -> Result<Seen, String> {
     let started = Instant::now();
     let until = started + DEADLINE;
     let (got, served) = tokio::join!(
-        client.transfer(address, &apex, ask, input.limits, until),
+        client.transfer(address, &apex, ask, None, input.limits, until),
         primary(&listener, input),
     );
     drop(local);
