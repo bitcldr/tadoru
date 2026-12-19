@@ -265,6 +265,31 @@ bookmark of the older form, `/zones/zone/?id=home-arpa`, opens the same page at 
 The page is not in the sidebar, and "Zones" stays marked there while you read it. The top bar
 names the zone, such as "Serve > Zones > home.arpa". Click "Zones" there to go back to the list.
 
+A zone that takes expiry times ([Expiry times](#expiry-times)) shows one more line under it, about
+the records that leave at their expiry time:
+
+- "Next expiry time" in gray, in the time of your computer, such as `2026-12-01 00:00`. A zone
+  with no expiry time has no line.
+- In gray, a line that a record is past its expiry time and leaves soon. The server looks at a
+  zone after each change and at least once a minute.
+- In yellow-brown, why records past their expiry time stay in the zone: the clock of this machine is
+  wrong or not yet set, the zone clock holds or the task that removes them does not run, their time
+  came while the server was stopped, or the zone is frozen, off, stopped or at its files. The line
+  says when they leave. Where they stay, the command `tadoru health` on the server says why.
+- In red, a removal that broke a rule of the zone or a check across the files of the
+  configuration, or that failed, and the time of the next try. The log of the server names the
+  rule or the cause. Change the expiry times, or the records that the rule names.
+
+[When a record leaves](../server/zones.md#when-a-record-leaves) says more. Where the zone clock
+holds, or the records wait after a stop of the server, an operator and an admin see "Resume the
+zone clock" under the line. Click it, then "Resume the zone clock" in the question. The server then
+trusts the clock of this machine as it reads now, for every zone of this server. Resume only if the
+clock of this machine is right. The page reads the zone again, and a green line says "The zone
+clock runs from" and the time that the clock took. It stands in place of the line and the button
+until "Read again", because the server says that the clock holds until it looks at the zones
+again. The records past their expiry time leave at that look. If the server refuses, for example because the clock of this machine reads earlier than
+the build of the server, its words show in red. "Read again" clears the line.
+
 The header has these buttons:
 
 - "Read again" reads the zone and its records from the first page again. The page does not read

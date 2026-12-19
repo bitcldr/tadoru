@@ -106,4 +106,67 @@ export const REPLACE_AND_NOTES_WORDS: readonly (readonly [string, string])[] = [
     "zones.recordExpiry.held",
     "Records of this zone still have an expiry time. Clear the expiry time of each such record. Then turn expiry times off.",
   ],
+  ["zones.sweep.next", "Next expiry time: {{time}}"],
+  ["zones.sweep.due", "A record of this zone is past its expiry time. The server removes it soon."],
+  [
+    "zones.sweep.gate",
+    "Records past their expiry time stay in the zone, because the clock of this machine is wrong or not yet set. They leave once a time client sets the clock.",
+  ],
+  [
+    "zones.sweep.clock",
+    "Records past their expiry time stay in the zone, because the zone clock holds after a step of the clock or a start of the server, or the task that removes them does not run. They leave when the hold ends, or when the zone clock resumes. If they stay, the command tadoru health on the server says why.",
+  ],
+  [
+    "zones.sweep.outage",
+    "Records past their expiry time stay in the zone, because their time came while the server was stopped. They leave after an hour with a set clock, or when the zone clock resumes.",
+  ],
+  [
+    "zones.sweep.state.frozen",
+    "Records past their expiry time stay in the zone while it is frozen. They leave after Thaw.",
+  ],
+  [
+    "zones.sweep.state.off",
+    "Records past their expiry time stay in the zone while it is off. They leave after Turn on.",
+  ],
+  [
+    "zones.sweep.state.stopped",
+    "Records past their expiry time stay in the zone while it is stopped. They leave once the zone takes changes again.",
+  ],
+  [
+    "zones.sweep.state.atFiles",
+    "Records past their expiry time stay in the zone while it serves its files and takes no change. They leave once the zone takes changes again.",
+  ],
+  [
+    "zones.sweep.state.unsettled",
+    "Records past their expiry time stay in the zone until the last change of the zone settles.",
+  ],
+  [
+    "zones.sweep.state.received",
+    "Records past their expiry time stay in the zone until a change of the zone that the server took finishes.",
+  ],
+  ["zones.sweep.state.other", "Records past their expiry time stay in the zone while it is in the state {{state}}."],
+  [
+    "zones.sweep.rule",
+    "Records past their expiry time stay in the zone, because their removal breaks a rule of the zone. The log of the server names the rule. Change their expiry times, or the records that the rule names.",
+  ],
+  [
+    "zones.sweep.crossFile",
+    "Records past their expiry time stay in the zone, because their removal fails a check across the files of the configuration. The log of the server names the check. Change their expiry times, or the records that the check names.",
+  ],
+  [
+    "zones.sweep.failed",
+    "Records past their expiry time stay in the zone, because the last removal failed. The log of the server says why.",
+  ],
+  ["zones.sweep.retry", "The server tries again at {{time}}."],
+  ["zones.sweep.other", "Records past their expiry time stay in the zone, for the reason {{reason}}."],
+  ["zones.sweep.resume", "Resume the zone clock"],
+  ["zones.sweep.resumeQuestion", "Resume the zone clock?"],
+  [
+    "zones.sweep.resumeDescription",
+    "The server then trusts the clock of this machine as it reads now, and each record past its expiry time leaves, in every zone of this server. Resume only if the clock of this machine is right.",
+  ],
+  [
+    "zones.sweep.resumed",
+    "The zone clock runs from {{time}}. The records past their expiry time leave at the next look of the server.",
+  ],
 ]

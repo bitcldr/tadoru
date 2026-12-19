@@ -3397,6 +3397,31 @@
       "pastOn": "Records of this zone have an expiry time that has passed, so they would leave the zone at once. Remove each such record, or give its mark ;expires= a later time with \"Replace records from a file\". Then turn expiry times on.",
       "held": "Records of this zone still have an expiry time. Clear the expiry time of each such record. Then turn expiry times off."
     },
+    "sweep": {
+      "next": "Next expiry time: {{time}}",
+      "due": "A record of this zone is past its expiry time. The server removes it soon.",
+      "gate": "Records past their expiry time stay in the zone, because the clock of this machine is wrong or not yet set. They leave once a time client sets the clock.",
+      "clock": "Records past their expiry time stay in the zone, because the zone clock holds after a step of the clock or a start of the server, or the task that removes them does not run. They leave when the hold ends, or when the zone clock resumes. If they stay, the command tadoru health on the server says why.",
+      "outage": "Records past their expiry time stay in the zone, because their time came while the server was stopped. They leave after an hour with a set clock, or when the zone clock resumes.",
+      "state": {
+        "frozen": "Records past their expiry time stay in the zone while it is frozen. They leave after Thaw.",
+        "off": "Records past their expiry time stay in the zone while it is off. They leave after Turn on.",
+        "stopped": "Records past their expiry time stay in the zone while it is stopped. They leave once the zone takes changes again.",
+        "atFiles": "Records past their expiry time stay in the zone while it serves its files and takes no change. They leave once the zone takes changes again.",
+        "unsettled": "Records past their expiry time stay in the zone until the last change of the zone settles.",
+        "received": "Records past their expiry time stay in the zone until a change of the zone that the server took finishes.",
+        "other": "Records past their expiry time stay in the zone while it is in the state {{state}}."
+      },
+      "rule": "Records past their expiry time stay in the zone, because their removal breaks a rule of the zone. The log of the server names the rule. Change their expiry times, or the records that the rule names.",
+      "crossFile": "Records past their expiry time stay in the zone, because their removal fails a check across the files of the configuration. The log of the server names the check. Change their expiry times, or the records that the check names.",
+      "failed": "Records past their expiry time stay in the zone, because the last removal failed. The log of the server says why.",
+      "retry": "The server tries again at {{time}}.",
+      "other": "Records past their expiry time stay in the zone, for the reason {{reason}}.",
+      "resume": "Resume the zone clock",
+      "resumeQuestion": "Resume the zone clock?",
+      "resumeDescription": "The server then trusts the clock of this machine as it reads now, and each record past its expiry time leaves, in every zone of this server. Resume only if the clock of this machine is right.",
+      "resumed": "The zone clock runs from {{time}}. The records past their expiry time leave at the next look of the server."
+    },
     "transfers": {
       "title": "Transfers and NOTIFY",
       "titleOf": "Transfers and NOTIFY of {{name}}",

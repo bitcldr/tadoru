@@ -25,6 +25,9 @@ import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/import/replace-dialog"
 import { RecordsImportDrawer } from "@/features/zones/import/records-import-form"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
+import { SweepState } from "@/features/zones/sweep-state"
+import { sweepLine } from "@/features/zones/expiry-sweep"
+import { useClockResume } from "@/features/zones/use-clock-resume"
 import { ConvertPanel } from "@/features/zones/convert/convert-panel"
 import { useConvert } from "@/features/zones/convert/use-convert"
 import { canRefresh } from "@/features/zones/stub/refresh"
@@ -93,6 +96,7 @@ import {
   zoneMenu,
 } from "@/features/zones/view"
 import { splitRecord, withoutFinalDot } from "@/lib/record-line"
+import { canWrite } from "@/lib/session/store"
 import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
@@ -130,6 +134,8 @@ function ZoneBody({ id }: { id: string }) {
   // "Refresh now" of a learned stub, whose line stays until "Read again" or
   // a change of the zone.
   const refresh = useStubRefresh({ id, name: withoutFinalDot(zone?.data.name ?? id) })
+  // "Resume the zone clock" of the line of the expiry times, whose answer stays until "Read again".
+  const clock = useClockResume(id)
   // "Change kind". A convert that landed drops the lines of the page.
   const convert = useConvert({
     id,
@@ -147,6 +153,7 @@ function ZoneBody({ id }: { id: string }) {
   // them. An invalidation reads only a query that a component uses.
   const readAll = () => {
     refresh.clear()
+    clock.clear()
     reload()
     void client.invalidateQueries({ queryKey: cacheKeys.settings("server"), exact: true })
   }
@@ -322,6 +329,10 @@ function ZoneBody({ id }: { id: string }) {
         </div>
       </header>
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
+      <SweepState
+        line={sweepLine(zone.data.expiry, Math.floor(zone.at / 1000))}
+        resume={role !== null && canWrite(role) ? clock : undefined}
+      />
       <StaleProblem problem={error} />
       {resolving && resolved && convert.moveTo !== null ? (
         <div className="flex flex-wrap items-center gap-3">

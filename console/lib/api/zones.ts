@@ -2,8 +2,9 @@
 // records in pages and change them, export it as a zone file, and freeze and
 // thaw it. Also make a zone from a zone file, replace the records of one, and
 // import the records of a zone file into one. Change the kind of a zone, check
-// that change first, and ask a learned stub to refresh. The client sends the
-// forgery token. Tests give their own fetch as the last parameter.
+// that change first, ask a learned stub to refresh, and resume the zone clock.
+// The client sends the forgery token. Tests give their own fetch as the last
+// parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { call, type Result, unwrap } from "./client.ts"
@@ -22,6 +23,7 @@ import {
   patch,
   records,
   refresh,
+  resume,
   thaw,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
@@ -64,6 +66,8 @@ export type SecondaryRow = Gen.SecondaryRow
 export type CopyTryOutcome = Gen.CopyTryOutcome
 export type CatalogRow = Gen.CatalogRow
 export type CatalogMemberRow = Gen.CatalogMemberRow
+export type ZoneExpiryRow = Gen.ZoneExpiryRow
+export type ZoneClockResumed = Gen.ZoneClockResumed
 
 // The body of a change of zone.toml: `enabled`, or
 // the rules of zone transfers and the notify list of a primary or a catalog
@@ -254,6 +258,14 @@ export function checkConvert(
 // and the body is empty. The answer says what the ask did.
 export function refreshStub(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<RefreshAsked>> {
   return call(refresh({ path: { id }, signal, fetch: send }))
+}
+
+// Resumes the zone clock of this node: the server trusts the wall clock as it
+// reads now, and ends a hold of the clock and the wait of the records whose
+// expiry time came while the server was stopped. It changes no configuration,
+// so it takes no key and no If-Match, and the body is empty.
+export function resumeZoneClock(signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneClockResumed>> {
+  return call(resume({ signal, fetch: send }))
 }
 
 // The text of a zone file goes as it is, in UTF-8. The generated route says
