@@ -6,6 +6,7 @@ use config::{Node, Server, Snapshot};
 
 mod console_http3;
 mod free_port;
+pub(in crate::listeners) mod offer;
 
 /// The whole cycle: bind for a snapshot, serve it, then serve one that does
 /// not want it.
@@ -1212,8 +1213,16 @@ async fn doq_and_doh3_of_one_certificate_share_their_ticket_keys() {
     let (chain, key) = placed_pair(dir.path(), 0);
     let snapshot = serving_tls(1, free_address(), &[free_address()], &chain, &key);
     for shared in [true, false] {
-        let built = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
-        let apart = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
+        let built = Configurations::of(
+            loaded(&snapshot).unwrap().key,
+            server::tls::ClientOffer::Off,
+        )
+        .unwrap();
+        let apart = Configurations::of(
+            loaded(&snapshot).unwrap().key,
+            server::tls::ClientOffer::Off,
+        )
+        .unwrap();
         let doh3 = if shared { &built } else { &apart };
         let doq = quic_on(built.quic.of(server::quic::Protocol::Doq));
         let http3 = quic_on(doh3.quic.of(server::quic::Protocol::Http3));
@@ -1229,6 +1238,7 @@ async fn doq_and_doh3_of_one_certificate_share_their_ticket_keys() {
             .build()
             .unwrap(),
             checked: std::sync::atomic::AtomicUsize::new(0),
+            at: None,
         });
         // rustls offers a ticket only to a client of the verifier and the client certificates
         // that stored it, so the two clients share both.
@@ -1310,8 +1320,8 @@ impl rustls::client::ResolvesClientCert for Asking {
 
 /// The listeners that `Configurations::of` builds for a revision ask no client for a
 /// certificate: a client that holds one ends its handshake with DoT, through the listener, and
-/// with DoQ, and nothing asked it. The offer turns on with a revision that names a pin, in a later
-/// task.
+/// with DoQ, and nothing asked it. The offer turns on with a revision that names a pin, which the
+/// tests of `tests/offer.rs` hold.
 ///
 /// Breaks: the DoT of `Configurations::of` takes the offer `On`; its DoQ does.
 #[tokio::test]
@@ -1319,7 +1329,11 @@ async fn the_listeners_of_a_revision_ask_for_no_certificate() {
     let dir = tempfile::tempdir().unwrap();
     let (chain, key) = placed_pair(dir.path(), 0);
     let snapshot = serving_tls(1, free_address(), &[free_address()], &chain, &key);
-    let built = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
+    let built = Configurations::of(
+        loaded(&snapshot).unwrap().key,
+        server::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let client_key = rcgen::KeyPair::generate().unwrap();
     let client_leaf = rcgen::CertificateParams::new(Vec::new())
         .unwrap()
@@ -1422,6 +1436,8 @@ fn quic_on<C: quinn::crypto::ServerConfig + 'static>(crypto: Arc<C>) -> quinn::E
 struct Checking {
     inner: Arc<rustls::client::WebPkiServerVerifier>,
     checked: std::sync::atomic::AtomicUsize,
+    /// The time of the check, where a test checks a certificate of another time than now.
+    at: Option<rustls::pki_types::UnixTime>,
 }
 
 impl Checking {
@@ -1441,8 +1457,13 @@ impl rustls::client::danger::ServerCertVerifier for Checking {
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         self.checked
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            self.at.unwrap_or(now),
+        )
     }
 
     fn verify_tls12_signature(

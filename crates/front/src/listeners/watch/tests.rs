@@ -1938,4 +1938,127 @@ mod pkcs12 {
         );
         task.abort();
     }
+
+    /// A slot that waits for its first PKCS #12 read, while a revision turned the offer of a
+    /// client certificate on, serves the read with the offer, built with the offer in force.
+    ///
+    /// Break: `first_read` builds with `Off`.
+    #[tokio::test]
+    async fn a_first_read_serves_the_offer_in_force() {
+        use crate::listeners::tests::offer::{pinned, served_offer};
+        let served =
+            Served12::start_from(|plain, _, _| snapshot(1, &format!("listen = [\"{plain}\"]\n")));
+        let second = pinned(served.named(2));
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(served.leaf(), None, "a stale read was published");
+        assert_eq!(served.period(), Watched::Served);
+        assert_eq!(served.leaf(), Some(p256_leaf()));
+        assert_eq!(
+            served_offer(&served.listeners),
+            Some((server::tls::ClientOffer::On, 0, 0)),
+            "the first read built with another offer than the one in force"
+        );
+    }
+
+    /// A revision that turns the offer on, whose preflight read the PKCS #12 file with a password
+    /// that moved before its commit, keeps what serves and turns its offer.
+    ///
+    /// Break: `publish` skips `reoffer`.
+    #[tokio::test]
+    async fn a_kept_pkcs12_certificate_takes_the_turn_of_the_offer() {
+        use crate::listeners::tests::offer::{pinned, served_offer};
+        let served = Served12::start();
+        let second = pinned(served.named(2));
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(served.leaf(), Some(p256_leaf()));
+        assert_eq!(served.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert_eq!(
+            served_offer(&served.listeners),
+            Some((server::tls::ClientOffer::On, 0, 1))
+        );
+    }
+}
+
+/// With the offer of a client certificate on, a reload of the watched files with new content
+/// serves the new leaf with the offer, built with the offer in force.
+///
+/// Break: the watch reload builds with `Off`.
+#[tokio::test]
+async fn a_reload_serves_the_offer_in_force() {
+    use crate::listeners::tests::offer::{Client, pinned, served_offer};
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = linked(dir.path());
+    let serving = Serving::start(&chain, &key);
+    let second = pinned(serving.revision(2));
+    preflight(&serving.listeners, &second);
+    serving.commit(second);
+    point(&chain, "1.crt");
+    point(&key, "1.key");
+    assert_eq!(serving.period(), Watched::Served);
+    let client = Client::new(b"dot");
+    assert_eq!(client.dot(serving.tls).await, Some(made(1).leaf.clone()));
+    assert_eq!(client.asked(), 1);
+    assert_eq!(
+        served_offer(&serving.listeners),
+        Some((server::tls::ClientOffer::On, 0, 1)),
+        "the reload built with another offer than the one in force"
+    );
+}
+
+/// A read of the watch that stores new files between the preflight and the commit of a revision
+/// that turns the offer on: the commit keeps the newer read and turns its offer, so the new leaf
+/// serves with the offer.
+///
+/// Break: `publish` skips `reoffer`.
+#[tokio::test]
+async fn a_read_between_the_preflight_and_the_commit_of_a_turn_takes_the_offer() {
+    use crate::listeners::tests::offer::{Client, pinned, served_offer};
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = linked(dir.path());
+    let serving = Serving::start(&chain, &key);
+    let second = pinned(serving.revision(2));
+    preflight(&serving.listeners, &second);
+    point(&chain, "1.crt");
+    point(&key, "1.key");
+    assert_eq!(serving.period(), Watched::Served);
+    serving.commit(second);
+    let client = Client::new(b"dot");
+    assert_eq!(client.dot(serving.tls).await, Some(made(1).leaf.clone()));
+    assert_eq!(
+        client.asked(),
+        1,
+        "the newer read kept the offer of before the turn"
+    );
+    assert_eq!(
+        served_offer(&serving.listeners),
+        Some((server::tls::ClientOffer::On, 0, 1))
+    );
+}
+
+/// A commit with no preflight of its own revision that names other files serves nothing of the
+/// files before: the slots wait for the first read of the new ones, and the watch serves them at
+/// once.
+///
+/// Break: an unread commit keeps what serves for any named source.
+#[tokio::test]
+async fn a_commit_with_no_preflight_of_other_files_waits_for_their_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = linked(dir.path());
+    let serving = Serving::start(&chain, &key);
+    let other = serving_tls(
+        2,
+        serving.plain,
+        &[serving.tls],
+        &dir.path().join("1.crt"),
+        &dir.path().join("1.key"),
+    );
+    serving.commit(other);
+    assert_eq!(serving.leaf(), None, "the files before still serve");
+    assert_eq!(leaf_over_tls(serving.tls).await, None);
+    assert_eq!(serving.period(), Watched::Served);
+    assert_eq!(leaf_over_tls(serving.tls).await, Some(made(1).leaf.clone()));
 }

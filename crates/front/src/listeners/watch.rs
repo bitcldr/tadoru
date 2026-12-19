@@ -274,12 +274,14 @@ impl Listeners {
             if current.revision != revision {
                 return Watched::Stale;
             }
-            let mut slots = self.slots();
+            let mut guard = self.slots();
+            let slots = &mut *guard;
             // A revision changed the source after the read, so what the read holds belongs to a
             // source that no longer serves. It could fill a slot that waits for ACME.
             if slots.generation != generation {
                 return Watched::Stale;
             }
+            let offer = slots.offer;
             // No certificate is served before the first commit, and that commit reads the files
             // itself. A certificate from ACME is not read from the files of the revision.
             let Some(target) = slots.served.as_mut().filter(|served| served.acme.is_none()) else {
@@ -306,25 +308,31 @@ impl Listeners {
             };
             #[cfg(test)]
             tests::held(tests::Hold::BeforeBook);
-            let Some(password_generation) = password_generation else {
-                return self.store_read(target, read);
-            };
-            self.secrets
-                .while_current(NodeSecret::TlsPkcs12Password, password_generation, |_| {
-                    self.store_read(target, read)
-                })
-                .unwrap_or(Watched::Stale)
+            match password_generation {
+                None => self.store_read(target, read, offer),
+                Some(password_generation) => self
+                    .secrets
+                    .while_current(NodeSecret::TlsPkcs12Password, password_generation, |_| {
+                        self.store_read(target, read, offer)
+                    })
+                    .unwrap_or(Watched::Stale),
+            }
         })
     }
 
     /// Store what one read found in `target`, and write the health. [`Listeners::store_certificate`]
     /// calls it under its locks, once every check passed. Where a first certificate waits for its
     /// read, a read that serves makes it.
-    fn store_read(&self, target: &mut super::Served, read: Read) -> Watched {
+    fn store_read(
+        &self,
+        target: &mut super::Served,
+        read: Read,
+        offer: server::tls::ClientOffer,
+    ) -> Watched {
         #[cfg(test)]
         tests::held(tests::Hold::InStore);
         let Some(content) = target.current.as_ref().map(|current| current.content) else {
-            return first_read(target, read, self);
+            return first_read(target, read, self, offer);
         };
         let Read {
             file,
@@ -339,8 +347,8 @@ impl Listeners {
             Ok(loaded) => {
                 let leaf = loaded.leaf();
                 certificates::log_notes(&file, &loaded.notes);
-                Configurations::of(loaded.key).map(|configurations| {
-                    target.store(configurations);
+                Configurations::of(loaded.key, offer).map(|configurations| {
+                    target.store(configurations, offer);
                     if let Some(current) = target.current.as_mut() {
                         current.content = loaded.content;
                         current.validity = loaded.validity;
@@ -390,7 +398,12 @@ struct Read {
 /// password moved before the commit of its revision. A read that serves makes `current`. A refusal
 /// leaves the slot waiting, with its problem in the health and its read number, so an older read
 /// that serves after it is superseded. The watch reads again at its next period.
-fn first_read(target: &mut super::Served, read: Read, listeners: &Listeners) -> Watched {
+fn first_read(
+    target: &mut super::Served,
+    read: Read,
+    listeners: &Listeners,
+    offer: server::tls::ClientOffer,
+) -> Watched {
     let Read {
         file,
         observed,
@@ -408,7 +421,7 @@ fn first_read(target: &mut super::Served, read: Read, listeners: &Listeners) -> 
         .map_err(|refused| refused.to_string())
         .and_then(|loaded| {
             let leaf = loaded.leaf();
-            Configurations::of(loaded.key).map(|configurations| {
+            Configurations::of(loaded.key, offer).map(|configurations| {
                 (
                     loaded.content,
                     loaded.validity,
@@ -421,7 +434,7 @@ fn first_read(target: &mut super::Served, read: Read, listeners: &Listeners) -> 
     let watched = match outcome {
         Ok((content, validity, leaf, notes, configurations)) => {
             certificates::log_notes(&file, &notes);
-            target.store(configurations);
+            target.store(configurations, offer);
             target.awaiting = None;
             target.current = Some(Current {
                 content,

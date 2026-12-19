@@ -34,6 +34,7 @@ mod device;
 mod dns_leases;
 mod gate;
 mod help;
+mod offer;
 mod self_signed;
 mod watch;
 
@@ -236,12 +237,17 @@ struct AcmeEntries {
 /// DoH3. They differ in ALPN, and the doors and the two of QUIC take TLS 1.3 alone. Each has its
 /// own store of sessions (DoT and DoH) or its own ticket keys (the doors and QUIC), so no session
 /// of one listener resumes on another.
+///
+/// DoT and DoQ ask each client for a certificate where `offer` is on. `templates` hold DoT, DoQ
+/// and DoH3 for both offers, so a change of the offer serves them again with nothing that can fail.
 struct Configurations {
     dot: Arc<server::tls::Config>,
     doh: Arc<server::tls::Config>,
     /// The doors of `api_listen` and `console_listen`, which share it.
     management: Arc<rustls::ServerConfig>,
     quic: Quic,
+    templates: Arc<offer::Templates>,
+    offer: server::tls::ClientOffer,
 }
 
 /// The three QUIC configurations of one certificate, in the form quinn takes: DoQ and DoH3, which
@@ -264,29 +270,29 @@ impl Quic {
 }
 
 impl Configurations {
-    /// Every configuration from one key. The key passed the checks of `certificates.rs`, so what
-    /// fails here is rustls itself. DoQ and DoH3 share one set of ticket keys.
-    fn of(key: rustls::sign::CertifiedKey) -> Result<Self, String> {
+    /// Every configuration from one key, with DoT and DoQ on `offer`. The key passed the checks
+    /// of `certificates.rs`, so what fails here is rustls itself. DoQ and DoH3 share one set of
+    /// ticket keys.
+    fn of(
+        key: rustls::sign::CertifiedKey,
+        offer: server::tls::ClientOffer,
+    ) -> Result<Self, String> {
         let failed = |error: rustls::Error| format!("cannot build the TLS configuration: {error}");
-        let keys = server::quic::TicketKeys::new();
-        let quic = |protocol| {
-            server::quic::crypto_with(key.clone(), protocol, &keys, server::tls::ClientOffer::Off)
-                .map_err(|error| format!("cannot build the QUIC TLS configuration: {error}"))
-        };
+        let templates = Arc::new(offer::Templates::of(&key)?);
+        let offered = templates.serve(offer);
         Ok(Self {
-            dot: Arc::new(
-                server::tls::server_config(key.clone(), server::tls::ClientOffer::Off)
-                    .map_err(failed)?,
-            ),
+            dot: offered.dot,
             doh: Arc::new(server::https::server_config(key.clone()).map_err(failed)?),
             management: Arc::new(api::tls::server_config(key.clone()).map_err(failed)?),
             quic: Quic {
-                doq: quic(server::quic::Protocol::Doq)?,
-                http3: quic(server::quic::Protocol::Http3)?,
-                doors: api::tls::quic_config(key.clone()).map_err(|error| {
+                doq: offered.doq,
+                http3: offered.http3,
+                doors: api::tls::quic_config(key).map_err(|error| {
                     format!("cannot build the QUIC TLS configuration of the doors: {error}")
                 })?,
             },
+            templates,
+            offer,
         })
     }
 }
@@ -317,6 +323,9 @@ struct Candidate {
 struct Slots {
     served: Option<Served>,
     generation: u64,
+    /// The offer of a client certificate of the revision in force, which only a commit writes.
+    /// Every store serves it.
+    offer: server::tls::ClientOffer,
     /// The source the generation belongs to.
     source: Option<SourceKey>,
     /// A generation of the certificate that the server makes, which a commit wrote and could not
@@ -393,6 +402,15 @@ struct Served {
     gate: Option<std::sync::mpsc::Receiver<()>>,
     /// What the slots serve of the certificate that the server makes, where that is the source.
     self_signed: Option<self_signed::Signed>,
+    /// The templates of the certificate that serves, and the offer that it serves with. `None`
+    /// while every slot is empty.
+    built: Option<offer::Keyed>,
+    /// The stores whose configurations had another offer than the one in force, for a test.
+    #[cfg(test)]
+    changes: usize,
+    /// The turns of the offer at a commit, for a test.
+    #[cfg(test)]
+    turns: usize,
     /// The PKCS #12 file whose first certificate waits for a read with the password of now,
     /// because the password moved before the commit of its revision and nothing served before.
     /// The watch reads it, and its store makes the first `Current`.
@@ -437,13 +455,30 @@ impl Served {
             gate: None,
             self_signed: None,
             awaiting: None,
+            built: None,
+            #[cfg(test)]
+            changes: 0,
+            #[cfg(test)]
+            turns: 0,
         }
     }
 
     /// Serve `configurations` on all four transports and the doors, in turn: DoT, DoH, the doors,
     /// then each QUIC endpoint. No call here waits on another task, so a handshake that starts
-    /// after this returns gets the new certificate on every listener.
-    fn store(&mut self, configurations: Configurations) {
+    /// after this returns gets the new certificate on every listener. Where they were built with
+    /// another offer than `offer`, the offer in force, the templates of their certificate serve
+    /// `offer` in their place, which cannot fail.
+    fn store(&mut self, mut configurations: Configurations, offer: server::tls::ClientOffer) {
+        if offer::resolve(&mut configurations, offer) {
+            #[cfg(test)]
+            {
+                self.changes += 1;
+            }
+        }
+        self.built = Some(offer::Keyed {
+            templates: Arc::clone(&configurations.templates),
+            offer: configurations.offer,
+        });
         // The gauges of stored sessions follow the configurations that serve.
         configurations.dot.serve();
         configurations.doh.serve();
@@ -463,6 +498,7 @@ impl Served {
         self.lives.management.store(None);
         self.quic = None;
         self.current = None;
+        self.built = None;
         self.install_quic();
     }
 
@@ -472,12 +508,18 @@ impl Served {
         if let Some(gate) = self.gate.take() {
             let _ = gate.recv();
         }
+        self.install_endpoints();
+        let quic = self.quic.clone();
+        for door in self.doors.values_mut() {
+            door.install(quic.as_ref().map(|quic| Arc::clone(&quic.doors)));
+        }
+    }
+
+    /// Install what [`Served::quic`] holds on each endpoint of DoQ and DoH3, and on no door.
+    fn install_endpoints(&mut self) {
         let quic = self.quic.clone();
         for endpoint in &mut self.endpoints {
             endpoint.install(quic.as_ref().map(|quic| quic.of(endpoint.protocol())));
-        }
-        for door in self.doors.values_mut() {
-            door.install(quic.as_ref().map(|quic| Arc::clone(&quic.doors)));
         }
     }
 }
@@ -1144,7 +1186,7 @@ impl Listeners {
         let certificate = match certificate {
             Certificate::SelfSigned(self_signed::Plan::Wanted(names)) => {
                 let plan = self
-                    .prepare_self_signed(names, snapshot.revision)
+                    .prepare_self_signed(names, snapshot.revision, offer::of(snapshot))
                     .map_err(|words| SettingRefusal::new("tls_self_signed", words))?;
                 Certificate::SelfSigned(plan)
             }
@@ -1253,11 +1295,13 @@ impl Listeners {
                 notes: loaded.notes,
                 // A key that rustls does not take names the file that the health report names: the
                 // chain of the PEM files, or the PKCS #12 file.
-                configurations: Configurations::of(loaded.key).map_err(|words| {
-                    let setting = certificates::Source::of(&snapshot.node)
-                        .map_or("tls_certificate_file", certificates::Source::setting);
-                    SettingRefusal::new(setting, words)
-                })?,
+                configurations: Configurations::of(loaded.key, offer::of(snapshot)).map_err(
+                    |words| {
+                        let setting = certificates::Source::of(&snapshot.node)
+                            .map_or("tls_certificate_file", certificates::Source::setting);
+                        SettingRefusal::new(setting, words)
+                    },
+                )?,
             }),
         })
     }
@@ -1323,7 +1367,7 @@ impl Listeners {
         if !matches!(source, Some(SourceKey::Pkcs12 { .. })) {
             self.pkcs12.forget_due();
         }
-        let lives = self.publish(certificate, file, source);
+        let lives = self.publish(certificate, file, source, offer::of(snapshot));
         // The settings of the HTTP listeners, before any of them starts. The configuration checked
         // the header name, so a failure keeps the settings that run and says so.
         match server::https::Http::new(
@@ -1675,14 +1719,35 @@ impl Listeners {
     /// read.
     ///
     /// `file` is the certificate file the revision names. The preflight read it, so a problem
-    /// that a read of the watch left behind is over.
+    /// that a read of the watch left behind is over. `offer` is the offer of a client certificate
+    /// of the revision: every install of this step serves it, and a certificate that keeps serving
+    /// serves its templates with it after the step. So every path out of the step turns the offer,
+    /// and nothing in the turn can fail.
     fn publish(
         &self,
         certificate: Certificate,
         file: Option<std::path::PathBuf>,
         source: Option<SourceKey>,
+        offer: server::tls::ClientOffer,
     ) -> Option<Lives> {
-        let mut slots = self.slots();
+        let mut guard = self.slots();
+        let slots = &mut *guard;
+        slots.offer = offer;
+        self.publish_source(slots, certificate, file, source);
+        offer::reoffer(&mut slots.served, offer);
+        self.report_on(slots.served.as_ref());
+        slots.served.as_ref().map(|served| served.lives.clone())
+    }
+
+    /// The step of the source of [`Listeners::publish`], under the slots.
+    fn publish_source(
+        &self,
+        slots: &mut Slots,
+        certificate: Certificate,
+        file: Option<std::path::PathBuf>,
+        source: Option<SourceKey>,
+    ) {
+        let offer = slots.offer;
         let same_source = slots.source == source;
         // A new source, or new entries of it, makes every result of the old one stale.
         if slots.source != source {
@@ -1690,43 +1755,56 @@ impl Listeners {
             slots.source = source;
         }
         if matches!(slots.source, Some(SourceKey::SelfSigned(_))) {
-            self.publish_self_signed(&mut slots, certificate);
-            self.report_on(slots.served.as_ref());
-            return slots.served.as_ref().map(|served| served.lives.clone());
+            self.publish_self_signed(slots, certificate);
+            return;
         }
         // Another source: no generation of the certificate that the server makes waits or serves.
         slots.deferred = None;
         if let Some(served) = slots.served.as_mut() {
             served.self_signed = None;
         }
+        let acme = match &slots.source {
+            Some(SourceKey::Acme(entries)) => Some(entries.clone()),
+            _ => None,
+        };
+        let named = slots.source.is_some();
         let served = &mut slots.served;
         match (certificate, file) {
-            // The same ACME entries keep what serves. Other entries, or a change from files, empty
-            // every slot, so no new handshake gets the old certificate after this returns.
-            (Certificate::Acme(entries), _) => match served.as_mut() {
-                Some(current) if current.acme.as_ref() == Some(&entries) => {}
-                Some(current) => {
-                    current.clear();
-                    current.awaiting = None;
-                    current.acme = Some(entries);
-                    current.acme_problem = None;
+            (Certificate::Acme(entries), _) => wait_for_acme(served, entries),
+            // A commit with no preflight of its own keeps what serves where its source is the one
+            // in force. The source of ACME names no file.
+            (Certificate::Unread, _) if same_source && named => {}
+            // A commit with no preflight of a new source of ACME takes the step of that source.
+            (Certificate::Unread, _) if acme.is_some() => {
+                if let Some(entries) = acme {
+                    wait_for_acme(served, entries);
                 }
-                None => *served = Some(Served::empty(Some(entries))),
-            },
+            }
+            // A commit with no preflight of new files empties every slot, so nothing of the old
+            // source serves, and the watch serves the files at its first read.
+            (Certificate::Unread, Some(file)) => {
+                let target = served.get_or_insert_with(|| Served::empty(None));
+                target.clear();
+                target.acme = None;
+                target.acme_problem = None;
+                target.awaiting = Some(watch::Awaiting::new(file));
+                self.read_now.notify_one();
+            }
             // No TLS listener runs after this revision, so nothing reads the pointer. The gauges
-            // of stored sessions go to 0, as after a clear, and no old store sets them again.
+            // of stored sessions go to 0, as after a clear, and no old store sets them again. The
+            // clear comes before the drop, so a QUIC endpoint that closes later refuses each
+            // attempt that waits in its queue rather than serve it the old certificate.
             (Certificate::Unnamed, _) | (_, None) => {
-                if served.take().is_some() {
-                    server::tls::clear_sessions();
+                if let Some(mut gone) = served.take() {
+                    gone.clear();
                 }
             }
             // A plan of the certificate that the server makes goes with its own source, above.
-            (Certificate::Unread | Certificate::SelfSigned(_), Some(_)) => {}
+            (Certificate::SelfSigned(_), Some(_)) => {}
             (Certificate::Read { read, ready }, Some(file)) => {
                 let Some(generation) = read.password_generation else {
-                    install_read(served, read, *ready, file, same_source);
-                    self.report_on(served.as_ref());
-                    return served.as_ref().map(|served| served.lives.clone());
+                    install_read(served, read, *ready, file, same_source, offer);
+                    return;
                 };
                 // A PKCS #12 file: the check of the generation of its password and the install
                 // run under the read lock of the book, after the publishing lock and the slots,
@@ -1737,7 +1815,7 @@ impl Listeners {
                     |_| {
                         #[cfg(test)]
                         watch::tests::held(watch::tests::Hold::InCommit);
-                        install_read(served, read, *ready, file.clone(), same_source);
+                        install_read(served, read, *ready, file.clone(), same_source, offer);
                     },
                 );
                 if installed.is_none() {
@@ -1745,8 +1823,6 @@ impl Listeners {
                 }
             }
         }
-        self.report_on(served.as_ref());
-        served.as_ref().map(|served| served.lives.clone())
     }
 
     /// What a change of the password looks at now, with no read: the revision, the source
@@ -2314,10 +2390,12 @@ impl Listeners {
         file: std::path::PathBuf,
         write: impl FnOnce() -> Result<(), acme::store::StoreError>,
     ) -> Result<bool, acme::run::PublishError> {
-        let mut slots = self.slots();
+        let mut guard = self.slots();
+        let slots = &mut *guard;
         if slots.generation != generation {
             return Ok(false);
         }
+        let offer = slots.offer;
         let Some(served) = slots.served.as_mut().filter(|served| served.acme.is_some()) else {
             return Ok(false);
         };
@@ -2325,9 +2403,9 @@ impl Listeners {
         // stored after it, so `current` names what serves whenever the slots hold it.
         let leaf = loaded.leaf();
         let configurations =
-            Configurations::of(loaded.key).map_err(acme::run::PublishError::Unservable)?;
+            Configurations::of(loaded.key, offer).map_err(acme::run::PublishError::Unservable)?;
         write()?;
-        served.store(configurations);
+        served.store(configurations, offer);
         served.acme_problem = None;
         served.current = Some(Current {
             content: loaded.content,
@@ -2705,6 +2783,22 @@ impl Listeners {
     }
 }
 
+/// The step of a commit whose source is ACME, for `entries`. The same entries keep what serves.
+/// Other entries, or a change from another source, empty every slot, so no new handshake gets the
+/// old certificate after this returns, and the slots wait for an order of the new entries.
+fn wait_for_acme(served: &mut Option<Served>, entries: AcmeEntries) {
+    match served.as_mut() {
+        Some(current) if current.acme.as_ref() == Some(&entries) => {}
+        Some(current) => {
+            current.clear();
+            current.awaiting = None;
+            current.acme = Some(entries);
+            current.acme_problem = None;
+        }
+        None => *served = Some(Served::empty(Some(entries))),
+    }
+}
+
 /// The later steps of the commit of a revision whose preflight read its files, with the password of
 /// now where they are a PKCS #12 file, under the publishing lock and the slots:
 ///
@@ -2722,6 +2816,7 @@ fn install_read(
     ready: Ready,
     file: std::path::PathBuf,
     same_source: bool,
+    offer: server::tls::ClientOffer,
 ) {
     let current = served
         .as_mut()
@@ -2757,7 +2852,7 @@ fn install_read(
     target.acme = None;
     target.acme_problem = None;
     target.awaiting = None;
-    target.store(ready.configurations);
+    target.store(ready.configurations, offer);
     target.current = Some(Current {
         content: read.content,
         file,

@@ -349,7 +349,11 @@ async fn a_ticket_of_doh3_does_not_open_on_a_udp_door() {
     let dir = tempfile::tempdir().unwrap();
     let (chain, key) = placed_pair(dir.path(), 0);
     let snapshot = serving_tls(1, free_address(), &[free_address()], &chain, &key);
-    let built = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
+    let built = Configurations::of(
+        loaded(&snapshot).unwrap().key,
+        server::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let doh3 = quic_on(built.quic.of(server::quic::Protocol::Http3));
     let door = quic_on(Arc::clone(&built.quic.doors));
 
@@ -364,6 +368,7 @@ async fn a_ticket_of_doh3_does_not_open_on_a_udp_door() {
         .build()
         .unwrap(),
         checked: std::sync::atomic::AtomicUsize::new(0),
+        at: None,
     });
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),

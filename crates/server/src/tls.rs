@@ -38,9 +38,10 @@ pub(crate) use client_keys::ClientKeys;
 /// carries the pin of that key, which a rule of zone transfers can name. The listeners of DoT and
 /// DoQ take the offer. DoH, DoH3, the doors of the API and the TLS-ALPN-01 challenge never ask,
 /// because they carry no zone transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClientOffer {
-    /// No CertificateRequest.
+    /// No CertificateRequest. The listeners make no offer until a revision asks for one.
+    #[default]
     Off,
     /// A CertificateRequest that names no authority, for a certificate that the client can leave
     /// out.
@@ -122,6 +123,19 @@ impl Config {
     /// slot, and again once the recorder of metrics runs.
     pub fn serve(&self) {
         self.sessions.serve();
+    }
+
+    /// This configuration with a new empty store of sessions, for the same listener and with the
+    /// same bound of a session. The template is the one that this built, so nothing here can fail.
+    /// A change of the offer of the listeners takes a configuration of each offer that a build of
+    /// the certificate made, and gives it a new store, so no session of before resumes after the
+    /// change.
+    #[must_use]
+    pub fn fresh(&self) -> Self {
+        Self {
+            template: self.template.clone(),
+            sessions: Arc::new(self.sessions.empty_like()),
+        }
     }
 
     /// The application protocols the listener offers, in its order.

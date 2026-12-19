@@ -1131,3 +1131,131 @@ async fn a_busy_store_at_its_open_is_busy_and_not_damaged() {
     node.revision(&signed(1, plain, &[tls], "")).unwrap();
     assert!(serves(tls, &node.serving()).await);
 }
+
+/// A revision with the same names that turns the offer of a client certificate on makes the
+/// listener ask, though the path that keeps the generation returns early from the commit. A
+/// renewal with the offer on serves its generation with the offer, and it built that generation
+/// with the offer in force, so the compare of the store changes nothing.
+///
+/// Breaks: the self-signed exit skips `reoffer`. The renewal builds with `Off`.
+#[tokio::test]
+async fn the_offer_turns_and_holds_on_the_certificate_that_the_server_makes() {
+    use crate::listeners::tests::offer::{Client, pinned, served_offer};
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &trusted());
+    let (plain, tls) = (free_address(), free_address());
+    node.revision(&signed(1, plain, &[tls], "")).unwrap();
+    let old = node.serving();
+    let leaf = old.loaded.leaf();
+    let second = pinned(signed(2, plain, &[tls], ""));
+    node.revision(&second).unwrap();
+    let client = Client::trusting(b"dot", std::slice::from_ref(&leaf), "localhost");
+    assert_eq!(client.dot(tls).await, Some(leaf));
+    assert_eq!(
+        client.asked(),
+        1,
+        "the turn on the same names asked nothing"
+    );
+    assert_eq!(served_offer(&node.listeners), Some((ClientOffer::On, 0, 1)));
+
+    let live = config::Live::new(second);
+    let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&old).1).unwrap());
+    node.renew(&live, end - Duration::from_secs(DAY));
+    let new = node.serving();
+    assert_ne!(new.serial, old.serial, "the renewal made no generation");
+    let leaf = new.loaded.leaf();
+    // The new generation starts at the time of the renewal, a day before the end of the old one.
+    let at = Some(end - Duration::from_secs(DAY) + Duration::from_secs(60));
+    let client = Client::trusting_at(b"dot", std::slice::from_ref(&leaf), "localhost", at);
+    assert_eq!(client.dot(tls).await, Some(leaf));
+    assert_eq!(client.asked(), 1, "the renewal dropped the offer");
+    assert_eq!(
+        served_offer(&node.listeners),
+        Some((ClientOffer::On, 0, 1)),
+        "the renewal built with another offer than the one in force"
+    );
+}
+
+/// A renewal that built its generation with the offer off, and stores it after a revision turned
+/// the offer on, serves it with the offer on: the compare of the store serves its templates with
+/// the offer in force. A later revision that keeps the offer keeps the store, so the client
+/// resumes with no new request.
+///
+/// Breaks: `Served::store` skips the compare. The compare writes the old offer into `built`.
+/// `settle_deferred` skips the compare.
+#[tokio::test]
+async fn a_renewal_built_before_a_turn_serves_the_offer_of_its_store() {
+    use crate::listeners::tests::offer::{Client, pinned, served_offer};
+    let root = tempfile::tempdir().unwrap();
+    let node = Arc::new(node(root.path(), &trusted()));
+    let (plain, tls) = (free_address(), free_address());
+    let first = signed(1, plain, &[tls], "");
+    node.revision(&first).unwrap();
+    let live = Arc::new(config::Live::new(first));
+    let old = node.serving();
+    let second = pinned(signed(2, plain, &[tls], ""));
+    node.prepare(&second).unwrap();
+    let (reached, release) = pause_after_write(&node);
+    let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&old).1).unwrap());
+    let renewal = {
+        let (node, live) = (Arc::clone(&node), Arc::clone(&live));
+        std::thread::spawn(move || node.renew(&live, end - Duration::from_secs(DAY)))
+    };
+    reached.recv_timeout(AT_MOST).expect("the renewal writes");
+    within({
+        let node = Arc::clone(&node);
+        let second = second.clone();
+        move || node.listeners.commit(&second, &node.service)
+    });
+    live.publish(second);
+    release.send(()).unwrap();
+    within(move || renewal.join().unwrap());
+    let new = node.serving();
+    assert_ne!(new.serial, old.serial, "the renewal did not serve");
+    let leaf = new.loaded.leaf();
+    // The new generation starts at the time of the renewal, a day before the end of the old one.
+    let at = Some(end - Duration::from_secs(DAY) + Duration::from_secs(60));
+    let client = Client::trusting_at(b"dot", std::slice::from_ref(&leaf), "localhost", at);
+    assert_eq!(client.dot(tls).await, Some(leaf.clone()));
+    assert_eq!(
+        client.asked(),
+        1,
+        "the renewal served the offer of its build"
+    );
+    assert_eq!(served_offer(&node.listeners), Some((ClientOffer::On, 1, 1)));
+
+    node.revision(&pinned(signed(3, plain, &[tls], "")))
+        .unwrap();
+    assert_eq!(client.dot(tls).await, Some(leaf));
+    assert_eq!(
+        (client.offered(), client.checked(), client.asked()),
+        (1, 1, 1),
+        "a revision that kept the offer gave a new store"
+    );
+}
+
+/// A renewal whose template of `On` fails moves no `current`: the old certificate keeps serving,
+/// and the health names the problem.
+///
+/// Break: `Templates::of` skips the template of `On`.
+#[tokio::test]
+async fn a_renewal_whose_template_fails_moves_no_current() {
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &trusted());
+    let (plain, tls) = (free_address(), free_address());
+    let first = signed(1, plain, &[tls], "");
+    node.revision(&first).unwrap();
+    let live = config::Live::new(first);
+    let old = node.serving();
+    let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&old).1).unwrap());
+    crate::listeners::offer::tests::fail_next_on();
+    node.renew(&live, end - Duration::from_secs(DAY));
+    assert_eq!(node.serving().serial, old.serial, "current moved");
+    assert_eq!(first_line(root.path()), old.serial.as_str());
+    let problem = node.report().problem.unwrap_or_default();
+    assert!(
+        problem.contains("a test failed the template of On"),
+        "{problem}"
+    );
+    assert!(serves(tls, &old).await, "the old certificate stopped");
+}

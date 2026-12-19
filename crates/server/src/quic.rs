@@ -252,6 +252,9 @@ pub struct Crypto {
     template: Arc<rustls::ServerConfig>,
     /// The ticket keys that each view seals and opens with.
     tickets: Arc<crate::tickets::Tickets>,
+    /// The offer of a client certificate of the template, which picks the ticketer of a set of
+    /// [`TicketKeys`] in [`Crypto::with_keys`].
+    offer: ClientOffer,
     /// The template in the form quinn takes, for the keys of the initial packets and the tag of a
     /// Retry, which no ticket reaches, and for a session whose own configuration cannot be built.
     quic: Arc<QuicServerConfig>,
@@ -275,25 +278,44 @@ impl Crypto {
         template: rustls::ServerConfig,
         keys: &TicketKeys,
     ) -> Result<Arc<Self>, ConfigError> {
-        Self::sealing(template, keys.of(ClientOffer::Off))
+        Self::sealing(template, keys, ClientOffer::Off)
     }
 
-    /// The QUIC configuration of `template`, whose connections seal and open with `tickets`. It
+    /// The QUIC configuration of `template`, which asks for a client certificate where `offer`
+    /// says so, and whose connections seal and open with the ticketer of `offer` in `keys`. It
     /// checks that the provider has the cipher suite of the QUIC initial packets.
     fn sealing(
         template: rustls::ServerConfig,
-        tickets: &Arc<crate::tickets::Tickets>,
+        keys: &TicketKeys,
+        offer: ClientOffer,
     ) -> Result<Arc<Self>, ConfigError> {
         let template = Arc::new(template);
         let quic = QuicServerConfig::try_from(Arc::clone(&template))
             .map_err(ConfigError::NoInitialSuite)?;
         Ok(Arc::new(Self {
             template,
-            tickets: Arc::clone(tickets),
+            tickets: Arc::clone(keys.of(offer)),
+            offer,
             quic: Arc::new(quic),
             #[cfg(test)]
             started: AtomicUsize::new(0),
         }))
+    }
+
+    /// This configuration with the ticketer of its offer in `keys`. The template and the form that
+    /// quinn takes are the ones that this built, so nothing here can fail. A change of the offer
+    /// of the listeners takes a configuration of each offer that a build of the certificate made,
+    /// and gives it new keys, so no ticket of before opens after the change.
+    #[must_use]
+    pub fn with_keys(&self, keys: &TicketKeys) -> Arc<Self> {
+        Arc::new(Self {
+            template: Arc::clone(&self.template),
+            tickets: Arc::clone(keys.of(self.offer)),
+            offer: self.offer,
+            quic: Arc::clone(&self.quic),
+            #[cfg(test)]
+            started: AtomicUsize::new(0),
+        })
     }
 
     /// The TLS configuration of one connection: a copy of the template with a view of the keys of
@@ -367,7 +389,7 @@ pub fn crypto_with(
 ) -> Result<Arc<Crypto>, ConfigError> {
     let offer = protocol.offer(offer);
     let tls = tls_config(certified, protocol, offer).map_err(ConfigError::Tls)?;
-    Crypto::sealing(tls, keys.of(offer))
+    Crypto::sealing(tls, keys, offer)
 }
 
 /// The pin of the leaf that the client of `connection` showed, where it showed one: the leaf it

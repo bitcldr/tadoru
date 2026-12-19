@@ -403,6 +403,16 @@ impl Sessions {
         }
     }
 
+    /// An empty store for the listener of this one, with the same capacity and the same bound of
+    /// a session.
+    pub(crate) fn empty_like(&self) -> Self {
+        let capacity = self.locked().capacity;
+        Self {
+            value_max: self.value_max,
+            ..Self::with_capacity(self.transport, capacity)
+        }
+    }
+
     fn with_capacity(transport: &'static str, capacity: usize) -> Self {
         Self {
             store: Mutex::new(Store::new(capacity)),

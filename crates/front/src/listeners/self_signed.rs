@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use server::tls::ClientOffer;
+
 use super::{Certificate, Configurations, Current, Listeners, Served, Slots, SourceKey, watch};
 use crate::self_signed::make::{self, Dates, Due, Leaf, Verdict};
 use crate::self_signed::names::Names;
@@ -186,7 +188,7 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    fn of_generation(generation: &Generation) -> Result<Self, String> {
+    fn of_generation(generation: &Generation, offer: ClientOffer) -> Result<Self, String> {
         let der = generation.loaded.leaf();
         Ok(Self {
             serial: generation.serial.clone(),
@@ -194,11 +196,11 @@ impl Prepared {
             der,
             validity: generation.loaded.validity,
             content: generation.loaded.content,
-            configurations: Configurations::of(generation.loaded.key.clone())?,
+            configurations: Configurations::of(generation.loaded.key.clone(), offer)?,
         })
     }
 
-    fn of_made(pending: &Pending, made: make::Made) -> Result<Self, String> {
+    fn of_made(pending: &Pending, made: make::Made, offer: ClientOffer) -> Result<Self, String> {
         let der = made.loaded.leaf();
         Ok(Self {
             serial: pending.serial().clone(),
@@ -206,7 +208,7 @@ impl Prepared {
             der,
             validity: made.loaded.validity,
             content: made.loaded.content,
-            configurations: Configurations::of(made.loaded.key)?,
+            configurations: Configurations::of(made.loaded.key, offer)?,
         })
     }
 }
@@ -245,13 +247,24 @@ impl Listeners {
     /// The bind half: keep the generation that serves where its names are `names`, or write a new
     /// one. The flock is taken here, under no lock of the listeners, and given back before the
     /// commit, so a revision that never commits holds no backup off.
-    pub(super) fn prepare_self_signed(&self, names: Names, revision: u64) -> Result<Plan, String> {
+    /// The configurations take `offer`, the offer of a client certificate of the revision.
+    pub(super) fn prepare_self_signed(
+        &self,
+        names: Names,
+        revision: u64,
+        offer: ClientOffer,
+    ) -> Result<Plan, String> {
         // Every refusal names the setting first, as the troubleshooting page lists them.
-        self.prepared_self_signed(names, revision)
+        self.prepared_self_signed(names, revision, offer)
             .map_err(|refusal| format!("tls_self_signed: {refusal}"))
     }
 
-    fn prepared_self_signed(&self, names: Names, revision: u64) -> Result<Plan, String> {
+    fn prepared_self_signed(
+        &self,
+        names: Names,
+        revision: u64,
+        offer: ClientOffer,
+    ) -> Result<Plan, String> {
         let words = |error: &dyn std::fmt::Display| {
             format!("the new certificate cannot be stored: {error}")
         };
@@ -269,7 +282,9 @@ impl Listeners {
         if let (Some(generation), Some(leaf)) = (&serving, &leaf)
             && leaf.names.as_ref() == Some(&names)
         {
-            return Ok(Plan::Keep(Box::new(Prepared::of_generation(generation)?)));
+            return Ok(Plan::Keep(Box::new(Prepared::of_generation(
+                generation, offer,
+            )?)));
         }
         let due = match serving {
             None => Due::First,
@@ -288,10 +303,10 @@ impl Listeners {
             .write(stamp, &made.key, &made.chain)
             .map_err(|error| words(&error))?;
         drop(locked);
-        let prepared = Box::new(Prepared::of_made(&pending, made)?);
+        let prepared = Box::new(Prepared::of_made(&pending, made, offer)?);
         let before = serving
             .as_deref()
-            .map(Prepared::of_generation)
+            .map(|generation| Prepared::of_generation(generation, offer))
             .transpose()?
             .map(Box::new);
         Ok(Plan::New {
@@ -317,8 +332,10 @@ impl Listeners {
             served,
             generation,
             deferred,
+            offer,
             ..
         } = slots;
+        let offer = *offer;
         let served = served.get_or_insert_with(|| Served::empty(None));
         served.acme = None;
         served.acme_problem = None;
@@ -381,7 +398,7 @@ impl Listeners {
             }
             _ => {}
         }
-        settle(served, &store, candidates);
+        settle(served, &store, candidates, offer);
     }
 
     /// Commit `pending` with the flock held. `Ok(true)` where it serves now, `Ok(false)` where a
@@ -430,6 +447,10 @@ impl Listeners {
         let look = {
             let mut guard = self.slots();
             let slots = &mut *guard;
+            // The offer in force now, which the build below takes. A revision can change it before
+            // the store, which then serves the templates of the new generation with the offer of
+            // then.
+            let offer = slots.offer;
             let Some(SourceKey::SelfSigned(names)) = slots.source.clone() else {
                 slots.deferred = None;
                 return;
@@ -446,9 +467,9 @@ impl Listeners {
                 }
                 self.report_on(slots.served.as_ref());
             }
-            (names, slots.generation)
+            (names, slots.generation, offer)
         };
-        let (names, generation) = look;
+        let (names, generation, offer) = look;
         let note = |problem| self.note_self_signed(Some(generation), problem);
         let serving = store.serving();
         let leaf = serving
@@ -475,7 +496,7 @@ impl Listeners {
                 let pending = locked
                     .write(stamp, &made.key, &made.chain)
                     .map_err(|error| error.to_string())?;
-                let prepared = Prepared::of_made(&pending, made)?;
+                let prepared = Prepared::of_made(&pending, made, offer)?;
                 Ok((pending, prepared))
             });
         let (pending, prepared) = match made {
@@ -515,8 +536,12 @@ impl Listeners {
     ) {
         let attempt = self.commit_self_signed(locked, &waiting.pending);
         let Slots {
-            served, deferred, ..
+            served,
+            deferred,
+            offer,
+            ..
         } = slots;
+        let offer = *offer;
         let Some(served) = served.as_mut() else {
             return;
         };
@@ -538,7 +563,7 @@ impl Listeners {
                 *deferred = Some(waiting);
             }
         }
-        settle(served, store, candidates);
+        settle(served, store, candidates, offer);
         let served = slots.served.as_ref();
         self.report_on(served);
     }
@@ -634,7 +659,9 @@ fn problem_of(served: &mut Served, problem: Option<String>) {
 /// Serve the generation that the durable `current` names: nothing where the slots serve it
 /// already, the candidate of its serial where one is given, and one built from the store where
 /// none is. Nothing where the store names none.
-fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>) {
+///
+/// Every install serves `offer`, the offer in force.
+fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>, offer: ClientOffer) {
     let signed = served.self_signed.get_or_insert_with(Signed::default);
     let Some(generation) = store.serving() else {
         signed.serving = None;
@@ -653,7 +680,7 @@ fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>) {
         .find(|prepared| prepared.serial == generation.serial)
     {
         Some(prepared) => prepared,
-        None => match Prepared::of_generation(&generation) {
+        None => match Prepared::of_generation(&generation, offer) {
             Ok(prepared) => prepared,
             Err(problem) => {
                 tracing::error!(target: TARGET, %problem, "the self-signed certificate that the store names cannot serve");
@@ -670,7 +697,7 @@ fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>) {
         content,
         configurations,
     } = prepared;
-    served.store(configurations);
+    served.store(configurations, offer);
     served.current = Some(Current {
         content,
         file: PathBuf::from(SELF_SIGNED_CURRENT),
