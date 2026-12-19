@@ -15,7 +15,7 @@ use super::rewrite_tests::{cleared, stalled, tick_until};
 use super::walk_tests::{Cleared as Gone, Needles, walk};
 use super::{Cleared, JOB_FILE};
 use crate::Column;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken};
+use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, step_shown, taken};
 use crate::frame::Body;
 use crate::rollup::hour_of;
 
@@ -891,12 +891,17 @@ fn hour_counters(telemetry: &Path, hour: i64) -> (crate::frame::Counters, u64, b
 }
 
 /// Step the clock of `run` past the end of the hour after `hour`, until the seals that end
-/// `hour` and the next hour are in the month files.
+/// `hour` and the next hour are in the month files. The writer sees each row that the intake took
+/// first: else a row of `hour` that the step passes falls in the hour that the step reaches.
 fn seal_two_hours(run: &Run, hour: i64) {
     let now = run.flow().shared().clock.wall_ms();
     let end = hour + 2 * HOUR + 60_000;
     if now < end {
-        run.step(Duration::from_millis(u64::try_from(end - now).unwrap()));
+        taken(run);
+        step_shown(
+            run,
+            Duration::from_millis(u64::try_from(end - now).unwrap()),
+        );
     }
     run.step_until(
         "the seals that end the two hours",
