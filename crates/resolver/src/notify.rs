@@ -9,16 +9,17 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use dns_proto::notify::Notify;
 use dns_proto::{Name, ProtoError, Rcode, Record};
-use metrics::counter;
 use tadoru_core::TsigKey;
 use tadoru_core::tsig::{Asked, ReplyFault};
 use tokio::time::Instant;
 
-use crate::client::{MAX_DATAGRAM, UpstreamClient, bind_exact, socket_error, transaction_id};
+use crate::client::{
+    MAX_DATAGRAM, UpstreamClient, bind_exact, socket_error, transaction_id, unix_now,
+};
 use crate::error::UpstreamError;
 use crate::telemetry;
 
@@ -172,11 +173,11 @@ impl UpstreamClient {
                             };
                             match asked.check_reply(reply, clock()) {
                                 Ok(_) => {
-                                    count_reply(None);
+                                    telemetry::count_tsig_reply(None);
                                     return ended(NotifyOutcome::Replied(code), sends, dropped);
                                 }
                                 Err(fault) => {
-                                    count_reply(Some(&fault));
+                                    telemetry::count_tsig_reply(Some(&fault));
                                     dropped.get_or_insert(fault);
                                 }
                             }
@@ -202,18 +203,6 @@ fn ended(outcome: NotifyOutcome, sends: usize, dropped: Option<ReplyFault>) -> N
         sends,
         dropped,
     }
-}
-
-/// One count of a reply whose TSIG record a round checked: `None` where it passed.
-fn count_reply(fault: Option<&ReplyFault>) {
-    counter!(telemetry::TSIG_REPLIES, "outcome" => telemetry::tsig_reply_word(fault)).increment(1);
-}
-
-/// The seconds since 1970 of the wall clock, which TSIG reads: it has no other clock.
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// Whether a send or a read on the connected socket failed with a hard error of ICMP: port

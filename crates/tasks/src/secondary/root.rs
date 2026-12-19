@@ -356,7 +356,7 @@ impl<'a> With<'a> {
         }
         let checked = self
             .client
-            .check_soa(self.source, &Name::root(), self.until)
+            .check_soa(self.source, &Name::root(), None, self.until)
             .await
             .map_err(|failed| Stop::Next(Why::Other(failed.to_string())))?;
         let Some(held) = ask.held.as_ref() else {

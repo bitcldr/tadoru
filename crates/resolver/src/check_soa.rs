@@ -17,22 +17,33 @@
 //! can still come. A reply with TC set asks again over TCP, through
 //! [`connect_exact`]. A FORMERR or a NOTIMP to the query with an OPT record asks once more with
 //! none (RFC 6891 section 6.2.2).
+//!
+//! A secondary that names a TSIG key for its primaries signs each query with it, and takes only a
+//! reply whose record checks (RFC 8945 section 5.4). A reply that does not is dropped, as a forged
+//! one is, and the check keeps the first fault for its failure.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
+use dns_proto::tsig::TsigFault;
 use dns_proto::{
-    Class, Edns, Expire, Header, Message, Name, Question, RData, Rcode, RecordType, Serial, Soa,
+    Class, Edns, Expire, Header, Message, Name, ProtoError, Question, RData, Rcode, RecordType,
+    Serial, Soa,
 };
-use tadoru_core::Destination;
+use tadoru_core::tsig::{Asked as TsigAsked, ReplyFault};
+use tadoru_core::{Destination, TsigKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
-use crate::case::{Read, read_reply};
-use crate::client::{MAX_DATAGRAM, UpstreamClient, bind_exact, socket_error, transaction_id};
+use crate::case::{Read, matches, read_reply};
+use crate::client::{
+    MAX_DATAGRAM, UpstreamClient, bind_exact, socket_error, transaction_id, unix_now,
+};
 use crate::connect_exact::connect_exact;
 use crate::error::UpstreamError;
 use crate::request::{Recursion, Request, Sending};
+use crate::telemetry;
 
 /// How long one send waits for its reply, as one question of the refresh of a learned stub.
 pub(crate) const CHECK_WAIT: Duration = Duration::from_secs(2);
@@ -123,32 +134,146 @@ pub enum CheckFailed {
     /// An answer over TCP with TC set, which a stream has no reason to set (RFC 7766 section 8).
     #[error("{primary} set TC in its answer over TCP")]
     TruncatedOverStream { primary: SocketAddr },
+    /// No reply whose TSIG record checked against its query, where the check has a key. `fault`
+    /// is the first reply that the check dropped: one with no record, of another key, with a MAC
+    /// that does not match or a time out of its Fudge, or a TSIG error of the primary.
+    #[error("{primary} answered the SOA query without a valid TSIG signature: {fault}")]
+    Tsig {
+        primary: SocketAddr,
+        fault: ReplyFault,
+    },
 }
 
 /// What one query, over UDP and over TCP after TC, came back with: an answer to judge, or the
 /// end of the check.
 type Asked = Result<Message<'static>, CheckFailed>;
 
+/// The TSIG side of one check: the key that signs each query, the clock of TSIG, and the first
+/// reply that the check of its record dropped. A check with no key signs nothing and checks
+/// nothing.
+struct Signing<'k> {
+    key: Option<&'k Arc<TsigKey>>,
+    clock: fn() -> u64,
+    first: FirstFault,
+}
+
+/// The first fault of a reply that the check of its record dropped, shared by each transport of a
+/// check: the reads of a send over UDP and its probe over TCP keep the fault in the same cell as
+/// they meet it. So the fault that came first counts, and a probe that its send drops at its
+/// deadline still leaves its fault.
+#[derive(Clone, Default)]
+struct FirstFault(Arc<std::sync::Mutex<Option<ReplyFault>>>);
+
+impl FirstFault {
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<ReplyFault>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep `fault` where no fault came before it.
+    fn keep(&self, fault: ReplyFault) {
+        self.held().get_or_insert(fault);
+    }
+
+    fn take(&self) -> Option<ReplyFault> {
+        self.held().take()
+    }
+
+    fn is_none(&self) -> bool {
+        self.held().is_none()
+    }
+}
+
+impl Signing<'_> {
+    /// Sign the query `wire` to `primary` where the check has a key. Each query has an ID of its
+    /// own, so each has a signature of its own. A query that the key cannot sign ends the check
+    /// with nothing sent, as a query that does not write does.
+    fn sign(
+        &self,
+        wire: &mut Vec<u8>,
+        primary: SocketAddr,
+    ) -> Result<Option<TsigAsked>, CheckFailed> {
+        let Some(key) = self.key else {
+            return Ok(None);
+        };
+        TsigAsked::sign(wire, Arc::clone(key), (self.clock)())
+            .map(Some)
+            .map_err(|source| unwritten(primary, source))
+    }
+
+    /// The reply `bytes` to the query of `asked`, without its TSIG record, where the record checks.
+    /// A fault counts, and the check keeps the first.
+    fn check(&mut self, asked: &TsigAsked, bytes: &[u8]) -> Option<Vec<u8>> {
+        match asked.check_reply(bytes, (self.clock)()) {
+            Ok(octets) => {
+                telemetry::count_tsig_reply(None);
+                Some(octets)
+            }
+            Err(fault) => {
+                telemetry::count_tsig_reply(Some(&fault));
+                self.first.keep(fault);
+                None
+            }
+        }
+    }
+
+    /// The failure of a check that took no reply: the first fault of a reply that the check of its
+    /// record dropped, where there is one, so a forger who answers first, a close, a wait that ends
+    /// and a stream that does not match do not hide it. A query that was not written or not signed
+    /// stays what it is: this server failed there.
+    fn failed(&mut self, primary: SocketAddr, failed: CheckFailed) -> CheckFailed {
+        match (self.first.take(), failed) {
+            (_, failed @ CheckFailed::Socket(UpstreamError::Unparsable { .. })) => failed,
+            (Some(fault), _) => CheckFailed::Tsig { primary, fault },
+            (None, failed) => failed,
+        }
+    }
+}
+
+/// A query that did not write, or that its key could not sign.
+fn unwritten(primary: SocketAddr, source: dns_proto::ProtoError) -> CheckFailed {
+    CheckFailed::Socket(UpstreamError::Unparsable {
+        address: Destination::Address(primary),
+        source,
+    })
+}
+
+/// Whether `bytes`, the reply to a query, was cut inside a record: TC is set, and the walk of its
+/// records ended inside one. Its TSIG record cannot be read, so nothing checks it.
+fn cut(bytes: &[u8], fault: &ReplyFault) -> bool {
+    matches!(
+        fault,
+        ReplyFault::Malformed(TsigFault::Malformed(ProtoError::UnexpectedEnd { .. }))
+    ) && Header::parse(bytes).is_ok_and(|header| header.flags.truncated())
+}
+
 impl UpstreamClient {
     /// The SOA of `apex` at `primary`, over UDP with RD clear and EDNS EXPIRE, and over TCP after
-    /// an answer with TC set.
+    /// an answer with TC set, each query signed by `key` where there is one.
     ///
     /// The source follows the source rule of a NOTIFY: the system picks it where this client names
     /// no source, else the first source of the family of `primary`, and a client with none of that
     /// family sends nothing. The check needs NOERROR, AA set, the question of the query, and one
     /// SOA record of the apex in the answer section. Each send waits two seconds at most, and the
     /// whole check never waits past `until`.
+    ///
+    /// With a key, a reply must carry a TSIG record that checks against its query (RFC 8945 section
+    /// 5.4). A reply that does not is dropped, and the wait goes on, so a forged reply cannot end
+    /// the check. A check that takes no reply fails with the first such fault.
     pub async fn check_soa(
         &self,
         primary: SocketAddr,
         apex: &Name<'_>,
+        key: Option<&Arc<TsigKey>>,
         until: Instant,
     ) -> Result<Checked, CheckFailed> {
-        self.check_soa_waiting(primary, apex, until, CHECK_WAIT)
+        self.check_soa_at(primary, apex, key, until, CHECK_WAIT, unix_now)
             .await
     }
 
-    /// [`Self::check_soa`], where each send and the answer over TCP wait `wait`.
+    /// [`Self::check_soa`] with no key, where each send and the answer over TCP wait `wait`.
+    #[cfg(test)]
     pub(crate) async fn check_soa_waiting(
         &self,
         primary: SocketAddr,
@@ -156,25 +281,45 @@ impl UpstreamClient {
         until: Instant,
         wait: Duration,
     ) -> Result<Checked, CheckFailed> {
+        self.check_soa_at(primary, apex, None, until, wait, unix_now)
+            .await
+    }
+
+    /// [`Self::check_soa`], where each send and the answer over TCP wait `wait`, and `clock` is the
+    /// wall clock of TSIG in seconds since 1970.
+    pub(crate) async fn check_soa_at(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        key: Option<&Arc<TsigKey>>,
+        until: Instant,
+        wait: Duration,
+        clock: fn() -> u64,
+    ) -> Result<Checked, CheckFailed> {
         let request = Request::new(Question {
             name: apex.clone().into_owned(),
             qtype: RecordType::SOA,
             qclass: Class::IN,
         });
+        let mut signing = Signing {
+            key,
+            clock,
+            first: FirstFault::default(),
+        };
         let mut edns = true;
         // The code of the answer to the query with an OPT record, once the query with none goes
         // out. Where that query gets no answer, the code is all that the primary said.
         let mut refused = None;
         loop {
-            let reply = match (
-                self.ask_soa(primary, &request, edns, until, wait).await,
-                refused,
-            ) {
+            let asked = self
+                .ask_soa(primary, &request, edns, until, wait, &mut signing)
+                .await;
+            let reply = match (asked, refused) {
                 (Ok(reply), _) => reply,
-                (Err(CheckFailed::Unanswered { .. }), Some(rcode)) => {
+                (Err(CheckFailed::Unanswered { .. }), Some(rcode)) if signing.first.is_none() => {
                     return Err(CheckFailed::Code { primary, rcode });
                 }
-                (Err(failed), _) => return Err(failed),
+                (Err(failed), _) => return Err(signing.failed(primary, failed)),
             };
             if edns && matches!(reply.rcode(), Rcode::FORMERR | Rcode::NOTIMP) {
                 refused = Some(reply.rcode());
@@ -193,30 +338,35 @@ impl UpstreamClient {
         edns: bool,
         until: Instant,
         wait: Duration,
+        signing: &mut Signing<'_>,
     ) -> Asked {
         let mut sends = 0;
         let mut unreachable = 0;
         let mut dropped = 0;
         while sends < CHECK_TRIES && Instant::now() < until {
-            let id = transaction_id();
-            let wire = query(request, id, edns, self.payload_size(), primary)?;
+            let id = query_id(primary);
+            let mut wire = query(request, id, edns, self.payload_size(), primary)?;
+            let asked = signing.sign(&mut wire, primary)?;
             sends += 1;
-            match self
-                .send_datagram(
-                    primary,
-                    request,
-                    id,
-                    &wire,
-                    until.min(Instant::now() + wait),
-                )
-                .await?
-            {
+            let send = OneSend {
+                id,
+                wire: &wire,
+                asked: asked.as_ref(),
+                deadline: until.min(Instant::now() + wait),
+                edns,
+                wait,
+            };
+            match self.send_datagram(primary, request, send, signing).await? {
                 Datagram::Reply(reply) if reply.flags.truncated() => {
-                    return self.ask_over_tcp(primary, request, edns, until, wait).await;
+                    return self
+                        .ask_over_tcp(primary, request, edns, until, wait, signing)
+                        .await;
                 }
                 Datagram::Reply(reply) => return Ok(reply),
                 Datagram::Truncated => {
-                    return self.ask_over_tcp(primary, request, edns, until, wait).await;
+                    return self
+                        .ask_over_tcp(primary, request, edns, until, wait, signing)
+                        .await;
                 }
                 Datagram::None {
                     dropped: more,
@@ -239,15 +389,20 @@ impl UpstreamClient {
         })
     }
 
-    /// One datagram to `primary` on a socket of its own, and the wait for its reply until
-    /// `deadline`.
+    /// One datagram to `primary` on a socket of its own, and the wait for its reply until the
+    /// deadline of `send`.
+    ///
+    /// With a key, a datagram that matches the query by its header and its question goes to the
+    /// check of its TSIG record on the octets as they came, before [`read_reply`] puts the case
+    /// of the question back. A reply cut inside a record cannot be checked, so it asks over TCP
+    /// within the deadline of this send. A forger can send one too, so where that answer fails,
+    /// the socket waits on to its deadline for the true reply.
     async fn send_datagram(
         &self,
         primary: SocketAddr,
         request: &Request<'_>,
-        id: u16,
-        wire: &[u8],
-        deadline: Instant,
+        send: OneSend<'_>,
+        signing: &mut Signing<'_>,
     ) -> Result<Datagram, CheckFailed> {
         let peer = Destination::Address(primary);
         let failed = |error| CheckFailed::Socket(socket_error(&peer, error));
@@ -256,7 +411,7 @@ impl UpstreamClient {
             .await
             .map_err(CheckFailed::Socket)?;
         socket.connect(primary).await.map_err(failed)?;
-        match send_datagram_on(&socket, wire, primary).await {
+        match send_datagram_on(&socket, send.wire, primary).await {
             Ok(_) => {}
             Err(error) if unreachable(&error) => {
                 return Ok(Datagram::Unreachable {
@@ -266,14 +421,35 @@ impl UpstreamClient {
             }
             Err(error) => return Err(failed(error)),
         }
-        let sleep = tokio::time::sleep_until(deadline);
+        let sleep = tokio::time::sleep_until(send.deadline);
         tokio::pin!(sleep);
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         let mut dropped = 0;
         let mut errors = 0;
+        let name = &request.question.name;
+        // The one probe over TCP of a send, after a reply cut inside a record, which runs beside
+        // the reads of the socket. Its check shares the cell of the first fault of the check.
+        let mut probe: Option<Probe<'_>> = None;
+        let mut probed = false;
         loop {
             tokio::select! {
                 () = &mut sleep => return Ok(Datagram::None { dropped, errors }),
+                ended = async {
+                    match probe.as_mut() {
+                        Some(probe) => probe.await,
+                        None => std::future::pending().await,
+                    }
+                }, if probe.is_some() => {
+                    probe = None;
+                    match ended {
+                        Ok(reply) => return Ok(Datagram::Reply(reply)),
+                        Err(failed @ CheckFailed::Socket(UpstreamError::Unparsable { .. })) => {
+                            return Err(failed);
+                        }
+                        // The socket of the send waits on for the true reply.
+                        Err(_) => {}
+                    }
+                }
                 read = read_datagram(&socket, &mut buffer, primary) => {
                     // An error of the socket ends neither the check nor this send. The system
                     // reports each ICMP error that reaches a connected socket, and anybody who
@@ -286,21 +462,65 @@ impl UpstreamClient {
                         }
                         continue;
                     };
-                    let bytes = &mut buffer[..len];
-                    let name = &request.question.name;
-                    match read_reply(bytes, id, &request.question, name, false) {
-                        Read::Reply(reply) => return Ok(Datagram::Reply(reply)),
-                        // The reply to the query, cut where it did not fit and so cut inside a
-                        // record. Its header says TC, and the stream holds the whole answer.
-                        Read::Unparsable(_)
-                            if Header::parse(bytes).is_ok_and(|header| header.flags.truncated()) =>
-                        {
-                            return Ok(Datagram::Truncated);
+                    let Some(asked) = send.asked else {
+                        match read_reply(&mut buffer[..len], send.id, &request.question, name, false) {
+                            Read::Reply(reply) => return Ok(Datagram::Reply(reply)),
+                            // The reply to the query, cut where it did not fit and so cut inside a
+                            // record. Its header says TC, and the stream holds the whole answer.
+                            Read::Unparsable(_) if truncated(&buffer[..len]) => {
+                                return Ok(Datagram::Truncated);
+                            }
+                            // Not the reply to this query, or one that does not read. A forger has
+                            // to be right, not only fast, so the wait goes on to its deadline.
+                            Read::NotOurs | Read::Unparsable(_) | Read::CaseMismatch => dropped += 1,
                         }
-                        // Not the reply to this query, or one that does not read. A forger has
-                        // to be right, not only fast, so the wait goes on to its deadline.
-                        Read::NotOurs | Read::Unparsable(_) | Read::CaseMismatch => dropped += 1,
+                        continue;
+                    };
+                    let bytes = &buffer[..len];
+                    if !matches(bytes, send.id, &request.question, name) {
+                        dropped += 1;
+                        continue;
                     }
+                    let fault = match asked.check_reply(bytes, (signing.clock)()) {
+                        Ok(mut octets) => {
+                            telemetry::count_tsig_reply(None);
+                            match read_reply(&mut octets, send.id, &request.question, name, false) {
+                                Read::Reply(reply) => return Ok(Datagram::Reply(reply)),
+                                Read::Unparsable(_) if truncated(&octets) => {
+                                    return Ok(Datagram::Truncated);
+                                }
+                                Read::NotOurs | Read::Unparsable(_) | Read::CaseMismatch => {
+                                    dropped += 1;
+                                }
+                            }
+                            continue;
+                        }
+                        Err(fault) => fault,
+                    };
+                    if !cut(bytes, &fault) {
+                        telemetry::count_tsig_reply(Some(&fault));
+                        signing.first.keep(fault);
+                        dropped += 1;
+                        continue;
+                    }
+                    // One probe for each send, within its deadline, its connect included. A second cut
+                    // reply, which a forger can send at once, starts none.
+                    dropped += 1;
+                    if probed {
+                        continue;
+                    }
+                    probed = true;
+                    // The probe keeps its faults in the cell of the check, as it meets them.
+                    let mut own = Signing {
+                        key: signing.key,
+                        clock: signing.clock,
+                        first: signing.first.clone(),
+                    };
+                    let (edns, deadline, wait) = (send.edns, send.deadline, send.wait);
+                    probe = Some(Box::pin(async move {
+                        self.ask_over_tcp(primary, request, edns, deadline, wait, &mut own)
+                            .await
+                    }));
                 }
             }
         }
@@ -309,6 +529,10 @@ impl UpstreamClient {
     /// The query again over TCP, from the same source by the rule of [`connect_exact`], with a
     /// new ID. The one message that comes back is the answer: a stream carries one reply from one
     /// peer, so a message that does not match fails the check rather than waits for another.
+    ///
+    /// With a key, a message whose TSIG record does not check is dropped, and the stream is read
+    /// on to the end of the wait for a message that checks. A close or the end of the wait then
+    /// fails the check, and the check keeps the fault.
     async fn ask_over_tcp(
         &self,
         primary: SocketAddr,
@@ -316,57 +540,108 @@ impl UpstreamClient {
         edns: bool,
         until: Instant,
         wait: Duration,
+        signing: &mut Signing<'_>,
     ) -> Asked {
         let peer = Destination::Address(primary);
         let failed = |error| CheckFailed::Socket(socket_error(&peer, error));
-        let id = transaction_id();
-        let body = query(request, id, edns, self.payload_size(), primary)?;
+        let id = query_id(primary);
+        let mut body = query(request, id, edns, self.payload_size(), primary)?;
+        let asked = signing.sign(&mut body, primary)?;
         let Ok(length) = u16::try_from(body.len()) else {
-            return Err(CheckFailed::Socket(UpstreamError::Unparsable {
-                address: peer.clone(),
-                source: dns_proto::ProtoError::MessageTooLong { len: body.len() },
-            }));
+            return Err(unwritten(
+                primary,
+                dns_proto::ProtoError::MessageTooLong { len: body.len() },
+            ));
         };
         let _place = self.budget().acquire().map_err(CheckFailed::Socket)?;
         let mut stream = connect_exact(primary, self.local(), until)
             .await
             .map_err(CheckFailed::Socket)?;
-        let exchange = async {
-            let mut framed = Vec::with_capacity(body.len() + 2);
-            framed.extend_from_slice(&length.to_be_bytes());
-            framed.extend_from_slice(&body);
-            stream.write_all(&framed).await?;
-            let mut prefix = [0u8; 2];
-            stream.read_exact(&mut prefix).await?;
-            let mut reply = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
-            stream.read_exact(&mut reply).await?;
-            Ok::<_, std::io::Error>(reply)
+        let deadline = until.min(Instant::now() + wait);
+        let timed_out = || {
+            CheckFailed::Socket(UpstreamError::TimedOut {
+                address: peer.clone(),
+            })
         };
-        let mut bytes =
-            match tokio::time::timeout_at(until.min(Instant::now() + wait), exchange).await {
+        let mut framed = Vec::with_capacity(body.len() + 2);
+        framed.extend_from_slice(&length.to_be_bytes());
+        framed.extend_from_slice(&body);
+        match tokio::time::timeout_at(deadline, stream.write_all(&framed)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(failed(error)),
+            Err(_) => return Err(timed_out()),
+        }
+        let name = &request.question.name;
+        loop {
+            let mut bytes = match tokio::time::timeout_at(deadline, next_frame(&mut stream)).await {
                 Ok(Ok(bytes)) => bytes,
                 Ok(Err(error)) => return Err(failed(error)),
-                Err(_) => {
-                    return Err(CheckFailed::Socket(UpstreamError::TimedOut {
-                        address: peer.clone(),
-                    }));
+                Err(_) => return Err(timed_out()),
+            };
+            if let Some(asked) = &asked {
+                if !matches(&bytes, id, &request.question, name) {
+                    return Err(CheckFailed::StreamMismatch { primary });
+                }
+                let Some(octets) = signing.check(asked, &bytes) else {
+                    continue;
+                };
+                bytes = octets;
+            }
+            let reply = match read_reply(&mut bytes, id, &request.question, name, false) {
+                Read::Reply(reply) => reply,
+                Read::Unparsable(source) => {
+                    return Err(CheckFailed::StreamUnreadable { primary, source });
+                }
+                Read::NotOurs | Read::CaseMismatch => {
+                    return Err(CheckFailed::StreamMismatch { primary });
                 }
             };
-        let name = &request.question.name;
-        let reply = match read_reply(&mut bytes, id, &request.question, name, false) {
-            Read::Reply(reply) => reply,
-            Read::Unparsable(source) => {
-                return Err(CheckFailed::StreamUnreadable { primary, source });
+            if reply.flags.truncated() {
+                return Err(CheckFailed::TruncatedOverStream { primary });
             }
-            Read::NotOurs | Read::CaseMismatch => {
-                return Err(CheckFailed::StreamMismatch { primary });
-            }
-        };
-        if reply.flags.truncated() {
-            return Err(CheckFailed::TruncatedOverStream { primary });
+            return Ok(reply);
         }
-        Ok(reply)
     }
+}
+
+/// One send of a query over UDP: its ID, its octets, its signature where it has one, the end of
+/// its wait, and what a query over TCP after it needs.
+struct OneSend<'a> {
+    id: u16,
+    wire: &'a [u8],
+    asked: Option<&'a TsigAsked>,
+    deadline: Instant,
+    edns: bool,
+    wait: Duration,
+}
+
+/// The probe over TCP of one send: what the query over TCP came back with. It keeps each fault of
+/// a frame that its check dropped in the cell of the check ([`FirstFault`]).
+type Probe<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Asked> + Send + 'a>>;
+
+/// Whether the header of `bytes` sets TC.
+fn truncated(bytes: &[u8]) -> bool {
+    Header::parse(bytes).is_ok_and(|header| header.flags.truncated())
+}
+
+/// The next message of `stream`, after its length of two octets.
+async fn next_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut prefix = [0u8; 2];
+    stream.read_exact(&mut prefix).await?;
+    let mut message = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+    stream.read_exact(&mut message).await?;
+    Ok(message)
+}
+
+/// The ID of the next query to `primary`: random, or the next of the IDs that a test set.
+fn query_id(primary: SocketAddr) -> u16 {
+    #[cfg(test)]
+    if let Some(id) = hooks::next_id(primary) {
+        return id;
+    }
+    #[cfg(not(test))]
+    let _ = primary;
+    transaction_id()
 }
 
 /// What one datagram socket heard before its deadline.
@@ -457,6 +732,21 @@ pub(crate) mod hooks {
 
     static READS: Errors = Mutex::new(None);
     static SENDS: Errors = Mutex::new(None);
+    static IDS: Errors = Mutex::new(None);
+
+    /// Make the next queries of a check of `primary` carry the IDs `ids`, in order, in place of
+    /// random ones.
+    pub(crate) fn set_ids(primary: SocketAddr, ids: &[u16]) {
+        let codes: Vec<i32> = ids.iter().map(|&id| i32::from(id)).collect();
+        set(&IDS, primary, &codes);
+    }
+
+    /// The next ID that a test set for a query of a check of `primary`.
+    pub(crate) fn next_id(primary: SocketAddr) -> Option<u16> {
+        let mut ids = IDS.lock().ok()?;
+        let left = ids.as_mut()?.get_mut(&primary)?;
+        left.pop_front().and_then(|id| u16::try_from(id).ok())
+    }
 
     /// Make the next reads of a check of `primary` fail with the errors of the system `codes`, one
     /// read each, in order, before the read of the socket.
@@ -518,12 +808,9 @@ fn query(
         .edns
         .map(|record: Edns<'_>| record.with_expire(Some(Expire::Asked)));
     let mut wire = Vec::new();
-    query.write(&mut wire).map_err(|source| {
-        CheckFailed::Socket(UpstreamError::Unparsable {
-            address: Destination::Address(primary),
-            source,
-        })
-    })?;
+    query
+        .write(&mut wire)
+        .map_err(|source| unwritten(primary, source))?;
     Ok(wire)
 }
 

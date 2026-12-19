@@ -1002,7 +1002,7 @@ async fn a_transfer_holds_its_place_of_the_budget_to_its_end() {
         let until = Instant::now() + Duration::from_secs(5);
         match client
             .clone()
-            .check_soa(primary.address, &apex(), until)
+            .check_soa(primary.address, &apex(), None, until)
             .await
         {
             Err(crate::CheckFailed::Socket(UpstreamError::NoSocketsLeft { limit: 1 })) => {}

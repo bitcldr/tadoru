@@ -578,13 +578,16 @@ async fn the_check_ends_at_its_deadline() {
         let mut primary = Primary::udp(|_, _| Vec::new()).await;
         let client = UpstreamClient::new();
         let now = Instant::now();
-        match client.check_soa(primary.address, &apex(), now).await {
+        match client.check_soa(primary.address, &apex(), None, now).await {
             Err(CheckFailed::Unanswered { sends: 0, .. }) => {}
             other => panic!("{other:?}"),
         }
         let started = Instant::now();
         let until = started + Duration::from_millis(200);
-        match client.check_soa(primary.address, &apex(), until).await {
+        match client
+            .check_soa(primary.address, &apex(), None, until)
+            .await
+        {
             Err(CheckFailed::Unanswered { sends: 1, .. }) => {}
             other => panic!("{other:?}"),
         }
@@ -1070,3 +1073,6 @@ async fn the_query_asks_for_no_recursion_and_no_check() {
     assert_eq!(query.flags, Flags::query(Opcode::QUERY));
     assert!(!query.edns.unwrap().dnssec_ok);
 }
+
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tsig;

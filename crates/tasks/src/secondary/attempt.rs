@@ -612,7 +612,7 @@ impl With<'_> {
         let full = way == Way::Marked;
         let checked = self
             .client
-            .check_soa(self.primary, &self.definition.apex, self.until)
+            .check_soa(self.primary, &self.definition.apex, None, self.until)
             .await
             .map_err(|failed| Stop::Next(Why::Other(failed.to_string())))?;
         let Some(held) = held else {

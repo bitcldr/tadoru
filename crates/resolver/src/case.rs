@@ -56,6 +56,43 @@ pub(crate) enum Read {
     Unparsable(ProtoError),
 }
 
+/// Whether `bytes` is the reply to the query `id` for `asked`, whose name went out as `outbound`,
+/// by its header and its question alone, the case aside. It writes nothing, so a caller can check
+/// the octets as they came, such as a TSIG record, before [`read_reply`] puts the case back.
+pub(crate) fn matches(bytes: &[u8], id: u16, asked: &Question<'_>, outbound: &Name<'_>) -> bool {
+    matched(bytes, id, asked, outbound).is_some()
+}
+
+/// The question of the reply to the query `id` and the octets of its name as written, where the
+/// header and the question match the query: the ID, a response to a standard query with one
+/// question, the type, the class, and the name in any case and in full.
+fn matched(
+    bytes: &[u8],
+    id: u16,
+    asked: &Question<'_>,
+    outbound: &Name<'_>,
+) -> Option<(Question<'static>, usize)> {
+    let header = Header::parse(bytes).ok()?;
+    if header.id != id
+        || header.flags.kind() != MessageKind::Response
+        || header.flags.opcode() != Opcode::QUERY
+        || header.qdcount() != 1
+    {
+        return None;
+    }
+    let (question, end) = Question::parse(bytes, Header::LEN).ok()?;
+    // The type and the class take four bytes after the name, so the rest is the name as written.
+    let span = end.saturating_sub(Header::LEN + 4);
+    if question.qtype != asked.qtype
+        || question.qclass != asked.qclass
+        || question.name != *outbound
+        || span != outbound.wire_len()
+    {
+        return None;
+    }
+    Some((question.into_owned(), span))
+}
+
 /// Read a reply in the order the draft asks for: the header and the question alone, then the
 /// tests, then the question's name put back in the caller's case, and only then the whole message.
 ///
@@ -76,29 +113,9 @@ pub(crate) fn read_reply(
     outbound: &Name<'_>,
     randomised: bool,
 ) -> Read {
-    let Ok(header) = Header::parse(bytes) else {
+    let Some((question, span)) = matched(bytes, id, asked, outbound) else {
         return Read::NotOurs;
     };
-    if header.id != id
-        || header.flags.kind() != MessageKind::Response
-        || header.flags.opcode() != Opcode::QUERY
-        || header.qdcount() != 1
-    {
-        return Read::NotOurs;
-    }
-    let (question, end) = match Question::parse(bytes, Header::LEN) {
-        Ok((question, end)) => (question.into_owned(), end),
-        Err(_) => return Read::NotOurs,
-    };
-    // The type and the class take four bytes after the name, so the rest is the name as written.
-    let span = end.saturating_sub(Header::LEN + 4);
-    if question.qtype != asked.qtype
-        || question.qclass != asked.qclass
-        || question.name != *outbound
-        || span != outbound.wire_len()
-    {
-        return Read::NotOurs;
-    }
     // Held until the whole message parses. A datagram that matches every attribute and does not
     // parse is not a reply at all, and it must not end the wait. Found by review.
     let mismatched = randomised && !question.name.eq_exact(outbound);

@@ -2309,6 +2309,13 @@ pub(crate) fn transaction_id() -> u16 {
     rand::Rng::random(&mut rand::rng())
 }
 
+/// The seconds since 1970 of the wall clock, which TSIG reads: it has no other clock.
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// The name a query carries: the caller's, with the case of each letter chosen at random where
 /// `randomise` is set.
 fn outbound_name(request: &Request<'_>, randomise: bool) -> Name<'static> {

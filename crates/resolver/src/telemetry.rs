@@ -268,9 +268,16 @@ pub const LOCAL_ROOT_SERIAL: &str = "dns_local_root_serial";
 /// Replies to a request that this server signed with a TSIG key, each one whose record it checked,
 /// by `outcome`: `valid` where the check passed, `unsigned` for a reply with no record, `badtime`
 /// for a Time Signed outside its Fudge, `error` for a TSIG error that the peer sent, and `badsig`
-/// for any other fault (RFC 8945 section 5.4). A reply that is not one to the request, by its ID,
-/// its question or its form, is not checked and not counted.
+/// for any other fault (RFC 8945 section 5.4). The requests are a NOTIFY and the SOA check of a
+/// secondary. A reply that is not one to the request, by its ID, its question or its form, is not
+/// checked and not counted, and nor is a reply cut inside a record.
 pub const TSIG_REPLIES: &str = "dns_tsig_replies_total";
+
+/// One count of [`TSIG_REPLIES`] for a reply whose TSIG record a check read: `None` where it
+/// passed.
+pub(crate) fn count_tsig_reply(fault: Option<&tadoru_core::tsig::ReplyFault>) {
+    metrics::counter!(TSIG_REPLIES, "outcome" => tsig_reply_word(fault)).increment(1);
+}
 
 /// The `outcome` of [`TSIG_REPLIES`] for a reply whose check gave `fault`, or passed.
 pub(crate) fn tsig_reply_word(fault: Option<&tadoru_core::tsig::ReplyFault>) -> &'static str {
