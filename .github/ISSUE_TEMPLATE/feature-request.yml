@@ -1,6 +1,6 @@
 name: Feature request
 description: Ask for something that Tadoru does not do yet.
-labels: [enhancement]
+labels: [feat]
 body:
   - type: textarea
     id: need

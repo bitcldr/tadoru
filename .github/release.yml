@@ -1,8 +1,6 @@
 # The groups of the notes that GitHub writes for a release. Each pull request carries the label of
 # its type. A change with none of these labels goes last.
 changelog:
-  exclude:
-    labels: [duplicate, invalid, wontfix]
   categories:
     - title: Features
       labels: [feat]
@@ -17,6 +15,6 @@ changelog:
     - title: Build and CI
       labels: [build, ci]
     - title: Maintenance
-      labels: [chore, refactor, dependencies]
+      labels: [chore, refactor]
     - title: Other changes
       labels: ["*"]

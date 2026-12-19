@@ -1,6 +1,6 @@
 name: Bug report
 description: Tadoru does something wrong, or stops.
-labels: [bug]
+labels: [fix]
 body:
   - type: markdown
     attributes:
