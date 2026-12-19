@@ -16,7 +16,7 @@ use super::months_tests::{
 };
 use super::rewrite_tests::{stalled, tries_of};
 use crate::durable::Step;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, taken};
+use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, taken, until};
 use crate::frame::Body;
 use crate::rollup::{ListsOwed, month_of, month_path};
 use crate::testing::facts;
@@ -124,13 +124,9 @@ pub(super) fn purge_across_midnight(
     seen
 }
 
-/// The real time that the writer gets to act on each second of the clock in [`seconds_until`],
-/// unless the condition holds first: on a loaded machine a shorter wait lets the clock run ahead
-/// of the turns of the writer.
-const SECOND_SETTLE: Duration = Duration::from_millis(50);
-
 /// Step the clock a second at a time, with `each` before each look, until `holds`, for `most`
-/// seconds of the clock. After each step, the writer gets up to [`SECOND_SETTLE`] of real time.
+/// seconds of the clock. After each step, the writer ends the turns of that second before the
+/// next look: on a loaded machine a fixed pause lets the clock run ahead of the writer.
 fn seconds_until(
     run: &Run,
     what: &str,
@@ -138,21 +134,16 @@ fn seconds_until(
     mut each: impl FnMut(),
     holds: impl Fn() -> bool,
 ) {
-    let began = std::time::Instant::now();
     for _ in 0..most {
         each();
         if holds() {
             return;
         }
-        assert!(
-            began.elapsed() < PATIENCE,
-            "{what}: not within {PATIENCE:?}"
-        );
         run.step(Duration::from_secs(1));
-        let settle = std::time::Instant::now();
-        while settle.elapsed() < SECOND_SETTLE && !holds() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        let now = run.clock.mono();
+        until("the turn of the writer at the second", || {
+            run.clock.writer_waits() >= now
+        });
     }
     assert!(holds(), "{what}: not within {most} seconds of the clock");
 }
