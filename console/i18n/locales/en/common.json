@@ -3386,6 +3386,17 @@
       "range": "Enter a whole number from {{least}} to {{most}}.",
       "saved": "Lifetime of the NS records of {{name}} saved as revision {{revision}}"
     },
+    "recordExpiry": {
+      "title": "Expiry times",
+      "label": "Expiry times",
+      "help": "With expiry times on, a record of this zone can have an expiry time, and the server removes the record from the zone at that time. Use it for a record that you need for a short time, such as a test or a guest. With expiry times off, no record of the zone has one, and the text ;expires= in the zone file is only a comment. To turn expiry times off, clear the expiry time of each record first.",
+      "onLine": "The server removes each record of this zone at its expiry time.",
+      "offLine": "The records of this zone have no expiry time.",
+      "titleOf": "Expiry times of {{name}}",
+      "saved": "Expiry times of {{name}} saved as revision {{revision}}",
+      "pastOn": "Records of this zone have an expiry time that has passed, so they would leave the zone at once. Remove each such record, or give its mark ;expires= a later time with \"Replace records from a file\". Then turn expiry times on.",
+      "held": "Records of this zone still have an expiry time. Clear the expiry time of each such record. Then turn expiry times off."
+    },
     "transfers": {
       "title": "Transfers and NOTIFY",
       "titleOf": "Transfers and NOTIFY of {{name}}",

@@ -88,4 +88,22 @@ export const REPLACE_AND_NOTES_WORDS: readonly (readonly [string, string])[] = [
     "This time does not exist on the clock of this computer, such as an hour that a clock change skips. Pick another time.",
   ],
   ["zones.notes.expiryIncomplete", "Give the whole date and time, or clear the field."],
+  ["zones.recordExpiry.title", "Expiry times"],
+  ["zones.recordExpiry.label", "Expiry times"],
+  [
+    "zones.recordExpiry.help",
+    "With expiry times on, a record of this zone can have an expiry time, and the server removes the record from the zone at that time. Use it for a record that you need for a short time, such as a test or a guest. With expiry times off, no record of the zone has one, and the text ;expires= in the zone file is only a comment. To turn expiry times off, clear the expiry time of each record first.",
+  ],
+  ["zones.recordExpiry.onLine", "The server removes each record of this zone at its expiry time."],
+  ["zones.recordExpiry.offLine", "The records of this zone have no expiry time."],
+  ["zones.recordExpiry.titleOf", "Expiry times of {{name}}"],
+  ["zones.recordExpiry.saved", "Expiry times of {{name}} saved as revision {{revision}}"],
+  [
+    "zones.recordExpiry.pastOn",
+    'Records of this zone have an expiry time that has passed, so they would leave the zone at once. Remove each such record, or give its mark ;expires= a later time with "Replace records from a file". Then turn expiry times on.',
+  ],
+  [
+    "zones.recordExpiry.held",
+    "Records of this zone still have an expiry time. Clear the expiry time of each such record. Then turn expiry times off.",
+  ],
 ]

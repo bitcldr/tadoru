@@ -67,14 +67,16 @@ export type CatalogMemberRow = Gen.CatalogMemberRow
 
 // The body of a change of zone.toml: `enabled`, or
 // the rules of zone transfers and the notify list of a primary or a catalog
-// zone, or the lifetime of its new NS sets, or the member keys of a primary
-// that a catalog zone lists, where null takes the key out of the file. The
+// zone, or the lifetime of its new NS sets, or whether the records of a
+// primary take expiry times, or the member keys of a primary that a catalog
+// zone lists, where null takes the key out of the file. The
 // schema types the body as any object, so the console names the keys that it
 // sends.
 export type ZoneChange =
   | { enabled: boolean }
   | { "transfer.allow"?: TransferRuleRow[] | null; notify?: string[] | null }
   | { ns_ttl?: number | null }
+  | { record_expiry?: boolean }
   | MemberChange
 
 // The member keys of a primary: the id of the catalog zone that lists it, its

@@ -16,6 +16,7 @@ import { RecordsReview } from "@/features/zones/records/records-review"
 import { RECORDS_SHOWN } from "@/features/zones/records/record-pages"
 import { RecordsTable, type RecordsEditing } from "@/features/zones/records/records-table"
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
+import { RecordExpiryPanel } from "@/features/zones/record-expiry-panel"
 import { MembersPanel } from "@/features/zones/catalog/members-panel"
 import { StubPanel } from "@/features/zones/stub/stub-panel"
 import { LocalRootPanel } from "@/features/zones/local-root/local-root-panel"
@@ -348,6 +349,7 @@ function ZoneBody({ id }: { id: string }) {
       {catalog ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" || catalog ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} tag={zone.etag} /> : null}
+      <RecordExpiryPanel zone={zone.data} tag={zone.etag} />
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {turnOnToEdit(zone.data, role) ? (
         <div className="flex flex-wrap items-center gap-3">

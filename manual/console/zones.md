@@ -276,8 +276,8 @@ The header has these buttons:
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
 has no records and no download. An operator and an admin see the menu button with one item,
-"Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY" and "NS
-records" under the header. A catalog zone has the panels "Members" and "Transfers and NOTIFY"
+"Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY", "NS
+records" and "Expiry times" under the header. A catalog zone has the panels "Members" and "Transfers and NOTIFY"
 ([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
 kind, and "Read again" alone ([A local root](#a-local-root)).
 
@@ -715,6 +715,45 @@ The answers of the save are those of
 [Change the transfers of a zone](#change-the-transfers-of-a-zone). The toast of a save that works is
 "Lifetime of the NS records of home.arpa saved as revision 45". If the server refuses the value, its
 words show under the field, or above it.
+
+## Expiry times
+
+The panel "Expiry times" of a primary zone says whether the records of the zone can have an expiry
+time. With "On", the server removes each record of the zone at its expiry time, and the record
+dialogs show the field "Expiry time" ([Change the records](#change-the-records)). With "Off", no
+record of the zone has an expiry time, and the text `;expires=` in the zone file is only a comment.
+On the server, the setting is `record_expiry` in the file `zones/<zone-id>/zone.toml`. Click the
+label to read what the setting does. Other kinds of zone have no such panel.
+
+### Turn expiry times on or off
+
+An operator and an admin click "Edit" beside the title of the panel. The panel "Expiry times of
+home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place.
+A viewer gets neither.
+
+1. Turn the switch "Expiry times" on or off.
+2. Click "Review". The review shows the "Old value" and the "New value".
+3. Click "Save changes".
+
+The answers of the save are those of
+[Change the transfers of a zone](#change-the-transfers-of-a-zone). The toast of a save that works is
+"Expiry times of home.arpa saved as revision 45". The server refuses two changes, and the panel
+names them under the switch. The words of the server under them name the records.
+
+- A turn on, where a record of the zone has an expiry time that has passed. Such a record would
+  leave the zone at once. With expiry times off, the record dialogs have no "Expiry time", and
+  "Comment" takes no word that starts with `;expires=`. So remove the record, or give its mark
+  `;expires=` a later time in a zone file, with "Replace records from a file"
+  ([Change a zone](#change-a-zone)). Then turn expiry times on. The zone file and the changes that
+  the server keeps both count.
+- A turn off, where a record of the zone still has an expiry time. Clear the expiry time of each
+  such record, then turn expiry times off. This way, no old expiry time comes back when you turn
+  expiry times on again.
+
+The server also refuses a turn on while it does not trust the clock of this machine, or while the
+zone is stopped. Each refusal of the setting shows under the switch, with the words of the server
+for these. A refusal of another setting, such as the NS records of the apex, shows above the
+switch, and so does a refusal that the server gives again for a save that it already took.
 
 ## ANAME records
 

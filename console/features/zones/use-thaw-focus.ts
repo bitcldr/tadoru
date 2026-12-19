@@ -16,8 +16,8 @@ const THAW = "thaw"
 // "Edit", or the line where a read took "Edit" away before the close.
 // `focusThaw` is for the end of the slide.
 //
-// The page has two such panels, and one read takes both buttons away in the
-// same commit. So a panel moves the focus only where its own "Edit" held it.
+// The page has several such panels, and one read takes each of their buttons
+// away in the same commit. So a panel moves the focus only where its own "Edit" held it.
 // Each focusin of the page tells whether that "Edit" holds the
 // focus. The removal of a button fires no focusin, so the mark of the panel
 // whose "Edit" held the focus stays true while the read takes it away.

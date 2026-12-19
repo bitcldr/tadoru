@@ -73,6 +73,15 @@ const REPLACE_LANDED = [
   "zones.notes.commentMark",
   "zones.notes.expiryPast",
   "zones.notes.expiryFar",
+  "zones.recordExpiry.title",
+  "zones.recordExpiry.label",
+  "zones.recordExpiry.help",
+  "zones.recordExpiry.onLine",
+  "zones.recordExpiry.offLine",
+  "zones.recordExpiry.titleOf",
+  "zones.recordExpiry.saved",
+  "zones.recordExpiry.pastOn",
+  "zones.recordExpiry.held",
 ]
 
 // The rows of the table of zone replication that the page of a zone uses.
