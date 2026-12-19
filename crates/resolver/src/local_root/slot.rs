@@ -41,7 +41,7 @@ pub struct LocalRoot {
     now: ArcSwap<Held>,
     /// What the writers keep beside it.
     book: Mutex<Book>,
-    /// The count of the copies that the walk withdrew, which moves at each one.
+    /// The count of the failures of a copy that the slot counts, which moves at each one.
     withdraws: watch::Sender<u64>,
 }
 
@@ -325,9 +325,9 @@ struct Book {
     revised: bool,
     /// The copy that the walk withdrew, where no copy was installed since.
     judged: Option<Judged>,
-    /// The last copy whose failure [`LocalRoot::withdraw_judged`] met, held weakly, so a later
-    /// failure of it drops nothing again.
-    failed: Option<Weak<RootIndex>>,
+    /// Each copy whose failure [`LocalRoot::withdraw_judged`] met, held weakly and once each, so a
+    /// later failure of it drops nothing again. A copy leaves the list once no walk holds it.
+    failed: Vec<Weak<RootIndex>>,
     /// When a timed look first found the copy out of use for a reason that is not of a revision,
     /// where no look since found it in use, off or idle, and no install or withdraw of a revision
     /// came since.
@@ -342,6 +342,8 @@ pub(crate) enum Met {
     /// A copy whose failure an earlier call met: another chase withdrew it, or dropped its links.
     Judged,
     /// A copy that an install or a revision took out of force, whose failure no call met before.
+    /// The copy in force stays, and the watch moves, as for a withdraw, so the answers that the
+    /// failed copy proved go too.
     Left,
 }
 
@@ -398,9 +400,11 @@ impl LocalRoot {
         })
     }
 
-    /// The count of the copies that the walk withdrew, which moves at each withdraw. Each move is
-    /// for the binary to flush the answer cache, as a change of the anchors does, so an answer that
-    /// a withdrawn copy proved does not outlive it.
+    /// The count of the failures of a copy that the slot counts: each withdraw of the copy in
+    /// force, and the first failure of a copy that left force by an install or a revision. Each
+    /// move asks the binary to flush the answer cache, as a change of the anchors does, and to try
+    /// to delete the cache snapshot. A cache write that passed its check of the flushes before the
+    /// flush can still land once after it, and a later snapshot can save that answer.
     pub fn withdraws(&self) -> watch::Receiver<u64> {
         self.withdraws.subscribe()
     }
@@ -481,32 +485,45 @@ impl LocalRoot {
 
     /// Take `judged` out of force, where it is still the copy in force, and move the count of
     /// [`LocalRoot::withdraws`]. A copy installed since stays, and the walk then asks again with
-    /// it. What it met: the copy in force, which it withdrew; a copy whose failure an earlier call
-    /// met already; or a copy that left force by an install or a revision, met now for the first
-    /// time, whose links nobody dropped yet.
+    /// it. What it met:
+    ///
+    /// - The copy in force, which it withdraws, whatever an earlier call met. A copy installed
+    ///   again after its failure is withdrawn again.
+    /// - A copy whose failure an earlier call met. Nothing moves.
+    /// - A copy that left force by an install or a revision, met now for the first time, whose
+    ///   links nobody dropped yet. The copy in force stays, and the count moves, so the binary
+    ///   flushes what the failed copy proved.
+    ///
+    /// So each copy moves the count once, but for a copy installed again.
     pub(crate) fn withdraw_judged(&self, judged: &Arc<RootIndex>, reason: Withdrawn) -> Met {
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
         let held = self.now.load();
         let in_force =
             matches!(&**held, Held::Installed(installed) if Arc::ptr_eq(&installed.index, judged));
+        // A copy that no walk holds any more fails no more.
+        book.failed.retain(|failed| failed.strong_count() > 0);
         let met = book
             .failed
-            .as_ref()
-            .is_some_and(|failed| std::ptr::eq(failed.as_ptr(), Arc::as_ptr(judged)));
-        book.failed = Some(Arc::downgrade(judged));
-        match (in_force, met) {
-            (true, _) => {}
-            (false, true) => return Met::Judged,
-            (false, false) => return Met::Left,
+            .iter()
+            .any(|failed| std::ptr::eq(failed.as_ptr(), Arc::as_ptr(judged)));
+        if !met {
+            book.failed.push(Arc::downgrade(judged));
         }
-        book.judged = Some(Judged::of(judged, reason));
-        self.now.store(Arc::new(Held::Empty(Empty::Withdrawn)));
+        let met = match (in_force, met) {
+            (true, _) => {
+                book.judged = Some(Judged::of(judged, reason));
+                self.now.store(Arc::new(Held::Empty(Empty::Withdrawn)));
+                Met::InForce
+            }
+            (false, true) => return Met::Judged,
+            (false, false) => Met::Left,
+        };
         // The watch wakes its receivers, so it moves once the lock of the writers is free.
         drop(held);
         drop(book);
         self.withdraws
             .send_modify(|count| *count = count.wrapping_add(1));
-        Met::InForce
+        met
     }
 
     /// The copy in force at `at`, or the first condition of its use that fails: a copy is

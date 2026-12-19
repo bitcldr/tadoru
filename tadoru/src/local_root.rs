@@ -1,13 +1,15 @@
-//! The local copy of the root in the binary: which walk reads it, and what a withdraw of the walk
+//! The local copy of the root in the binary: which walk reads it, and what a failure of a copy
 //! flushes.
 //!
 //! One slot lives in `Walking` for the run. The walk of each revision whose local root is on and
-//! not idle gets it ([`handed`]), and the refresh task installs each copy in it. Where a walk
-//! withdraws a copy because a set that the root signed failed from it, the binary flushes every
-//! store of the service, as a change of the anchors does. Then the snapshot task deletes the cache
-//! snapshot on the disk, as the flush of the cache route does ([`watch_withdraws`]). A restart then
-//! restores no answer that the withdrawn copy proved. What the loop could not delete before the
-//! runtime stopped, the stop deletes ([`Withdraws::settle`]).
+//! not idle gets it ([`handed`]), and the refresh task installs each copy in it. Where a set that
+//! the root signed failed from a copy, the slot counts the failure: a withdraw of the copy in
+//! force, or the first failure of a copy that left force by an install or a revision. At each
+//! count the binary flushes every store of the service, as a change of the anchors does. Then the
+//! snapshot task deletes the cache snapshot on the disk, as the flush of the cache route does
+//! ([`watch_withdraws`]). What the loop could not delete before the runtime stopped, the stop
+//! deletes ([`Withdraws::settle`]). A write of an answer that tested the flush before it and takes
+//! the lock of its store after it can still land, as for every flush of the cache.
 
 use std::future::Future;
 use std::path::Path;
@@ -41,13 +43,14 @@ pub(crate) fn handed(
     }
 }
 
-/// The count of the withdraws of the slot, the count of the last withdraw whose flush and delete
-/// both went through, which the stop compares, and the fence of the writers of the snapshot.
+/// The count of the failures of a copy that the slot counted, the count of the last one whose flush
+/// and delete both went through, which the stop compares, and the fence of the writers of the
+/// snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct Withdraws {
     /// The count of the slot, read again at the stop.
     seen: watch::Receiver<u64>,
-    /// The count of the last withdraw after which the flush ran and the file is gone.
+    /// The count of the last failure of a copy after which the flush ran and the file is gone.
     deleted: Arc<AtomicU64>,
     /// What the last delete closes, so a writer of the snapshot that outlives the stop renames no
     /// file after it.
@@ -55,7 +58,8 @@ pub(crate) struct Withdraws {
 }
 
 impl Withdraws {
-    /// The withdraws that `seen` counts, with no delete yet, for the writers behind `fence`.
+    /// The failures of a copy that `seen` counts, with no delete yet, for the writers behind
+    /// `fence`.
     pub(crate) fn new(seen: watch::Receiver<u64>, fence: Fence) -> Self {
         Self {
             seen,
@@ -64,17 +68,18 @@ impl Withdraws {
         }
     }
 
-    /// The count of the last withdraw whose flush and delete went through, which the loop sets.
+    /// The count of the last failure of a copy whose flush and delete went through, which the loop
+    /// sets.
     pub(crate) fn deleted(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.deleted)
     }
 
-    /// After the runtime stopped, so no walk withdraws a copy: close the fence of the writers and
-    /// delete the cache snapshot on the disk, where a withdraw came after the last delete that went
-    /// through. That covers a withdraw whose loop had not run when the snapshot task wrote its last
-    /// file and ended, and one whose delete the ended task could not take. A writer that the stop
-    /// of the runtime left running, past its deadline, renames no file after the delete, because
-    /// it renames only through the open fence.
+    /// After the runtime stopped, so no walk meets a failure of a copy: close the fence of the
+    /// writers and delete the cache snapshot on the disk, where a failure came after the last
+    /// delete that went through. That covers a failure whose loop had not run when the snapshot
+    /// task wrote its last file and ended, and one whose delete the ended task could not take. A
+    /// writer that the stop of the runtime left running, past its deadline, renames no file after
+    /// the delete, because it renames only through the open fence.
     pub(crate) fn settle(&self, state_root: &Path) {
         let withdrawn = *self.seen.borrow();
         if withdrawn != self.deleted.load(Ordering::SeqCst) {
@@ -83,16 +88,16 @@ impl Withdraws {
             tracing::debug!(
                 withdrawn,
                 gone,
-                "the stop deleted the cache snapshot, because the local root was withdrawn"
+                "the stop deleted the cache snapshot, because a copy of the local root failed"
             );
         }
     }
 }
 
-/// After each withdraw of the slot of `reload`: flush every store of its service, then have the
-/// snapshot task of `snapshots` delete the file. The receiver is made here, before the caller
-/// starts the refresh task, which alone installs a copy that a walk can withdraw, so no withdraw
-/// goes unseen.
+/// After each failure of a copy that the slot of `reload` counts: flush every store of its
+/// service, then have the snapshot task of `snapshots` delete the file. The receiver is made here,
+/// before the caller starts the refresh task, which alone installs a copy that can fail, so no
+/// failure goes unseen.
 pub(crate) fn watch_withdraws(
     runtime: &tokio::runtime::Handle,
     reload: &Reload,
@@ -133,10 +138,10 @@ pub(crate) async fn each_withdraw<F: Future<Output = ()>>(
     }
 }
 
-/// What one withdraw does: flush every store of `service` on the blocking pool, then delete the
-/// file whatever the flush did, as the cache route does, because a flush that failed part way
-/// removed some answers and the file must not bring them back. `deleted` takes `count` only once
-/// both went through.
+/// What one failure of a copy does: flush every store of `service` on the blocking pool, then
+/// delete the file whatever the flush did, as the cache route does, because a flush that failed
+/// part way removed some answers and the file must not bring them back. `deleted` takes `count`
+/// only once both went through.
 pub(crate) async fn withdrawn(
     count: u64,
     service: DnsService,
@@ -151,11 +156,11 @@ pub(crate) async fn withdrawn(
             delegations = flushed.delegations,
             links = flushed.links,
             gone,
-            "the walk withdrew the local root, so the cache was flushed"
+            "a copy of the local root failed validation, so the cache was flushed"
         ),
         Err(error) => tracing::error!(
             error = %crate::ended(error),
-            "the flush after a withdraw of the local root failed"
+            "the flush after a failure of a copy of the local root failed"
         ),
     }
     if flushed.is_ok() && gone {

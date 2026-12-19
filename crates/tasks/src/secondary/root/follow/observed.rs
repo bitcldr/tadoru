@@ -4,10 +4,11 @@
 //! gate that the walk reads, and at each change it sets the gauges and writes one log line.
 //!
 //! The first look starts from a local root with no copy, which logs nothing, so a start, or a
-//! node with no local root, gives no warning before a load. The task wakes on each withdraw of the
-//! walk. A change that comes with no event, such as the deadline of the copy, the end of the grace
-//! window of the clock gate or a change of the anchors, shows at the next turn, which comes within
-//! the longest sleep of the task.
+//! node with no local root, gives no warning before a load. The task wakes on each failure of a
+//! copy that the slot counts, a withdraw of the copy in force or the first failure of a copy that
+//! left force. A change that comes with no event, such as the deadline of the copy, the end of the
+//! grace window of the clock gate or a change of the anchors, shows at the next turn, which comes
+//! within the longest sleep of the task.
 
 use std::net::SocketAddr;
 use std::time::{Instant, SystemTime};
@@ -43,7 +44,7 @@ impl Look {
 }
 
 impl RootFollow {
-    /// The count of the withdraws of the walk, which wakes the task at each one.
+    /// The count of the failures of a copy that the slot counts, which wakes the task at each one.
     pub(in crate::secondary) fn withdraws(&self) -> watch::Receiver<u64> {
         self.slot.withdraws()
     }

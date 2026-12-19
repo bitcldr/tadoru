@@ -16,7 +16,8 @@
 //! beside it, and the DS evidence that the copy gave each cut. The servers of each cut stay. The
 //! question is then asked again from the start, once, within the bounds and the deadline of its
 //! resolution, also where a chase met the copy after another withdrew it. A withdraw moves the
-//! watch of the slot, for the binary to flush the answer cache.
+//! watch of the slot, for the binary to flush the answer cache, and so does the first failure of a
+//! copy that left force by an install or a revision.
 
 use std::fmt;
 use std::sync::Arc;
@@ -55,7 +56,8 @@ pub enum Withdraw {
     /// servers proved since stay.
     Late,
     /// The copy that the walk read had left force by an install or a revision, and this is the
-    /// first failure of it: what it proved is dropped now, and the question is asked again.
+    /// first failure of it: what it proved is dropped now, the watch of the slot moves for the
+    /// binary to flush the answer cache, and the question is asked again. The copy in force stays.
     Left,
 }
 
@@ -86,8 +88,9 @@ impl Iteration {
     /// the DS evidence of the generation of the copy on the cuts. The flush moves the epoch of
     /// each store, so no chase that read evidence before it stores a link from that evidence.
     /// Where the copy left force by another install or a revision, even one of the same
-    /// generation, nothing is withdrawn, and the first failure of it drops what it proved in the
-    /// same way. A later failure of a copy whose failure was met already flushes nothing.
+    /// generation, nothing is withdrawn. The first failure of it drops what it proved in the same
+    /// way, and moves the watch of the slot as a withdraw does. A later failure of a copy whose
+    /// failure was met already flushes nothing.
     pub fn withdraw_copy(&self, failure: &CopyFailure, validation: Validation) -> Withdraw {
         if !matches!(validation, Validation::Bogus(fault) if !matches!(fault, Fault::Budget(_))) {
             return Withdraw::Kept;
@@ -104,7 +107,16 @@ impl Iteration {
         );
         let done = match slot.withdraw_judged(index, Withdrawn::new(SystemTime::now(), &detail)) {
             Met::Judged => return Withdraw::Late,
-            Met::Left => Withdraw::Left,
+            Met::Left => {
+                tracing::info!(
+                    name = %failure.owner,
+                    r#type = %failure.rtype,
+                    fault = %failure.fault.word(),
+                    serial = %index.serial(),
+                    "a reply of a copy of the local root that left force failed validation"
+                );
+                Withdraw::Left
+            }
             Met::InForce => {
                 tracing::warn!(
                     name = %failure.owner,

@@ -1874,9 +1874,13 @@ The walk reads the copy only where all of these hold:
 - The clock gate trusts the clock.
 - The copy is before its deadline, the expiry of its SOA record, and the signatures over its apex
   have not ended.
-- No set that the root signs failed from the copy. Where one fails, the walk withdraws the copy,
-  and the server empties its cache and deletes its cache snapshot, so no answer that the copy
-  proved stays. A new copy from a source puts the local root back in use.
+- No set that the root signs failed from the copy. Where one fails, the walk withdraws the copy.
+  The server then flushes its cache and tries to delete its cache snapshot. It does the same where
+  such a set fails from a copy that a new copy or a revision had already replaced, and the copy in
+  force then stays. The flush is that of a change of the trust anchors: as after any flush of the
+  cache, one answer that the copy proved, whose write passed its check before the flush, can still
+  reach the cache, and a later snapshot can save it. Where the delete fails, the server logs it, and
+  the stop tries the delete again. A new copy from a source puts the local root back in use.
 
 Where the server walks from the root and one of the others does not hold, the walk asks the root
 servers at once, as with no local root. A server that forwards asks its forwarders, as before.
@@ -1907,9 +1911,9 @@ the walk asks the root servers until the local root transfers again.
 
 What this build does not do yet:
 
-- A copy that already left force, and then fails a check of the walk, empties no cache.
-- A crash, a power cut, or a second signal during the stop, after a withdraw and before the delete
-  of the cache snapshot, leaves the snapshot. The next start restores its answers.
+- A crash, a power cut, or a second signal during the stop, after a withdraw or a failure of a
+  copy that a new copy or a revision had already replaced, and before the delete of the cache
+  snapshot, leaves the snapshot. The next start restores its answers.
 - A restart puts a withdrawn copy back in use, because the server keeps the mark of a withdrawn
   copy in memory alone. The copy stays in use until a set fails from it again or a new copy loads.
 

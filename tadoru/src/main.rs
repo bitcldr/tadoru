@@ -1868,7 +1868,7 @@ fn serve_and_stop(
     // and the writer that held it. So the revision in force is the last one. A revision that
     // turned the snapshot off after its task ended still deletes the file.
     snapshots::settle(&reloading.live, &roots.state.path);
-    // No walk withdraws a copy now. A withdraw whose file the loop did not delete deletes it here.
+    // No walk fails a copy now. A failure whose file the loop did not delete deletes it here.
     routes.withdraws.settle(&roots.state.path);
     // A query log that still opens gets 5 seconds. Past them, the stop leaves its thread to the
     // exit of the process, and the step of the upgrade that runs then does not commit.
@@ -2055,7 +2055,8 @@ fn spawn_routes(
         snapshots.deleter(),
         cache_asks,
     ));
-    // A withdraw of the local root by the walk flushes the cache and deletes the file the same way.
+    // Each failure of a copy of the local root that the slot counts flushes the cache and tries to
+    // delete the file the same way.
     let withdraws = local_root::watch_withdraws(runtime.handle(), &reloading.reload, snapshots);
     // The blocking search, answered by the functions of the query path.
     let (search_control, search_asks) = api::search::SearchControl::channel();
@@ -2106,7 +2107,8 @@ struct Routes {
     dns_client_control: api::dns_client::DnsClientControl,
     /// The end of the route of the blocking search.
     search_control: api::search::SearchControl,
-    /// The withdraws of the local root, and the last one whose file the loop deleted.
+    /// The failures of a copy of the local root that the slot counts, and the last one whose file
+    /// the loop deleted.
     withdraws: local_root::Withdraws,
     /// The end of the two cache routes.
     cache_control: api::cache::CacheControl,

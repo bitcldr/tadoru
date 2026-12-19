@@ -12,7 +12,7 @@ impl Rig {
     /// Ask the task for a whole transfer of the local root. Inside the floor of an ask, wait for
     /// its end and ask again. The whole exchange, each send and each reply included, ends within
     /// 90 seconds. The ask must start a try.
-    async fn ask_again(&self) {
+    pub(super) async fn ask_again(&self) {
         let end = tokio::time::Instant::now() + Duration::from_secs(90);
         let exchange = async {
             loop {

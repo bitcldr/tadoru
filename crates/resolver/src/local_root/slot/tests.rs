@@ -5,6 +5,7 @@ use dns_proto::{Algorithm, Class, Dnskey, Name, Record, RecordType, Rrsig, Soa, 
 
 use super::*;
 
+mod left;
 mod out_of_use;
 
 /// The wall clock of the tests, in seconds since 1970: in 2026, where the built-in anchors hold
@@ -219,39 +220,64 @@ fn withdraw_judged_with_an_index_no_longer_in_force_withdraws_nothing() {
     );
 }
 
-/// The watch of the withdraws moves by one for each withdraw of the walk, and for nothing else: a
-/// refused `withdraw_judged`, an install and a withdraw of a revision leave it. Breaks: move no
-/// watch. Move it on a refused withdraw, or on a withdraw of a revision.
+/// The watch of the withdraws moves once for each copy whose failure drops what it proved, and
+/// for nothing else. A copy that left force moves it at its first failure (`Left`), the copy in
+/// force at its withdraw (`InForce`), and a second failure of either moves nothing (`Judged`), in
+/// any order of the failures of A and B. An install and a withdraw of a revision move nothing, and
+/// a copy that a revision deleted moves it once at its first failure. Breaks: no move on `Left`;
+/// the list keeps the latest failure alone, so the second failure of A moves it again; no add in
+/// the arm of the copy in force, so the second failure of B moves it again; a move on `Judged`; a
+/// move on an install or on a withdraw of a revision; the list cleared at an install or a
+/// revision, so a walk that still holds A moves it again.
 #[test]
-fn the_watch_moves_once_for_each_withdraw_of_the_walk() {
+fn the_watch_moves_once_for_each_copy_whose_failure_drops_what_it_proved() {
     let slot = LocalRoot::new();
     let mut withdraws = slot.withdraws();
-    let judged = index(10, 1);
-    slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
-        .unwrap();
     let detail = "com. DS failed validation: signature";
-    assert_ne!(
-        slot.withdraw_judged(&index(10, 1), Withdrawn::new(at(NOW), detail)),
-        Met::InForce
-    );
-    assert!(!withdraws.has_changed().unwrap(), "a refused withdraw");
-    assert_eq!(
-        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), detail)),
-        Met::InForce
-    );
-    assert!(withdraws.has_changed().unwrap());
-    assert_eq!(*withdraws.borrow_and_update(), 1);
-    slot.withdraw_for(generation(2), Revised::Off);
-    let newer = index(11, 2);
-    slot.install(Arc::clone(&newer), far(), generation(3), Origin::Load)
+    let fail =
+        |index: &Arc<RootIndex>| slot.withdraw_judged(index, Withdrawn::new(at(NOW), detail));
+    let a = index(10, 1);
+    slot.install(Arc::clone(&a), far(), generation(1), Origin::Load)
         .unwrap();
-    slot.withdraw_for(generation(4), Revised::Deleted);
+    let b = index(11, 2);
+    slot.install(Arc::clone(&b), far(), generation(2), Origin::Load)
+        .unwrap();
+    assert!(!withdraws.has_changed().unwrap(), "installs");
+    for (copy, met, count) in [
+        (&a, Met::Left, Some(1)),
+        (&b, Met::InForce, Some(2)),
+        (&a, Met::Judged, None),
+        (&b, Met::Judged, None),
+    ] {
+        assert_eq!(fail(copy), met);
+        match count {
+            Some(count) => {
+                assert!(withdraws.has_changed().unwrap(), "{met:?}");
+                assert_eq!(*withdraws.borrow_and_update(), count);
+            }
+            None => assert!(!withdraws.has_changed().unwrap(), "{met:?}"),
+        }
+    }
+    // A and B, which a walk still holds, stay judged across a revision and an install.
+    let judged_again = |after: &str| {
+        for copy in [&a, &b] {
+            assert_eq!(fail(copy), Met::Judged, "{after}");
+        }
+        assert!(!withdraws.has_changed().unwrap(), "{after}");
+    };
+    slot.withdraw_for(generation(3), Revised::Off);
+    judged_again("a revision");
+    let c = index(12, 3);
+    slot.install(Arc::clone(&c), far(), generation(4), Origin::Load)
+        .unwrap();
+    judged_again("an install");
+    slot.withdraw_for(generation(5), Revised::Deleted);
+    judged_again("a revision that deletes");
     assert!(!withdraws.has_changed().unwrap(), "revisions and installs");
-    assert_ne!(
-        slot.withdraw_judged(&newer, Withdrawn::new(at(NOW), detail)),
-        Met::InForce
-    );
-    assert!(!withdraws.has_changed().unwrap(), "nothing in force");
+    assert_eq!(fail(&c), Met::Left);
+    assert_eq!(*withdraws.borrow_and_update(), 3);
+    assert_eq!(fail(&c), Met::Judged);
+    assert!(!withdraws.has_changed().unwrap(), "a second failure of C");
 }
 
 /// What `withdraw_judged` meets: the copy in force, which it withdraws, and then the same index

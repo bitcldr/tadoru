@@ -2327,7 +2327,8 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
     }
 }
 
-/// The next withdraw of the walk that `withdraws` counts, or no end where there is none to watch.
+/// The next failure of a copy that `withdraws` counts, a withdraw of the copy in force or the first
+/// failure of a copy that left force, or no end where there is none to watch.
 async fn withdrawn(
     withdraws: Option<&mut tokio::sync::watch::Receiver<u64>>,
 ) -> Result<(), tokio::sync::watch::error::RecvError> {
@@ -2469,7 +2470,9 @@ fn spawned(
         };
         let mut zones_open = true;
         let mut root_open = task.root.is_some();
-        // Each withdraw of the walk wakes the task, so its look at the local root shows it.
+        // Each failure of a copy that the slot counts wakes the task, a withdraw of the copy in
+        // force or the first failure of a copy that left force, so its look at the local root
+        // shows it.
         let mut withdraws = task.root.as_ref().map(root::follow::RootFollow::withdraws);
         // The loop owns what it reads, and borrows the task alone, whose jobs outlive it.
         let turns = {

@@ -1341,7 +1341,8 @@ async fn a_spent_budget_withdraws_nothing() {
 /// of A, so it drops what A proved, and the question is asked again. A second failure of A drops
 /// nothing more. A failure of B withdraws B. Breaks: withdraw on a verdict of the clock gate, or on
 /// a spent budget. Withdraw the copy in force whatever index the failure read. Flush nothing for
-/// the first failure of a copy that left force. Flush again for a second failure of it.
+/// the first failure of a copy that left force. Flush again for a second failure of it. The first
+/// failure of A moves the watch of the slot, and the second does not.
 #[tokio::test]
 async fn only_a_bogus_verdict_of_the_copy_that_the_walk_read_withdraws_it() {
     use crate::iterate::Withdraw;
@@ -1372,11 +1373,17 @@ async fn only_a_bogus_verdict_of_the_copy_that_the_walk_read_withdraws_it() {
     let other = scratch.index(true);
     slot.install(Arc::clone(&other), expiry, GENERATION, Origin::Load)
         .unwrap();
+    let mut withdraws = slot.withdraws();
     let bogus = Validation::Bogus(Fault::Signature);
     let done = namespace
         .iteration
         .withdraw_copy(&ds_failure(Arc::clone(&first)), bogus);
     assert_eq!(done, Withdraw::Left);
+    assert!(
+        withdraws.has_changed().unwrap(),
+        "the first failure of A moves the watch"
+    );
+    let _ = withdraws.borrow_and_update();
     assert_eq!(unused(&slot), None, "the copy of the same generation stays");
     let held = namespace.iteration.copy_in_force().unwrap();
     assert!(Arc::ptr_eq(held.index(), &other));
@@ -1389,6 +1396,10 @@ async fn only_a_bogus_verdict_of_the_copy_that_the_walk_read_withdraws_it() {
     );
     let done = namespace.iteration.withdraw_copy(&ds_failure(first), bogus);
     assert_eq!(done, Withdraw::Late);
+    assert!(
+        !withdraws.has_changed().unwrap(),
+        "a second failure of A moves nothing"
+    );
     assert!(
         link_copy(&anchors, "com").is_some(),
         "a second failure of A flushes nothing"

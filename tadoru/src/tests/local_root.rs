@@ -7,6 +7,7 @@
 //! loopback, through the routes of the walk.
 
 mod api_read;
+mod left;
 mod scratch;
 mod steps;
 

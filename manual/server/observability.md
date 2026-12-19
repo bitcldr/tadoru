@@ -1116,11 +1116,12 @@ The reasons of `dns_local_root_fallbacks_total`:
 A question that the walk asks again after a reply, past the copy, counts no fallback. A zone that
 is off, or idle because the resolver forwards or does not validate, counts none either.
 
-The refresh task sets the two gauges at each change that it sees. It looks at each of its turns,
-and a withdraw of the walk starts a turn at once. Any other change, such as the expiry of the copy,
-the end of the grace window of the clock gate or a change of the trust anchors, shows at the next
-turn. A turn comes at least every 5 minutes. Both gauges read 0 once the task ends, also where the
-walk still reads the copy until its expiry or the end of its signatures.
+The refresh task sets the two gauges at each change that it sees. It looks at each of its turns.
+A withdraw of the walk, or the first failure of a copy that left force, starts a turn at once. Any
+other change, such as the expiry of the copy, the end of the grace window of the clock gate or a
+change of the trust anchors, shows at the next turn. A turn comes at least every 5 minutes. Both
+gauges read 0 once the task ends, also where the walk still reads the copy until its expiry or the
+end of its signatures.
 
 Log lines of a local root, beside the lines of a secondary zone:
 
@@ -1130,6 +1131,7 @@ Log lines of a local root, beside the lines of a secondary zone:
 | warn  | `the local root is not in use, and the walk asks the root servers` | `reason`, one of the reasons above except `useless`. Once at each change |
 | info  | `the local root is idle` | `reason`: `forwarding` or `not-validating` |
 | warn  | `a reply of the local root failed validation` | `name`, `type`, `fault`, `serial`. The walk withdraws the copy |
+| info  | `a reply of a copy of the local root that left force failed validation` | `name`, `type`, `fault`, `serial`. The copy had already left force by a new copy or a revision, so the copy in force stays. The failure starts the flush of the cache and an attempt to delete the cache snapshot, as a withdraw does. The line can come before they end |
 | warn  | `the serial of the local root is old` | `serial`, `days`. The date that the serial of the copy in force names is more than 2 days back. Once for each new pair of the serial and its age, so once a day while the copy stays old, and again after a restart. The line changes nothing of the use of the copy |
 | warn  | `a copy of the root did not pass its checks` | `source`, `serial`, `step`, `reason`. The step is `shape`, `root_nsec3`, `apex`, `zonemd` or `witness`. A copy at a serial behind the one that the server holds, or at the same serial with other records, logs the step `witness` |
 

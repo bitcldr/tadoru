@@ -185,6 +185,34 @@ async fn a_withdraw_counts_once_and_later_questions_count_withdrawn() {
     assert_eq!(meters.withdrawals(), 1);
 }
 
+/// The first failure of copy A, which copy B replaced, answers `Left`, moves the watch of the slot,
+/// and counts no withdrawal: the walk withdrew no copy in force. Break: the count of a withdrawal
+/// moved into the arm of `Left`, or after the match.
+#[tokio::test]
+async fn a_failure_of_a_copy_that_left_force_counts_no_withdrawal() {
+    use crate::iterate::Withdraw;
+    let meters = Meters::new();
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let first = namespace.iteration.copy_in_force().unwrap();
+    let expiry = Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
+    slot.install(
+        scratch.index(true),
+        expiry,
+        CopyGeneration::new(2),
+        Origin::Load,
+    )
+    .unwrap();
+    let mut withdraws = slot.withdraws();
+    let bogus = Validation::Bogus(tadoru_core::Fault::Signature);
+    let done = namespace.iteration.withdraw_copy(&ds_failure(first), bogus);
+    assert_eq!(done, Withdraw::Left);
+    assert!(withdraws.has_changed().unwrap(), "the watch moved");
+    let _ = withdraws.borrow_and_update();
+    assert_eq!(meters.withdrawals(), 0);
+}
+
 /// The probe of a negative trust anchor at a TLD, with the copy in force: the walk of the probe
 /// takes its replies from the copy, as a walk of the same name does, and the probe of the copy
 /// takes one more. Two walks come first, so the chain store holds the keys of the root, and the
