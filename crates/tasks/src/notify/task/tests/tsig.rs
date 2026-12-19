@@ -510,3 +510,96 @@ async fn a_round_keeps_its_key_and_the_next_one_takes_the_set_of_its_start() {
         "the new secret under the same name signs the next round"
     );
 }
+
+/// The overrides of the members `a`, `lost` and `plain` of a secondary catalog zone, as the read of
+/// a set builds them from the files, each with the notify list `to`. `[member]` names
+/// `member.example` for the NOTIFY, the profile `a` names `a.example`, and the profile `lost` names
+/// `lost.example`. No member names a key of its own.
+fn member_overrides(to: &[SocketAddr]) -> Vec<(String, Overrides)> {
+    let catalog = "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+                   primaries = [\"192.0.2.1\"]\nmember_names = [\"test\"]\n\
+                   [member]\nnotify_key = \"member.example\"\n\
+                   [[group]]\nname = \"a\"\nnotify_key = \"a.example\"\n\
+                   [[group]]\nname = \"lost\"\nnotify_key = \"lost.example\"\n";
+    let list: Vec<String> = to.iter().map(|to| format!("\"{to}\"")).collect();
+    let member = |id: &str, group: &str| {
+        format!(
+            "name = \"{id}.test\"\nkind = \"secondary\"\nmember_of = \"catalog\"\n\
+             member_label = \"{id}\"\nmember_groups = [{group}]\nnotify = [{}]\n",
+            list.join(", ")
+        )
+    };
+    let files = [
+        (
+            String::from("zones/catalog/zone.toml"),
+            String::from(catalog),
+        ),
+        (String::from("zones/a/zone.toml"), member("a", "\"a\"")),
+        (
+            String::from("zones/lost/zone.toml"),
+            member("lost", "\"lost\""),
+        ),
+        (String::from("zones/plain/zone.toml"), member("plain", "")),
+    ];
+    let mut parts = BTreeMap::new();
+    for (path, text) in &files {
+        config::zones::collect(std::path::Path::new(path), text, &mut parts).unwrap();
+    }
+    let zones = config::zones::assemble(
+        std::path::Path::new(""),
+        parts,
+        zone::Served::Upstream,
+        &config::zones::Catalogs::default(),
+    )
+    .unwrap();
+    ["a", "lost", "plain"]
+        .iter()
+        .map(|id| {
+            let zone = zones.iter().find(|zone| zone.id().as_str() == *id).unwrap();
+            (String::from(*id), zone.overrides().clone())
+        })
+        .collect()
+}
+
+/// Members of a secondary catalog zone, as the read of a set builds them, each with a copy: the
+/// member of the profile `a` signs its NOTIFY downstream with the key of its profile, and the
+/// member of no profile with the key of `[member]`. The denial first: the member of the profile
+/// `lost`, whose key the set does not hold, sends nothing, and the others send all the same.
+/// Break: the task reads the key that the member's own file names, so the members send unsigned.
+#[tokio::test(start_paused = true)]
+async fn a_member_signs_its_notify_with_the_key_of_its_profile() {
+    let mut secondary = Signing::new(
+        &["a.example", "member.example", "lost.example"],
+        Says::Signed,
+    )
+    .await;
+    let to = [secondary.address];
+    let keys = served(&["a.example", "member.example"]);
+    let zones: Vec<Zone> = member_overrides(&to)
+        .into_iter()
+        .enumerate()
+        .map(|(at, (id, overrides))| {
+            read(&id, u32::try_from(at).unwrap() + 1, "").with_overrides(overrides)
+        })
+        .collect();
+    let live = live_of(config::Server::default(), zones, Some(&keys));
+    let _task = started(&live);
+    pass(200).await;
+    let mut heard = secondary.heard();
+    heard.sort_by_key(|one| one.serial);
+    heard.dedup();
+    assert_eq!(
+        heard,
+        [
+            Heard {
+                serial: Some(1),
+                key: signed_by("a.example")
+            },
+            Heard {
+                serial: Some(3),
+                key: signed_by("member.example")
+            },
+        ],
+        "the member of `lost` sends nothing, and the others send signed"
+    );
+}

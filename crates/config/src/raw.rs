@@ -824,8 +824,8 @@ pub struct TransferAllow {
     /// 128 octets in wire format, with or without its last dot, in any case. A request signed by
     /// one of them matches, from any address unless `from` names the networks too. An unsigned
     /// request never matches a rule with `key`. A name that the server holds no key of allows
-    /// nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and
-    /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+    /// nobody, and the revision warns. `[[member.transfer.allow]]` and `[[group.transfer.allow]]`
+    /// of a secondary catalog zone take it too, for each member that takes the rule.
     pub key: Option<Vec<String>>,
     /// `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`
     /// by default, which takes any channel, and a block that a route writes leaves it out at
@@ -1366,7 +1366,8 @@ pub struct Zone {
     pub notify: Option<Vec<String>>,
     /// The TSIG key that signs the NOTIFY of this zone, in place of `notify_key` of `[zones]`: the
     /// name of a key of the server, such as `notify.example.com`. Without it, the zone takes the
-    /// key of `[zones]`, and without either its NOTIFY goes unsigned. Where the server does not
+    /// key of `[zones]`, and without either its NOTIFY goes unsigned. A member of a secondary
+    /// catalog zone without it takes the key of its first profile or of `[member]` first. Where the server does not
     /// hold the key, the zone sends no NOTIFY, and the log warns at each revision. On a primary, a
     /// secondary, a catalog zone or a secondary catalog zone.
     pub notify_key: Option<String>,
@@ -1379,8 +1380,9 @@ pub struct Zone {
     /// and takes a NOTIFY only where the key signed it, from a sender that its primaries or
     /// `notify_from` allow. Without it, the checks and the transfers go unsigned, and a NOTIFY is
     /// taken signed or not. Where the server does not hold the key, the secondary takes no NOTIFY
-    /// and checks and transfers nothing, and the log warns at each revision. On a secondary alone,
-    /// a member of a secondary catalog zone included, which never takes the key of its catalog.
+    /// and checks and transfers nothing, and the log warns at each revision. On a secondary and a
+    /// secondary catalog zone. A member of a secondary catalog zone that names none takes the key
+    /// of its first profile or of `[member]`, never the catalog's own.
     pub primary_key: Option<String>,
     /// The least time between two checks of the serial of a secondary, in seconds, in place of
     /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
@@ -1470,13 +1472,14 @@ pub struct MemberSettings {
     pub query_from: Option<Vec<String>>,
     /// The secondaries that a member notifies, as `notify` of `zone.toml`.
     pub notify: Option<Vec<String>>,
-    /// Refused in this build: a member names its key in its own `zone.toml`, or takes
-    /// `notify_key` of `[zones]`.
+    /// The TSIG key that signs the NOTIFY of a member, as `notify_key` of `zone.toml`. Where no
+    /// place writes it, a member takes `notify_key` of `[zones]`.
     pub notify_key: Option<String>,
     /// Who, beside its primaries, can notify a member, as `notify_from` of `zone.toml`.
     pub notify_from: Option<Vec<String>>,
-    /// Refused in this build: a member names the TSIG key of its primaries in its own
-    /// `zone.toml`.
+    /// The TSIG key that signs each check and each transfer of a member, and that its NOTIFY in
+    /// must carry, as `primary_key` of `zone.toml`. A member never takes the catalog's own key, so
+    /// `[member]` gives the key of every member that names none of its own or of its profile.
     pub primary_key: Option<String>,
     /// As `min_refresh` of `zone.toml`, for a member.
     pub min_refresh: Option<u32>,

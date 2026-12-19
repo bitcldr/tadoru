@@ -37,6 +37,9 @@ use crate::raw;
 
 pub(crate) use tadoru_core::zone_folder::DIR;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod catalog_key_tests;
 mod catalog_member;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -98,8 +101,8 @@ pub use local_root::{
 };
 pub(crate) use secondary_catalog::secondary_catalogs_in_set;
 pub use secondary_catalog::{
-    DEFAULT_MAX_MEMBERS, MAX_MEMBER_NAMES, MAX_MEMBERS, MAX_PROFILES, MemberSettings, Profile,
-    SecondaryCatalog,
+    DEFAULT_MAX_MEMBERS, MAX_MEMBER_NAMES, MAX_MEMBERS, MAX_PROFILE_KEYS, MAX_PROFILES,
+    MemberSettings, Profile, SecondaryCatalog,
 };
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
@@ -927,11 +930,16 @@ fn read_entry_with(
     // A member keeps what it is to its catalog, and which of `notify` and `transfer` its own file
     // writes, so a read of the zone shows the keys of the file alone as its own.
     let overrides = match &taken {
-        Some(taken) => overrides.with_consumer(
-            Some(taken.consumer(&raw)),
-            raw.notify.is_none() && taken.notify().is_some(),
-            raw.transfer.is_none() && taken.transfer().is_some(),
-        ),
+        Some(taken) => overrides
+            .with_consumer(
+                Some(taken.consumer(&raw)),
+                raw.notify.is_none() && taken.notify().is_some(),
+                raw.transfer.is_none() && taken.transfer().is_some(),
+            )
+            .with_taken_keys(
+                raw.notify_key.is_none() && taken.notify_key().is_some(),
+                raw.primary_key.is_none() && taken.primary_key().is_some(),
+            ),
         None => overrides,
     };
     // The kind decides the pair. A stub that learns its servers holds no records, because the
@@ -1115,15 +1123,17 @@ fn read_entry_with(
             let warning = secondary_catalog::every_name_warning();
             tracing::warn!(path = %meta_path.display(), "{warning}");
         }
-        // Who can notify it rides with the zone, so the query path reads its primaries and its
-        // `notify_from` in force from the zone that it finds at the apex, and a copy keeps them.
-        // The key of the primaries is the zone's own, so a member that takes the primaries of
-        // its catalog keeps the key of its file beside them.
+        // Who can notify it rides with the zone, so the query path reads its primaries, its
+        // `notify_from` and its key in force from the zone that it finds at the apex, and a copy
+        // keeps them. The key of a member is its own, else that of its first profile or of
+        // `[member]` (`Taken::primary_key`), as `secondaries_in` gives it to the tries. A read of
+        // one zone alone knows no catalog, so a member there keeps the key of its own file: such a
+        // read feeds the checks of one zone, and never a reader of its key.
         let notifiers = match (&taken, checked.kind()) {
-            (Some(taken), ZoneKind::Secondary(secondary)) => Some(
+            (Some(taken), ZoneKind::Secondary(_)) => Some(
                 taken
                     .notifiers(&meta_path)?
-                    .with_key(secondary.primary_key.clone()),
+                    .with_key(taken.primary_key().cloned()),
             ),
             (Some(taken), _) => Some(taken.notifiers(&meta_path)?),
             (None, _) => checked
@@ -1287,8 +1297,9 @@ impl SecondaryZone {
         self.catalog
     }
 
-    /// The TSIG key that signs each check and each transfer of the zone, in lower case, from its
-    /// own `zone.toml`: a member never takes one of its catalog. `None` where it names none.
+    /// The TSIG key that signs each check and each transfer of the zone, in lower case: its own
+    /// `zone.toml`, and for a member that names none, its first profile, then `[member]` of its
+    /// catalog. A member never takes the catalog's own key. `None` where no place names one.
     pub fn primary_key(&self) -> Option<&Name<'static>> {
         self.primary_key.as_ref()
     }
@@ -1319,22 +1330,25 @@ pub fn secondaries_in(
             continue;
         };
         // A member takes its primaries and its bounds in force from its catalog too.
-        let (primaries, bounds) = match consumers.taken(root, &meta_path, checked.kind())? {
-            Some(taken) => (
-                taken.primaries().clone(),
-                taken.bounds(&meta_path, defaults.copy_bounds())?,
-            ),
-            None => (
-                copy.primaries.cloned().ok_or_else(|| {
-                    ConfigError::invalid(
-                        &meta_path,
-                        "primaries",
-                        "is missing, which the read of a set refuses first",
-                    )
-                })?,
-                copy.bounds(defaults, &meta_path)?,
-            ),
-        };
+        let (primaries, bounds, primary_key) =
+            match consumers.taken(root, &meta_path, checked.kind())? {
+                Some(taken) => (
+                    taken.primaries().clone(),
+                    taken.bounds(&meta_path, defaults.copy_bounds())?,
+                    taken.primary_key().cloned(),
+                ),
+                None => (
+                    copy.primaries.cloned().ok_or_else(|| {
+                        ConfigError::invalid(
+                            &meta_path,
+                            "primaries",
+                            "is missing, which the read of a set refuses first",
+                        )
+                    })?,
+                    copy.bounds(defaults, &meta_path)?,
+                    copy.primary_key.cloned(),
+                ),
+            };
         secondaries.push(SecondaryZone {
             id: id.clone(),
             apex: checked.apex().clone(),
@@ -1343,7 +1357,7 @@ pub fn secondaries_in(
             zonemd: copy.zonemd(defaults),
             written_zonemd: copy.written_zonemd,
             catalog: matches!(checked.kind(), ZoneKind::SecondaryCatalog(_)),
-            primary_key: copy.primary_key.cloned(),
+            primary_key,
         });
     }
     Ok(secondaries)
@@ -1573,12 +1587,14 @@ fn overrides_with(
         .or_else(|| taken.and_then(|taken| taken.notify()).cloned());
     let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?
         .or_else(|| taken.and_then(|taken| taken.transfer()).cloned());
-    // A member takes no key from its catalog: `[member]` and `[[group]]` refuse `notify_key`.
+    // A member that names no key takes that of its first profile or of `[member]`, and else the
+    // key of `[zones]` decides, as for any zone.
     let notify_key = raw
         .notify_key
         .as_deref()
         .map(|text| crate::notify::key_of_text(meta, "notify_key", text))
-        .transpose()?;
+        .transpose()?
+        .or_else(|| taken.and_then(|taken| taken.notify_key()).cloned());
     // `validate_meta` refused the rules on every kind but a secondary.
     let update_forward = update_forward::rules_of(meta, raw.update.as_ref())?;
     let overrides = zone::Overrides::new(default_ttl, serial, query_from)
@@ -1917,16 +1933,6 @@ fn secondary_of(
         .as_deref()
         .map(|entries| crate::notify::networks_of(meta, "notify_from", entries))
         .transpose()?;
-    // A member takes no key of its catalog, so the catalog names none in this build, and a member
-    // names its own.
-    if word == SECONDARY_CATALOG && raw.primary_key.is_some() {
-        return Err(ConfigError::invalid(
-            meta,
-            "primary_key",
-            "names a TSIG key, and a secondary catalog zone names no key of its primaries in this \
-             build. Delete it, or write primary_key in the zone.toml of a member",
-        ));
-    }
     let primary_key = raw
         .primary_key
         .as_deref()

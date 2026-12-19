@@ -220,6 +220,13 @@ impl Syncs {
         }
     }
 
+    /// Ask for a round: a catalog zone gained the proof of its `primary_key`, which changes no look.
+    /// It holds also while a round runs, which clears `wanted` only at its start, so the next round
+    /// comes after the floor.
+    pub(super) fn want(&mut self) {
+        self.wanted = true;
+    }
+
     /// Whether a trigger came since the last call, which this call takes. The tests of the catalog
     /// zones alone call it, in a build with debug assertions.
     #[cfg(all(test, debug_assertions))]
@@ -615,6 +622,15 @@ fn unplanned_report(
         Unplanned::Gone => return None,
         Unplanned::Off => (CatalogState::Off, None),
         Unplanned::Stopped(reason) => (CatalogState::Stopped, Some(reason.to_string())),
+        // The reason alone: the words of the last try can be of an old success, or older than the
+        // round. The zone shows its last try.
+        Unplanned::Unproven => (
+            CatalogState::Unloaded,
+            Some(String::from(
+                "the copy of the catalog zone waits for a whole transfer signed by its \
+                 primary_key, so no member changes",
+            )),
+        ),
         Unplanned::Unloaded => (
             CatalogState::Unloaded,
             Some(detail(id).unwrap_or_else(|| String::from("the catalog zone holds no copy yet"))),

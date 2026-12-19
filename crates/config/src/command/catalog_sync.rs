@@ -77,6 +77,10 @@ mod fixture;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod records;
 
 #[cfg(test)]
@@ -110,6 +114,9 @@ pub enum Unplanned {
     Stopped(Arc<str>),
     /// The catalog zone holds no copy yet.
     Unloaded,
+    /// The copy of the catalog zone came unsigned or under another key than its `primary_key` in
+    /// force, so no member changes until a whole transfer signed by that key loads.
+    Unproven,
     /// The copy of the catalog zone is past its deadline.
     Expired,
     /// The copy does not read as a catalog zone.
@@ -717,6 +724,13 @@ impl Locked<'_> {
                     .eq_ignore_ascii_case(zone.apex().wire())
             })
             .ok_or(Unplanned::Unloaded)?;
+        // A copy that the key of this revision did not sign proves nothing of the members, also
+        // where an older key signed it. A plan before the key changed, a release of its digest and
+        // the read of another catalog of a `coo` all come here, under the lock.
+        let key = zone.overrides().notifiers().and_then(zone::Notifiers::key);
+        if super::copies::unproven(key, Some(&held)) {
+            return Err(Unplanned::Unproven);
+        }
         let at = u64::try_from(now)
             .ok()
             .and_then(|seconds| {

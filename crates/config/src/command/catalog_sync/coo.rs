@@ -501,6 +501,62 @@ fn a_broken_or_expired_old_catalog_leaves_its_coo_unchecked() {
     clash(&plan_of_y_at(&server, loaded + 200));
 }
 
+/// A `coo` from X to Y where one of the two holds a copy that its new `primary_key` did not sign.
+/// X unproven: Y finds its `coo` unchecked, a clash, as for an expired X. Y unproven: Y plans
+/// nothing, and the member stays in X. The control: both proven, the move plans. Break:
+/// `read_catalog` with no check of the proof.
+#[test]
+fn a_coo_with_an_unproven_catalog_moves_nothing() {
+    let keyed = |server: &Server, id: ZoneId, head: String| {
+        server
+            .revise(Payload::ReplaceFile {
+                path: meta_path(&id),
+                content: format!("{head}primary_key = \"k.test\"\n"),
+            })
+            .unwrap();
+    };
+    let x_head = String::from(
+        "name = \"x.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"192.0.2.53\"]\n\
+         member_names = [\"partner.example\"]\n",
+    );
+    // The control.
+    let server = in_x();
+    list(&server, 1, &[ONE]);
+    server.load(&other_id(), x_with_coo(6)).unwrap();
+    assert_eq!(ready(server.plan()).change().len(), 1);
+
+    // X unproven.
+    let server = in_x();
+    list(&server, 1, &[ONE]);
+    server.load(&other_id(), x_with_coo(6)).unwrap();
+    keyed(&server, other_id(), x_head);
+    let planned = ready(server.plan());
+    assert!(
+        matches!(refusal(&planned, ONE.1), Some(Reason::Clash { .. })),
+        "{planned:?}"
+    );
+    assert!(planned.change().is_empty(), "{planned:?}");
+
+    // Y unproven.
+    let server = in_x();
+    list(&server, 1, &[ONE]);
+    server.load(&other_id(), x_with_coo(6)).unwrap();
+    server
+        .revise(Payload::ReplaceFile {
+            path: meta_path(&catalog_id()),
+            content: format!(
+                "{}primary_key = \"k.test\"\n{PROFILE_G}",
+                super::fixture::CATALOG_META
+            ),
+        })
+        .unwrap();
+    assert_eq!(
+        server.plan(),
+        PlanRead::Unplanned(super::Unplanned::Unproven)
+    );
+    assert_eq!(owner(&server, &id_of(ONE)), other_id().as_str());
+}
+
 /// Test 5. A `coo` to a catalog that this server does not read, and one to a produced catalog of
 /// this server: each member stays in X, in `moving` with its target, and the plan of X is empty,
 /// with no row. The control: with no `coo`, nothing is moving. Break: row 5 leaves out its

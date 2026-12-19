@@ -199,6 +199,9 @@ pub(super) struct Tried {
     /// The name of the TSIG key that the try signed with, or would have where the set lacks it.
     /// The log names it, since a revision can name another key while the try runs.
     pub(super) key: Option<Name<'static>>,
+    /// Whether the try ran on an unproven copy, under a `primary_key` that did not sign it, and
+    /// committed a copy that the key signed, as `Loaded` or `Current`.
+    pub(super) proved: bool,
 }
 
 impl Tried {
@@ -219,6 +222,7 @@ impl Tried {
             refusals: Vec::new(),
             unsupported: Vec::new(),
             key: None,
+            proved: false,
         }
     }
 
@@ -558,6 +562,7 @@ pub(super) async fn attempt(
                     tried.unsupported = std::mem::take(&mut with.unsupported);
                 }
                 tried.outcome = outcome;
+                tried.proved = unproven;
                 tried.primary = Some(primary);
                 tried.serial = Some(serial);
                 tried.warnings = warnings;

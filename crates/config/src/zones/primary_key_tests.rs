@@ -64,9 +64,8 @@ fn carried(zones: &Zones, apex: &str) -> Option<Name<'static>> {
 }
 
 /// A primary, a stub, a catalog zone and a local root refuse `primary_key` at its place, with the
-/// words of a key of a secondary. A secondary catalog zone, `[member]` and `[[group]]` refuse it
-/// in this build. The control: a secondary takes it. Break: `refuse_secondary_keys` lets
-/// `primary_key` through.
+/// words of a key of a secondary. The control: a secondary, a secondary catalog zone, `[member]`
+/// and a `[[group]]` take it. Break: `refuse_secondary_keys` lets `primary_key` through.
 #[test]
 fn each_kind_but_a_secondary_refuses_primary_key() {
     let line = "primary_key = \"xfr.example\"\n";
@@ -91,26 +90,18 @@ fn each_kind_but_a_secondary_refuses_primary_key() {
             "name = \".\"\nkind = \"local_root\"\n",
             "a local root takes no NOTIFY",
         ),
-        (
-            "a secondary catalog zone",
-            CATALOG,
-            "a secondary catalog zone names no key of its primaries in this build",
-        ),
     ] {
         let (setting, said) = refused(&format!("{head}{line}"));
         assert_eq!(setting.as_deref(), Some("primary_key"), "{kind}: {said}");
         assert!(said.contains(words), "{kind}: {said}");
     }
     for (table, setting) in [
+        ("", "primary_key"),
         ("[member]\n", "member.primary_key"),
         ("[[group]]\nname = \"g\"\n", "group[0].primary_key"),
     ] {
-        let (at, said) = refused(&format!("{CATALOG}{table}{line}"));
-        assert_eq!(at.as_deref(), Some(setting), "{said}");
-        assert!(
-            said.contains("a member names no key from its catalog in this build"),
-            "{said}"
-        );
+        check(&format!("{CATALOG}{table}{line}"))
+            .unwrap_or_else(|error| panic!("{setting}: {error}"));
     }
     check(&format!("{SECONDARY}{line}")).unwrap();
 }

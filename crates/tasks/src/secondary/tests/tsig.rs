@@ -1035,3 +1035,145 @@ async fn each_fallback_of_a_try_signs_its_axfr() {
     assert_eq!(transfers(&recorder, "ixfr", "stream"), 1);
     assert_eq!(transfers(&recorder, "ixfr", "refused"), 0);
 }
+
+/// The `zone.toml` of the member `apex` of the secondary catalog zone `catalog.test`, at `label`,
+/// in the groups `groups`, with no primaries and no key of its own.
+fn member_of(apex: &str, label: &str, groups: &[&str]) -> String {
+    let groups: Vec<String> = groups.iter().map(|group| format!("\"{group}\"")).collect();
+    format!(
+        "name = \"{apex}\"\nkind = \"secondary\"\nmember_of = \"catalog-test\"\n\
+         member_label = \"{label}\"\nmember_groups = [{}]\n",
+        groups.join(", ")
+    )
+}
+
+/// The content of a catalog zone at `apex` with no member: the NS of `invalid.` and the version.
+fn empty_catalog(apex: &str) -> Arc<super::primary::Content> {
+    use dns_proto::{Class, RData, Record, Ttl, TxtData};
+    let at = |owner: &str| super::primary::name(&format!("{owner}{apex}"));
+    let record = |owner: &str, data: RData<'static>| {
+        Record::new(at(owner), Class::IN, Ttl::new(0).unwrap(), data)
+    };
+    let version = RData::Txt(TxtData::new(b"\x012").unwrap().into_owned());
+    Arc::new(super::primary::Content {
+        records: vec![
+            record("", RData::Ns(super::primary::name("invalid"))),
+            record("version.", version),
+        ],
+        per_message: 10,
+        ixfr: None,
+    })
+}
+
+/// Wait for the last try of `apex`.
+async fn tried_once(running: &Running, apex: &str) {
+    running
+        .until(
+            &format!("a try of {apex}"),
+            Duration::from_secs(60),
+            |running| {
+                running
+                    .report(apex)
+                    .is_some_and(|tried| tried.last_try.is_some())
+            },
+        )
+        .await;
+}
+
+/// Members of a secondary catalog zone take the key of their profile. The denial first: the
+/// member of a profile whose key the set does not hold fails `tsig-no-key` and sends nothing, and
+/// holds no copy. In the same task, the member of a profile whose key the set holds, and the member
+/// of no profile, which takes the key of `[member]`, each load signed from a primary that drops
+/// each unsigned query: a missing key fails that member alone. Breaks: a member that takes no key
+/// of its profile, and a missing key of a profile that falls back to an unsigned try.
+#[tokio::test(start_paused = true)]
+async fn a_member_takes_the_key_of_its_profile_and_a_missing_one_fails_it_alone() {
+    let primary = Primary::new(&[
+        ("a.partner.test", Served::at(10)),
+        ("lost.partner.test", Served::at(10)),
+        ("plain.partner.test", Served::at(10)),
+    ])
+    .await;
+    primary.keyed(Tsig {
+        keys: set(&[("a.copy.test", SECRET), ("m.copy.test", OTHER_SECRET)]),
+        drops_unsigned: true,
+        ..Tsig::default()
+    });
+    let catalog = format!(
+        "name = \"catalog.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"{}\"]\n\
+         member_names = [\"partner.test\"]\n\n[member]\nprimaries = [\"{}\"]\n\
+         primary_key = \"m.copy.test\"\n\n[[group]]\nname = \"a\"\nprimary_key = \"a.copy.test\"\n\n\
+         [[group]]\nname = \"lost\"\nprimary_key = \"lost.copy.test\"\n",
+        std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+        primary.address
+    );
+    let running = started_keyed(
+        &[
+            ("catalog.test", catalog),
+            ("a.partner.test", member_of("a.partner.test", "ma", &["a"])),
+            (
+                "lost.partner.test",
+                member_of("lost.partner.test", "ml", &["lost"]),
+            ),
+            (
+                "plain.partner.test",
+                member_of("plain.partner.test", "mp", &[]),
+            ),
+        ],
+        served(&[("a.copy.test", SECRET), ("m.copy.test", OTHER_SECRET)]),
+    );
+    for apex in ["lost.partner.test", "a.partner.test", "plain.partner.test"] {
+        tried_once(&running, apex).await;
+    }
+    let (outcome, _, detail, _) = running.last("lost.partner.test");
+    assert_eq!(outcome, CopyOutcome::Failed, "{detail}");
+    assert!(detail.starts_with("tsig-no-key: "), "{detail}");
+    assert!(detail.contains("lost.copy.test"), "{detail}");
+    assert!(primary.asked_of("lost.partner.test").is_empty());
+    assert_eq!(running.served("lost.partner.test").0, None);
+    for apex in ["a.partner.test", "plain.partner.test"] {
+        let (outcome, _, detail, _) = running.last(apex);
+        assert_eq!(outcome, CopyOutcome::Loaded, "{apex}: {detail}");
+        assert_eq!(running.served(apex).0, Some(10), "{apex}");
+    }
+    assert!(primary.signed().iter().all(|&signed| signed));
+}
+
+/// A secondary catalog zone that names `primary_key` copies its own zone signed. The denial first:
+/// a primary that answers unsigned fails the try with `tsig-unsigned`, and the catalog holds no
+/// copy. Then the primary signs, and the copy loads. Break: no key of the catalog in the keys of
+/// its copy.
+#[tokio::test(start_paused = true)]
+async fn a_secondary_catalog_copies_its_zone_signed() {
+    let primary = Primary::new(&[(
+        "catalog.test",
+        Served {
+            content: Some(empty_catalog("catalog.test")),
+            ..Served::at(10)
+        },
+    )])
+    .await;
+    primary.keyed(Tsig {
+        keys: set(&[(KEY, SECRET)]),
+        answer: Answer::Unsigned,
+        ..Tsig::default()
+    });
+    let catalog = format!(
+        "name = \"catalog.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"{}\"]\n\
+         member_names = [\"partner.test\"]\nprimary_key = \"{KEY}\"\n",
+        primary.address
+    );
+    let running = started_keyed(&[("catalog.test", catalog)], served(&[(KEY, SECRET)]));
+    running.tries_end(1, Duration::from_secs(60)).await;
+    let (outcome, _, detail, _) = running.last("catalog.test");
+    assert_eq!(outcome, CopyOutcome::Failed, "{detail}");
+    assert!(detail.contains("tsig-unsigned"), "{detail}");
+    assert_eq!(running.served("catalog.test").0, None);
+    primary.set_tsig(|tsig| tsig.answer = Answer::default());
+    running
+        .until("the signed copy", Duration::from_secs(900), |running| {
+            running.served("catalog.test").0 == Some(10)
+        })
+        .await;
+    assert!(primary.signed().iter().all(|&signed| signed));
+}

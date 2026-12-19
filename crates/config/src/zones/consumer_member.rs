@@ -306,7 +306,9 @@ impl<'a> Taken<'a> {
             ("query_from", raw.query_from.is_some()),
             ("notify", raw.notify.is_some()),
             ("transfer", raw.transfer.is_some()),
+            ("notify_key", raw.notify_key.is_some()),
             ("notify_from", raw.notify_from.is_some()),
+            ("primary_key", raw.primary_key.is_some()),
             ("min_refresh", raw.min_refresh.is_some()),
             ("max_refresh", raw.max_refresh.is_some()),
             ("min_retry", raw.min_retry.is_some()),
@@ -347,6 +349,21 @@ impl<'a> Taken<'a> {
     /// The `transfer` of the catalog for a member whose own file writes none.
     pub(super) fn transfer(&self) -> Option<&'a TransferRules> {
         self.first(MemberSettings::transfer)
+    }
+
+    /// The TSIG key of the primaries in force: the member's own, else that of its first profile,
+    /// else that of `[member]`. Never the catalog's own key, and `None` where no place names one.
+    pub(super) fn primary_key(&self) -> Option<&'a Name<'static>> {
+        self.own
+            .primary_key
+            .as_ref()
+            .or_else(|| self.first(MemberSettings::primary_key))
+    }
+
+    /// The `notify_key` of the catalog for a member whose own file names none: that of its first
+    /// profile, else that of `[member]`.
+    pub(super) fn notify_key(&self) -> Option<&'a Name<'static>> {
+        self.first(MemberSettings::notify_key)
     }
 
     /// The primaries in force: the member's own, else those of its tables, else those of its

@@ -347,6 +347,54 @@ impl Server {
             .map(|committed| committed.done().clone())
     }
 
+    /// Load `copy` of zone `id` now, as a try that signed with `key` asks it, for the generation
+    /// and the key turn in force, staged with the key in its header as the refresh task stages it.
+    pub(super) fn load_keyed(
+        &self,
+        id: &ZoneId,
+        copy: Copy,
+        key: &str,
+    ) -> Result<CopyLoaded, LoadRefused> {
+        let now = self.now();
+        let mut load = self.copy_load(id, copy.clone(), now);
+        load.staged = zone_store::secondary_copies::stage_keyed(
+            &self.manager().roots.state.path,
+            id,
+            &copy,
+            primary(),
+            at(now),
+            at(now + WEEK),
+            zone::copy::CopyMark::Off,
+            Some(&name(key)),
+        )
+        .unwrap();
+        let book = self
+            .manager()
+            .zones()
+            .secondary_book(&self.live.snapshot(), id)
+            .unwrap();
+        let ask = CopyAsk {
+            expire: None,
+            generation: book.generation,
+            holds: Box::new(|| crate::command::copies::AskHolds::Holds),
+            key: Some(name(key)),
+            key_turn: book.key_turn,
+        };
+        self.manager()
+            .zones()
+            .load_copy_asked(load, &ask, now)
+            .map(|committed| committed.done().clone())
+    }
+
+    /// The key turn of the secondary `id` in the applier.
+    pub(super) fn key_turn(&self, id: &ZoneId) -> u64 {
+        self.manager()
+            .zones()
+            .secondary_book(&self.live.snapshot(), id)
+            .unwrap()
+            .key_turn
+    }
+
     /// The load of `copy` of zone `id`, transferred at `now`, with its staged file.
     pub(super) fn copy_load(&self, id: &ZoneId, copy: Copy, now: i64) -> CopyLoad {
         let staged = zone_store::secondary_copies::stage(

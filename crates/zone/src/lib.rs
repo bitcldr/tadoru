@@ -1521,6 +1521,12 @@ pub struct Overrides {
     notify_taken: bool,
     /// Whether `transfer` comes from the catalog of a member, which its `zone.toml` does not write.
     transfer_taken: bool,
+    /// Whether `notify_key` comes from the catalog of a member, which its `zone.toml` does not
+    /// write.
+    notify_key_taken: bool,
+    /// Whether the key of `notifiers` comes from the catalog of a member, which its `zone.toml`
+    /// does not write.
+    primary_key_taken: bool,
     /// Who can have the zone forward a signed update to its primaries, on a secondary alone.
     update_forward: Option<UpdateForward>,
 }

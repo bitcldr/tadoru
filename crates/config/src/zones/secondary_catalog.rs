@@ -35,6 +35,11 @@ pub const DEFAULT_MAX_MEMBERS: u32 = 50;
 /// The most `[[group]]` profiles of one secondary catalog zone.
 pub const MAX_PROFILES: usize = 16;
 
+/// The most names of TSIG keys that the transfer rules of `[member]` and of every `[[group]]` of
+/// one secondary catalog zone name together, each name of each rule counted, a name that another
+/// rule names too included. It bounds the places of a key that one revision holds.
+pub const MAX_PROFILE_KEYS: usize = 32;
+
 /// What a secondary catalog zone says: the keys of the copy of its own records, as a secondary
 /// holds them, and the keys that say which members it makes and with which settings. Only
 /// [`super::validate_meta`] makes one.
@@ -44,6 +49,8 @@ pub struct SecondaryCatalog {
     notifiers: zone::Notifiers,
     bounds: WrittenBounds,
     zonemd: Option<ZonemdPolicy>,
+    /// The TSIG key of the primaries of the catalog's own copy, in lower case.
+    primary_key: Option<Name<'static>>,
     member_names: Vec<Name<'static>>,
     max_members: u32,
     member: MemberSettings,
@@ -65,6 +72,12 @@ impl SecondaryCatalog {
     /// the one of `[zones]`.
     pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
         self.zonemd
+    }
+
+    /// The TSIG key that signs each check and each transfer of the catalog's own copy, in lower
+    /// case, or `None` where `zone.toml` names none. No member takes it.
+    pub fn primary_key(&self) -> Option<&Name<'static>> {
+        self.primary_key.as_ref()
     }
 
     /// The names under which the catalog makes its members, each once, in the order of the file.
@@ -116,6 +129,8 @@ pub struct MemberSettings {
     transfer: Option<TransferRules>,
     notify_from: Option<Vec<IpNet>>,
     bounds: [Option<u32>; 4],
+    primary_key: Option<Name<'static>>,
+    notify_key: Option<Name<'static>>,
 }
 
 impl MemberSettings {
@@ -145,6 +160,16 @@ impl MemberSettings {
     /// the table writes none.
     pub fn bounds(&self) -> [Option<u32>; 4] {
         self.bounds
+    }
+
+    /// The TSIG key of the primaries of a member that takes this table, in lower case.
+    pub fn primary_key(&self) -> Option<&Name<'static>> {
+        self.primary_key.as_ref()
+    }
+
+    /// The TSIG key that signs the NOTIFY of a member that takes this table, in lower case.
+    pub fn notify_key(&self) -> Option<&Name<'static>> {
+        self.notify_key.as_ref()
     }
 }
 
@@ -185,6 +210,7 @@ pub(super) fn secondary_catalog_of(
         bounds,
         zonemd,
         notifiers: Some(notifiers),
+        primary_key,
         ..
     } = super::secondary_of(raw, meta, SECONDARY_CATALOG, "a secondary catalog zone")?
     else {
@@ -205,16 +231,56 @@ pub(super) fn secondary_catalog_of(
         None => MemberSettings::default(),
     };
     let groups = groups_of(raw.group.as_deref().unwrap_or_default(), meta)?;
+    profile_keys_within_cap(&member, &groups, meta)?;
     Ok(SecondaryCatalog {
         primaries,
         notifiers,
         bounds,
         zonemd,
+        primary_key,
         member_names,
         max_members,
         member,
         groups,
     })
+}
+
+/// The refusal of the name of a key past [`MAX_PROFILE_KEYS`] in the transfer rules of `member`
+/// and `groups`, in the order of the file, at its place, such as `group[2].transfer.allow[0].key[1]`.
+fn profile_keys_within_cap(
+    member: &MemberSettings,
+    groups: &[Profile],
+    meta: &Path,
+) -> Result<(), ConfigError> {
+    let tables = std::iter::once((String::from("member"), member)).chain(
+        groups
+            .iter()
+            .enumerate()
+            .map(|(at, profile)| (format!("group[{at}]"), &profile.settings)),
+    );
+    let mut count = 0;
+    for (place, settings) in tables {
+        let rules = settings
+            .transfer
+            .as_ref()
+            .map_or(&[][..], TransferRules::rules);
+        for (rule_at, rule) in rules.iter().enumerate() {
+            for key_at in 0..rule.keys().len() {
+                count += 1;
+                if count > MAX_PROFILE_KEYS {
+                    return Err(ConfigError::invalid(
+                        meta,
+                        &format!("{place}.transfer.allow[{rule_at}].key[{key_at}]"),
+                        format!(
+                            "is past the {MAX_PROFILE_KEYS} names of TSIG keys that the transfer \
+                             rules of [member] and of every [[group]] name together"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `member_names`: required, 1 to [`MAX_MEMBER_NAMES`] names, each a name, and each once in any
@@ -364,18 +430,6 @@ fn settings_of(
             "is a key of a secondary zone, and a member takes zonemd from its own zone.toml or \
              from [zones] of server.toml. Delete it",
         ),
-        (
-            "notify_key",
-            table.notify_key.is_some(),
-            "names a TSIG key, and a member names no key from its catalog in this build. Write \
-             notify_key in the zone.toml of the member, or in [zones] of server.toml",
-        ),
-        (
-            "primary_key",
-            table.primary_key.is_some(),
-            "names a TSIG key, and a member names no key from its catalog in this build. Write \
-             primary_key in the zone.toml of the member",
-        ),
         ("name", !profile && table.name.is_some(), group),
         ("take", !profile && table.take.is_some(), group),
     ];
@@ -411,20 +465,10 @@ fn settings_of(
         .as_deref()
         .map(|entries| crate::notify::list_of(meta, &setting("notify"), entries))
         .transpose()?;
-    // A member that takes these rules would name a key in a file that does not write it, so a
-    // rule of a profile names no key in this build. The `zone.toml` of the member can.
     let written = table
         .transfer
         .as_ref()
         .and_then(|table| table.allow.as_deref());
-    if let Some(at) = written.and_then(|rules| rules.iter().position(|rule| rule.key.is_some())) {
-        return Err(ConfigError::invalid(
-            meta,
-            &setting(&format!("transfer.allow[{at}].key")),
-            "a rule of a member names no key in this build. Write the rule with its key in the \
-             zone.toml of the member",
-        ));
-    }
     // The channel of a rule of a profile waits for the catalogs over TLS, so `encrypted` and
     // `client_certificate` are refused there, `encrypted = false` included. The `zone.toml` of
     // the member takes both.
@@ -456,6 +500,12 @@ fn settings_of(
         table.max_retry,
     ]);
     super::check_bounds(meta, &format!("{place}."), bounds)?;
+    let key = |key: &str, text: Option<&str>| {
+        text.map(|text| crate::notify::key_of_text(meta, &setting(key), text))
+            .transpose()
+    };
+    let primary_key = key("primary_key", table.primary_key.as_deref())?;
+    let notify_key = key("notify_key", table.notify_key.as_deref())?;
     Ok(MemberSettings {
         primaries,
         query_from,
@@ -463,6 +513,8 @@ fn settings_of(
         transfer,
         notify_from,
         bounds: bounds.0,
+        primary_key,
+        notify_key,
     })
 }
 
@@ -529,8 +581,8 @@ pub(crate) struct CopyKeys<'a> {
     bounds: WrittenBounds,
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
     pub(crate) written_zonemd: Option<ZonemdPolicy>,
-    /// The TSIG key of the primaries that `zone.toml` names. A member names its own, and a
-    /// secondary catalog zone names none in this build.
+    /// The TSIG key of the primaries that `zone.toml` names. A member that names none can take
+    /// one of its catalog's tables, which [`super::secondaries_in`] reads.
     pub(crate) primary_key: Option<&'a dns_proto::Name<'static>>,
 }
 
@@ -575,7 +627,7 @@ impl ZoneKind {
                 notifiers: Some(&catalog.notifiers),
                 bounds: catalog.bounds,
                 written_zonemd: catalog.zonemd,
-                primary_key: None,
+                primary_key: catalog.primary_key.as_ref(),
             }),
             Self::Primary | Self::Stub(_) | Self::Catalog | Self::LocalRoot(_) => None,
         }

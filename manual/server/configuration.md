@@ -3463,9 +3463,10 @@ primary_key = "xfr.corp.example"
   exchange. The server warns as each revision starts to run: "Zone `<id>` names TSIG key `<name>`
   in primary_key. This server does not hold that key, so it rejects NOTIFY and cannot check or
   transfer the zone."
-- A member of a secondary catalog zone names the key in its own `zone.toml`, and never takes one
-  of its catalog. A secondary catalog zone, `[member]` and `[[group]]` refuse the key in this
-  build. A primary, a stub, a catalog zone and a local root refuse it.
+- A secondary catalog zone takes the key for its own copy, as a secondary does. A member of a
+  secondary catalog zone takes the key of its own `zone.toml`. Where its file names none, it takes
+  the key of its first `[[group]]` profile, then that of `[member]` of its catalog. It never takes
+  the catalog's own key. A primary, a stub, a catalog zone and a local root refuse it.
 - `PATCH /api/zones/{id}` takes `{"primary_key": "xfr.corp.example"}`, and `{"primary_key": null}`
   takes the key out. `GET /api/zones/{id}` answers it in `replication.primary_key`, in lower case
   and without its last dot, or `null` where the zone names none. The answer, sent back, changes
@@ -3736,10 +3737,10 @@ take = false
 ```
 
 A secondary catalog zone takes every key of a [secondary zone](#a-secondary-zone), with the same
-ranges, for its own copy: `primaries`, `enabled`, `query_from`, `notify`, `[[transfer.allow]]`,
-`notify_from`, the four bounds of its timers and `zonemd`. It refuses `[[update.forward]]`. It
-refuses `primary_key` in this build: a member never takes the key of its catalog, so each member
-names its key in its own `zone.toml`. Without `query_from`, it answers
+ranges, for its own copy: `primaries`, `enabled`, `query_from`, `notify`, `notify_key`,
+`[[transfer.allow]]`, `notify_from`, `primary_key`, the four bounds of its timers and `zonemd`. It
+refuses `[[update.forward]]`. Its `primary_key` signs the checks and the transfers of its own copy.
+No member takes it: a member takes the key of `[member]` or of its profile. Without `query_from`, it answers
 loopback alone, `127.0.0.0/8` and `::1/128`, as a catalog zone does. It holds `zone.toml` alone,
 and refuses the keys of a primary and of a stub as a secondary does. It refuses the keys of a
 member of a catalog zone, because a catalog lists a primary or a secondary. It counts toward the
@@ -3765,8 +3766,10 @@ name of a secondary:
 | `primaries`   | 1 to 8 addresses, port 53 when left out                 | Where a member copies its records from       |
 | `query_from`  | Up to 64 entries                                        | The networks whose clients get answers there |
 | `notify`      | Up to 16 entries                                        | The secondaries that a member notifies       |
-| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `key`, `encrypted` or `client_certificate` in this build | Who can transfer a member |
+| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `encrypted` or `client_certificate` in this build | Who can transfer a member |
+| `notify_key`  | The name of a TSIG key                                  | The key that signs the NOTIFY of a member    |
 | `notify_from` | Up to 64 entries                                        | Who, beside its primaries, can notify it     |
+| `primary_key` | The name of a TSIG key                                  | The key of the checks, the transfers and the NOTIFY in of a member |
 | `min_refresh` | 60 to 2147483647 seconds                                | The least time between two checks of a copy  |
 | `max_refresh` | `min_refresh` to 2147483647 seconds                     | The most time between two checks of a copy   |
 | `min_retry`   | 10 to 2147483647 seconds                                | The least wait after a failed check          |
@@ -3777,12 +3780,27 @@ A refusal names the place of the setting, such as `member.min_refresh` or `group
 a `max_retry` below the `min_retry`. `[member]` and a `[[group]]` refuse every other key of
 `zone.toml`: a key of a primary or of a stub with the words of its kind, `enabled`, because a
 member turns off in its own `zone.toml`, and `zonemd`, because a member takes it from its own
-`zone.toml` or from `[zones]`. They refuse `notify_key` and `primary_key` in this build: a member
-names a TSIG key in its own `zone.toml`. A rule of `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
-names no TSIG key in this release, and `key` there is refused at its place, such as
-`member.transfer.allow[0].key`. Write a rule with a key in the `zone.toml` of the member.
-`[[member.update.forward]]` and `[[group.update.forward]]` are refused the same way: write the rules
-in the `zone.toml` of the member.
+`zone.toml` or from `[zones]`.
+
+A member takes `primary_key`, `notify_key` and its transfer rules as it takes every other member
+setting: from its own `zone.toml` first, then from its first profile, then from `[member]`. A rule of
+`[[member.transfer.allow]]` or `[[group.transfer.allow]]` takes `key` as a rule of `zone.toml`
+does. The names of keys in the rules of `[member]` and of every `[[group]]` together are 32 at
+most, each name of each rule counted. The name past them is refused at its place, such as
+`group[2].transfer.allow[0].key[1]`.
+
+- `[member].primary_key` is the floor of every member. The groups of a member come from the
+  catalog of the producer, so the producer chooses among your profiles. A profile that names no
+  key gives its members the key of `[member]`. So write the key in `[member]`, and a key in a
+  profile only where its primaries need another key.
+- The `zone.toml` of a member has no way to say "no key" over the key of its catalog's tables. A
+  reset of a member writes its file anew, so a key in that file goes with it. The member then takes
+  the key of its tables again.
+- A key that this server does not hold fails each try of each member that takes it, with
+  `tsig-no-key`, and sends nothing. The other members and the catalog go on.
+
+`[member]` and `[[group]]` refuse `[[member.update.forward]]` and `[[group.update.forward]]`: write
+the rules in the `zone.toml` of the member.
 
 Each `[[group]]` is a profile for one value of the `group` property of the members:
 
@@ -3955,8 +3973,8 @@ key = ["xfr.example.com"]
 - A primary, a secondary, a catalog zone and a secondary catalog zone take the rules. A stub zone
   and the local root refuse them.
 - A rule takes `encrypted` and `client_certificate` as a rule of `[zones]` does. A rule of
-  `[[member.transfer.allow]]` or `[[group.transfer.allow]]` of a secondary catalog zone refuses
-  both in this build, `encrypted = false` included, at their place, such as
+  `[[member.transfer.allow]]` or `[[group.transfer.allow]]` of a secondary catalog zone takes `key`.
+  It refuses both in this build, `encrypted = false` included, at their place, such as
   `member.transfer.allow[0].encrypted`. Write such a rule in the `zone.toml` of the member.
 
 `PATCH /api/zones/{id}` changes the rules of the zone as one list, such as
@@ -4030,8 +4048,8 @@ notify_key = "notify.example.com"
 
 - A primary, a secondary, a catalog zone and a secondary catalog zone take it. A secondary signs
   the NOTIFY that it sends downstream after a load. A stub zone and a local root refuse it.
-  `[member]` and `[[group]]` of a secondary catalog zone refuse it in this build: a member names
-  its key in its own `zone.toml`, or takes that of `[zones]`.
+  A member of a secondary catalog zone that names none takes the key of its first profile, then
+  that of `[member]` of its catalog, then that of `[zones]`.
 - A zone with no `notify_key` takes that of `[zones]`. A file has no way to name no key where
   `[zones]` names one.
 - A key that this server does not hold stops the NOTIFY of the zone, and the server warns as each

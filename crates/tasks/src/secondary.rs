@@ -2326,6 +2326,15 @@ impl Task {
         if let Some(verification) = tried.verification.clone() {
             followed.verification = Some(verification);
         }
+        // A secondary catalog zone that a key now proves plans again. A whole copy with the
+        // records that it held already ends `Current`, keeps its look and publishes nothing, so no
+        // look is a trigger of it.
+        if tried.proved
+            && followed.definition.catalog
+            && let Some(syncs) = self.syncs.as_mut()
+        {
+            syncs.want();
+        }
         let detail = tried.detail();
         match tried.outcome {
             CopyOutcome::Loaded | CopyOutcome::Current => {

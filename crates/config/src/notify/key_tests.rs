@@ -125,9 +125,9 @@ fn notify_key_reads_in_each_file_and_refuses_a_bad_name() {
 }
 
 /// A stub sends no NOTIFY and refuses `notify_key` with the words of a primary or a secondary; a
-/// local root answers no client and refuses it; `[member]` and `[[group]]` of a secondary catalog
-/// zone refuse it in this build. The control is each kind of [`SENDERS`] above. Break: no refusal
-/// of a stub.
+/// local root answers no client and refuses it. The control is each kind of [`SENDERS`] above,
+/// and `[member]` and a `[[group]]` of a secondary catalog zone, which take it for their members.
+/// Break: no refusal of a stub.
 #[test]
 fn the_kinds_that_send_no_notify_refuse_notify_key() {
     let stub = "name = \"home.arpa\"\nkind = \"stub\"\nnotify_key = \"notify.example\"\n";
@@ -150,12 +150,7 @@ fn the_kinds_that_send_no_notify_refuse_notify_key() {
         ("[[group]]\nname = \"g\"\n", "group[0].notify_key"),
     ] {
         let text = format!("{catalog}{table}notify_key = \"notify.example\"\n");
-        let refused = check(ZONE, &text).unwrap_err().to_string();
-        assert!(refused.contains(setting), "{refused}");
-        assert!(
-            refused.contains("a member names no key from its catalog in this build"),
-            "{refused}"
-        );
+        check(ZONE, &text).unwrap_or_else(|error| panic!("{setting}: {error}"));
     }
 }
 

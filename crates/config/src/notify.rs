@@ -161,10 +161,12 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
         if named(crate::zones::META, &["primary_key"]) {
             let raw = toml::from_str::<crate::raw::Zone>(text).ok()?;
             let meta = crate::zones::validate_meta(&raw, file).ok()?;
-            return Some(match meta.kind() {
-                crate::zones::ZoneKind::Secondary(secondary) => secondary.primary_key().cloned(),
-                _ => None,
-            });
+            // A secondary and a secondary catalog zone each name the key of their own copy.
+            return Some(
+                meta.kind()
+                    .copy()
+                    .and_then(|copy| copy.primary_key.cloned()),
+            );
         }
         None
     };

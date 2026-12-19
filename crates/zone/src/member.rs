@@ -2,7 +2,7 @@
 //! writes, which a read of the zone shows, and what a member of a secondary catalog zone takes
 //! from its catalog.
 
-use dns_proto::heap_block;
+use dns_proto::{Name, heap_block};
 
 use crate::footprint::{items, sum};
 use crate::{Overrides, ZoneId};
@@ -207,6 +207,32 @@ impl Overrides {
     /// none. A member that takes the rules of its catalog writes none.
     pub fn transfer_written(&self) -> Option<&crate::TransferRules> {
         self.transfer.as_ref().filter(|_| !self.transfer_taken)
+    }
+
+    /// These values with `notify_key` and the key of `notifiers` marked where they come from the
+    /// catalog of a member, from `[member]` or a `[[group]]`, and not from its own `zone.toml`.
+    #[must_use]
+    pub fn with_taken_keys(self, notify_key: bool, primary_key: bool) -> Self {
+        Self {
+            notify_key_taken: notify_key,
+            primary_key_taken: primary_key,
+            ..self
+        }
+    }
+
+    /// The key of the NOTIFY that the `zone.toml` of the zone names, `None` where it names none. A
+    /// member that takes the key of its catalog names none.
+    pub fn notify_key_written(&self) -> Option<&Name<'static>> {
+        self.notify_key.as_ref().filter(|_| !self.notify_key_taken)
+    }
+
+    /// The key of the primaries that the `zone.toml` of the zone names, `None` where it names none.
+    /// A member that takes the key of its catalog names none.
+    pub fn primary_key_written(&self) -> Option<&Name<'static>> {
+        self.notifiers
+            .as_ref()
+            .and_then(crate::Notifiers::key)
+            .filter(|_| !self.primary_key_taken)
     }
 }
 

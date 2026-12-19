@@ -73,7 +73,7 @@ pub(super) fn boot(
     wall: SystemTime,
     sync: Option<Sync>,
 ) -> Running {
-    boot_delayed(dir, now, wall, sync, &Arc::default(), None)
+    boot_delayed(dir, now, wall, sync, &Arc::default(), None, None)
 }
 
 /// [`boot`], where the publish of the next revision takes ten seconds of the wall clock of the
@@ -85,9 +85,13 @@ pub(super) fn boot_delayed(
     sync: Option<Sync>,
     delay: &Arc<std::sync::atomic::AtomicBool>,
     releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
 ) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
+    if let Some(keys) = keys {
+        live.serve_tsig_keys(keys);
+    }
     let clock = Wall {
         paused: Some((wall, tokio::time::Instant::now())),
     };
@@ -203,6 +207,15 @@ pub(super) fn content(records: Vec<Record<'static>>, per_message: usize) -> Arc<
 /// A server of [`started`] with the sync of its catalog zones, whose clock gate trusts the wall
 /// clock where `trusted`.
 pub(super) fn syncing(zones: &[(&str, String)], trusted: bool) -> Synced {
+    syncing_keyed(zones, trusted, None)
+}
+
+/// [`syncing`], where the server holds the TSIG keys of `keys` from its start.
+pub(super) fn syncing_keyed(
+    zones: &[(&str, String)],
+    trusted: bool,
+    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+) -> Synced {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
@@ -233,6 +246,7 @@ pub(super) fn syncing(zones: &[(&str, String)], trusted: bool) -> Synced {
         Some(sync.clone()),
         &delay,
         Some(releasing),
+        keys,
     );
     Synced {
         running,
@@ -472,7 +486,15 @@ impl Synced {
         // whatever the wall clock of the task reads.
         let now = crate::secondary::seconds(SystemTime::now()) + wrong;
         let sync: Sync = (Arc::default(), gate);
-        let running = boot_delayed(dir, now, wall, Some(sync.clone()), &delay, Some(releasing));
+        let running = boot_delayed(
+            dir,
+            now,
+            wall,
+            Some(sync.clone()),
+            &delay,
+            Some(releasing),
+            None,
+        );
         let server = Synced {
             running,
             sync,

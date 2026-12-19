@@ -677,14 +677,14 @@ fn a_secondary_catalog_is_a_secondary_of_the_set() {
     );
 }
 
-/// A rule of `[member]` or of a `[[group]]` names no TSIG key in this build, at the place of the
-/// rule: a member that takes the rule would name a key in a file that does not write it. The
-/// control: the same rule with `from` alone is taken. Break: the refusal left out.
+/// A rule of `[member]` or of a `[[group]]` takes `key` as a rule of `zone.toml` does: the names
+/// read in lower case, and a name that does not read is refused at its place. The control: the same
+/// rule with a good name reads. Break: the rules of a profile read without their keys.
 #[test]
-fn a_rule_of_a_profile_names_no_key() {
+fn a_rule_of_a_profile_takes_a_key() {
     for (group, place) in [(false, "member"), (true, "group[1]")] {
         let keyed = "[[member.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n\n\
-                     [[member.transfer.allow]]\nkey = [\"xfr.example\"]";
+                     [[member.transfer.allow]]\nkey = [\"Xfr.Example\", \".\"]";
         let line = match group {
             false => keyed.to_owned(),
             true => keyed.replace("member.transfer", "group.transfer"),
@@ -692,11 +692,23 @@ fn a_rule_of_a_profile_names_no_key() {
         let (setting, words) = refusal(checked(&with_setting(&line, group)));
         assert_eq!(
             setting.as_deref(),
-            Some(format!("{place}.transfer.allow[1].key").as_str()),
+            Some(format!("{place}.transfer.allow[1].key[1]").as_str()),
             "{words}"
         );
-        assert!(words.contains("a rule of a member names no key"), "{words}");
-        let plain = line.replace("key = [\"xfr.example\"]", "from = [\"198.51.100.0/24\"]");
-        assert!(checked(&with_setting(&plain, group)).is_ok(), "{plain}");
+        let good = line.replace(", \".\"", "");
+        let ZoneKind::SecondaryCatalog(catalog) =
+            checked(&with_setting(&good, group)).unwrap().kind
+        else {
+            panic!("a secondary catalog zone");
+        };
+        let settings = match group {
+            false => catalog.member().clone(),
+            true => catalog.groups()[1].settings().clone(),
+        };
+        let rules = settings.transfer().expect("the rules of the table");
+        assert_eq!(
+            rules.rules()[1].keys(),
+            &[dns_proto::Name::from_text("xfr.example.").unwrap()]
+        );
     }
 }

@@ -1824,7 +1824,7 @@ object `catalog`:
 | `member_names`, `max_members` | The scope of the catalog, from its `zone.toml`                                    |
 | `member`, `group` | `[member]` and the profiles, in the shape that `PATCH` takes                                 |
 | `state`        | `valid`, `broken`, `expired`, `unloaded`, `stopped`, `off`, `over-limit`, `held`, `paced`, `failed`, or `pending` until the refresh task plans it |
-| `reason`       | Why, for every state but `valid`, `off` and `pending`                                            |
+| `reason`       | Why, for every state but `valid`, `off` and `pending`. `unloaded` says where the copy waits for a whole transfer signed by its `primary_key` |
 | `serial`       | The serial of the copy that the last plan read                                                   |
 | `members`      | Each member, with its `label`, its `groups`, its `profile`, and `leaving_to` where the catalog moves it to another catalog |
 | `refused`      | The first 100 zones that the last plan refused, each with its reason, and `refused_more` for the rest |
@@ -1860,8 +1860,11 @@ broken, expired, stopped or turned off makes no change, and its members serve as
 member answers `409 catalog-member`: remove it at the producer, or delete the catalog. `DELETE` of
 a secondary catalog zone deletes each of its members in the same revision.
 
-The transfer of a catalog trusts the address of its primary, as the transfer of a secondary does:
-this build gives a catalog no TSIG key yet. The log line `a catalog zone changed its members`, the
+A secondary catalog zone signs the checks and the transfers of its own copy with its
+`primary_key`, as a secondary does. Without one, the transfer of a catalog trusts the address of
+its primary. A catalog that gains a key plans no member from a copy that the key did not sign: its
+`state` is `unloaded` until a whole transfer signed by the key loads, and no member changes. The
+log line `a catalog zone changed its members`, the
 read of the zone, and the metrics of [Catalog zones](observability.md#catalog-zones) show the syncs.
 
 ## A local copy of the root

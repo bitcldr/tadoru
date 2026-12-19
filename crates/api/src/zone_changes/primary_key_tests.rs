@@ -10,7 +10,7 @@ use super::tests::patch;
 use crate::zone_secondary::tests::{PLAIN_META, Served, served_with};
 use crate::zones::tests::{call, get};
 
-/// The catalog `catalog`, which names no key: a catalog names none in this build.
+/// The catalog `catalog`, which names no key, and gives its members none.
 const CATALOG: &str = "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
                        primaries = [\"192.0.2.53\"]\nmember_names = [\"partner.example\"]\n";
 
@@ -51,8 +51,8 @@ async fn patched(served: &Served, id: &str, body: &str) -> (StatusCode, Value) {
     (status, answer)
 }
 
-/// The denial first: `primary_key` on a primary, on a secondary catalog zone, and a name that does
-/// not read on a secondary, are 422 at `primary_key`, and spend no revision. Then a key goes into
+/// The denial first: `primary_key` on a primary, and a name that does not read on a secondary, are
+/// 422 at `primary_key`, and spend no revision. Then a key goes into
 /// the file of a secondary, and the read answers it in lower case without its last dot. Sent back,
 /// the read spends no revision and keeps the text of the file. `null` takes it out, and the read
 /// answers `null`, as it does for a primary. Breaks: the row leaves the key out, and `kept` leaves
@@ -63,11 +63,7 @@ async fn primary_key_goes_into_a_secondary_and_reads_back() {
         Role::Operator,
         &[("copy-test", PLAIN_META), ("catalog", CATALOG)],
     );
-    for (id, value) in [
-        ("plain-test", "\"xfr.example\""),
-        ("catalog", "\"xfr.example\""),
-        ("copy-test", "\".\""),
-    ] {
+    for (id, value) in [("plain-test", "\"xfr.example\""), ("copy-test", "\".\"")] {
         let before = revision(&served);
         let (status, answer) = patched(&served, id, &format!("{{\"primary_key\": {value}}}")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{id}: {answer}");
@@ -103,7 +99,7 @@ async fn primary_key_goes_into_a_secondary_and_reads_back() {
 }
 
 /// A member of a secondary catalog zone takes `primary_key` in its own file and reads it back.
-/// `null` takes it out, and the member then has no key: its catalog names none. Break: the row
+/// `null` takes it out, and the member then has no key: its catalog gives none. Break: the row
 /// shows no key of a member, whose notifiers come from its catalog.
 #[tokio::test]
 async fn a_member_takes_its_own_primary_key() {
@@ -115,4 +111,48 @@ async fn a_member_takes_its_own_primary_key() {
     let (status, answer) = patched(&served, "shop", r#"{"primary_key": null}"#).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(read_key(&served, "shop").await, Value::Null);
+}
+
+/// The key of the primaries of the catalog `catalog` in force, from the secondaries of the
+/// revision that runs.
+fn key_in_force(served: &Served) -> Option<String> {
+    let snapshot = served.manager.snapshot_of(revision(served)).unwrap();
+    snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "catalog")
+        .and_then(|zone| zone.overrides().notifiers())
+        .and_then(zone::Notifiers::key)
+        .map(config::transfer::shown_key)
+}
+
+/// A secondary catalog zone takes `primary_key` through `PATCH`: an add, a rotate to another key,
+/// the same key in another spelling, which keeps the file and spends no revision, and `null`. Each
+/// is checked against the file and against the key in force. Break: `kept` that reads the key of a
+/// secondary alone, so an add or a rotate of a catalog answers 200 and keeps the old file.
+#[tokio::test]
+async fn a_secondary_catalog_takes_its_primary_key() {
+    let served = served_with(Role::Operator, &[("catalog", CATALOG)]);
+    let (status, answer) = patched(&served, "catalog", r#"{"primary_key": "One.Key"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(meta_of(&served, "catalog").contains("primary_key = \"One.Key\""));
+    assert_eq!(key_in_force(&served).as_deref(), Some("one.key"));
+    assert_eq!(read_key(&served, "catalog").await, "one.key");
+
+    let (status, answer) = patched(&served, "catalog", r#"{"primary_key": "two.key"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(meta_of(&served, "catalog").contains("primary_key = \"two.key\""));
+    assert_eq!(key_in_force(&served).as_deref(), Some("two.key"));
+
+    let before = revision(&served);
+    let (status, answer) = patched(&served, "catalog", r#"{"primary_key": "TWO.key."}"#).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(revision(&served), before, "the same key spends no revision");
+    assert!(meta_of(&served, "catalog").contains("primary_key = \"two.key\""));
+
+    let (status, answer) = patched(&served, "catalog", r#"{"primary_key": null}"#).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!meta_of(&served, "catalog").contains("primary_key"));
+    assert_eq!(key_in_force(&served), None);
+    assert_eq!(read_key(&served, "catalog").await, Value::Null);
 }
