@@ -762,6 +762,108 @@ async fn a_turn_shows_the_sessions_of_the_new_store() {
     );
 }
 
+/// The lines of the offer, at the level info, in the order of the log.
+pub(in crate::listeners) fn lines_of(logged: &Logged) -> Vec<String> {
+    logged
+        .text()
+        .lines()
+        .filter(|line| line.contains("tadoru::listeners::offer"))
+        .map(|line| {
+            line.split("tadoru::listeners::offer: ")
+                .nth(1)
+                .unwrap_or(line)
+                .to_owned()
+        })
+        .collect()
+}
+
+pub(in crate::listeners) const NOW: &str =
+    "the configurations of DoT and DoQ now ask for client certificates";
+const NO_LONGER: &str = "the configurations of DoT and DoQ no longer ask for client certificates";
+pub(in crate::listeners) const PENDING: &str =
+    "the configurations of DoT and DoQ ask for client certificates once a certificate serves";
+const PENDING_OFF: &str = "the configurations of DoT and DoQ stop asking for client certificates once a certificate serves";
+
+/// The log says that the configurations of DoT and DoQ ask once a certificate serves with the
+/// offer on, and once only. While no certificate serves, it says that the next one asks, or no
+/// longer asks. A revision with a pin and no source of a certificate logs the pending line alone.
+/// A revision that serves DoH alone gets the line that names the configurations, which no listener
+/// of it reads.
+///
+/// Breaks: `announce` falls back to `slots.offer` where nothing serves. `announce` skips
+/// `publish_issued`. The branch of a pending offer logs at each revision.
+#[tokio::test]
+async fn the_log_says_what_serves() {
+    let logged = Logged::at(tracing::Level::INFO);
+    let node = Node::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = placed_pair(dir.path(), 0);
+    let source = files(&chain, &key);
+    node.revise(&node.on(1, &source));
+    assert_eq!(lines_of(&logged), Vec::<String>::new());
+    node.revise(&pinned(node.on(2, &source)));
+    node.revise(&pinned(node.on(3, &source)));
+    assert_eq!(lines_of(&logged), [NOW]);
+    node.revise(&node.on(4, &source));
+    assert_eq!(lines_of(&logged), [NOW, NO_LONGER]);
+
+    let other = Node::new();
+    other.revise(&other.on(1, ACME));
+    let (_dir, loaded) = issued(0);
+    other.listeners.store_issued(loaded);
+    let elsewhere = "acme_names = [\"doh.example.test\"]\nacme_terms_agreed = true\n\
+                     acme_challenge = \"tls-alpn-01\"\n";
+    other.revise(&pinned(other.on(2, elsewhere)));
+    assert_eq!(lines_of(&logged), [NOW, NO_LONGER, PENDING]);
+    other.revise(&pinned(other.on(3, elsewhere)));
+    assert_eq!(
+        lines_of(&logged),
+        [NOW, NO_LONGER, PENDING],
+        "a second revision that waits for the same offer said it again"
+    );
+    let (_dir, loaded) = issued(1);
+    other.listeners.store_issued(loaded);
+    assert_eq!(lines_of(&logged), [NOW, NO_LONGER, PENDING, NOW]);
+
+    let none = Node::new();
+    let bare = pinned(listening_on(1, &[none.plain]));
+    none.revise(&bare);
+    assert_eq!(lines_of(&logged), [NOW, NO_LONGER, PENDING, NOW, PENDING]);
+
+    let waiting = Node::new();
+    waiting.revise(&pinned(waiting.on(1, ACME)));
+    waiting.revise(&waiting.on(2, ACME));
+    assert_eq!(
+        lines_of(&logged),
+        [NOW, NO_LONGER, PENDING, NOW, PENDING, PENDING, PENDING_OFF]
+    );
+
+    let doh = Node::new();
+    let alone = pinned(serving_doh(
+        1,
+        doh.plain,
+        &[doh.encrypted.https],
+        &[],
+        false,
+        &chain,
+        &key,
+    ));
+    doh.revise(&alone);
+    assert_eq!(
+        lines_of(&logged),
+        [
+            NOW,
+            NO_LONGER,
+            PENDING,
+            NOW,
+            PENDING,
+            PENDING,
+            PENDING_OFF,
+            NOW
+        ]
+    );
+}
+
 /// A build of the templates whose template of `On` fails, while the offer is off: a revision with
 /// new files is refused with the setting of the files, and what served keeps serving. An ACME
 /// publish is refused before its write.

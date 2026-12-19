@@ -14,7 +14,10 @@ use config::Snapshot;
 use server::quic::Protocol;
 use server::tls::ClientOffer;
 
-use super::{Configurations, Served};
+use super::{Configurations, Served, Slots};
+
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::listeners::offer";
 
 /// The offer that `snapshot` asks for: `On` where a rule of `[zones]`, or of any zone of the
 /// revision, names a pin. A rule of `[zones]` counts where every zone names rules of its own, and
@@ -157,6 +160,73 @@ pub(super) fn reoffer(served: &mut Option<Served>, offer: ClientOffer) {
         served.turns += 1;
     }
     install_offered(served, offered);
+}
+
+/// What the log last said of the offer: the offer that served, and an offer that waits for a
+/// certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Announced {
+    active: ClientOffer,
+    pending: Option<ClientOffer>,
+}
+
+impl Default for Announced {
+    fn default() -> Self {
+        Self {
+            active: ClientOffer::Off,
+            pending: None,
+        }
+    }
+}
+
+/// Say in the log what changed of the offer, at the end of each section under the slots that
+/// installs or clears a certificate. A line says that the configurations of DoT and DoQ ask, or no
+/// longer ask, once a certificate serves with that offer. The lines name the configurations, not
+/// the listeners, because a revision can serve DoH alone, which never asks. While no certificate
+/// serves, a line says what the next one serves with, so no line claims an offer while every
+/// handshake fails.
+pub(super) fn announce(slots: &mut Slots) {
+    let serving = slots
+        .served
+        .as_ref()
+        .and_then(|served| served.built.as_ref())
+        .map(|built| built.offer);
+    let said = &mut slots.announced;
+    match serving {
+        Some(offer) => {
+            if offer != said.active {
+                match offer {
+                    ClientOffer::On => {
+                        tracing::info!(target: TARGET, "the configurations of DoT and DoQ now ask for client certificates");
+                    }
+                    ClientOffer::Off => {
+                        tracing::info!(target: TARGET, "the configurations of DoT and DoQ no longer ask for client certificates");
+                    }
+                }
+                said.active = offer;
+            }
+            said.pending = None;
+        }
+        None => {
+            let wanted = slots.offer;
+            let quiet = match said.pending {
+                Some(pending) => pending == wanted,
+                None => wanted == said.active,
+            };
+            if quiet {
+                return;
+            }
+            match wanted {
+                ClientOffer::On => {
+                    tracing::info!(target: TARGET, "the configurations of DoT and DoQ ask for client certificates once a certificate serves");
+                }
+                ClientOffer::Off => {
+                    tracing::info!(target: TARGET, "the configurations of DoT and DoQ stop asking for client certificates once a certificate serves");
+                }
+            }
+            said.pending = (wanted != said.active).then_some(wanted);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -308,7 +308,7 @@ impl Listeners {
             };
             #[cfg(test)]
             tests::held(tests::Hold::BeforeBook);
-            match password_generation {
+            let watched = match password_generation {
                 None => self.store_read(target, read, offer),
                 Some(password_generation) => self
                     .secrets
@@ -316,7 +316,9 @@ impl Listeners {
                         self.store_read(target, read, offer)
                     })
                     .unwrap_or(Watched::Stale),
-            }
+            };
+            super::offer::announce(slots);
+            watched
         })
     }
 

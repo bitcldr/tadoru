@@ -566,6 +566,7 @@ impl Listeners {
         settle(served, store, candidates, offer);
         let served = slots.served.as_ref();
         self.report_on(served);
+        super::offer::announce(slots);
     }
 
     /// Note `problem` where the source in force is the certificate that the server makes, and,

@@ -1259,3 +1259,34 @@ async fn a_renewal_whose_template_fails_moves_no_current() {
     );
     assert!(serves(tls, &old).await, "the old certificate stopped");
 }
+
+/// The first generation of the certificate that the server makes, which the commit of a revision
+/// with a pin could not make current because the flock was held, serves when the renewal settles
+/// it. The log gives the pending line at the commit, and the line of `On` once the generation
+/// serves.
+///
+/// Break: `settle_deferred` skips `announce`.
+#[tokio::test]
+async fn a_deferred_first_generation_logs_the_offer_when_it_serves() {
+    use crate::listeners::tests::Logged;
+    use crate::listeners::tests::offer::{NOW, PENDING, lines_of, pinned, served_offer};
+    let logged = Logged::at(tracing::Level::INFO);
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &trusted());
+    let (plain, tls) = (free_address(), free_address());
+    let first = pinned(signed(1, plain, &[tls], ""));
+    node.prepare(&first).unwrap();
+    let held = node.store().lock(false, AT_MOST).unwrap().unwrap();
+    node.listeners.commit(&first, &node.service);
+    assert!(
+        node.listeners.slots().deferred.is_some(),
+        "the first generation does not wait"
+    );
+    assert_eq!(served_offer(&node.listeners), None);
+    assert_eq!(lines_of(&logged), [PENDING]);
+    drop(held);
+    node.renew(&config::Live::new(first), SystemTime::now());
+    assert!(node.listeners.slots().deferred.is_none());
+    assert_eq!(served_offer(&node.listeners), Some((ClientOffer::On, 0, 0)));
+    assert_eq!(lines_of(&logged), [PENDING, NOW]);
+}

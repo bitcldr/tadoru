@@ -2055,13 +2055,18 @@ async fn the_buffers_show_once_the_recorder_runs() {
 }
 
 /// What this thread logs while it lives.
-struct Logged {
+pub(in crate::listeners) struct Logged {
     kept: Arc<std::sync::Mutex<Vec<u8>>>,
     _default: tracing::subscriber::DefaultGuard,
 }
 
 impl Logged {
     fn start() -> Self {
+        Self::at(tracing::Level::WARN)
+    }
+
+    /// What this thread logs at `level` and above while it lives.
+    pub(in crate::listeners) fn at(level: tracing::Level) -> Self {
         // A second dispatcher alive for the whole binary, so the interest of a callsite is
         // never cached from a thread with no subscriber (`server/src/testing.rs` does the
         // same).
@@ -2074,7 +2079,7 @@ impl Logged {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || Kept(Arc::clone(&writer)))
             .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
+            .with_max_level(level)
             .finish();
         Self {
             kept,
@@ -2082,7 +2087,7 @@ impl Logged {
         }
     }
 
-    fn text(&self) -> String {
+    pub(in crate::listeners) fn text(&self) -> String {
         String::from_utf8_lossy(&self.kept.lock().unwrap()).into_owned()
     }
 }

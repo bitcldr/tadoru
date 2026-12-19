@@ -326,6 +326,8 @@ struct Slots {
     /// The offer of a client certificate of the revision in force, which only a commit writes.
     /// Every store serves it.
     offer: server::tls::ClientOffer,
+    /// What the log last said of the offer.
+    announced: offer::Announced,
     /// The source the generation belongs to.
     source: Option<SourceKey>,
     /// A generation of the certificate that the server makes, which a commit wrote and could not
@@ -1736,6 +1738,7 @@ impl Listeners {
         self.publish_source(slots, certificate, file, source);
         offer::reoffer(&mut slots.served, offer);
         self.report_on(slots.served.as_ref());
+        offer::announce(slots);
         slots.served.as_ref().map(|served| served.lives.clone())
     }
 
@@ -2417,6 +2420,7 @@ impl Listeners {
         });
         let served = slots.served.as_ref();
         self.report_on(served);
+        offer::announce(slots);
         Ok(true)
     }
 

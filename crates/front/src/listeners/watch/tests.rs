@@ -1940,12 +1940,15 @@ mod pkcs12 {
     }
 
     /// A slot that waits for its first PKCS #12 read, while a revision turned the offer of a
-    /// client certificate on, serves the read with the offer, built with the offer in force.
+    /// client certificate on, serves the read with the offer, built with the offer in force. The
+    /// log gives the pending line at the commit, and the line of `On` at the read that serves.
     ///
-    /// Break: `first_read` builds with `Off`.
+    /// Breaks: `first_read` builds with `Off`. The store of the watch skips `announce`.
     #[tokio::test]
     async fn a_first_read_serves_the_offer_in_force() {
-        use crate::listeners::tests::offer::{pinned, served_offer};
+        use crate::listeners::tests::Logged;
+        use crate::listeners::tests::offer::{NOW, PENDING, lines_of, pinned, served_offer};
+        let logged = Logged::at(tracing::Level::INFO);
         let served =
             Served12::start_from(|plain, _, _| snapshot(1, &format!("listen = [\"{plain}\"]\n")));
         let second = pinned(served.named(2));
@@ -1953,6 +1956,7 @@ mod pkcs12 {
         set(&served.book, password("secret"));
         served.commit(second);
         assert_eq!(served.leaf(), None, "a stale read was published");
+        assert_eq!(lines_of(&logged), [PENDING]);
         assert_eq!(served.period(), Watched::Served);
         assert_eq!(served.leaf(), Some(p256_leaf()));
         assert_eq!(
@@ -1960,6 +1964,7 @@ mod pkcs12 {
             Some((server::tls::ClientOffer::On, 0, 0)),
             "the first read built with another offer than the one in force"
         );
+        assert_eq!(lines_of(&logged), [PENDING, NOW]);
     }
 
     /// A revision that turns the offer on, whose preflight read the PKCS #12 file with a password
