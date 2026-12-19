@@ -24,6 +24,11 @@
 //! - An answer reads, carries QR and opcode 4, and echoes the ID. Over UDP it is no longer than
 //!   the query, and than the query and the record of a signature where the request passed the
 //!   TSIG step. NOERROR carries AA and the one question of the request.
+//! - Every answer meets the rules of its TSIG record, on any transport and to any sender. The
+//!   answer to a request that passed checks with [`KEY`] as its client checks it, whoever sent it.
+//!   An answer with the code of a signed refusal names the key and its error. One with the code of
+//!   an unsigned refusal carries the record of the request with its error and an empty MAC. No
+//!   other answer carries a record.
 //! - DNS over TLS, HTTPS and QUIC always answer REFUSED or BADVERS, and wake nothing.
 //! - A stranger gets no answer over UDP, and REFUSED, FORMERR or BADVERS over TCP. It wakes
 //!   nothing and leaves no slot.
@@ -51,7 +56,11 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 use dns_proto::notify::{NotifyError, Received};
+#[cfg(any(fuzzing, debug_assertions))]
+use dns_proto::tsig::TsigError;
 use dns_proto::{Header, Message, MessageKind, Name, Opcode, Rcode};
+#[cfg(any(fuzzing, debug_assertions))]
+use tadoru_core::tsig::Asked;
 use tadoru_core::tsig::{Judged, Replays, TsigRefusal};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
@@ -348,6 +357,11 @@ fn checked(
             "{rcode:?} to a request of an EDNS version other than 0"
         ));
     }
+    // Every answer meets the rules of its TSIG record, whatever its code, before the rules of an
+    // encrypted transport and of a stranger end the checks.
+    if let Some(rcode) = rcode {
+        signature_rules(query, out, rcode, &verdict)?;
+    }
     if transport.is_encrypted() {
         if !matches!(rcode, Some(Rcode::REFUSED | Rcode::BADVERS))
             || pending != 0
@@ -442,6 +456,130 @@ impl Verdict {
         }
         verdict
     }
+}
+
+/// The rules of the TSIG record of `out`, the answer with `rcode` to `query`, by the verdict of
+/// the step:
+///
+/// - The answer to a request that passed checks with the key of the request at [`NOW`], as its
+///   client checks it. This holds for every sender: a stranger with the key gets a signed answer.
+///   So does a signed refusal with the Error NOERROR, the SERVFAIL of a full book of replays, which
+///   the NOTIFY mode cannot reach: no NOTIFY enters the book.
+/// - An answer with the code of a signed refusal, BADTIME or BADTRUNC, names the key, the Original
+///   ID and the error of the refusal, with a MAC that checks over the request MAC. A BADTIME
+///   carries the time of the service, [`NOW`], in 6 octets of Other Data. A client stops at the
+///   error before the MAC, so this check is [`Asked::check_refusal`], not the check of a client.
+/// - An answer with the code of an unsigned refusal, BADKEY or BADSIG, carries the record of the
+///   request as it came, with the error of the refusal, no MAC and no Other Data.
+/// - No other answer carries a record.
+///
+/// The MAC covers the Original ID and not the header ID, and the header ID of a request can differ
+/// from its Original ID. So the checks read a copy of the answer with the Original ID in its
+/// header.
+// The rules read the fixture of the client of `tadoru-core`, which a release build lacks.
+#[cfg(any(fuzzing, debug_assertions))]
+fn signature_rules(
+    query: &[u8],
+    out: &[u8],
+    rcode: Rcode,
+    verdict: &Verdict,
+) -> Result<(), String> {
+    let found = dns_proto::tsig::find(out)
+        .map_err(|fault| format!("the TSIG record of an answer does not read: {fault}"))?;
+    let request = dns_proto::tsig::find(query).ok().flatten();
+    let refusal = verdict
+        .refusal
+        .as_ref()
+        .filter(|refusal| refusal.rcode() == rcode);
+    let sealed = refusal.filter(|refusal| refusal.is_signed());
+    if verdict.signer.is_some()
+        || sealed.is_some_and(|refusal| refusal.error() == Some(TsigError::NOERROR))
+    {
+        let (asked, copy) = asked_of(query, request.as_ref(), out)?;
+        return match asked.check_reply(&copy, NOW) {
+            Ok(_) => Ok(()),
+            Err(fault) => Err(format!("a signed answer does not check: {fault}")),
+        };
+    }
+    if let Some(refusal) = sealed {
+        let (asked, copy) = asked_of(query, request.as_ref(), out)?;
+        let error = asked.check_refusal(&copy).map_err(|fault| {
+            format!(
+                "the signed refusal {:?} does not check: {fault}",
+                refusal.error()
+            )
+        })?;
+        if Some(error) != refusal.error() {
+            return Err(format!(
+                "the signed refusal {:?} came as {error:?}",
+                refusal.error()
+            ));
+        }
+        let other = found
+            .as_ref()
+            .map(|found| found.record().other_data().to_vec());
+        let time = NOW.to_be_bytes()[2..].to_vec();
+        return match (error, other) {
+            (TsigError::BADTIME, Some(other)) if other != time => Err(format!(
+                "a BADTIME carries the time {other:?} in place of {time:?}"
+            )),
+            _ => Ok(()),
+        };
+    }
+    if let Some(error) = refusal.and_then(TsigRefusal::error) {
+        let (Some(request), Some(found)) = (&request, &found) else {
+            return Err(format!(
+                "the unsigned refusal {error:?} came with no record"
+            ));
+        };
+        let (asked, answer) = (request.record(), found.record());
+        let wanted = asked
+            .clone()
+            .with_error(error)
+            .with_mac(Vec::new())
+            .with_other_data(Vec::new());
+        let same = *answer == wanted
+            && answer.name().wire() == asked.name().wire()
+            && answer.algorithm().wire() == asked.algorithm().wire();
+        return match same {
+            true => Ok(()),
+            false => Err(format!(
+                "the unsigned refusal {error:?} came with the record {answer:?}"
+            )),
+        };
+    }
+    match found {
+        None => Ok(()),
+        Some(found) => Err(format!(
+            "an answer of {rcode:?} that no signature covers carries {:?}",
+            found.record()
+        )),
+    }
+}
+
+/// A release build has no fixture of the client of `tadoru-core`, so its tests check no record.
+#[cfg(not(any(fuzzing, debug_assertions)))]
+fn signature_rules(_: &[u8], _: &[u8], _: Rcode, _: &Verdict) -> Result<(), String> {
+    Ok(())
+}
+
+/// The check of the client that signed `query` with [`KEY`], and a copy of `out` whose header ID
+/// is the Original ID of `request`.
+#[cfg(any(fuzzing, debug_assertions))]
+fn asked_of(
+    query: &[u8],
+    request: Option<&dns_proto::tsig::Found<'_>>,
+    out: &[u8],
+) -> Result<(Asked, Vec<u8>), String> {
+    let request = request.ok_or_else(|| String::from("a signed request with no record"))?;
+    let key = key().ok_or_else(|| String::from("the key of the mode does not build"))?;
+    let asked = tadoru_core::tsig::testing::asked_for_tests(query, Arc::new(key))
+        .ok_or_else(|| String::from("a signed request whose record does not read"))?;
+    let mut copy = out.to_vec();
+    if let Some(id) = copy.get_mut(..2) {
+        id.copy_from_slice(&request.record().original_id().to_be_bytes());
+    }
+    Ok((asked, copy))
 }
 
 /// The key that the secondary of the fixture at `apex` names for its primaries.
@@ -646,7 +784,24 @@ mod tests {
             ("notify-key-signed-tcp", input(1, &signed_at(NOW))),
             ("notify-key-edge-tcp", input(1, &signed_at(NOW - 300))),
             ("notify-key-past-edge-tcp", input(1, &signed_at(NOW - 301))),
+            (
+                "notify-key-signed-other-id-tcp",
+                input(1, &with_id(signed_at(NOW), 0x5a5a)),
+            ),
+            ("notify-key-signed-stranger-tcp", input(11, &signed_at(NOW))),
+            (
+                "notify-key-past-edge-other-id-tcp",
+                input(1, &with_id(signed_at(NOW - 301), 0x5a5a)),
+            ),
+            ("notify-key-signed-tls", input(2, &signed_at(NOW))),
         ]
+    }
+
+    /// `query` with the header ID `id`, which its signature does not cover: the MAC takes the
+    /// Original ID of the record in its place.
+    fn with_id(mut query: Vec<u8>, id: u16) -> Vec<u8> {
+        query[..2].copy_from_slice(&id.to_be_bytes());
+        query
     }
 
     /// A NOTIFY of `key.test` with no hint, signed by [`KEY`] at `at`, the seconds since 1970.
@@ -664,6 +819,232 @@ mod tests {
             .find(|(seed, _)| *seed == name)
             .map(|(_, data)| data)
             .unwrap()
+    }
+
+    /// What the service answers to the seed `name`: the query, its answer, its code and the
+    /// verdict of the step on it.
+    #[cfg(debug_assertions)]
+    async fn answered(name: &str) -> (Vec<u8>, Vec<u8>, Rcode, Verdict) {
+        let data = seed(name);
+        let (picked, query) = notify_input(&data).unwrap();
+        let (response, out, _wake, _service) = ran(picked, query).await.unwrap().unwrap();
+        assert_eq!(response, Response::Answered, "{name}");
+        let rcode = Message::parse(&out).unwrap().rcode();
+        let verdict = Verdict::of(query, picked.transport);
+        (query.to_vec(), out, rcode, verdict)
+    }
+
+    /// The TSIG record of `out`, which must carry one.
+    #[cfg(debug_assertions)]
+    fn record_of(out: &[u8]) -> dns_proto::tsig::Tsig<'static> {
+        dns_proto::tsig::find(out)
+            .unwrap()
+            .unwrap()
+            .record()
+            .clone()
+            .into_owned()
+    }
+
+    /// The signed answers of the seeds meet the rules of their record: a NOERROR of the primary, a
+    /// REFUSED of a stranger over TCP and an answer to a header ID other than the Original ID each
+    /// check with the key, and a BADTIME names the key and its error, the other ID included.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_signed_answer_checks_with_the_key_of_the_request() {
+        for (name, code, error) in [
+            ("notify-key-signed-udp", Rcode::NOERROR, TsigError::NOERROR),
+            ("notify-key-signed-tcp", Rcode::NOERROR, TsigError::NOERROR),
+            (
+                "notify-key-signed-other-id-tcp",
+                Rcode::NOERROR,
+                TsigError::NOERROR,
+            ),
+            (
+                "notify-key-signed-stranger-tcp",
+                Rcode::REFUSED,
+                TsigError::NOERROR,
+            ),
+            (
+                "notify-key-past-edge-tcp",
+                Rcode::NOTAUTH,
+                TsigError::BADTIME,
+            ),
+            (
+                "notify-key-past-edge-other-id-tcp",
+                Rcode::NOTAUTH,
+                TsigError::BADTIME,
+            ),
+        ] {
+            let (query, out, rcode, verdict) = answered(name).await;
+            assert_eq!(rcode, code, "{name}");
+            assert_eq!(record_of(&out).error(), error, "{name}");
+            assert_eq!(
+                signature_rules(&query, &out, rcode, &verdict),
+                Ok(()),
+                "{name}"
+            );
+        }
+    }
+
+    /// `out` with one octet of the MAC of its TSIG record changed. The record ends with the MAC,
+    /// the Original ID, the Error and an Other Len of 0.
+    #[cfg(debug_assertions)]
+    fn with_a_changed_mac(mut out: Vec<u8>) -> Vec<u8> {
+        assert!(record_of(&out).other_data().is_empty());
+        let at = out.len() - 7;
+        out[at] ^= 0x01;
+        out
+    }
+
+    /// The checks refuse a NOERROR whose MAC does not check, and name the fault.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_changed_octet_of_the_mac_fails_the_checks() {
+        let data = seed("notify-key-signed-tcp");
+        let (picked, query) = notify_input(&data).unwrap();
+        let (response, out, wake, _service) = ran(picked, query).await.unwrap().unwrap();
+        let failed = checked(picked, query, response, &with_a_changed_mac(out), &wake);
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|failure| failure.contains("does not check")),
+            "{failed:?}"
+        );
+    }
+
+    /// The checks refuse a signed REFUSED of a stranger over TCP whose MAC does not check, so the
+    /// rules of the record reach an answer that is no NOERROR, before the rules of a stranger.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_changed_mac_on_a_signed_refused_fails_the_checks() {
+        let data = seed("notify-key-signed-stranger-tcp");
+        let (picked, query) = notify_input(&data).unwrap();
+        let (response, out, wake, _service) = ran(picked, query).await.unwrap().unwrap();
+        let failed = checked(picked, query, response, &with_a_changed_mac(out), &wake);
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|failure| failure.contains("does not check")),
+            "{failed:?}"
+        );
+    }
+
+    /// The checks refuse a TSIG record on an answer to a request that carries none.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_record_on_an_answer_to_an_unsigned_request_fails_the_checks() {
+        let (query, unsigned, rcode, verdict) = answered("notify-key-unsigned-tcp").await;
+        assert_eq!(signature_rules(&query, &unsigned, rcode, &verdict), Ok(()));
+        let (_, signed, _, _) = answered("notify-key-signed-tcp").await;
+        let failed = signature_rules(&query, &signed, rcode, &verdict);
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|failure| failure.contains("no signature covers")),
+            "{failed:?}"
+        );
+    }
+
+    /// The signed REFUSED of a NOTIFY over DNS over TLS whose MAC does not check fails the checks,
+    /// so the rules of the record run before the rule of an encrypted transport ends them.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_changed_mac_over_tls_fails_the_checks() {
+        let data = seed("notify-key-signed-tls");
+        let (picked, query) = notify_input(&data).unwrap();
+        let (response, out, wake, _service) = ran(picked, query).await.unwrap().unwrap();
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+        let failed = checked(picked, query, response, &with_a_changed_mac(out), &wake);
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|failure| failure.contains("does not check")),
+            "{failed:?}"
+        );
+    }
+
+    /// `out` with its TSIG record replaced by `record`.
+    #[cfg(debug_assertions)]
+    fn with_record(out: &[u8], record: &dns_proto::tsig::Tsig<'_>) -> Vec<u8> {
+        let found = dns_proto::tsig::find(out).unwrap().unwrap();
+        let mut changed = dns_proto::tsig::without(&found);
+        dns_proto::tsig::append(&mut changed, record).unwrap();
+        changed
+    }
+
+    /// The signed BADTIME of a request past the edge of its window fails the checks where its MAC
+    /// is empty, where its error reads BADTRUNC, and where its Other Data holds another time. Each
+    /// of the three would pass the check of a client, which stops at the error.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_signed_refusal_whose_record_changed_fails_the_checks() {
+        let (query, out, rcode, verdict) = answered("notify-key-past-edge-tcp").await;
+        assert_eq!(signature_rules(&query, &out, rcode, &verdict), Ok(()));
+        let record = record_of(&out);
+        for (what, changed) in [
+            ("an empty MAC", record.clone().with_mac(Vec::new())),
+            ("BADTRUNC", record.clone().with_error(TsigError::BADTRUNC)),
+            (
+                "another time",
+                record.clone().with_other_data(vec![0, 0, 0, 0, 0, 1]),
+            ),
+        ] {
+            let failed = signature_rules(&query, &with_record(&out, &changed), rcode, &verdict);
+            assert!(failed.is_err(), "{what} passed");
+        }
+    }
+
+    /// The BADKEY of a key that the service does not hold carries the record of the request with
+    /// its error and an empty MAC. The same answer fails the checks with BADSIG in its record, with
+    /// a MAC of one octet, with another key name, with Other Data, or with another Time Signed.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_unsigned_refusal_carries_the_record_of_its_request() {
+        let (query, out, rcode, verdict) = answered("notify-badkey-versioned-tcp").await;
+        assert_eq!(rcode, Rcode::NOTAUTH);
+        assert_eq!(signature_rules(&query, &out, rcode, &verdict), Ok(()));
+        let found = dns_proto::tsig::find(&out).unwrap().unwrap();
+        let asked = found.record();
+        let other = |name: &str| {
+            dns_proto::tsig::Tsig::new(
+                Name::from_text(name).unwrap(),
+                asked.algorithm().clone().into_owned(),
+                asked.time_signed(),
+                asked.fudge(),
+                asked.original_id(),
+            )
+            .unwrap()
+            .with_error(TsigError::BADKEY)
+        };
+        for record in [
+            found.record().clone().with_error(TsigError::BADSIG),
+            found.record().clone().with_mac(vec![1]),
+            other("another.key."),
+            found
+                .record()
+                .clone()
+                .into_owned()
+                .with_other_data(vec![0; 6]),
+            dns_proto::tsig::Tsig::new(
+                asked.name().clone().into_owned(),
+                asked.algorithm().clone().into_owned(),
+                asked.time_signed() + 1,
+                asked.fudge(),
+                asked.original_id(),
+            )
+            .unwrap()
+            .with_error(TsigError::BADKEY),
+        ] {
+            let mut changed = dns_proto::tsig::without(&found);
+            dns_proto::tsig::append(&mut changed, &record).unwrap();
+            let failed = signature_rules(&query, &changed, rcode, &verdict);
+            assert!(
+                failed
+                    .as_ref()
+                    .is_err_and(|failure| failure.contains("came with the record")),
+                "{failed:?}"
+            );
+        }
     }
 
     /// The signed seeds of `key.test`, from the primary: the one of [`NOW`] over UDP and TCP, and

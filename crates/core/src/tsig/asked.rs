@@ -206,6 +206,46 @@ impl Asked {
         Ok(())
     }
 
+    /// The check of a signed refusal in `reply`, such as BADTIME, past the Error where
+    /// [`Self::check_reply`] stops: the key name and the algorithm name, the Original ID, the
+    /// header ID, a MAC Size within the bound of the RFC and the output of the hash, and the MAC,
+    /// which covers the Error and the Other Data. It gives the Error. A client acts on the Error
+    /// alone, so this is for the oracle of a fuzz target and for tests.
+    #[cfg(any(test, fuzzing, all(debug_assertions, feature = "test-support")))]
+    pub fn check_refusal(&self, reply: &[u8]) -> Result<TsigError, ReplyFault> {
+        let found = tsig::find(reply)
+            .map_err(ReplyFault::Malformed)?
+            .ok_or(ReplyFault::Unsigned)?;
+        let record = found.record();
+        let algorithm = self.key.algorithm();
+        if record.name() != self.key.name() || !algorithm.matches(record.algorithm()) {
+            return Err(ReplyFault::Key);
+        }
+        if record.original_id() != self.original_id {
+            return Err(ReplyFault::OriginalId {
+                got: record.original_id(),
+            });
+        }
+        let id = Header::parse(reply)
+            .map_err(|error| ReplyFault::Malformed(TsigFault::Malformed(error)))?
+            .id;
+        if id != self.original_id {
+            return Err(ReplyFault::HeaderId { got: id });
+        }
+        let size = record.mac().len();
+        if size < algorithm.shortest_mac_len() || size > algorithm.output_len() {
+            return Err(ReplyFault::Size { got: size });
+        }
+        let without = tsig::without(&found);
+        let mut hmac = self.key.hmac();
+        tsig::answer_input(&self.request_mac, &without, record, |octets| {
+            hmac.update(octets);
+        })
+        .map_err(|error| ReplyFault::Malformed(TsigFault::Data(error)))?;
+        mac(hmac, record)?;
+        Ok(record.error())
+    }
+
     /// A new HMAC of the key.
     pub(super) fn hmac(&self) -> TsigHmac {
         self.key.hmac()
