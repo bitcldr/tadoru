@@ -13,28 +13,28 @@ and what each phase of the work adds. It lives in a repository of its own, and t
 
 The pages of the server are in `server/`.
 
-| Page                                                   | Read it for                                                     |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| [Install and run](server/install.md)                   | A container, the systemd unit, a checkout, and where files land |
-| [A home network, start to end](server/home-network.md) | One path for a house: listen, resolve, block, console, router   |
-| [Configuration](server/configuration.md)               | Every setting, its default and its range                        |
-| [The command line](server/cli.md)                      | Every command and flag                                          |
-| [Accounts](server/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
-| [Console and remote API](server/console.md)            | Turn on the web console, the API for a script, and a proxy      |
-| [API Reference](server/api.md)                         | Every route, with a call you can run                            |
-| [Blocking](server/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
-| [Clients](server/clients.md)                           | Name a client, and which entry wins                             |
-| [Local Zones](server/zones.md)                         | Write a zone this server answers itself                         |
+| Page                                                   | Read it for                                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| [Install and run](server/install.md)                   | A container, the systemd unit, a checkout, and where files land                       |
+| [A home network, start to end](server/home-network.md) | One path for a house: listen, resolve, block, console, router                         |
+| [Configuration](server/configuration.md)               | Every setting, its default and its range                                              |
+| [The command line](server/cli.md)                      | Every command and flag                                                                |
+| [Accounts](server/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions                                |
+| [Console and remote API](server/console.md)            | Turn on the web console, the API for a script, and a proxy                            |
+| [API Reference](server/api.md)                         | Every route, with a call you can run                                                  |
+| [Blocking](server/blocking.md)                         | Name a blocklist, allow a name, and read the counts                                   |
+| [Clients](server/clients.md)                           | Name a client, and which entry wins                                                   |
+| [Local Zones](server/zones.md)                         | Write a zone this server answers itself                                               |
 | [TSIG keys](server/tsig.md)                            | Sign and check transfers and NOTIFY, and check updates, with a key shared with a peer |
-| [The DNS client](server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
-| [DNSSEC](server/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
-| [Encrypted DNS](server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
-| [The query log](server/query-log.md)                   | Reading the query log, privacy and retention                    |
-| [Logs and metrics](server/observability.md)            | Read the log, choose what it holds, and every metric            |
-| [Backup and restore](server/backup.md)                 | Backup, restore, and what a restore replaces                    |
-| [The databases](server/databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
-| [Troubleshooting](server/troubleshooting.md)           | Find a problem by its symptom, and what to do about it          |
-| [Glossary](server/glossary.md)                         | The words that this manual uses in its own way                  |
+| [The DNS client](server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone                         |
+| [DNSSEC](server/dnssec.md)                             | What AD, CD and a failed signature mean to a client                                   |
+| [Encrypted DNS](server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy                            |
+| [The query log](server/query-log.md)                   | Reading the query log, privacy and retention                                          |
+| [Logs and metrics](server/observability.md)            | Read the log, choose what it holds, and every metric                                  |
+| [Backup and restore](server/backup.md)                 | Backup, restore, and what a restore replaces                                          |
+| [The databases](server/databases.md)                   | What each SQLite file holds, its tables, and what a backup does                       |
+| [Troubleshooting](server/troubleshooting.md)           | Find a problem by its symptom, and what to do about it                                |
+| [Glossary](server/glossary.md)                         | The words that this manual uses in its own way                                        |
 
 These pages are for whoever builds, measures or changes the server:
 
