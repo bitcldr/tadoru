@@ -4,7 +4,8 @@ name: Coverage
 # with the instrumentation of cargo-llvm-cov, and uploads the LCOV report. A push to main gives
 # Coveralls the base, and a pull request gives the coverage that Coveralls compares with that base,
 # so a change that lowers the coverage shows on its pull request. It is not part of the gate:
-# `ci passed` does not wait for it, and a failed upload fails no release.
+# `ci passed` does not wait for it, and a failed upload fails no release. Coveralls answers with a
+# commit status of its own, which a rule of the branch can require.
 on:
   push:
     branches: [main]
