@@ -2,7 +2,8 @@
 //!
 //! Every row goes through [`QueryRow::new`], with both privacy settings on. A test of a setting
 //! that is off calls the constructor itself. Such a row holds no proof of a flow, so the store
-//! keeps its client only where the test sends it with [`crate::QueryLog::record_stamped`].
+//! keeps its client and its names only where the test sends it with
+//! [`crate::QueryLog::record_stamped`].
 
 #![allow(clippy::expect_used, reason = "a test fails where a fixture is wrong")]
 
@@ -143,7 +144,7 @@ pub fn codes(codes: Vec<u16>) -> Vec<InfoCode> {
 /// new store on the same state root, which reads it back ([`rows_on_disk`]). So the fields are the
 /// ones that a page reads of a synced frame. For a test of a caller that makes rows and does not
 /// keep a store. The row takes the stamp of that store where it holds none, so it keeps its
-/// client. A row that another log stamped keeps no client there.
+/// client and its names. A row that another log stamped keeps neither there.
 pub fn stored(row: QueryRow) -> StoredRow {
     stored_of(|_| row)
 }

@@ -55,6 +55,8 @@ fn a_full_queue_drops_each_item_past_its_depth_and_counts_it() {
 #[test]
 fn the_bytes_of_the_queue_bound_it_before_its_depth() {
     let (feed, taken, shared, _clock) = feed();
+    // A row made before the first generation keeps no name, and its path is a name.
+    shared.switches.set(Privacy::STORE_ALL);
     let sent = 3_000;
     for n in 0..sent {
         feed.record_stamped(long_row(NOW + n, 8_000));

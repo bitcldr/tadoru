@@ -1202,6 +1202,8 @@ async fn a_redaction_while_the_log_opens_clears_nothing() {
     let (_dir, mut state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let root = tempfile::tempdir().unwrap();
     let mut telemetry = with_unplaced_log(&mut state);
+    // A row made before the first generation keeps no name, so the privacy comes first.
+    telemetry.store.set_privacy(query_log::Privacy::STORE_ALL);
     for at in [1_000, 2_000] {
         telemetry
             .log

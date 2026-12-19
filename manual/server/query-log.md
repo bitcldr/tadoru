@@ -790,6 +790,15 @@ from its arrival. An on again before then does not give the values back. A page 
 of a row whose frame the writer accepted before the off, until the sync of that frame. After the
 sync, the page shows that client again, from the disk.
 
+When you turn `store_names` off, a row that waits loses each value that `store_names` covers: the
+name, the rule and the name of a block, the chain, the upstream and the path. For an update, the
+name is its zone, and the update waits from its arrival. An on again before the writer accepts the
+frame does not give the values back. A page can hide the names of a row whose frame the writer
+accepted before the off, until the sync of that frame. After the sync, the page shows them again,
+from the disk.
+
+A row made before the server reads its first configuration keeps no name and no client.
+
 Turning a setting off does not erase the rows already there. The answer to that change says how
 many rows still carry the value. Saying nothing leaves you believing the rows are clean. To clear
 them as well:

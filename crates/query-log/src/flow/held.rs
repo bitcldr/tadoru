@@ -35,9 +35,28 @@ struct Clients {
     via: Option<IpAddr>,
     block_group: Option<GroupName>,
     transport: Option<Transport>,
-    /// The count of the offs of `store_clients` at which the intake checked them. A later off
-    /// finds them older, and a frame or a page then leaves them out.
-    offs: u64,
+}
+
+/// The counts of the offs of `store_clients` and of `store_names` at which the intake checked
+/// the client and the names of a row. A later off of a switch finds its count older, and a frame
+/// or a page then leaves that group out. Each count stays under [`crate::OFFS_LIMIT`], so it fits
+/// a `u32`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Checked {
+    offs: u32,
+    names_offs: u32,
+}
+
+impl Checked {
+    /// The counts of `reading`. A count past a `u32` cannot come. Where it did, the row holds
+    /// `u32::MAX`, which no reading holds, so it fails closed.
+    fn of(reading: Switched) -> Self {
+        let narrow = |offs: u64| u32::try_from(offs).unwrap_or(u32::MAX);
+        Self {
+            offs: narrow(reading.offs),
+            names_offs: narrow(reading.names_offs),
+        }
+    }
 }
 
 /// A row that waits: its id, its columns, and its bytes in memory.
@@ -59,6 +78,8 @@ pub struct Held {
     authoritative: Option<bool>,
     names: Option<Names>,
     clients: Option<Clients>,
+    /// The counts of the offs at which the intake checked the client and the names.
+    checked: Checked,
     /// The N of the sample that kept the row, for the lists of its hour.
     one_in: Option<OneIn>,
 }
@@ -122,8 +143,8 @@ impl Held {
                 via: clients.via,
                 block_group: clients.block_group.clone(),
                 transport: clients.transport,
-                offs: 0,
             }),
+            checked: Checked::default(),
             one_in: row.one_in,
         }
     }
@@ -194,26 +215,21 @@ impl Held {
                 .map_or(0, |codes| codes.len() * 3)
     }
 
-    /// The row with its client checked at the count of the offs `offs`, as the intake read it.
+    /// The row with its client and its names checked at the counts of the offs of `reading`, as
+    /// the intake read them.
     #[must_use]
-    pub(crate) fn checked_at(mut self, offs: u64) -> Self {
-        if let Some(clients) = self.clients.as_mut() {
-            clients.offs = offs;
-        }
+    pub(crate) fn checked_at(mut self, reading: Switched) -> Self {
+        self.checked = Checked::of(reading);
         self
     }
 
-    /// The row as a frame or a page holds it under `reading`: the names under its switch, and the
-    /// client only where the switch is on and no off came since the intake checked it. So a row
-    /// that waited through an off loses its client, also where the switch is on again.
+    /// The row as a frame or a page holds it under `reading`: each of the client and the names
+    /// only where its switch is on and no off of it came since the intake checked it. So a row
+    /// that waited through an off loses that group, also where the switch is on again.
     pub(crate) fn view_at(&self, reading: Switched) -> Row<'_> {
-        let store_clients = self
-            .clients
-            .as_ref()
-            .is_some_and(|clients| reading.keeps_transport_of(clients.offs));
         self.view(Privacy {
-            store_clients,
-            ..reading.privacy
+            store_names: reading.keeps_names_of(u64::from(self.checked.names_offs)),
+            store_clients: reading.keeps_transport_of(u64::from(self.checked.offs)),
         })
     }
 

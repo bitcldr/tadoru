@@ -162,6 +162,8 @@ impl Gate {
 fn a_placed_store_makes_its_tree_and_reads_back_a_row() {
     let root = tempfile::tempdir().unwrap();
     let (mut running, _clock, _ticking) = unplaced();
+    // A row made before the first generation keeps no name, so the privacy comes first.
+    running.store.set_privacy(Privacy::STORE_ALL);
     running.log.record_stamped(row(NOW, 1));
     assert_eq!(running.store.flow().unwrap_err(), Unready::Starting);
     crate::testing::place_on_disk(&mut running.placer, root.path(), Privacy::STORE_ALL);

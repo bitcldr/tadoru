@@ -114,7 +114,7 @@ impl Kept {
 }
 
 /// Each frame of each segment under `folder`, in the order of its file.
-fn each_frame(folder: &Path, visit: &mut dyn FnMut(&Body<'_>)) {
+pub(super) fn each_frame(folder: &Path, visit: &mut dyn FnMut(&Body<'_>)) {
     let mut walk = vec![folder.to_path_buf()];
     let mut files = Vec::new();
     while let Some(folder) = walk.pop() {
@@ -323,7 +323,7 @@ fn every_row(filter: &Filter) -> Ask<'_> {
 }
 
 /// The page of every row of `run` under `filter`.
-fn page(run: &Run, filter: &Filter) -> Result<crate::Page, ReadError> {
+pub(super) fn page(run: &Run, filter: &Filter) -> Result<crate::Page, ReadError> {
     run.flow().page_of_tests(&every_row(filter), PATIENCE)
 }
 
@@ -588,8 +588,8 @@ fn a_page_of_memory_alone_with_no_time_left_answers_busy() {
 }
 
 /// A row that the flow of another run made: both flows have the same count of the offs, so only
-/// the serial of the flow tells them apart. The intake keeps no client of it. Break: the intake
-/// checks the count of the offs and not the serial.
+/// the serial of the flow tells them apart. The intake keeps no client of it, and no name. Break:
+/// the intake checks the count of the offs and not the serial.
 #[test]
 fn a_row_of_another_flow_keeps_no_client() {
     let run = Run::started();
@@ -597,7 +597,7 @@ fn a_row_of_another_flow_keeps_no_client() {
     let read = |run: &Run| run.flow().shared().switches.read().offs;
     assert_eq!(read(&run), read(&other));
     send(&run, made(&other, asked(NOW + 1, 1)));
-    assert_eq!(kept(&flushed(&run, 1)), [Kept::whole(1).bare()]);
+    assert_eq!(kept(&flushed(&run, 1)), [Kept::default()]);
 }
 
 /// `row_of` at its construction, read on the row itself: the caller off with the flow on, and
@@ -637,8 +637,8 @@ fn a_row_made_while_the_flow_is_off_keeps_no_client_after_the_on() {
 }
 
 /// A row of `QueryRow::new`, with no stamp: an off and an on before its send, then the send. The
-/// store keeps no fact of its client. A second such row, with the switch on from start to end,
-/// keeps none either. Break: `record` or the intake gives a row with no stamp the stamp of the
+/// store keeps no fact of its client, and no name. A second such row, with the switch on from
+/// start to end, keeps neither. Break: `record` or the intake gives a row with no stamp the stamp of the
 /// moment.
 #[test]
 fn a_row_with_no_stamp_keeps_no_client() {
@@ -647,10 +647,7 @@ fn a_row_with_no_stamp_keeps_no_client() {
     off_and_on(run.flow().shared());
     send(&run, early);
     send(&run, QueryRow::new(asked(NOW + 2, 2), Privacy::STORE_ALL));
-    assert_eq!(
-        kept(&flushed(&run, 2)),
-        [Kept::whole(1).bare(), Kept::whole(2).bare()]
-    );
+    assert_eq!(kept(&flushed(&run, 2)), [Kept::default(), Kept::default()]);
 }
 
 /// A row of `QueryRow::new` that a test sends with `record_stamped` while the flow is off, and the
@@ -680,7 +677,8 @@ fn record_stamped_while_the_flow_is_off_keeps_no_client() {
     );
 }
 
-/// The stamp takes 16 bytes, and the count of the offs of a row that waits 8. The sizes of a row
+/// The stamp takes 16 bytes with its two counts of the offs, and the two counts of the offs of a
+/// row that waits 8, the 8 of the one count before the count of the names. The sizes of a row
 /// and of a row that waits are those of this build, so a field more of either shows here, and the
 /// charge of each in the bound of the queue follows its size. Break: none, a check of the cost of
 /// the query path.

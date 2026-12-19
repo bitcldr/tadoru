@@ -198,7 +198,8 @@ impl Pending {
     ) -> Self {
         Self {
             // The row of the arrival, stamped now: an off of `store_clients` while the update
-            // waits drops its client, on every path that writes it.
+            // waits drops its client, and an off of `store_names` its zone, on every path that
+            // writes it.
             row: log.map(|log| {
                 let name = Some(update.zone().name.borrowed());
                 let row = unanswered(
@@ -912,7 +913,7 @@ pub(crate) fn row(
 /// refusal of the TSIG step. `qtype` is the type of the question that the row names: SOA for the
 /// zone section of an update and for a NOTIFY, and the type of the copied question, or none, for a
 /// refusal. The log stamps the row, so a row that waits through an off of `store_clients` loses
-/// its client.
+/// its client, and one that waits through an off of `store_names` loses its name.
 pub(crate) fn written_row(
     log: &query_log::QueryLog,
     name: Option<dns_proto::Name<'_>>,

@@ -111,7 +111,8 @@ impl DnsService {
         );
         // A row for each update, an update that did not read included, as the query log
         // keeps one for each question. An update that entered the ask writes the row of its
-        // arrival, whose stamp holds every off of `store_clients` since: a row built now would
+        // arrival. Its stamp holds the counts of the offs of `store_clients` and of `store_names`
+        // at the arrival, and the switches of the log count each off since: a row built now would
         // hide an off and an on of the wait.
         if let Some(log) = &self.inner.queries {
             let row = match logged {

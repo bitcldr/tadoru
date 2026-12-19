@@ -52,12 +52,38 @@ pub struct QueryCount {
 }
 
 /// The proof that a flow gave a count or a row at its construction: the serial of the flow, and
-/// its count of the offs of `store_clients` at that moment.
+/// its counts of the offs of `store_clients` and of `store_names` at that moment. Each count stays
+/// under [`crate::OFFS_LIMIT`], so it fits a `u32`, and the stamp takes 16 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
     /// Not zero, so an `Option` of a stamp takes no more room than the stamp.
     pub(crate) flow: std::num::NonZeroU64,
-    pub(crate) offs: u64,
+    offs: u32,
+    names_offs: u32,
+}
+
+impl Stamp {
+    /// The stamp of the flow `flow` at the counts of the offs of `reading`.
+    pub(crate) fn of(flow: std::num::NonZeroU64, reading: crate::Switched) -> Self {
+        // A count past a `u32` cannot come, as both stay under the limit. Where it did, the stamp
+        // holds `u32::MAX`, which no reading holds, so it fails closed.
+        let narrow = |offs: u64| u32::try_from(offs).unwrap_or(u32::MAX);
+        Self {
+            flow,
+            offs: narrow(reading.offs),
+            names_offs: narrow(reading.names_offs),
+        }
+    }
+
+    /// The count of the offs of `store_clients` of the stamp.
+    pub(crate) fn offs(self) -> u64 {
+        u64::from(self.offs)
+    }
+
+    /// The count of the offs of `store_names` of the stamp.
+    pub(crate) fn names_offs(self) -> u64 {
+        u64::from(self.names_offs)
+    }
 }
 
 impl QueryCount {

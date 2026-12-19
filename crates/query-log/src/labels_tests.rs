@@ -208,6 +208,144 @@ fn the_count_of_the_offs_stops_at_its_limit() {
     assert!(!switches.read().keeps_transport_of(crate::OFFS_LIMIT));
 }
 
+/// The switch of the names off, and the clients on.
+const NAMES_OFF: Privacy = Privacy {
+    store_names: false,
+    store_clients: true,
+};
+
+/// The switch of the clients off, and the names on.
+const CLIENTS_OFF: Privacy = Privacy {
+    store_names: true,
+    store_clients: false,
+};
+
+/// Both switches off.
+const BOTH_OFF: Privacy = Privacy {
+    store_names: false,
+    store_clients: false,
+};
+
+/// The counts of the offs of `switches`: of the clients, then of the names.
+fn counts(switches: &Switches) -> (u64, u64) {
+    let read = switches.read();
+    (read.offs, read.names_offs)
+}
+
+/// An off of the names moves the count of the names alone, an off of the clients the count of the
+/// clients alone, and an off of both moves each by one. An on moves neither. Breaks: a set adds an
+/// off of the names to the count of the clients; the read of the count of the clients does not
+/// mask out the bits of the names.
+#[test]
+fn each_switch_counts_its_own_offs() {
+    let switches = Switches::default();
+    for (privacy, at) in [
+        (Privacy::STORE_ALL, (0, 0)),
+        (NAMES_OFF, (0, 1)),
+        (NAMES_OFF, (0, 1)),
+        (Privacy::STORE_ALL, (0, 1)),
+        (CLIENTS_OFF, (1, 1)),
+        (Privacy::STORE_ALL, (1, 1)),
+        (BOTH_OFF, (2, 2)),
+        (NAMES_OFF, (2, 2)),
+        (Privacy::STORE_ALL, (2, 2)),
+    ] {
+        switches.set(privacy);
+        assert_eq!(counts(&switches), at, "{privacy:?}");
+        assert_eq!(switches.read().privacy, privacy);
+    }
+}
+
+/// The count of the offs of the names stops at its limit, and the count of the clients does not
+/// move. At the limit the flow keeps no name. Break: the count of the names is not saturated, and
+/// spills past its bits.
+#[test]
+fn the_count_of_the_offs_of_the_names_stops_at_its_limit() {
+    let switches = Switches::default();
+    switches.set(Privacy::STORE_ALL);
+    switches.set_names_offs(crate::OFFS_LIMIT);
+    switches.set(NAMES_OFF);
+    switches.set(Privacy::STORE_ALL);
+    switches.set(NAMES_OFF);
+    assert_eq!(counts(&switches), (0, crate::OFFS_LIMIT));
+    switches.set(Privacy::STORE_ALL);
+    let read = switches.read();
+    assert!(read.privacy.store_names);
+    assert!(!read.keeps_names_of(crate::OFFS_LIMIT));
+    assert!(read.keeps_transport_of(0));
+}
+
+/// A set that turns both switches on waits inside its update while a set turns both off. The first
+/// set runs again on the word of the off: both counts moved by one, and both switches are on.
+/// Break: the set takes the count of the names from its first load, and writes it back.
+#[test]
+fn an_on_of_both_beside_an_off_of_both_loses_neither_off() {
+    let switches = std::sync::Arc::new(Switches::default());
+    switches.set(Privacy::STORE_ALL);
+    let (inside, entered) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let on = std::thread::spawn({
+        let switches = std::sync::Arc::clone(&switches);
+        move || {
+            IN_SET.with(|step| {
+                *step.borrow_mut() = Some(Box::new(move || {
+                    inside.send(()).unwrap();
+                    gone.recv_timeout(Duration::from_secs(60)).unwrap();
+                }));
+            });
+            switches.set(Privacy::STORE_ALL);
+        }
+    });
+    entered.recv_timeout(Duration::from_secs(60)).unwrap();
+    switches.set(BOTH_OFF);
+    assert_eq!(counts(&switches), (1, 1));
+    go.send(()).unwrap();
+    on.join().unwrap();
+    assert_eq!(counts(&switches), (1, 1), "the on wrote an old count back");
+    assert_eq!(switches.read().privacy, Privacy::STORE_ALL);
+}
+
+/// A bounded check of the counts of the offs against a model: 16 fixed seeds, 10,000 sets each of
+/// a pair of the switches drawn at random. Half of the seeds start each count 40 below its limit,
+/// so the limits are met too. After each set, each count equals the offs of its switch in the
+/// model, up to the limit, and the switches equal the set. Breaks: as the tests above.
+#[test]
+fn the_counts_of_the_offs_follow_a_model() {
+    for seed in 1..=16_u64 {
+        let switches = Switches::default();
+        let start = match seed % 2 {
+            0 => crate::OFFS_LIMIT - 40,
+            _ => 0,
+        };
+        switches.set(Privacy::STORE_ALL);
+        switches.set_offs(start);
+        switches.set_names_offs(start);
+        let (mut model, mut last) = ((start, start), Privacy::STORE_ALL);
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        for step in 0..10_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let privacy = Privacy {
+                store_names: state & 1 == 0,
+                store_clients: state & 2 == 0,
+            };
+            let off = |was: bool, now: bool, count: u64| match was && !now {
+                true => (count + 1).min(crate::OFFS_LIMIT),
+                false => count,
+            };
+            model = (
+                off(last.store_clients, privacy.store_clients, model.0),
+                off(last.store_names, privacy.store_names, model.1),
+            );
+            last = privacy;
+            switches.set(privacy);
+            assert_eq!(counts(&switches), model, "seed {seed}, step {step}");
+            assert_eq!(switches.read().privacy, privacy, "seed {seed}, step {step}");
+        }
+    }
+}
+
 /// A column label this build does not know is refused rather than guessed at.
 #[test]
 fn a_column_this_build_does_not_know_is_refused() {

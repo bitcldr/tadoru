@@ -67,22 +67,23 @@ impl QueryLog {
         self.feed.count_of(facts, privacy)
     }
 
-    /// The row of the query that `facts` describe, with the proof of the log. Its names follow
-    /// `privacy` alone at its construction. Its client needs `store_clients` both in `privacy` and
-    /// in the switches of the log at this moment: only that bit is combined with the log here.
-    /// The query path makes each row here, so a row that waits through a change of
-    /// `store_clients` from on to off loses its client. A row of [`QueryRow::new`] has no proof,
-    /// and the store keeps no client of it. Never waits.
+    /// The row of the query that `facts` describe, with the proof of the log. Its client needs
+    /// `store_clients` both in `privacy` and in the switches of the log at this moment, and its
+    /// names need `store_names` in both. The query path makes each row here, so a row that waits
+    /// through a change of `store_clients` from on to off loses its client, and one that waits
+    /// through a change of `store_names` from on to off loses its names. A row of
+    /// [`QueryRow::new`] has no proof, and the store keeps no client and no name of it. Never
+    /// waits.
     #[must_use]
     pub fn row_of(&self, facts: crate::QueryFacts<'_>, privacy: crate::Privacy) -> QueryRow {
         self.feed.row_of(facts, privacy)
     }
 
     /// [`QueryLog::record`] for a row of [`QueryRow::new`] that a test made: the row takes the
-    /// proof of the log at this moment first, so the store keeps its client where the switches let
-    /// it now. A row that holds a proof keeps it. A proof at the send hides each off between the
-    /// making of the row and the send, so only a fixture may send a row so, in a build of the
-    /// tests or with `test-support`.
+    /// proof of the log at this moment first, so the store keeps its client and its names where the
+    /// switches let them now. A row that holds a proof keeps it. A proof at the send hides each off
+    /// between the making of the row and the send, so only a fixture may send a row so, in a build
+    /// of the tests or with `test-support`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn record_stamped(&self, row: QueryRow) {
         self.feed.record_stamped(row);

@@ -41,6 +41,8 @@ mod held_tests;
 #[cfg(test)]
 mod intake_tests;
 #[cfg(test)]
+mod names_tests;
+#[cfg(test)]
 mod panic_tests;
 #[cfg(test)]
 mod part_at_tests;
@@ -232,7 +234,7 @@ impl Feed {
             return count;
         }
         let (stamp, keeps) = self.proof();
-        let count = match keeps {
+        let count = match keeps.store_clients {
             true => count,
             false => count.without_transport(),
         };
@@ -242,16 +244,16 @@ impl Feed {
         }
     }
 
-    /// The row of the query that `facts` describe, with the stamp of the flow. Its names follow
-    /// `privacy` alone here, and the intake applies the switch of the names. It holds its client
-    /// only where `privacy` and the switches of the flow at this moment both let it, so a row of a
-    /// flow or of a caller that is off never copies the facts of its client. The intake and the
-    /// frame keep the client only where no off of `store_clients` came since.
+    /// The row of the query that `facts` describe, with the stamp of the flow. It holds its names
+    /// and its client only where `privacy` and the switches of the flow at this moment both let
+    /// each, so a row of a flow or of a caller that is off never copies the facts of its client or
+    /// its names. The intake and the frame keep each group only where no off of its switch came
+    /// since.
     pub(crate) fn row_of(&self, facts: crate::QueryFacts<'_>, privacy: crate::Privacy) -> QueryRow {
         let (stamp, keeps) = self.proof();
         let privacy = crate::Privacy {
-            store_clients: privacy.store_clients && keeps,
-            ..privacy
+            store_names: privacy.store_names && keeps.store_names,
+            store_clients: privacy.store_clients && keeps.store_clients,
         };
         QueryRow {
             stamp: Some(stamp),
@@ -259,24 +261,25 @@ impl Feed {
         }
     }
 
-    /// The proof of the flow at this moment, for a count or a row made now: its stamp, and
-    /// whether the flow keeps a client now. One read of the switches gives both.
-    fn proof(&self) -> (crate::count::Stamp, bool) {
+    /// The proof of the flow at this moment, for a count or a row made now: its stamp, and what
+    /// the flow keeps now, a client and the names. One read of the switches gives both.
+    fn proof(&self) -> (crate::count::Stamp, crate::Privacy) {
         let reading = self.shared.switches.read();
-        let stamp = crate::count::Stamp {
-            flow: self.shared.serial,
-            offs: reading.offs,
+        let stamp = crate::count::Stamp::of(self.shared.serial, reading);
+        let keeps = crate::Privacy {
+            store_names: reading.keeps_names_of(reading.names_offs),
+            store_clients: reading.keeps_transport_of(reading.offs),
         };
-        (stamp, reading.keeps_transport_of(reading.offs))
+        (stamp, keeps)
     }
 
     /// [`Self::record`] for a row of [`QueryRow::new`], which a test or a bench made: it takes the
-    /// stamp of the flow at this moment first, so the store keeps its client where the switches
-    /// let it now. Its client goes where the flow keeps none at this moment. A row that holds a
-    /// stamp keeps it.
+    /// stamp of the flow at this moment first, so the store keeps its client and its names where
+    /// the switches let them now. Each group goes where the flow keeps none of it at this moment.
+    /// A row that holds a stamp keeps it.
     ///
     /// A stamp at the send hides each off that came between the making of the row and the send:
-    /// a row made before an off and sent after an on keeps its client. So only a fixture may send
+    /// a row made before an off and sent after an on keeps its client and its names. So only a fixture may send
     /// a row so, in a build of the tests or with `test-support`. The query path makes its rows
     /// with [`Self::row_of`], and [`Self::record`] does not call this.
     #[cfg(any(test, feature = "test-support"))]
@@ -286,7 +289,8 @@ impl Feed {
             None => {
                 let (stamp, keeps) = self.proof();
                 QueryRow {
-                    clients: row.clients.filter(|_| keeps),
+                    names: row.names.filter(|_| keeps.store_names),
+                    clients: row.clients.filter(|_| keeps.store_clients),
                     stamp: Some(stamp),
                     ..row
                 }

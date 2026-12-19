@@ -204,8 +204,9 @@ pub struct QueryRow {
     /// The N of the sample that kept this question, set by [`QueryRow::kept_one_in`]. `None` for
     /// every other row, an update or a transfer, which takes no part in the runs of N.
     pub(crate) one_in: Option<OneIn>,
-    /// The flow that made the row, and its count of the offs of `store_clients` then. `None` for a
-    /// row of [`QueryRow::new`], whose client the store never keeps.
+    /// The flow that made the row, and its counts of the offs of `store_clients` and of
+    /// `store_names` then. `None` for a row of [`QueryRow::new`], whose client and names the store
+    /// never keeps.
     pub(crate) stamp: Option<Stamp>,
 }
 
@@ -243,8 +244,8 @@ impl QueryRow {
     /// makes it bound memory as well. A path past [`MAX_PATH_TEXT`] is left out whole: a cut JSON
     /// object is a column that no reader can parse.
     ///
-    /// The row carries no proof of a flow, so the store keeps no client of it. The query path
-    /// makes its rows with [`crate::QueryLog::row_of`].
+    /// The row carries no proof of a flow, so the store keeps no client and no name of it. The
+    /// query path makes its rows with [`crate::QueryLog::row_of`].
     pub fn new(facts: QueryFacts<'_>, privacy: Privacy) -> Self {
         // Every field by name, so a new fact does not build until it says where it goes.
         let QueryFacts {

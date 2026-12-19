@@ -256,8 +256,11 @@ pub(crate) struct Switches {
     /// mistake the retention pair made.
     ///
     /// Above the three bits, the count of the changes of `store_clients` from on to off since the
-    /// flow began: a count that waited through one of them loses its transport, also where the
-    /// switch is on again by the next step.
+    /// flow began, in 30 bits, and above it the count of the changes of `store_names` from on to
+    /// off, in 30 bits more. A count or a row that waited through an off of `store_clients` loses
+    /// its transport and its client, and a row that waited through an off of `store_names` loses
+    /// its names, also where the switch is on again by the next step. One word, so one read gives
+    /// both switches and both counts, and one set changes them together.
     switches: AtomicU64,
 }
 
@@ -277,27 +280,44 @@ fn in_set() {
     }
 }
 
-/// The switches and the count of the offs of `store_clients`, from one read.
+/// The switches and the counts of the offs of `store_clients` and of `store_names`, from one
+/// read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Switched {
     pub(crate) privacy: Privacy,
+    /// The count of the offs of `store_clients`.
     pub(crate) offs: u64,
+    /// The count of the offs of `store_names`.
+    pub(crate) names_offs: u64,
 }
 
 impl Switched {
-    /// Whether a count checked at `offs` may still hold its transport: the switch is on, no off
-    /// came since, and the count of the offs is not at its limit.
+    /// Whether a count or a client checked at `offs` may still hold its transport: the switch is
+    /// on, no off came since, and the count of the offs is not at its limit.
     pub(crate) const fn keeps_transport_of(self, offs: u64) -> bool {
         self.privacy.store_clients && self.offs == offs && self.offs < OFFS_LIMIT
     }
+
+    /// Whether the names of a row checked at `names_offs` may still be kept: the switch of the
+    /// names is on, no off of it came since, and its count of the offs is not at its limit.
+    pub(crate) const fn keeps_names_of(self, names_offs: u64) -> bool {
+        self.privacy.store_names && self.names_offs == names_offs && self.names_offs < OFFS_LIMIT
+    }
 }
 
-/// The count of the offs stops here, and a flow there keeps no transport of a count: no count can
-/// then meet a stale stamp by a wrap.
-pub(crate) const OFFS_LIMIT: u64 = u64::MAX >> OFFS_SHIFT;
+/// Each count of the offs stops here, and a flow there keeps no value of that switch: no row and
+/// no count can then meet a stale stamp by a wrap. 30 bits, so both counts fit in the word with
+/// the three bits, and each fits a `u32` of a stamp.
+pub(crate) const OFFS_LIMIT: u64 = (1 << OFFS_BITS) - 1;
 
-/// The place of the count of the offs above the bits.
+/// The place of the count of the offs of `store_clients` above the bits.
 const OFFS_SHIFT: u32 = 3;
+
+/// The bits of each count of the offs.
+const OFFS_BITS: u32 = 30;
+
+/// The place of the count of the offs of `store_names`, above the count of `store_clients`.
+const NAMES_OFFS_SHIFT: u32 = OFFS_SHIFT + OFFS_BITS;
 
 /// Which facts a row of the query log may hold: the settings `store_names` and `store_clients`,
 /// read together.
@@ -352,8 +372,9 @@ impl Default for Switches {
 
 impl Switches {
     /// Write these from the next row on. A change of `store_clients` from on to off adds one to
-    /// the count of the offs, up to its limit. One update of the word, for an on as for an off, so
-    /// a set never writes an old count back over an off that came meanwhile.
+    /// its count of the offs, and a change of `store_names` from on to off to its own, each up to
+    /// its limit. One update of the word, for an on as for an off, so a set never writes an old
+    /// count back over an off that came meanwhile.
     pub(crate) fn set(&self, privacy: Privacy) {
         let mut bits = KNOWN;
         if privacy.store_names {
@@ -367,24 +388,25 @@ impl Switches {
             .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
                 #[cfg(test)]
                 in_set();
-                let offs = word >> OFFS_SHIFT;
-                let went_off = word & CLIENTS != 0 && !privacy.store_clients;
-                let offs = match went_off {
+                let read = Self::reading_of(word);
+                let after = |offs: u64, went_off: bool| match went_off {
                     true => offs.saturating_add(1).min(OFFS_LIMIT),
                     false => offs,
                 };
-                Some(offs << OFFS_SHIFT | bits)
+                let offs = after(read.offs, word & CLIENTS != 0 && !privacy.store_clients);
+                let names_offs = after(read.names_offs, word & NAMES != 0 && !privacy.store_names);
+                Some(names_offs << NAMES_OFFS_SHIFT | offs << OFFS_SHIFT | bits)
             });
     }
 
-    /// The switches and the count of the offs, from one load.
+    /// The switches and the counts of the offs of both switches, from one load.
     pub(crate) fn read(&self) -> Switched {
         Self::reading_of(self.switches.load(Ordering::Acquire))
     }
 
     /// [`Self::read`] by a no-op update, so the read takes its place in the order of the sets: an
-    /// off that a set made before it is never missed. The check that accepts a counts frame reads
-    /// so.
+    /// off that a set made before it is never missed. The checks that accept a counts frame and a
+    /// frame of rows read so, and so does the check that a page stands.
     pub(crate) fn read_in_order(&self) -> Switched {
         Self::reading_of(self.switches.fetch_or(0, Ordering::Relaxed))
     }
@@ -395,23 +417,36 @@ impl Switches {
                 store_names: word & NAMES != 0,
                 store_clients: word & CLIENTS != 0,
             },
-            offs: word >> OFFS_SHIFT,
+            offs: (word >> OFFS_SHIFT) & OFFS_LIMIT,
+            names_offs: (word >> NAMES_OFFS_SHIFT) & OFFS_LIMIT,
         }
     }
 
-    /// Put the count of the offs at `offs`, for the tests of its limit.
+    /// Put the count of the offs of `store_clients` at `offs`, for the tests of its limit.
     #[cfg(test)]
     pub(crate) fn set_offs(&self, offs: u64) {
-        let bits = self.switches.load(Ordering::Acquire) & ((1 << OFFS_SHIFT) - 1);
-        self.switches
-            .store(offs << OFFS_SHIFT | bits, Ordering::Release);
+        let word = self.switches.load(Ordering::Acquire) & !(OFFS_LIMIT << OFFS_SHIFT);
+        self.switches.store(
+            word | ((offs & OFFS_LIMIT) << OFFS_SHIFT),
+            Ordering::Release,
+        );
+    }
+
+    /// Put the count of the offs of `store_names` at `offs`, for the tests of its limit.
+    #[cfg(test)]
+    pub(crate) fn set_names_offs(&self, offs: u64) {
+        let word = self.switches.load(Ordering::Acquire) & !(OFFS_LIMIT << NAMES_OFFS_SHIFT);
+        self.switches.store(
+            word | ((offs & OFFS_LIMIT) << NAMES_OFFS_SHIFT),
+            Ordering::Release,
+        );
     }
 
     /// Both switches from one read.
     ///
     /// One row asks once. Two reads can straddle a change, and a switch covers several
     /// columns, so two reads wrote a row that held the address of a client and dropped
-    /// its name. Found by review. The flow reads [`Self::read`], which holds the count of the offs
+    /// its name. Found by review. The flow reads [`Self::read`], which holds the counts of the offs
     /// too; this stays for the tests of the switches.
     #[cfg(test)]
     pub(crate) fn reading(&self) -> Privacy {

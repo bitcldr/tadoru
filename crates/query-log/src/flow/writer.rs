@@ -116,22 +116,40 @@ enum Fault {
 enum Pass {
     /// Each frame went, or waits for the next turn for a reason of its own.
     Written,
-    /// An off of `store_clients` came after the check of the pass: a frame went back with the
-    /// frames after it, for a pass that holds no transport and no client.
+    /// An off of `store_clients` or of `store_names` came after the check of the pass: a frame
+    /// went back with the frames after it, for a pass that holds no value of that switch.
     Stale,
 }
 
-/// Whether `body` holds no transport of a count and no fact of a client of a row, so no off can
-/// make it wrong to write. A row holds a fact of a client in each of the six columns that
-/// `store_clients` covers: the address, the name and the group of the client, `via`, the group of
-/// a blocked row, and the transport.
-fn holds_no_transport(body: &Body<'_>) -> bool {
+/// Which switches cover a value that a body holds, so an off of that switch makes it wrong to
+/// write. The two are found apart, so the check of one never waits on the other.
+#[derive(Clone, Copy)]
+struct Covered {
+    /// A transport of a count, or a fact of a client of a row, in any of the six columns that
+    /// `store_clients` covers: the address, the name and the group of the client, `via`, the
+    /// group of a blocked row, and the transport.
+    clients: bool,
+    /// A value of a row that `store_names` covers, in any of its six columns.
+    names: bool,
+}
+
+/// The switches that cover a value of `body`.
+fn covered_of(body: &Body<'_>) -> Covered {
     match body {
-        Body::Counts(groups) => groups
-            .iter()
-            .all(|group| group.counters.transports.iter().all(|count| *count == 0)),
-        Body::Rows(rows) => !rows.iter().any(crate::frame::Row::holds_client),
-        _ => true,
+        Body::Counts(groups) => Covered {
+            clients: groups
+                .iter()
+                .any(|group| group.counters.transports.iter().any(|count| *count != 0)),
+            names: false,
+        },
+        Body::Rows(rows) => Covered {
+            clients: rows.iter().any(crate::frame::Row::holds_client),
+            names: rows.iter().any(crate::frame::Row::holds_name),
+        },
+        _ => Covered {
+            clients: false,
+            names: false,
+        },
     }
 }
 
@@ -1432,24 +1450,27 @@ impl Writer {
     }
 
     /// The frames of the rows of `chunks` past the last one written, as [`Self::write_rows_pass`]
-    /// writes them. A second pass runs where an off of `store_clients` came after the read of the
-    /// first: it holds no client, so its frames pass.
+    /// writes them. A next pass runs where an off of `store_clients` or of `store_names` came after
+    /// the read of the pass before: it holds no value of that switch. Three passes at most: the
+    /// third holds no value of either, so its frames pass.
     ///
-    /// Why the second pass holds no client. Both passes walk the same `chunks`, which the take
-    /// cloned under the lock, and the intake set the count of the offs of each row before it gave
-    /// the row to that lock. So no row of them holds a count past that of the first read. The check
-    /// that refused a frame of the first pass is a read-modify-write, so it read the newest word in
-    /// the order of the sets, and the read of the second pass comes after it. So the second read
-    /// holds a count past that of every row, and no view of the second pass keeps a client.
+    /// Why a pass after a refusal holds no value of the switch that refused. Each pass walks the
+    /// same `chunks`, which the take cloned under the lock, and the intake set the counts of the
+    /// offs of each row before it gave the row to that lock. So no row of them holds a count past
+    /// that of the first read. The check that refused a frame is a read-modify-write, so it read
+    /// the newest word in the order of the sets, and the read of the next pass comes after it. So
+    /// that read holds a count of the switch that refused past that of every row, and no view of
+    /// the next pass keeps a value of that switch. A second refusal can then come only from the
+    /// other switch, and the third pass keeps a value of neither.
     fn write_rows(&mut self, chunks: &[Arc<Chunk>]) -> Result<(), Fault> {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let reading = self.shared.switches.read();
             if let Pass::Written = self.write_rows_pass(chunks, reading)? {
                 return Ok(());
             }
         }
-        // A pass with no client is always accepted, so this is not reached: the rows wait for the
-        // next turn.
+        // A pass with no client and no name is always accepted, so this is not reached: the rows
+        // wait for the next turn.
         self.more = true;
         Ok(())
     }
@@ -1457,7 +1478,8 @@ impl Writer {
     /// One pass of [`Self::write_rows`]: the frames of the rows of `chunks` past the last one
     /// written, 4,096 rows, 4 MiB of rows, and 24 hours of `at` at most each, each row under
     /// `reading`. A frame that holds a fact of a client is accepted only where no off of
-    /// `store_clients` came since `reading`, by a read ordered with each set. A frame that is not
+    /// `store_clients` came since `reading`, and a frame that holds a name only where no off of
+    /// `store_names` came since, by a read ordered with each set. A frame that is not
     /// accepted is not written, and the pass is [`Pass::Stale`]: the frames before it stay, and
     /// the next pass starts after them.
     fn write_rows_pass(
@@ -1516,15 +1538,22 @@ impl Writer {
             self.rows_one_in = Some(one_in);
             let shared = Arc::clone(&self.shared);
             // The check after the encode is a read-modify-write of the switches, so it is ordered
-            // with each set: an off that a set made before it is never missed, as for a page.
+            // with each set: an off that a set made before it is never missed, as for a page. Each
+            // switch is checked only where the frame holds a value of it.
             let accept = |body: &Body<'_>| {
-                holds_no_transport(body) || shared.switches.read_in_order().offs == reading.offs
+                let covered = covered_of(body);
+                if !covered.clients && !covered.names {
+                    return true;
+                }
+                let now = shared.switches.read_in_order();
+                (!covered.clients || now.offs == reading.offs)
+                    && (!covered.names || now.names_offs == reading.names_offs)
             };
             let appended = self.append_with(&body, accept);
             self.rows_one_in = None;
             match appended {
                 // An off came after `reading`: nothing was written, and the rows of this frame
-                // and after it go in the next pass, with no client.
+                // and after it go in the next pass, with no value of the switch that went off.
                 Ok(None) => return Ok(Pass::Stale),
                 Ok(Some(at)) => {
                     // A roll that the append needed came before the frame, so its head needs
@@ -1661,7 +1690,7 @@ impl Writer {
             }
             let body = Body::Counts(groups);
             let accept = |body: &Body<'_>| {
-                holds_no_transport(body) || shared.switches.read_in_order().offs == checked
+                !covered_of(body).clients || shared.switches.read_in_order().offs == checked
             };
             let appended = self.append_with(&body, accept);
             if matches!(appended, Ok(Some(_))) {

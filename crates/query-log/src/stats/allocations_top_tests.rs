@@ -66,7 +66,7 @@ fn a_day_of_lists() -> Run {
         run.clock.step_wall(hour - run.clock.wall_ms());
         let feed = run.flow().feed();
         for n in 0..NAMES {
-            feed.record(row(hour + 5, n).kept_one_in(OneIn::of(N)));
+            feed.record_stamped(row(hour + 5, n).kept_one_in(OneIn::of(N)));
         }
         taken(&run);
         step_shown(&run, PUBLISH_EVERY);

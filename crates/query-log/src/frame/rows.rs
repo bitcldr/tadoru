@@ -85,6 +85,45 @@ impl Row<'_> {
             || self.transport.is_some()
     }
 
+    /// Whether the row holds a value that `store_names` covers, in any of its six columns: the
+    /// name, the upstream, the rule and the name of a block, the chain and the path. The list of
+    /// a block is not one of them.
+    pub(crate) const fn holds_name(&self) -> bool {
+        // Every field by name, so a new column does not build until it says whether it is a name.
+        let Self {
+            id: _,
+            at: _,
+            elapsed_us: _,
+            qtype: _,
+            rcode: _,
+            answers: _,
+            source: _,
+            dnssec: _,
+            policy: _,
+            block_origin: _,
+            kind: _,
+            authoritative: _,
+            extended_errors: _,
+            transport: _,
+            name,
+            client: _,
+            via: _,
+            upstream,
+            block_list: _,
+            block_rule,
+            block_name,
+            chain,
+            path,
+            block_group: _,
+        } = self;
+        name.is_some()
+            || upstream.is_some()
+            || block_rule.is_some()
+            || block_name.is_some()
+            || chain.is_some()
+            || path.is_some()
+    }
+
     const fn texts(&self) -> [Option<&str>; 7] {
         [
             self.upstream,

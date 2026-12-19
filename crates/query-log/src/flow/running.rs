@@ -666,14 +666,17 @@ impl Flow {
                     });
                 }
                 // A page that shows the client of a row in memory stands only where no off of
-                // `store_clients` came since its read of the switches, by a read ordered with
-                // each set, as a frame of rows is accepted. Else it is walked again, its filters
-                // of the client too. Each walk reads the switches after it takes its snapshot, so
-                // no row of the snapshot holds a count of the offs past that read, and a row made
-                // after an on keeps its client. The view also runs for the bounds of the chunks,
-                // so a page of the disk alone can pay that one ordered read.
+                // `store_clients` came since its read of the switches, and a page that shows a
+                // name of one only where no off of `store_names` came since, by a read ordered
+                // with each set, as a frame of rows is accepted. Else it is walked again, its
+                // filters of the client and of the name too. Each walk reads the switches after it
+                // takes its snapshot, so no row of the snapshot holds a count of the offs past
+                // that read, and a row made after an on keeps its values. The view also runs for
+                // the bounds of the chunks, so a page of the disk alone can pay that one ordered
+                // read.
                 let reading = std::cell::Cell::new(shared.switches.read());
                 let clients = std::cell::Cell::new(false);
+                let names = std::cell::Cell::new(false);
                 let take = || {
                     let snapshot = page_snapshot(&shared);
                     reading.set(shared.switches.read());
@@ -688,17 +691,21 @@ impl Flow {
                     if rows.iter().any(crate::frame::Row::holds_client) {
                         clients.set(true);
                     }
+                    if rows.iter().any(crate::frame::Row::holds_name) {
+                        names.set(true);
+                    }
                     rows
                 };
                 let stands = || {
                     #[cfg(test)]
                     shared.in_page.run();
-                    if !clients.get() {
+                    let (shown_clients, shown_names) = (clients.take(), names.take());
+                    if !shown_clients && !shown_names {
                         return true;
                     }
-                    let stands = shared.switches.read_in_order().offs == reading.get().offs;
-                    clients.set(false);
-                    stands
+                    let (now, then) = (shared.switches.read_in_order(), reading.get());
+                    (!shown_clients || now.offs == then.offs)
+                        && (!shown_names || now.names_offs == then.names_offs)
                 };
                 let ask = Ask {
                     from,

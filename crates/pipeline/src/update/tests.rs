@@ -2245,3 +2245,57 @@ async fn each_early_end_of_an_ask_gives_back_the_row_of_the_arrival() {
         "the control"
     );
 }
+
+/// The switch of the names off, and the clients on.
+const NAMES_OFF: query_log::Privacy = query_log::Privacy {
+    store_names: false,
+    store_clients: true,
+};
+
+/// `store_names` off and on again on `store`, with no step between.
+fn names_off_and_on(store: &query_log::LogStore) {
+    store.set_privacy(NAMES_OFF);
+    store.set_privacy(query_log::Privacy::STORE_ALL);
+}
+
+/// An update that arrives with `store_names` on, waits at the applier through an off and an on of
+/// the names, and is answered: its row is the row of its arrival, holds no zone, and keeps its
+/// client. The update of the sentinel arrives after the on and holds its zone. Breaks: the query
+/// path builds a new row for an update that entered the ask; the intake keeps the names under the
+/// switch of its moment.
+#[tokio::test]
+async fn an_answered_update_that_waited_through_an_off_of_the_names_keeps_no_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, service, mut requests) = logged_zones(dir.path());
+    let task = spawn(&service, inside("example.test"));
+    let request = requests.recv().await.unwrap();
+    names_off_and_on(&telemetry.store);
+    request.reply.send(reply_of(Rcode::YXRRSET));
+    assert_eq!(task.await.unwrap(), Rcode::YXRRSET);
+    applied(&service, &mut requests, SENTINEL).await;
+    let (rows, _) = rows_to_sentinel(&telemetry.store);
+    let row = the_row_of(&rows, Rcode::YXRRSET);
+    assert_eq!(row.name, None, "{rows:?}");
+    assert_eq!(row.client, Some("192.0.2.1".parse().unwrap()));
+    assert_eq!(
+        the_row_of(&rows, SENTINEL).name.as_deref(),
+        Some("example.test.")
+    );
+}
+
+/// An update whose query goes while it waits, and an off and an on of the names before the
+/// applier answers: the applier writes the row of the arrival, with no zone. Break: `Reply::send`
+/// builds the row again with `row_of`.
+#[tokio::test]
+async fn an_update_whose_query_went_keeps_no_zone_after_an_off_of_the_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, service, mut requests) = logged_zones(dir.path());
+    let held = gone(&service, &mut requests, None).await.unwrap();
+    names_off_and_on(&telemetry.store);
+    held.reply.send(reply_of(Rcode::NXRRSET));
+    applied(&service, &mut requests, SENTINEL).await;
+    let (rows, _) = rows_to_sentinel(&telemetry.store);
+    let row = the_row_of(&rows, Rcode::NXRRSET);
+    assert_eq!(row.name, None, "{rows:?}");
+    assert_eq!(row.client, Some("192.0.2.1".parse().unwrap()));
+}

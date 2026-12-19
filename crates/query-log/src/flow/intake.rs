@@ -225,18 +225,20 @@ impl Intake {
                 true
             }
             What::Row(row) => {
-                // The row keeps its client only with the proof of this flow, and where no off came
-                // since its construction, as a count keeps its transport. A row with no proof
-                // keeps none. The frame and the page check the count of the offs again.
+                // The row keeps its client only with the proof of this flow, and where no off of
+                // `store_clients` came since its construction, as a count keeps its transport. It
+                // keeps its names only with that proof too, and where no off of `store_names`
+                // came since. A row with no proof keeps neither. The frame and the page check both
+                // counts of the offs again.
                 let reading = shared.switches.read();
-                let proven = row.stamp.is_some_and(|stamp| {
-                    stamp.flow == shared.serial && reading.keeps_transport_of(stamp.offs)
-                });
+                let ours = row.stamp.filter(|stamp| stamp.flow == shared.serial);
                 let privacy = crate::Privacy {
-                    store_clients: proven,
-                    ..reading.privacy
+                    store_names: ours
+                        .is_some_and(|stamp| reading.keeps_names_of(stamp.names_offs())),
+                    store_clients: ours
+                        .is_some_and(|stamp| reading.keeps_transport_of(stamp.offs())),
                 };
-                let held = Held::of(&row, privacy).checked_at(reading.offs);
+                let held = Held::of(&row, privacy).checked_at(reading);
                 self.keep(held, now);
                 true
             }
@@ -247,7 +249,7 @@ impl Intake {
                 // flow, and where no off came since its construction.
                 let reading = shared.switches.read();
                 let proven = count.stamp.is_some_and(|stamp| {
-                    stamp.flow == shared.serial && reading.keeps_transport_of(stamp.offs)
+                    stamp.flow == shared.serial && reading.keeps_transport_of(stamp.offs())
                 });
                 let count = match proven {
                     true => count,

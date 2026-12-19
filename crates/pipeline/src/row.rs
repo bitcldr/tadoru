@@ -182,7 +182,8 @@ pub(crate) fn row_for(
         ..query_log::QueryFacts::new(arrived, None, response.rcode(), source)
     };
     // Which switch covers which column is the shape of the row, so this names no field. The log
-    // stamps the row, so a row that waits through an off of `store_clients` loses its client.
+    // stamps the row, so a row that waits through an off of `store_clients` loses its client, and
+    // one that waits through an off of `store_names` loses its names.
     log.row_of(facts, privacy)
 }
 

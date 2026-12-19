@@ -244,6 +244,9 @@ fn peak_child_store_full() {
     };
     let root = std::path::PathBuf::from(root);
     measure("store_full", unplaced, |mut running| {
+        // A row made before the first generation keeps no name, so the privacy comes first, and
+        // the rows of the queue hold their paths.
+        running.store.set_privacy(crate::Privacy::STORE_ALL);
         let n = crate::flow::QUEUE_DEPTH as u64;
         for at in 0..n {
             running
