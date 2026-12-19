@@ -39,13 +39,41 @@ struct Dot {
 
 impl Dot {
     fn new() -> Self {
+        Self::with_offer(crate::tls::ClientOffer::Off)
+    }
+
+    /// A listener that asks for client certificates where `offer` says so.
+    fn with_offer(offer: crate::tls::ClientOffer) -> Self {
         let (certified, root) = crate::testing::another_certified();
         Self {
             live: Arc::new(ArcSwapOption::from_pointee(
-                crate::tls::server_config(certified).unwrap(),
+                crate::tls::server_config(certified, offer).unwrap(),
             )),
             root,
         }
+    }
+
+    /// A client of `dot` and `versions` that shows `shown`, with its resolver and its store of
+    /// tickets.
+    fn showing(
+        &self,
+        versions: Versions,
+        shown: Option<&crate::testing::Identity>,
+    ) -> (
+        Arc<rustls::ClientConfig>,
+        Arc<crate::testing::Showing>,
+        Arc<crate::testing::Tickets>,
+    ) {
+        let resolver = crate::testing::Showing::new(shown.map(crate::testing::Identity::certified));
+        let tickets = crate::testing::Tickets::new();
+        let client = crate::testing::client_showing(
+            self.root.clone(),
+            &[b"dot"],
+            versions,
+            &resolver,
+            &tickets,
+        );
+        (client, resolver, tickets)
     }
 
     /// A client that trusts the certificate of the listener, speaks `versions` alone, and offers
@@ -1222,6 +1250,82 @@ async fn the_session_of_a_connection_reads_its_version_and_its_alpn() {
             assert_eq!(
                 session_on(&dot, &dot.client(versions, alpn)).await,
                 Some(session)
+            );
+        }
+    })
+    .await;
+}
+
+/// A service with the zone of `text`, whose one rule allows the holder of the key of `pin` alone.
+fn pinned(text: &str, pin: dns_proto::KeyPin) -> DnsService {
+    let service = open(text, &["192.0.2.1"]);
+    let rule = zone::TransferRule::with_client_keys(Vec::new(), Vec::new(), vec![pin]).unwrap();
+    let settings = service.settings();
+    service.reload(
+        tadoru_core::Revision::new(2),
+        pipeline::Settings {
+            zone_transfer: zone::TransferRules::new(vec![rule]).unwrap(),
+            ..settings
+        },
+    );
+    service
+}
+
+/// A rule that names the pin of a key allows the client that shows a certificate of that key
+/// over TLS 1.3: its AXFR reads back whole. After its ticket came, its second connection resumes,
+/// is not asked for the certificate, and reads the zone back whole too. A client with another
+/// certificate and a client with none get REFUSED and Extended DNS Error 18 with no text. A client
+/// of TLS 1.2 with the right certificate gets the refusal of TLS 1.2.
+///
+/// Breaks: the session keeps no key; DoT issues no ticket; the offer `On` builds no verifier.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_rule_allows_the_holder_of_the_key_over_tls() {
+    within_bound(async {
+        let dot = Dot::with_offer(crate::tls::ClientOffer::On);
+        let holder = crate::testing::Identity::new();
+        let service = pinned(&texts(20), holder.pin());
+        let (client, resolver, tickets) = dot.showing(TLS13, Some(&holder));
+        for (round, kind) in [rustls::HandshakeKind::Full, rustls::HandshakeKind::Resumed]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut stream, _task) = dot.connect(&service, &client, 64 * 1024, None).await;
+            assert_eq!(stream.get_ref().1.handshake_kind(), Some(kind), "{round}");
+            assert_eq!(
+                tickets.taken(),
+                round,
+                "{round}: the ticket was not offered"
+            );
+            let axfr = with_opt(&asked(0x5401, RecordType::AXFR), 1232);
+            write_message(&mut stream, &axfr).await.unwrap();
+            assert_eq!(
+                axfr_over(&mut stream, 0x5401).await,
+                Ok(fixture(&texts(20))),
+                "{round}"
+            );
+            assert!(tickets.received() > round, "{round}: no ticket came");
+        }
+        assert_eq!(resolver.asks().len(), 1, "the resumption was asked again");
+
+        let other = crate::testing::Identity::new();
+        let cases = [
+            (TLS13, Some(&other), ""),
+            (TLS13, None, ""),
+            (
+                TLS12,
+                Some(&holder),
+                "a zone transfer over TLS needs TLS 1.3",
+            ),
+        ];
+        for (versions, shown, text) in cases {
+            let (client, _, _) = dot.showing(versions, shown);
+            let (mut stream, _task) = dot.connect(&service, &client, 64 * 1024, None).await;
+            let axfr = with_opt(&asked(0x5402, RecordType::AXFR), 1232);
+            write_message(&mut stream, &axfr).await.unwrap();
+            assert_eq!(
+                refusal(&read_message(&mut stream).await.unwrap()),
+                refused(0x5402, RecordType::AXFR, text),
+                "{versions:?} {text}"
             );
         }
     })

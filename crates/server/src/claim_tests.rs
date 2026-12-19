@@ -463,7 +463,7 @@ fn a_stream_header_names_the_clean_client() {
             waits(),
         ));
         let certificate: crate::tls::Live = Arc::new(ArcSwapOption::from_pointee(
-            crate::tls::server_config(testing::certified()).unwrap(),
+            crate::tls::server_config(testing::certified(), crate::tls::ClientOffer::Off).unwrap(),
         ));
         let challenges = crate::tls::Challenges::default();
         tokio::spawn(crate::tls::serve_bound(

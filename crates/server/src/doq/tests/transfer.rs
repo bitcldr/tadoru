@@ -1368,3 +1368,105 @@ async fn a_finished_stream_dropped_before_its_acknowledgement_keeps_its_data() {
         Ok(records_of(600))
     );
 }
+
+/// A service with the zone of `text`, whose one rule allows the holder of the key of `pin` alone.
+fn pinned(text: &str, pin: dns_proto::KeyPin) -> DnsService {
+    let service = open(text);
+    let rule = zone::TransferRule::with_client_keys(Vec::new(), Vec::new(), vec![pin]).unwrap();
+    let settings = service.settings();
+    service.reload(
+        tadoru_core::Revision::new(2),
+        pipeline::Settings {
+            zone_transfer: zone::TransferRules::new(vec![rule]).unwrap(),
+            ..settings
+        },
+    );
+    service
+}
+
+/// A DoQ client of `root` that shows `shown`, with its resolver and its store of tickets.
+fn showing_client(
+    root: rustls::pki_types::CertificateDer<'static>,
+    shown: Option<&testing::Identity>,
+) -> (
+    quinn::Endpoint,
+    Arc<testing::Showing>,
+    Arc<testing::Tickets>,
+) {
+    let resolver = testing::Showing::new(shown.map(testing::Identity::certified));
+    let tickets = testing::Tickets::new();
+    let tls = testing::client_showing(
+        root,
+        &[b"doq"],
+        &[&rustls::version::TLS13],
+        &resolver,
+        &tickets,
+    );
+    let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+    (client, resolver, tickets)
+}
+
+/// A rule that names the pin of a key allows the client that shows a certificate of that key over
+/// DoQ: the session of its connection carries the pin, and its AXFR reads back whole. After its
+/// ticket came, the second connection takes it and is not asked for the certificate, so it
+/// resumed, and it reads the zone back whole too. A client with another certificate and a client
+/// with none get REFUSED and Extended DNS Error 18, and no record.
+///
+/// Breaks: `doq::session_of` keeps no key; `quic::client_key` gives none; DoQ seals no ticket.
+#[tokio::test]
+async fn a_pinned_rule_allows_the_holder_of_the_key_over_quic() {
+    let (certified, root) = testing::another_certified();
+    let holder = testing::Identity::new();
+    let crypto = quic::crypto_with(
+        certified,
+        Protocol::Doq,
+        &quic::TicketKeys::new(),
+        crate::tls::ClientOffer::On,
+    )
+    .unwrap();
+    let (address, mut heard) = exposing(crypto, pinned(&texts(20), holder.pin()), Waits::SERVED);
+    let (client, resolver, tickets) = showing_client(root.clone(), Some(&holder));
+    for round in 0..2 {
+        let connection = bounded(client.connect(address, "example.test").unwrap())
+            .await
+            .unwrap();
+        let server = bounded(heard.recv()).await.unwrap();
+        assert_eq!(
+            session_of(&server).unwrap().client_key,
+            Some(holder.pin()),
+            "{round}"
+        );
+        assert_eq!(
+            tickets.taken(),
+            round,
+            "{round}: the ticket was not offered"
+        );
+        let read = ask(&connection, &frame(axfr(true)).unwrap()).await.unwrap();
+        assert_eq!(
+            whole(read_back(&framed_messages(&read))),
+            Ok(records_of(20)),
+            "{round}"
+        );
+        until(BOUND, "a ticket", || tickets.received() > 0).await;
+        connection.close(quinn::VarInt::from_u32(0), b"");
+    }
+    assert_eq!(resolver.asks().len(), 1, "the resumption was asked again");
+
+    let other = testing::Identity::new();
+    for shown in [Some(&other), None] {
+        let (client, _, _) = showing_client(root.clone(), shown);
+        let connection = bounded(client.connect(address, "example.test").unwrap())
+            .await
+            .unwrap();
+        let _server = bounded(heard.recv()).await.unwrap();
+        let read = ask(&connection, &frame(axfr(true)).unwrap()).await.unwrap();
+        let messages = framed_messages(&read);
+        assert_eq!(messages.len(), 1, "{}", shown.is_some());
+        assert_eq!(rcode_of(&messages[0]), Rcode::REFUSED);
+        assert_eq!(answers_of(&messages[0]), 0);
+        assert_eq!(extended_errors(&messages[0]), [18]);
+        connection.close(quinn::VarInt::from_u32(0), b"");
+    }
+}

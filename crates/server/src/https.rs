@@ -192,12 +192,13 @@ impl Http {
 pub type LiveHttp = Arc<ArcSwap<Http>>;
 
 /// Build the TLS configuration of a DoH listener: the choices of DoT, with `h2` and `http/1.1`
-/// as the application protocols.
+/// as the application protocols, and no client certificate, because DoH carries no zone transfer.
 pub fn server_config(certified: CertifiedKey) -> Result<crate::tls::Config, rustls::Error> {
     crate::tls::config_offering(
         certified,
         ALPN.iter().map(|name| name.to_vec()).collect(),
         "https",
+        crate::tls::ClientOffer::Off,
     )
 }
 

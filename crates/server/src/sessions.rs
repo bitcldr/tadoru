@@ -119,7 +119,9 @@ pub(crate) const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 /// A client that keeps resuming holds one entry, because a TLS 1.3 resumption takes one ticket and
 /// gets one, and a TLS 1.2 resumption stores nothing. Every full handshake stores one more. A full
 /// store holds about 6 MB at worst and about 3 MB for sessions of a usual size, measured with
-/// every index.
+/// every index. A store of a listener that asks for client certificates measures about 14 MB of
+/// resident size at worst, with sessions of a real handshake of 2,559 octets, of which the
+/// sessions are 10.5 MB.
 const CAPACITY: usize = 4096;
 
 /// How many resumed sessions a new one cannot push out from a store of `capacity`: three
@@ -157,10 +159,32 @@ const KEY_LENGTH: usize = 32;
 /// A key of this store. It holds its octets in place, so a key costs no allocation of its own.
 type Key = [u8; KEY_LENGTH];
 
-/// The largest session this store keeps, in octets. A session of these listeners holds a server
-/// name of up to 253 octets, a master secret of 48, an ALPN name of eight and a marker of eight,
-/// under 400 in all. rustls stores no client certificate here, because the listeners ask for none.
+/// The largest session that a store of a listener that asks for no client certificate keeps, in
+/// octets. Such a session holds a server name of up to 253 octets, a master secret of 48, an ALPN
+/// name of eight and a marker of eight, under 400 in all.
 const VALUE_MAX: usize = 512;
+
+/// The largest session that a store of a listener that asks for client certificates keeps, in
+/// octets.
+///
+/// rustls stores the chain that the client showed in the value of its session, and restores it on
+/// a resumption. So this is the 400 of a session and 2 KiB for a leaf: a leaf of ECDSA P-256, such
+/// as the client identity of this server, is under 700 octets, and a leaf of RSA 4096 about 1,500.
+/// The store keeps no longer session, so a client with a longer chain, such as a leaf with an
+/// authority above it, makes a full handshake each time, and goes on.
+const VALUE_MAX_CERTIFIED: usize = 2_560;
+
+/// `value` in a `Vec` of its own length, with the one it came in wiped as it drops.
+///
+/// rustls writes a session into a `Vec` that grows by doubling, so a session of 2,559 octets came
+/// in a `Vec` of 5,080. The store keeps thousands, so it keeps none of that slack. A shrink in
+/// place could hand the old memory back to the allocator unwiped, so this copies.
+fn exact(value: Zeroizing<Vec<u8>>) -> Zeroizing<Vec<u8>> {
+    if value.capacity() == value.len() {
+        return value;
+    }
+    Zeroizing::new(value.as_slice().to_vec())
+}
 
 /// The prefix an address counts in beside itself: a `/24` for IPv4 and a `/56` for IPv6, held as
 /// its first address. The same prefixes as `pipeline::rate`.
@@ -269,6 +293,9 @@ impl Evicted {
 /// with none. Nothing reaches it but through a [`Handshake`].
 pub(crate) struct Sessions {
     store: Mutex<Store>,
+    /// The largest session it keeps: [`VALUE_MAX`], or [`VALUE_MAX_CERTIFIED`] for a listener
+    /// that asks for client certificates.
+    value_max: usize,
     /// The `transport` label of an eviction: `tls` or `https`.
     transport: &'static str,
     /// The marker of the next handshake. It names a handshake inside this store alone.
@@ -363,14 +390,23 @@ fn pause(number: u64) {
 }
 
 impl Sessions {
-    /// An empty store, for the listener that `transport` names.
-    pub(crate) fn new(transport: &'static str) -> Self {
-        Self::with_capacity(transport, CAPACITY)
+    /// An empty store, for the listener that `transport` names, whose offer of a client certificate
+    /// is `offer`. The offer sets the largest session that it keeps.
+    pub(crate) fn new(transport: &'static str, offer: crate::tls::ClientOffer) -> Self {
+        let value_max = match offer {
+            crate::tls::ClientOffer::Off => VALUE_MAX,
+            crate::tls::ClientOffer::On => VALUE_MAX_CERTIFIED,
+        };
+        Self {
+            value_max,
+            ..Self::with_capacity(transport, CAPACITY)
+        }
     }
 
     fn with_capacity(transport: &'static str, capacity: usize) -> Self {
         Self {
             store: Mutex::new(Store::new(capacity)),
+            value_max: VALUE_MAX,
             transport,
             markers: AtomicU64::new(1),
             number: NUMBERS.fetch_add(1, Ordering::Relaxed),
@@ -450,6 +486,17 @@ impl Sessions {
             .collect()
     }
 
+    /// The length of the value of each entry, in no order, for a test.
+    #[cfg(test)]
+    pub(crate) fn value_lengths(&self) -> Vec<usize> {
+        let store = self.locked();
+        store
+            .entries
+            .values()
+            .map(|entry| entry.value.len())
+            .collect()
+    }
+
     /// Whether each entry is in the resumed part, oldest put first, for a test of a listener.
     #[cfg(test)]
     pub(crate) fn resumed(&self) -> Vec<bool> {
@@ -468,7 +515,7 @@ impl Sessions {
     fn put(
         &self,
         key: Key,
-        value: Vec<u8>,
+        value: Zeroizing<Vec<u8>>,
         chain: Option<Moment>,
         marker: u64,
         address: IpAddr,
@@ -674,10 +721,12 @@ impl Handshake {
 
 impl rustls::server::StoresServerSessions for Handshake {
     fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+        // The session holds its master secret, so every refusal below wipes it as it drops.
+        let value = Zeroizing::new(value);
         let Ok(key) = Key::try_from(key) else {
             return false;
         };
-        if value.len() > VALUE_MAX {
+        if value.len() > self.sessions.value_max {
             return false;
         }
         // A chain that ended during this handshake gets no ticket, so rustls sends none.
@@ -723,10 +772,10 @@ impl rustls::server::StoresServerSessions for Handshake {
     }
 }
 
-/// What one put stores.
+/// What one put stores. The session is wiped where the put refuses it.
 struct Put {
     key: Key,
-    value: Vec<u8>,
+    value: Zeroizing<Vec<u8>>,
     chain: Moment,
     marker: u64,
     address: IpAddr,
@@ -908,7 +957,7 @@ impl Store {
                 marker: put.marker,
                 part: Part::New,
                 address: put.address,
-                value: Zeroizing::new(put.value),
+                value: exact(put.value),
             },
         );
         Some((serial, evicted))

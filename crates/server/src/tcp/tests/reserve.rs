@@ -408,7 +408,11 @@ fn each_listener_counts_under_its_own_transport() {
     metrics::with_local_recorder(&tally, || {
         runtime.block_on(async {
             let certificate: crate::tls::Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
-                crate::tls::server_config(crate::testing::certified()).unwrap(),
+                crate::tls::server_config(
+                    crate::testing::certified(),
+                    crate::tls::ClientOffer::Off,
+                )
+                .unwrap(),
             ));
             let tcp = bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let tls = bind("127.0.0.1:0".parse().unwrap()).unwrap();

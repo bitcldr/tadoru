@@ -1286,6 +1286,119 @@ async fn doq_and_doh3_of_one_certificate_share_their_ticket_keys() {
     }
 }
 
+/// A resolver of the client certificate of a test, which shows one and counts each request.
+#[derive(Debug)]
+struct Asking {
+    shown: Arc<rustls::sign::CertifiedKey>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl rustls::client::ResolvesClientCert for Asking {
+    fn resolve(
+        &self,
+        _: &[&[u8]],
+        _: &[rustls::SignatureScheme],
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(Arc::clone(&self.shown))
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// The listeners that `Configurations::of` builds for a revision ask no client for a
+/// certificate: a client that holds one ends its handshake with DoT, through the listener, and
+/// with DoQ, and nothing asked it. The offer turns on with a revision that names a pin, in a later
+/// task.
+///
+/// Breaks: the DoT of `Configurations::of` takes the offer `On`; its DoQ does.
+#[tokio::test]
+async fn the_listeners_of_a_revision_ask_for_no_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = placed_pair(dir.path(), 0);
+    let snapshot = serving_tls(1, free_address(), &[free_address()], &chain, &key);
+    let built = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
+    let client_key = rcgen::KeyPair::generate().unwrap();
+    let client_leaf = rcgen::CertificateParams::new(Vec::new())
+        .unwrap()
+        .self_signed(&client_key)
+        .unwrap();
+    let asking = Arc::new(Asking {
+        shown: Arc::new(
+            rustls::sign::CertifiedKey::from_der(
+                vec![client_leaf.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(client_key.serialize_der().into()),
+                &rustls::crypto::ring::default_provider(),
+            )
+            .unwrap(),
+        ),
+        asked: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(made(0).leaf.clone()).unwrap();
+    let client_of = |alpn: &[u8]| {
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots.clone())
+        .with_client_cert_resolver(Arc::clone(&asking) as _);
+        tls.alpn_protocols = vec![alpn.to_vec()];
+        tls
+    };
+
+    let bound = server::tls::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let live: server::tls::Live =
+        Arc::new(arc_swap::ArcSwapOption::new(Some(Arc::clone(&built.dot))));
+    let listening = tokio::spawn(server::tls::serve_bound(
+        bound,
+        live,
+        server::tls::Challenges::default(),
+        DnsService::new(),
+        1232,
+        Arc::new(arc_swap::ArcSwap::from_pointee(server::tcp::Waits::DEFAULT)),
+    ));
+    let socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("dns.example.test").unwrap();
+    let dot = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio_rustls::TlsConnector::from(Arc::new(client_of(b"dot"))).connect(name, socket),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        dot.get_ref().1.peer_certificates().is_some(),
+        "no handshake"
+    );
+    listening.abort();
+
+    let doq = quic_on(built.quic.of(server::quic::Protocol::Doq));
+    let quic = quinn::crypto::rustls::QuicClientConfig::try_from(client_of(b"doq")).unwrap();
+    let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+    let connection = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client
+            .connect(doq.local_addr().unwrap(), "dns.example.test")
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        asking.asked.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a listener of a revision asked for a client certificate"
+    );
+    connection.close(quinn::VarInt::from_u32(0), b"");
+    doq.close(quinn::VarInt::from_u32(0), b"");
+}
+
 /// A QUIC endpoint on loopback that serves `crypto` and holds each connection until its
 /// client closes it.
 fn quic_on<C: quinn::crypto::ServerConfig + 'static>(crypto: Arc<C>) -> quinn::Endpoint {

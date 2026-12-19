@@ -12,10 +12,11 @@
 //! until [`OPENS`] after it was made, by the later of two clocks: the wall clock, which goes on
 //! while the machine sleeps, and the monotonic clock, which a change of the wall clock does not
 //! move back. So no ticket opens 12 hours or more after its key was made, by either clock. DoQ and
-//! DoH3 of one certificate share one ticketer, `crate::quic::TicketKeys`. At most two generations
-//! live, and each ring ticketer holds its current key and, once it changed on its own wall clock,
-//! the one before: up to four keys of 32 octets for the certificate. A ticketer starts with no
-//! key, and the first ticket it seals makes one.
+//! DoH3 of one certificate share one ticketer where they ask for no client certificate, and a DoQ
+//! that asks has one of its own, `crate::quic::TicketKeys`. At most two generations live in each,
+//! and each ring ticketer holds its current key and, once it changed on its own wall clock, the
+//! one before: up to four keys of 32 octets for each ticketer, eight for the certificate where DoQ
+//! asks. A ticketer starts with no key, and the first ticket it seals makes one.
 //!
 //! Every call drops the generations that ended before it seals or opens, so no call uses one, and
 //! so does a task once a minute, so a quiet endpoint holds no ended key for more than a minute.

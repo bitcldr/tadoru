@@ -266,9 +266,10 @@ async fn serve_within(
 
 /// The facts of the TLS session of a DoQ connection whose handshake is done. The version is TLS
 /// 1.3, the one version that the TLS of every QUIC endpoint takes (RFC 9001 section 4.2). The ALPN
-/// is the one that the handshake agreed, and `None` for another one. No key of a client yet: the
-/// endpoint asks for no certificate. The result is `None` where quinn holds no handshake data of
-/// rustls, and the pipeline then refuses every transfer of the connection.
+/// is the one that the handshake agreed, and `None` for another one. The key of the client is the
+/// pin of the leaf that it showed, where the endpoint asks for one (`quic::client_key`). The
+/// result is `None` where quinn holds no handshake data of rustls, and the pipeline then refuses
+/// every transfer of the connection.
 fn session_of(connection: &quinn::Connection) -> Option<Session> {
     let data = connection
         .handshake_data()?
@@ -278,7 +279,7 @@ fn session_of(connection: &quinn::Connection) -> Option<Session> {
     Some(Session {
         version: TlsVersion::Tls13,
         alpn: doq.then_some(Alpn::Doq),
-        client_key: None,
+        client_key: crate::quic::client_key(connection),
     })
 }
 

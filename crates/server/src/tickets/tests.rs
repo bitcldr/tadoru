@@ -258,8 +258,13 @@ fn doq_and_doh3_of_one_certificate_share_their_keys() {
         let cryptos = [Protocol::Doq, Protocol::Http3].map(|protocol| {
             let own = crate::quic::TicketKeys::new();
             let (certified, _) = another_certified();
-            crate::quic::crypto_with(certified, protocol, if shared { &keys } else { &own })
-                .unwrap()
+            crate::quic::crypto_with(
+                certified,
+                protocol,
+                if shared { &keys } else { &own },
+                crate::tls::ClientOffer::Off,
+            )
+            .unwrap()
         });
         let [doq, h3] = &cryptos;
         let tickets = keys.tickets();
@@ -384,7 +389,8 @@ fn a_ticket_keeps_early_data_off_on_doq_and_doh3() {
     for protocol in [Protocol::Doq, Protocol::Http3] {
         for ticketed in [true, false] {
             let (certified, root) = another_certified();
-            let mut config = crate::quic::tls_config(certified, protocol).unwrap();
+            let mut config =
+                crate::quic::tls_config(certified, protocol, crate::tls::ClientOffer::Off).unwrap();
             config.max_early_data_size = u32::MAX;
             let served: Box<dyn Fn() -> Arc<rustls::ServerConfig>> = if ticketed {
                 let keys = crate::quic::TicketKeys::new();
@@ -785,7 +791,13 @@ fn handshake_kind(
 fn the_template_issues_and_opens_no_ticket() {
     let (certified, root) = another_certified();
     let keys = crate::quic::TicketKeys::new();
-    let crypto = crate::quic::crypto_with(certified, Protocol::Doq, &keys).unwrap();
+    let crypto = crate::quic::crypto_with(
+        certified,
+        Protocol::Doq,
+        &keys,
+        crate::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let template = Arc::clone(crypto.template());
     let client = || {
         client_of_versions(

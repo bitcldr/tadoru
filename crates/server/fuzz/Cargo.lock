@@ -1150,6 +1150,7 @@ dependencies = [
  "quinn-proto",
  "rustix",
  "rustls",
+ "sha2",
  "socket2",
  "tadoru-core",
  "tokio",

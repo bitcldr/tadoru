@@ -650,3 +650,207 @@ impl Logged {
             .collect()
     }
 }
+
+/// The certificate that a client of a test shows, with the key that signs its handshake and the
+/// SubjectPublicKeyInfo of its own key, as `rcgen` writes it: a second encoder beside the parse of
+/// webpki.
+pub(crate) struct Identity {
+    /// The leaf first, then what the client sends above it.
+    pub(crate) chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+    /// The key of the leaf, or of another pair where the test says so.
+    pub(crate) key: rustls::pki_types::PrivateKeyDer<'static>,
+    /// The SubjectPublicKeyInfo of the key of the leaf.
+    pub(crate) spki: Vec<u8>,
+}
+
+impl Identity {
+    /// A self-signed leaf of ECDSA P-256 with SHA-256 and no name, as the client identity of this
+    /// server is, which `edit` can change first.
+    pub(crate) fn made(edit: impl FnOnce(&mut rcgen::CertificateParams)) -> Self {
+        use rcgen::PublicKeyData;
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("no name");
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        edit(&mut params);
+        let certificate = params.self_signed(&key).expect("a certificate");
+        Self {
+            chain: vec![certificate.der().clone()],
+            spki: key.subject_public_key_info(),
+            key: rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        }
+    }
+
+    /// A leaf of the usual size.
+    pub(crate) fn new() -> Self {
+        Self::made(|_| {})
+    }
+
+    /// The same leaf, signed in the handshake by the key of `other`, a pair that does not match.
+    pub(crate) fn with_key_of(self, other: &Identity) -> Self {
+        Self {
+            key: other.key.clone_key(),
+            ..self
+        }
+    }
+
+    /// The same leaf with `above` after it in the chain that the client sends.
+    pub(crate) fn with_above(
+        mut self,
+        above: Vec<rustls::pki_types::CertificateDer<'static>>,
+    ) -> Self {
+        self.chain.extend(above);
+        self
+    }
+
+    /// The pin that the leaf must give, from the encoder of `rcgen`.
+    pub(crate) fn pin(&self) -> dns_proto::KeyPin {
+        use sha2::Digest;
+        dns_proto::KeyPin::new(sha2::Sha256::digest(&self.spki).into())
+    }
+
+    /// The pair as a client shows it, with no check that the key matches the leaf.
+    pub(crate) fn certified(&self) -> CertifiedKey {
+        let signing = rustls::crypto::ring::default_provider()
+            .key_provider
+            .load_private_key(self.key.clone_key())
+            .expect("a key of ring");
+        CertifiedKey::new(self.chain.clone(), signing)
+    }
+}
+
+/// One CertificateRequest as the client saw it: the names of authorities and the schemes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) authorities: Vec<Vec<u8>>,
+    pub(crate) schemes: Vec<rustls::SignatureScheme>,
+}
+
+/// A resolver of client certificates that shows one, or none, and records each request.
+#[derive(Debug)]
+pub(crate) struct Showing {
+    shown: Option<Arc<CertifiedKey>>,
+    asks: std::sync::Mutex<Vec<Asked>>,
+}
+
+impl Showing {
+    pub(crate) fn new(shown: Option<CertifiedKey>) -> Arc<Self> {
+        Arc::new(Self {
+            shown: shown.map(Arc::new),
+            asks: std::sync::Mutex::default(),
+        })
+    }
+
+    /// Each request the server sent, in order.
+    pub(crate) fn asks(&self) -> Vec<Asked> {
+        self.asks.lock().expect("no panic holds it").clone()
+    }
+}
+
+impl rustls::client::ResolvesClientCert for Showing {
+    fn resolve(
+        &self,
+        root_hint_subjects: &[&[u8]],
+        sigschemes: &[rustls::SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        self.asks.lock().expect("no panic holds it").push(Asked {
+            authorities: root_hint_subjects
+                .iter()
+                .map(|name| name.to_vec())
+                .collect(),
+            schemes: sigschemes.to_vec(),
+        });
+        self.shown.clone()
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// The sessions of a client, with a count of the TLS 1.3 tickets it received and took.
+#[derive(Debug)]
+pub(crate) struct Tickets {
+    inner: rustls::client::ClientSessionMemoryCache,
+    received: std::sync::atomic::AtomicUsize,
+    taken: std::sync::atomic::AtomicUsize,
+}
+
+impl Tickets {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: rustls::client::ClientSessionMemoryCache::new(16),
+            received: std::sync::atomic::AtomicUsize::new(0),
+            taken: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    pub(crate) fn received(&self) -> usize {
+        self.received.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The tickets that the client took to offer.
+    pub(crate) fn taken(&self) -> usize {
+        self.taken.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl rustls::client::ClientSessionStore for Tickets {
+    fn set_kx_hint(&self, name: rustls::pki_types::ServerName<'static>, group: rustls::NamedGroup) {
+        self.inner.set_kx_hint(name, group);
+    }
+    fn kx_hint(&self, name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
+        self.inner.kx_hint(name)
+    }
+    fn set_tls12_session(
+        &self,
+        name: rustls::pki_types::ServerName<'static>,
+        value: rustls::client::Tls12ClientSessionValue,
+    ) {
+        self.received
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.set_tls12_session(name, value);
+    }
+    fn tls12_session(
+        &self,
+        name: &rustls::pki_types::ServerName<'_>,
+    ) -> Option<rustls::client::Tls12ClientSessionValue> {
+        self.inner.tls12_session(name)
+    }
+    fn remove_tls12_session(&self, name: &rustls::pki_types::ServerName<'static>) {
+        self.inner.remove_tls12_session(name);
+    }
+    fn insert_tls13_ticket(
+        &self,
+        name: rustls::pki_types::ServerName<'static>,
+        value: rustls::client::Tls13ClientSessionValue,
+    ) {
+        self.received
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.insert_tls13_ticket(name, value);
+    }
+    fn take_tls13_ticket(
+        &self,
+        name: &rustls::pki_types::ServerName<'static>,
+    ) -> Option<rustls::client::Tls13ClientSessionValue> {
+        let taken = self.inner.take_tls13_ticket(name);
+        if taken.is_some() {
+            self.taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        taken
+    }
+}
+
+/// A client that trusts `root`, offers `alpn`, speaks `versions`, keeps its sessions in `kept`, and
+/// shows what `showing` shows.
+pub(crate) fn client_showing(
+    root: rustls::pki_types::CertificateDer<'static>,
+    alpn: &[&[u8]],
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    showing: &Arc<Showing>,
+    kept: &Arc<Tickets>,
+) -> Arc<rustls::ClientConfig> {
+    let mut config = (*client_of_versions(root, alpn, versions)).clone();
+    config.client_auth_cert_resolver = Arc::clone(showing) as _;
+    config.resumption = rustls::client::Resumption::store(Arc::clone(kept) as _);
+    Arc::new(config)
+}

@@ -1095,7 +1095,13 @@ fn ticketed(keys: &quic::TicketKeys) -> (SocketAddr, rustls::pki_types::Certific
         max_streams: 100,
         backlog: 256,
     };
-    let crypto = quic::crypto_with(certified, Protocol::Http3, keys).unwrap();
+    let crypto = quic::crypto_with(
+        certified,
+        Protocol::Http3,
+        keys,
+        crate::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let config = quic::server_config(crypto, tuning, Protocol::Http3);
     let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let service = DnsService::new().with_zones(testing::zones());

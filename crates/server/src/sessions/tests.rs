@@ -49,7 +49,7 @@ fn put(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>) {
 fn put_in(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>, chain: Moment) -> u64 {
     let put = Put {
         key: id(mark),
-        value,
+        value: value.into(),
         chain,
         marker: 0,
         address: "192.0.2.1".parse().unwrap(),
@@ -338,7 +338,7 @@ fn an_address_at_its_quota_pushes_out_the_one_that_ends_first_by_both_clocks() {
             };
             let put = Put {
                 key: numbered(n),
-                value: vec![1],
+                value: vec![1].into(),
                 chain,
                 marker: 0,
                 address: home,
@@ -396,7 +396,7 @@ fn a_put_whose_chain_ended_pushes_out_nothing_from_a_full_store() {
         let next = store.next;
         let put = Put {
             key: id(9),
-            value: vec![9],
+            value: vec![9].into(),
             chain: now - LIFETIME + younger,
             marker: 0,
             address: stranger(),
@@ -449,7 +449,7 @@ fn a_put_whose_chain_ended_pushes_out_nothing_of_its_address_or_prefix() {
             let counted = counts(&store);
             let put = Put {
                 key: numbered(9999),
-                value: vec![1],
+                value: vec![1].into(),
                 chain: now - LIFETIME + younger,
                 marker: 0,
                 address: home,
@@ -676,7 +676,7 @@ fn a_drawn_run_with_clocks_that_drift_apart_drops_by_both_clocks() {
                     let (value, marker) = (vec![1], 0);
                     let put_of = Put {
                         key,
-                        value,
+                        value: value.into(),
                         chain,
                         marker,
                         address,
@@ -755,6 +755,58 @@ fn a_key_of_another_length_and_a_large_value_are_refused() {
     assert_eq!(view(&sessions).get(&key(2)), Some(vec![2; VALUE_MAX]));
 }
 
+/// The largest session that a store keeps follows the offer of the listener that built it: the
+/// store of a DoT listener that asks for client certificates keeps 2,560 octets and refuses 2,561,
+/// that of a DoT listener that asks for none keeps 512 and refuses 513, and so does that of DoH,
+/// which never asks. Each store is the one of the real builder, read through a view.
+///
+/// Breaks: the bound of `On` stays 512; no bound for `On`; `>=` in place of `>`; DoH takes `On`.
+#[test]
+fn the_bound_of_a_value_follows_the_offer() {
+    let (certified, _) = another_certified();
+    let dot_on = crate::tls::server_config(certified.clone(), crate::tls::ClientOffer::On).unwrap();
+    let dot_off =
+        crate::tls::server_config(certified.clone(), crate::tls::ClientOffer::Off).unwrap();
+    let doh = crate::https::server_config(certified).unwrap();
+    for (name, served, kept) in [
+        ("DoT On", &dot_on, 2560),
+        ("DoT Off", &dot_off, 512),
+        ("DoH", &doh, 512),
+    ] {
+        let sessions = served.sessions();
+        assert!(view(sessions).put(key(1), vec![1; kept]), "{name}: {kept}");
+        assert!(
+            !view(sessions).put(key(2), vec![2; kept + 1]),
+            "{name}: {}",
+            kept + 1
+        );
+        assert_eq!(value_of(sessions, 1), Some(vec![1; kept]), "{name}");
+        assert_eq!(value_of(sessions, 2), None, "{name}");
+    }
+}
+
+/// A session that came in a `Vec` larger than itself, as rustls hands one near the bound of a
+/// store that asks for client certificates, is kept in a `Vec` of its own length, with the same
+/// octets. One that came at its own length is kept as it came.
+///
+/// Break: the store keeps the `Vec` as it came.
+#[test]
+fn a_session_is_kept_at_its_own_length() {
+    let mut store = Store::new(4);
+    let mut value = Vec::with_capacity(5080);
+    value.extend((0..2559_u32).map(|n| u8::try_from(n % 251).unwrap()));
+    let expected = value.clone();
+    put(&mut store, start(), 1, value);
+    put(&mut store, start(), 2, vec![9; 10]);
+    let kept = |mark| {
+        let serial = store.keys[&id(mark)];
+        let value = &store.entries[&serial].value;
+        (value.to_vec(), value.capacity())
+    };
+    assert_eq!(kept(1), (expected, 2559));
+    assert_eq!(kept(2), (vec![9; 10], 10));
+}
+
 /// The chain of the entry under `mark`.
 fn chain_of(sessions: &Sessions, mark: u8) -> Option<Instant> {
     let store = sessions.locked();
@@ -767,7 +819,7 @@ fn chain_of(sessions: &Sessions, mark: u8) -> Option<Instant> {
 #[tokio::test(start_paused = true)]
 async fn a_session_stored_after_two_takes_keeps_the_earliest_chain() {
     for order in [[1, 2], [2, 1]] {
-        let sessions = Arc::new(Sessions::new("tls"));
+        let sessions = Arc::new(Sessions::new("tls", crate::tls::ClientOffer::Off));
         let begun = start().monotonic;
         assert!(view(&sessions).put(key(1), vec![1]));
         tokio::time::advance(Duration::from_secs(3600)).await;
@@ -793,7 +845,7 @@ async fn a_session_stored_after_two_takes_keeps_the_earliest_chain() {
 #[tokio::test(start_paused = true)]
 async fn the_chosen_ticket_gives_the_chain() {
     for (chosen, expected) in [(0, 0), (1, 1)] {
-        let sessions = Arc::new(Sessions::new("tls"));
+        let sessions = Arc::new(Sessions::new("tls", crate::tls::ClientOffer::Off));
         let first = view(&sessions);
         assert!(first.put(key(1), vec![1]));
         let begun = start().monotonic;
@@ -823,7 +875,7 @@ async fn the_chosen_ticket_gives_the_chain() {
 #[tokio::test(start_paused = true)]
 async fn an_unfinished_handshake_keeps_the_earliest_chain_and_a_full_one_its_own() {
     for finished in [false, true] {
-        let sessions = Arc::new(Sessions::new("tls"));
+        let sessions = Arc::new(Sessions::new("tls", crate::tls::ClientOffer::Off));
         let begun = start().monotonic;
         assert!(view(&sessions).put(key(1), vec![1]));
         tokio::time::advance(Duration::from_secs(3600)).await;
@@ -846,7 +898,7 @@ async fn an_unfinished_handshake_keeps_the_earliest_chain_and_a_full_one_its_own
 fn put_from(store: &mut Store, at: Moment, key: Key, address: IpAddr) -> (u64, Evicted) {
     let put = Put {
         key,
-        value: vec![1],
+        value: vec![1].into(),
         chain: at,
         marker: 0,
         address,
@@ -967,7 +1019,7 @@ fn a_tls12_resumption_from_another_address_moves_its_session() {
         ("192.0.2.2", true),
     ] {
         let tally = Arc::new(Tally::default());
-        let sessions = Arc::new(Sessions::new("tls"));
+        let sessions = Arc::new(Sessions::new("tls", crate::tls::ClientOffer::Off));
         assert!(view_of(&sessions, "192.0.2.1").put(key(1), vec![1]));
         if crowded {
             for mark in 10..42 {
@@ -1242,14 +1294,14 @@ fn the_gauge_follows_the_store_that_serves() {
         )
     };
     metrics::with_local_recorder(&*tally, || {
-        let quiet = Arc::new(Sessions::new("gauge-test"));
+        let quiet = Arc::new(Sessions::new("gauge-test", crate::tls::ClientOffer::Off));
         assert!(view(&quiet).put(key(9), vec![9]));
         assert_eq!(
             (stored("new"), stored("resumed")),
             (0.0, 0.0),
             "a store that does not serve"
         );
-        let sessions = Arc::new(Sessions::new("gauge-test"));
+        let sessions = Arc::new(Sessions::new("gauge-test", crate::tls::ClientOffer::Off));
         sessions.serve();
         assert_eq!((stored("new"), stored("resumed")), (0.0, 0.0));
         let first = view(&sessions);
@@ -1261,7 +1313,7 @@ fn the_gauge_follows_the_store_that_serves() {
         assert_eq!((stored("new"), stored("resumed")), (2.0, 0.0));
         resuming.settle(Outcome::Resumed(Some(first.marker)));
         assert_eq!((stored("new"), stored("resumed")), (1.0, 1.0));
-        let newer = Arc::new(Sessions::new("gauge-test"));
+        let newer = Arc::new(Sessions::new("gauge-test", crate::tls::ClientOffer::Off));
         newer.serve();
         assert_eq!(
             (stored("new"), stored("resumed")),
@@ -1303,8 +1355,8 @@ fn a_store_that_loses_its_place_never_sets_the_gauge_after() {
                 &format!("gauge-race,part={part}"),
             )
         };
-        let old = Arc::new(Sessions::new("gauge-race"));
-        let newer = Arc::new(Sessions::new("gauge-race"));
+        let old = Arc::new(Sessions::new("gauge-race", crate::tls::ClientOffer::Off));
+        let newer = Arc::new(Sessions::new("gauge-race", crate::tls::ClientOffer::Off));
         metrics::with_local_recorder(&*tally, || old.serve());
         let (reached, held) = std::sync::mpsc::channel();
         let (go, waiting) = std::sync::mpsc::channel();
@@ -1426,7 +1478,7 @@ fn a_flood_leaves_the_protected_resumed_sessions() {
 fn an_eviction_counts_its_reason() {
     let tally = Arc::new(Tally::default());
     let small = Arc::new(Sessions::with_capacity("tls", 4));
-    let sessions = Arc::new(Sessions::new("https"));
+    let sessions = Arc::new(Sessions::new("https", crate::tls::ClientOffer::Off));
     metrics::with_local_recorder(&*tally, || {
         for mark in 0..5 {
             assert!(view(&small).put(key(mark), vec![1]));
@@ -1492,7 +1544,11 @@ type Build = fn(rustls::sign::CertifiedKey) -> Config;
 /// The two builders of a store of sessions, with the ALPN a client of each offers.
 fn listeners() -> [(&'static str, Build, &'static [u8]); 2] {
     [
-        ("dot", |key| crate::tls::server_config(key).unwrap(), b"dot"),
+        (
+            "dot",
+            |key| crate::tls::server_config(key, crate::tls::ClientOffer::Off).unwrap(),
+            b"dot",
+        ),
         (
             "doh",
             |key| crate::https::server_config(key).unwrap(),
@@ -1722,7 +1778,7 @@ impl ClientSessionStore for OneName {
 async fn a_full_handshake_that_refused_a_ticket_begins_its_own_chain() {
     for refusal in ["name", "suite"] {
         let (certified, root) = another_certified();
-        let served = crate::tls::server_config(certified).unwrap();
+        let served = crate::tls::server_config(certified, crate::tls::ClientOffer::Off).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(root).unwrap();
         let roots = Arc::new(roots);
@@ -1814,7 +1870,7 @@ async fn a_tls13_resumption_stores_its_ticket_in_the_resumed_part() {
 async fn a_tls12_session_moves_to_the_resumed_part_only_when_it_resumed() {
     for refused in [false, true] {
         let (certified, root) = another_certified();
-        let served = crate::tls::server_config(certified).unwrap();
+        let served = crate::tls::server_config(certified, crate::tls::ClientOffer::Off).unwrap();
         let sessions = Arc::clone(served.sessions());
         let mut client = (*client_of_versions(root, &[b"dot"], &[&rustls::version::TLS12])).clone();
         client.resumption = Resumption::store(Arc::new(OneName::new()));
@@ -1847,7 +1903,7 @@ async fn a_tls12_session_moves_to_the_resumed_part_only_when_it_resumed() {
 #[tokio::test(start_paused = true)]
 async fn a_chain_goes_on_through_a_hello_retry_request() {
     let (served, plain) = pair(
-        |key| crate::tls::server_config(key).unwrap(),
+        |key| crate::tls::server_config(key, crate::tls::ClientOffer::Off).unwrap(),
         b"dot",
         &rustls::version::TLS13,
     );
@@ -1901,7 +1957,7 @@ async fn one_ticket_resumes_one_handshake() {
 async fn a_client_that_keeps_resuming_holds_one_entry() {
     for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
         let (certified, root) = another_certified();
-        let served = crate::tls::server_config(certified).unwrap();
+        let served = crate::tls::server_config(certified, crate::tls::ClientOffer::Off).unwrap();
         let sessions = Arc::clone(served.sessions());
         let client = client_of_versions(root, &[b"dot"], &[version]);
         assert_eq!(connect(&served, &client), HandshakeKind::Full);
@@ -1925,7 +1981,7 @@ async fn a_client_that_keeps_resuming_holds_one_entry() {
 async fn new_clients_past_the_capacity_push_out_a_resuming_client() {
     for over in [false, true] {
         let (certified, root) = another_certified();
-        let served = crate::tls::server_config(certified).unwrap();
+        let served = crate::tls::server_config(certified, crate::tls::ClientOffer::Off).unwrap();
         let sessions = Arc::clone(served.sessions());
         let new_client = || client_of_versions(root.clone(), &[b"dot"], &[&rustls::version::TLS13]);
         let resuming = new_client();
@@ -2032,7 +2088,7 @@ async fn a_hello_with_many_or_long_identities_gets_a_full_handshake() {
         .collect();
     for (offer, identities) in [("many", many), ("long", vec![vec![1; 60000]])] {
         let (served, client) = pair(
-            |key| crate::tls::server_config(key).unwrap(),
+            |key| crate::tls::server_config(key, crate::tls::ClientOffer::Off).unwrap(),
             b"dot",
             &rustls::version::TLS13,
         );
@@ -2092,7 +2148,7 @@ fn client_of_suite(
 async fn a_hello_with_a_wrong_binder_stores_nothing() {
     for name in [Some("example.test"), None] {
         let (certified, root) = another_certified();
-        let served = crate::tls::server_config(certified).unwrap();
+        let served = crate::tls::server_config(certified, crate::tls::ClientOffer::Off).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(root).unwrap();
         // The suite of the hand-written hello, so rustls reaches the binder of its ticket.
@@ -2121,7 +2177,7 @@ async fn a_hello_with_a_wrong_binder_stores_nothing() {
 /// right length waits for it (the control).
 #[test]
 fn a_key_of_another_length_is_refused_without_the_lock() {
-    let sessions = Arc::new(Sessions::new("tls"));
+    let sessions = Arc::new(Sessions::new("tls", crate::tls::ClientOffer::Off));
     let held = sessions.locked();
     let (refused, refusal) = std::sync::mpsc::channel();
     let other = Arc::clone(&sessions);
@@ -2340,7 +2396,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                 let held = fresh.iter().any(|(key, _)| *key == key_of(mark));
                 let put = Put {
                     key: key_of(mark),
-                    value: vec![0],
+                    value: vec![0].into(),
                     chain,
                     marker: 0,
                     address,
@@ -2373,7 +2429,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                     value.extend_from_slice(&step.to_be_bytes());
                     let put = Put {
                         key: key_of(mark),
-                        value: value.clone(),
+                        value: value.clone().into(),
                         chain,
                         marker: 0,
                         address,
@@ -2485,7 +2541,7 @@ fn measure_the_memory(case: &str, build: fn(&mut Store, Moment)) {
 fn put_sized(store: &mut Store, at: Moment, n: u32, size: usize, address: IpAddr) -> u64 {
     let put = Put {
         key: numbered(n),
-        value: vec![7; size],
+        value: vec![7; size].into(),
         chain: at,
         marker: 0,
         address,
@@ -2525,6 +2581,133 @@ fn measure_the_memory_of_the_worst_store() {
     });
 }
 
+/// The worst case of a store of a listener that asks for client certificates, as
+/// [`measure_the_memory_of_the_worst_store`] builds it, with the session of a real handshake in
+/// each entry: the length and the capacity of the `Vec` that rustls handed the store, for a client
+/// leaf whose session comes close to the bound of 2,560 octets. It prints the octets of the values,
+/// the capacity that rustls handed in, and the resident size of the stores with every index, apart.
+/// The store keeps each value at its own length, so the resident size follows the octets.
+/// Run with `cargo test --release -p server --lib measure_the_memory_of_the_worst_certified_store
+/// -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_memory_of_the_worst_certified_store() {
+    let (length, capacity) = certified_value();
+    println!("a value of {length} octets in a Vec of {capacity}");
+    println!(
+        "values: {:.2} MB of octets, handed in {:.2} MB of capacity, in a store of {CAPACITY}",
+        (CAPACITY * length) as f64 / 1e6,
+        (CAPACITY * capacity) as f64 / 1e6
+    );
+    CERTIFIED.store(length << 16 | capacity, Ordering::SeqCst);
+    measure_the_memory("worst-certified", |store, at| {
+        let mut n = 0;
+        for prefix in 0..3840_u32 {
+            let first = n;
+            for host in 0..256_u32 {
+                let address = IpAddr::V4(Ipv4Addr::from(0x0c00_0000 | (prefix << 8) | (host / 32)));
+                put_certified(store, at, n, address);
+                n += 1;
+            }
+            for taken in first + 1..n {
+                assert!(store.take(at, &numbered(taken)).is_some());
+            }
+        }
+        for rest in 0..256_u32 {
+            put_certified(store, at, n, spread(rest));
+            n += 1;
+        }
+    });
+}
+
+/// The length and the capacity of the value of [`certified_value`], packed, for a builder that
+/// takes no argument.
+static CERTIFIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Put a session numbered `n` from `address` with the length and the capacity of
+/// [`CERTIFIED`], half of them resumed.
+fn put_certified(store: &mut Store, at: Moment, n: u32, address: IpAddr) -> u64 {
+    let packed = CERTIFIED.load(Ordering::SeqCst);
+    let mut value = Vec::with_capacity(packed & 0xffff);
+    value.resize(packed >> 16, 7);
+    let serial = store
+        .put(
+            at,
+            Put {
+                key: numbered(n),
+                value: value.into(),
+                chain: at,
+                marker: 0,
+                address,
+            },
+        )
+        .expect("a fresh chain")
+        .0;
+    if n.is_multiple_of(2) {
+        store.promote(at, serial, address);
+    }
+    serial
+}
+
+/// The length and the capacity of the session value that rustls hands the store of a DoT
+/// listener that asks for client certificates, for the largest client leaf whose session the store
+/// keeps, found by trying leaves of growing size.
+fn certified_value() -> (usize, usize) {
+    /// A store that records what rustls hands it, and keeps nothing.
+    #[derive(Debug, Default)]
+    struct Seen(std::sync::Mutex<Vec<(usize, usize)>>);
+    impl StoresServerSessions for Seen {
+        fn put(&self, _: Vec<u8>, value: Vec<u8>) -> bool {
+            self.0.lock().unwrap().push((value.len(), value.capacity()));
+            false
+        }
+        fn get(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn take(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn can_cache(&self) -> bool {
+            true
+        }
+    }
+    let (certified, root) = another_certified();
+    let mut served = crate::tls::server_config(certified, crate::tls::ClientOffer::On).unwrap();
+    let mut best = (0, 0);
+    for extension in (1000..2600).step_by(25) {
+        let seen = Arc::new(Seen::default());
+        served.template_mut().session_storage = Arc::clone(&seen) as _;
+        let identity = crate::testing::Identity::made(|params| {
+            params.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(
+                &[1, 3, 6, 1, 4, 1, 32473, 4],
+                vec![0x04; extension],
+            )];
+        });
+        let resolver = crate::testing::Showing::new(Some(identity.certified()));
+        let tickets = crate::testing::Tickets::new();
+        let client = crate::testing::client_showing(
+            root.clone(),
+            &[b"dot"],
+            &[&rustls::version::TLS13],
+            &resolver,
+            &tickets,
+        );
+        let mut server = ServerConnection::new(Arc::new(served.template_mut().clone())).unwrap();
+        let mut client = ClientConnection::new(client, server_name()).unwrap();
+        while carry(&mut client, &mut server) | carry(&mut server, &mut client) {}
+        let found = seen.0.lock().unwrap().first().copied().unwrap();
+        if found.0 > VALUE_MAX_CERTIFIED {
+            break;
+        }
+        best = found;
+    }
+    assert!(
+        best.0 > VALUE_MAX_CERTIFIED - 100,
+        "no leaf came close: {best:?}"
+    );
+    best
+}
+
 /// A usual case: 200 octets a session, from 256 addresses in 16 prefixes, 16 sessions an
 /// address.
 #[test]
@@ -2552,7 +2735,7 @@ fn measure_the_memory_of_a_usual_store() {
 #[ignore = "a measurement, not a check"]
 fn measure_the_store() {
     let (certified, root) = another_certified();
-    let served = crate::tls::server_config(certified).unwrap();
+    let served = crate::tls::server_config(certified, crate::tls::ClientOffer::Off).unwrap();
     let sessions = Arc::clone(served.sessions());
     let client = || client_of_versions(root.clone(), &[b"dot"], &[&rustls::version::TLS13]);
     let started = std::time::Instant::now();
@@ -2577,7 +2760,7 @@ fn measure_the_store() {
     // Each thread puts from addresses of their own, so every put pushes out an entry of a full
     // store, or from one address of its own, so every put pushes out one of that address.
     for spread in [true, false] {
-        let sessions = Arc::new(Sessions::new("tls"));
+        let sessions = Arc::new(Sessions::new("tls", crate::tls::ClientOffer::Off));
         for turn in 0..u32::try_from(CAPACITY).unwrap() {
             let mut id = vec![255; KEY_LENGTH];
             id[..4].copy_from_slice(&turn.to_be_bytes());
@@ -2625,7 +2808,7 @@ fn measure_the_store() {
             id[..4].copy_from_slice(&turn.to_be_bytes());
             let put = Put {
                 key: id,
-                value: vec![0; 200],
+                value: vec![0; 200].into(),
                 chain: at,
                 marker: 0,
                 address: stranger(),

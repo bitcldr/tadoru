@@ -27,6 +27,8 @@ use quinn::crypto::rustls::{NoInitialCipherSuite, QuicServerConfig};
 use rustls::sign::CertifiedKey;
 use tracing::debug;
 
+use crate::tls::ClientOffer;
+
 use crate::telemetry::QUIC_CONNECTIONS_HELD;
 
 /// The protocol an endpoint serves.
@@ -78,6 +80,16 @@ impl Protocol {
         match self {
             Self::Doq => true,
             Self::Http3 => false,
+        }
+    }
+
+    /// The offer of a client certificate that an endpoint of this protocol makes where the
+    /// listeners make `offer`: DoQ makes it, and DoH3 never asks, because it carries no zone
+    /// transfer.
+    pub fn offer(self, offer: ClientOffer) -> ClientOffer {
+        match self {
+            Self::Doq => offer,
+            Self::Http3 => ClientOffer::Off,
         }
     }
 
@@ -141,24 +153,48 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// The ticket keys of the QUIC endpoints of one certificate. DoQ and DoH3 share them, so one
-/// certificate holds two generations of keys in all, and a new certificate makes new ones.
+/// The ticket keys of the QUIC endpoints of one certificate, a ticketer for each offer of a client
+/// certificate. A new certificate makes new ones.
+///
+/// DoQ and DoH3 share them. An endpoint that asks for no certificate seals with the ticketer
+/// `anonymous`, and one that asks with `certified`, so a ticket of one never opens on the other.
+/// rustls checks the cipher suite and the server name of a ticket, not its ALPN or its offer. With
+/// one ticketer, a ticket of DoH3, which holds no client chain, would resume on a DoQ that asks
+/// and skip its CertificateRequest, and a ticket of that DoQ would bring its chain onto DoH3. So
+/// the DoQ and DoH3 of a listener that asks for no certificate share one ticketer, and two
+/// generations of keys in all, and a DoQ that asks has two of its own.
 #[derive(Clone, Debug)]
-pub struct TicketKeys(Arc<crate::tickets::Tickets>);
+pub struct TicketKeys {
+    anonymous: Arc<crate::tickets::Tickets>,
+    certified: Arc<crate::tickets::Tickets>,
+}
 
 impl TicketKeys {
-    /// Keys with no generation yet. The first ticket that either endpoint seals makes the first.
+    /// Keys with no generation yet. The first ticket that an endpoint seals makes the first of its
+    /// ticketer.
     #[must_use]
     pub fn new() -> Self {
-        Self(crate::tickets::Tickets::new())
+        Self {
+            anonymous: crate::tickets::Tickets::new(),
+            certified: crate::tickets::Tickets::new(),
+        }
+    }
+
+    /// The ticketer of the endpoints whose offer is `offer`.
+    fn of(&self, offer: ClientOffer) -> &Arc<crate::tickets::Tickets> {
+        match offer {
+            ClientOffer::Off => &self.anonymous,
+            ClientOffer::On => &self.certified,
+        }
     }
 }
 
 impl TicketKeys {
-    /// The ticketer, for a test that moves its clocks or counts its generations.
+    /// The ticketer of the endpoints that ask for no certificate, for a test that moves its clocks
+    /// or counts its generations.
     #[cfg(test)]
     pub(crate) fn tickets(&self) -> &Arc<crate::tickets::Tickets> {
-        &self.0
+        &self.anonymous
     }
 }
 
@@ -181,15 +217,20 @@ impl Default for TicketKeys {
 /// no ticket, so a handshake on the template alone never resumes. The copy of each connection gets a
 /// view of the ticket keys, so a resumed handshake still skips the certificate, and it still proves
 /// the address.
+///
+/// It asks for a client certificate where [`Protocol::offer`] of `offer` says so: DoQ as `offer`
+/// says, and DoH3 never.
 pub fn tls_config(
     certified: CertifiedKey,
     protocol: Protocol,
+    offer: ClientOffer,
 ) -> Result<rustls::ServerConfig, rustls::Error> {
     let config = crate::tls::config_of_versions(
         certified,
         vec![protocol.alpn().to_vec()],
         &[&rustls::version::TLS13],
         Arc::new(crate::tickets::Unbound),
+        protocol.offer(offer),
     )?;
     debug_assert_eq!(config.max_early_data_size, 0, "early data stays off");
     Ok(config)
@@ -225,18 +266,29 @@ impl std::fmt::Debug for Crypto {
 }
 
 impl Crypto {
-    /// The QUIC configuration of `template`, whose connections seal and open with `keys`. It checks
-    /// that the provider has the cipher suite of the QUIC initial packets.
+    /// The QUIC configuration of `template`, a template of a test that asks for no client
+    /// certificate, whose connections seal and open with the ticketer `anonymous` of `keys`.
+    /// [`crypto_with`] builds the template and chooses the ticketer from one offer.
+    #[cfg(test)]
     pub(crate) fn new(
         template: rustls::ServerConfig,
         keys: &TicketKeys,
+    ) -> Result<Arc<Self>, ConfigError> {
+        Self::sealing(template, keys.of(ClientOffer::Off))
+    }
+
+    /// The QUIC configuration of `template`, whose connections seal and open with `tickets`. It
+    /// checks that the provider has the cipher suite of the QUIC initial packets.
+    fn sealing(
+        template: rustls::ServerConfig,
+        tickets: &Arc<crate::tickets::Tickets>,
     ) -> Result<Arc<Self>, ConfigError> {
         let template = Arc::new(template);
         let quic = QuicServerConfig::try_from(Arc::clone(&template))
             .map_err(ConfigError::NoInitialSuite)?;
         Ok(Arc::new(Self {
             template,
-            tickets: Arc::clone(&keys.0),
+            tickets: Arc::clone(tickets),
             quic: Arc::new(quic),
             #[cfg(test)]
             started: AtomicUsize::new(0),
@@ -301,19 +353,37 @@ impl quinn::crypto::ServerConfig for Crypto {
 }
 
 /// The QUIC configuration of an endpoint of `protocol` with `certified`, whose connections seal and
-/// open with `keys`.
+/// open with `keys`, and which asks for a client certificate where `offer` says so.
+///
+/// DoH3 ignores `offer` and never asks. The one offer that [`Protocol::offer`] gives chooses both
+/// the verifier of the template and the ticketer of `keys`, so a ticket of an endpoint that asks
+/// for no certificate never opens on one that asks, or the reverse.
 pub fn crypto_with(
     certified: CertifiedKey,
     protocol: Protocol,
     keys: &TicketKeys,
+    offer: ClientOffer,
 ) -> Result<Arc<Crypto>, ConfigError> {
-    let tls = tls_config(certified, protocol).map_err(ConfigError::Tls)?;
-    Crypto::new(tls, keys)
+    let offer = protocol.offer(offer);
+    let tls = tls_config(certified, protocol, offer).map_err(ConfigError::Tls)?;
+    Crypto::sealing(tls, keys.of(offer))
 }
 
-/// [`crypto_with`] keys of its own, for an endpoint that shares them with none.
+/// The pin of the leaf that the client of `connection` showed, where it showed one: the leaf it
+/// proved that it holds on a full handshake, or the leaf of the ticket that it resumed, which
+/// this server sealed. `None` where it showed none.
+pub(crate) fn client_key(connection: &quinn::Connection) -> Option<dns_proto::KeyPin> {
+    let chain = connection
+        .peer_identity()?
+        .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+        .ok()?;
+    crate::tls::leaf_key(Some(&chain))
+}
+
+/// [`crypto_with`] keys of its own and no offer of a client certificate, for an endpoint that
+/// shares them with none.
 pub fn crypto(certified: CertifiedKey, protocol: Protocol) -> Result<Arc<Crypto>, ConfigError> {
-    crypto_with(certified, protocol, &TicketKeys::new())
+    crypto_with(certified, protocol, &TicketKeys::new(), ClientOffer::Off)
 }
 
 /// The quinn configuration of an endpoint: the TLS of `crypto`, and the limits of `tuning` and of
@@ -1345,6 +1415,7 @@ mod tests {
 
     mod chains;
     mod churn;
+    mod client_keys;
     mod reserve;
 
     const TUNING: Tuning = Tuning {
@@ -1358,7 +1429,8 @@ mod tests {
     fn the_tls_configuration_has_the_three_values_of_quic() {
         for protocol in [Protocol::Doq, Protocol::Http3] {
             let (certified, root) = testing::another_certified();
-            let config = Arc::new(tls_config(certified, protocol).unwrap());
+            let config =
+                Arc::new(tls_config(certified, protocol, crate::tls::ClientOffer::Off).unwrap());
             let alpn = [protocol.alpn()];
             let speaking = |version| testing::client_of_versions(root.clone(), &alpn, &[version]);
             // A client that trusts the certificate and offers the token finishes on TLS 1.3, and

@@ -27,6 +27,26 @@ use tracing::debug;
 use crate::sessions::{Handshake, Sessions};
 use crate::tcp::{Admission, Bound, Profile, Transfers};
 
+mod client_keys;
+
+pub(crate) use client_keys::ClientKeys;
+
+/// Whether a listener asks each client for a certificate.
+///
+/// `On` asks, and takes a client that shows none too, so a client with no certificate goes on as
+/// with `Off`. A client that shows one must prove that it holds its key, and the session then
+/// carries the pin of that key, which a rule of zone transfers can name. The listeners of DoT and
+/// DoQ take the offer. DoH, DoH3, the doors of the API and the TLS-ALPN-01 challenge never ask,
+/// because they carry no zone transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientOffer {
+    /// No CertificateRequest.
+    Off,
+    /// A CertificateRequest that names no authority, for a certificate that the client can leave
+    /// out.
+    On,
+}
+
 /// How long one handshake has, from the accept to the finished handshake.
 ///
 /// A client that opens the connection and then sends nothing holds a slot for this long at most,
@@ -181,27 +201,30 @@ pub fn clear_sessions() {
 ///   TLS 1.3 ticket is an ID in the store that serves once. One ticket per handshake, so a TLS 1.3
 ///   client that resumes takes one and gets one, and holds one entry of the store. The sessions
 ///   live in memory alone, so a restart costs every client one full handshake.
-/// - No early data and no client certificate, which are the rustls defaults. A replayed query
-///   costs a lookup and tells an observer that a name was asked again, and a connection a phone
-///   holds for 30 seconds saves little from it.
+/// - No early data, the rustls default. A replayed query costs a lookup and tells an observer that
+///   a name was asked again, and a connection a phone holds for 30 seconds saves little from it.
+/// - A client certificate where `offer` is [`ClientOffer::On`], checked by [`ClientKeys`], and none
+///   where it is `Off`. The store of sessions takes the larger values that a client chain makes
+///   only under `On`.
 ///
 /// The certificate arrives as a [`CertifiedKey`], which the caller already built and judged.
 /// `with_single_cert` would parse the key a second time and fail a second time for the same
 /// reason. It builds the same resolver this does.
-pub fn server_config(certified: CertifiedKey) -> Result<Config, rustls::Error> {
-    config_offering(certified, vec![ALPN.to_vec()], "tls")
+pub fn server_config(certified: CertifiedKey, offer: ClientOffer) -> Result<Config, rustls::Error> {
+    config_offering(certified, vec![ALPN.to_vec()], "tls", offer)
 }
 
 /// The TLS configuration of an encrypted TCP listener, offering `alpn` in its order. Every other
 /// choice is the one [`server_config`] describes, so DoT and DoH differ in the application
 /// protocol alone. `transport` labels the evictions of its
-/// store of sessions.
+/// store of sessions, and `offer` says whether it asks for a client certificate.
 pub(crate) fn config_offering(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
     transport: &'static str,
+    offer: ClientOffer,
 ) -> Result<Config, rustls::Error> {
-    let mut config = base_config(certified, alpn, rustls::DEFAULT_VERSIONS)?;
+    let mut config = base_config(certified, alpn, rustls::DEFAULT_VERSIONS, offer)?;
     // The builder leaves the ticketer that issues no ticket, so rustls keeps every session in the
     // store, TLS 1.3 tickets included. The store of the template keeps nothing: each handshake
     // gets a view of the real one (`Config::handshake`).
@@ -213,40 +236,49 @@ pub(crate) fn config_offering(
     debug_assert_eq!(config.max_early_data_size, 0, "early data stays off");
     Ok(Config {
         template: config,
-        sessions: Arc::new(Sessions::new(transport)),
+        sessions: Arc::new(Sessions::new(transport, offer)),
     })
 }
 
 /// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from `ticketer`,
 /// whose keys each seal for 6 hours and open for 12 after they were made, by either clock
 /// (`crate::tickets`). rustls takes early data only from its store of sessions, so these tickets
-/// keep 0-RTT off a second time.
+/// keep 0-RTT off a second time. `offer` says whether it asks for a client certificate.
 pub(crate) fn config_of_versions(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
     versions: &[&'static rustls::SupportedProtocolVersion],
     ticketer: Arc<dyn rustls::server::ProducesTickets>,
+    offer: ClientOffer,
 ) -> Result<ServerConfig, rustls::Error> {
-    let mut config = base_config(certified, alpn, versions)?;
+    let mut config = base_config(certified, alpn, versions, offer)?;
     config.ticketer = ticketer;
     debug_assert!(config.ticketer.enabled(), "a ticket holds its own secret");
     Ok(config)
 }
 
-/// The choices that every encrypted listener shares: the provider, `versions`, no client
-/// certificate, the one certificate, and `alpn`.
+/// The choices that every encrypted listener shares: the provider, `versions`, the client
+/// certificate of `offer`, the one certificate, and `alpn`.
 fn base_config(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
     versions: &[&'static rustls::SupportedProtocolVersion],
+    offer: ClientOffer,
 ) -> Result<ServerConfig, rustls::Error> {
     // Named rather than taken from the process, because a provider another crate installed need not
     // be ring.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(versions)?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+    let algorithms = provider.signature_verification_algorithms;
+    let versioned =
+        ServerConfig::builder_with_provider(provider).with_protocol_versions(versions)?;
+    let clients = match offer {
+        ClientOffer::Off => versioned.with_no_client_auth(),
+        ClientOffer::On => {
+            versioned.with_client_cert_verifier(Arc::new(ClientKeys::new(algorithms)))
+        }
+    };
+    let mut config =
+        clients.with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = alpn;
     Ok(config)
 }
@@ -566,7 +598,10 @@ fn challenge_for(hello: &rustls::server::ClientHello<'_>, challenges: &Challenge
 /// version that is neither TLS 1.2 nor TLS 1.3, which this listener never agrees.
 ///
 /// The facts come from the handshake that this server ran, never from what the peer or a relay
-/// claims. The listener asks for no client certificate, so the session holds no client key.
+/// claims. The client key is the pin of the leaf that the client proved that it holds, on a full
+/// handshake, or that the session it resumed holds: rustls restores the chain of a stored session,
+/// which this server wrote and the client never sees. A listener that asks for no certificate
+/// gives no key.
 pub(crate) fn session_of(connection: &rustls::ServerConnection) -> Option<pipeline::Session> {
     let version = match connection.protocol_version()? {
         rustls::ProtocolVersion::TLSv1_3 => pipeline::TlsVersion::Tls13,
@@ -579,8 +614,28 @@ pub(crate) fn session_of(connection: &rustls::ServerConnection) -> Option<pipeli
     Some(pipeline::Session {
         version,
         alpn,
-        client_key: None,
+        client_key: leaf_key(connection.peer_certificates()),
     })
+}
+
+/// The pin of the leaf of `chain`, the chain that a client showed: its first certificate. `None`
+/// where there is none.
+pub(crate) fn leaf_key(
+    chain: Option<&[rustls::pki_types::CertificateDer<'static>]>,
+) -> Option<dns_proto::KeyPin> {
+    client_key_of(chain?.first()?)
+}
+
+/// The pin of the key of `leaf`: the SHA-256 digest of its SubjectPublicKeyInfo, with the outer
+/// SEQUENCE, as RFC 7469 takes it. webpki reads the certificate, the parse that rustls makes of
+/// every certificate. `None` where it does not read, which no leaf that [`ClientKeys`] passed does.
+pub(crate) fn client_key_of(
+    leaf: &rustls::pki_types::CertificateDer<'_>,
+) -> Option<dns_proto::KeyPin> {
+    use sha2::Digest;
+    let parsed = rustls::server::ParsedCertificate::try_from(leaf).ok()?;
+    let digest = sha2::Sha256::digest(parsed.subject_public_key_info().as_ref());
+    Some(dns_proto::KeyPin::new(digest.into()))
 }
 
 /// Serve a connection whose handshake is done.
@@ -670,7 +725,7 @@ mod tests {
     /// The configuration a listener serves in a test, through the public builder.
     fn served() -> Live {
         Arc::new(ArcSwapOption::from_pointee(
-            server_config(certified()).unwrap(),
+            server_config(certified(), ClientOffer::Off).unwrap(),
         ))
     }
 

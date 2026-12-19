@@ -270,11 +270,14 @@ impl Configurations {
         let failed = |error: rustls::Error| format!("cannot build the TLS configuration: {error}");
         let keys = server::quic::TicketKeys::new();
         let quic = |protocol| {
-            server::quic::crypto_with(key.clone(), protocol, &keys)
+            server::quic::crypto_with(key.clone(), protocol, &keys, server::tls::ClientOffer::Off)
                 .map_err(|error| format!("cannot build the QUIC TLS configuration: {error}"))
         };
         Ok(Self {
-            dot: Arc::new(server::tls::server_config(key.clone()).map_err(failed)?),
+            dot: Arc::new(
+                server::tls::server_config(key.clone(), server::tls::ClientOffer::Off)
+                    .map_err(failed)?,
+            ),
             doh: Arc::new(server::https::server_config(key.clone()).map_err(failed)?),
             management: Arc::new(api::tls::server_config(key.clone()).map_err(failed)?),
             quic: Quic {

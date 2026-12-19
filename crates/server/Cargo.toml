@@ -36,6 +36,9 @@ h2.workspace = true
 rustix = { workspace = true, features = ["net"] }
 # The cache lifetime of a DoH answer, read from its octets (`dns_proto::freshness`).
 dns-proto.workspace = true
+# The pin of a client certificate: the SHA-256 digest of the key of its leaf. The test that the
+# policy of the help page of DoH names the hash of its one style uses it too.
+sha2.workspace = true
 # DNS over QUIC and DNS over HTTP/3: the QUIC endpoint, with the TLS of `rustls` inside its
 # handshake.
 quinn.workspace = true
@@ -74,7 +77,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The tests of a zone transfer read why each one ended from its log line.
 tracing-subscriber.workspace = true
 # The test that the policy of the help page of DoH names the hash of its one style.
-sha2.workspace = true
 base64.workspace = true
 
 [lints]

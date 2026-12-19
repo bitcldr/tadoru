@@ -129,7 +129,13 @@ fn flight(from: &mut Connection, to: &mut Connection) -> bool {
 fn a_ticket_is_sealed_only_after_a_valid_finished() {
     let (certified, root) = testing::another_certified();
     let keys = TicketKeys::new();
-    let crypto = crypto_with(certified, Protocol::Doq, &keys).unwrap();
+    let crypto = crypto_with(
+        certified,
+        Protocol::Doq,
+        &keys,
+        crate::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let store = Received::new();
     let tls = tls_client(root, Arc::clone(&store));
     let tickets = keys.tickets();
@@ -275,7 +281,13 @@ async fn until(ready: impl Fn() -> bool) {
 async fn overlapping_connections_each_have_their_own_view() {
     let (certified, root) = testing::another_certified();
     let keys = TicketKeys::new();
-    let crypto = crypto_with(certified, Protocol::Doq, &keys).unwrap();
+    let crypto = crypto_with(
+        certified,
+        Protocol::Doq,
+        &keys,
+        crate::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = bound.address();
     let live = Live::start(bound, Protocol::Doq, TUNING, Some(Arc::clone(&crypto))).unwrap();
@@ -364,7 +376,13 @@ fn measure_a_configuration_per_connection() {
     }
     let (certified, root) = testing::another_certified();
     let keys = TicketKeys::new();
-    let crypto = crypto_with(certified, Protocol::Doq, &keys).unwrap();
+    let crypto = crypto_with(
+        certified,
+        Protocol::Doq,
+        &keys,
+        crate::tls::ClientOffer::Off,
+    )
+    .unwrap();
     let case = std::env::var("M1").unwrap_or_default();
     match case.as_str() {
         "view" | "template" => {

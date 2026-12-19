@@ -1042,7 +1042,8 @@ fn ticketed_endpoint(certified: rustls::sign::CertifiedKey, keys: &quic::TicketK
         max_streams: 100,
         backlog: 256,
     };
-    let crypto = quic::crypto_with(certified, Protocol::Doq, keys).unwrap();
+    let crypto =
+        quic::crypto_with(certified, Protocol::Doq, keys, crate::tls::ClientOffer::Off).unwrap();
     serving_on(
         quic::server_config(crypto, tuning, Protocol::Doq),
         service(),
@@ -1158,7 +1159,7 @@ async fn a_resumed_session_gets_no_early_data() {
     // The control: the same configuration with early data allowed. rustls offers early data
     // only from its session store and never in a ticket, so the control turns tickets off too.
     let (certified, root) = testing::another_certified();
-    let mut tls = quic::tls_config(certified, Protocol::Doq).unwrap();
+    let mut tls = quic::tls_config(certified, Protocol::Doq, crate::tls::ClientOffer::Off).unwrap();
     tls.max_early_data_size = u32::MAX;
     tls.ticketer = Arc::new(NoTickets);
     let crypto =
@@ -1206,8 +1207,14 @@ async fn a_resumed_session_gets_no_early_data() {
 async fn a_second_handshake_that_fails_is_no_resumption() {
     let (certified, root) = testing::another_certified();
     let keys = quic::TicketKeys::new();
-    let tls = quic::tls_config(certified.clone(), Protocol::Doq).unwrap();
-    let mut refusing = quic::tls_config(certified, Protocol::Doq).unwrap();
+    let tls = quic::tls_config(
+        certified.clone(),
+        Protocol::Doq,
+        crate::tls::ClientOffer::Off,
+    )
+    .unwrap();
+    let mut refusing =
+        quic::tls_config(certified, Protocol::Doq, crate::tls::ClientOffer::Off).unwrap();
     refusing.alpn_protocols = vec![b"other".to_vec()];
     let tuning = quic::Tuning {
         idle_timeout: Duration::from_secs(30),
