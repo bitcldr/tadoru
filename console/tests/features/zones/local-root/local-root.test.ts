@@ -7,9 +7,10 @@ import { test } from "node:test"
 
 import type { LocalRootRow, SecondaryRow, ZoneRow } from "../../../../lib/api/zones.ts"
 import { localRootOf, localRootPanel } from "../../../../features/zones/local-root/local-root.ts"
-import { english } from "../../../helpers.ts"
+import { english, withZone } from "../../../helpers.ts"
 
-// 2026-12-18 12:00:00 UTC, in seconds.
+// 2026-12-18 12:00:00 UTC, in seconds. The panel gives a time in the zone of the browser, so a
+// test that reads one sets the zone to UTC itself.
 const NOON = 1_797_595_200
 
 const SECONDARY: SecondaryRow = {
@@ -66,7 +67,9 @@ test("the serial is that of local_root, also where the serial of the zone differ
 
 test("a withdraw gives its time and the words of the server, and no withdraw gives none", () => {
   const detail = "com. DS failed: the signature expired"
-  assert.deepEqual(panelOf({ withdrawn: { at: NOON, detail } }).withdrawn, { at: "2026-12-18 12:00:00", detail })
+  withZone("UTC", () => {
+    assert.deepEqual(panelOf({ withdrawn: { at: NOON, detail } }).withdrawn, { at: "2026-12-18 12:00:00", detail })
+  })
   assert.equal(panelOf({}).withdrawn, null)
 })
 
@@ -93,10 +96,12 @@ test("each outcome of the last try has its word and its color, and the words of 
         last_try: { at: NOON, outcome: outcome as "failed", transfer: "axfr", detail: "from 170.247.170.2:53" },
       },
     ).lastTry
-  assert.deepEqual(tried("loaded"), {
-    at: "2026-12-18 12:00:00",
-    outcome: { word: { key: "zones.localRoot.tryOf.loaded", values: {} }, color: "pine" },
-    detail: "from 170.247.170.2:53",
+  withZone("UTC", () => {
+    assert.deepEqual(tried("loaded"), {
+      at: "2026-12-18 12:00:00",
+      outcome: { word: { key: "zones.localRoot.tryOf.loaded", values: {} }, color: "pine" },
+      detail: "from 170.247.170.2:53",
+    })
   })
   const colors = ["loaded", "current", "failed", "skipped"].map((outcome) => {
     const last = tried(outcome)

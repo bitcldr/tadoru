@@ -106,7 +106,9 @@ test("formatHour gives the hour of the day, for the axis of a short range", () =
 })
 
 test("formatDay gives the month and the day, for the axis of a long range", () => {
-  assert.equal(formatDay(AT, "en"), "Oct 18")
+  withZone("UTC", () => {
+    assert.equal(formatDay(AT, "en"), "Oct 18")
+  })
 })
 
 test("formatHourOfDate gives the date and the hour, for the tip of a bar", () => {

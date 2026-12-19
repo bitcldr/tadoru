@@ -16,7 +16,7 @@ import {
   TABLE_MEMBERS,
   type TableKey,
 } from "../../../lib/drafts/tables.ts"
-import { readFixture } from "../../helpers.ts"
+import { readFixture, withZone } from "../../helpers.ts"
 
 type Property = { type?: string | string[]; enum?: unknown[]; default?: unknown; items?: unknown }
 
@@ -237,13 +237,14 @@ test("entryOf gives an error for each required member that is empty", () => {
 })
 
 test("an anchor takes its end as a time of the browser and gives it in UTC", () => {
-  // The tests run with TZ=UTC, so the time of the browser is UTC.
-  const before = { suffix: "broken.example", until: "2026-10-25T18:00:00Z" }
-  assert.equal(entryInputs("negative_trust_anchor", before).until, "2026-10-25T18:00")
-  const inputs = { ...entryInputs("negative_trust_anchor"), suffix: "broken.example", until: "2026-10-26T09:30" }
-  assert.deepEqual(entryOf("negative_trust_anchor", inputs), {
-    ok: true,
-    entry: { suffix: "broken.example", until: "2026-10-26T09:30:00Z" },
+  withZone("UTC", () => {
+    const before = { suffix: "broken.example", until: "2026-10-25T18:00:00Z" }
+    assert.equal(entryInputs("negative_trust_anchor", before).until, "2026-10-25T18:00")
+    const inputs = { ...entryInputs("negative_trust_anchor"), suffix: "broken.example", until: "2026-10-26T09:30" }
+    assert.deepEqual(entryOf("negative_trust_anchor", inputs), {
+      ok: true,
+      entry: { suffix: "broken.example", until: "2026-10-26T09:30:00Z" },
+    })
   })
 })
 
@@ -256,9 +257,11 @@ test("entrySummary says where a forward goes, and when an anchor ends", () => {
     key: "settings.table.forwardInsecure",
     values: { to: "192.168.1.1" },
   })
-  assert.deepEqual(entrySummary("negative_trust_anchor", { suffix: "b", until: "2026-10-25T18:00:00Z" }), {
-    key: "settings.table.until",
-    values: { time: "2026-10-25 18:00" },
+  withZone("UTC", () => {
+    assert.deepEqual(entrySummary("negative_trust_anchor", { suffix: "b", until: "2026-10-25T18:00:00Z" }), {
+      key: "settings.table.until",
+      values: { time: "2026-10-25 18:00" },
+    })
   })
   assert.deepEqual(entrySummary("negative_trust_anchor", { suffix: "b" }), {
     key: "settings.table.untilUnknown",
@@ -279,14 +282,16 @@ test("entryOf of an entry as the server reads it, with no change, gives the same
 })
 
 test("entryOf keeps the end of an anchor as it came when the instant is the same", () => {
-  const read = { suffix: "broken.example.", until: "2026-10-25T18:00:30Z", note: null, probe: true }
-  const inputs = entryInputs("negative_trust_anchor", read)
-  assert.equal(inputs.until, "2026-10-25T18:00:30")
-  assert.deepEqual(entryOf("negative_trust_anchor", inputs, read), { ok: true, entry: read })
-  const changed = { ...inputs, until: "2026-10-25T19:00" }
-  assert.deepEqual(entryOf("negative_trust_anchor", changed, read), {
-    ok: true,
-    entry: { ...read, until: "2026-10-25T19:00:00Z" },
+  withZone("UTC", () => {
+    const read = { suffix: "broken.example.", until: "2026-10-25T18:00:30Z", note: null, probe: true }
+    const inputs = entryInputs("negative_trust_anchor", read)
+    assert.equal(inputs.until, "2026-10-25T18:00:30")
+    assert.deepEqual(entryOf("negative_trust_anchor", inputs, read), { ok: true, entry: read })
+    const changed = { ...inputs, until: "2026-10-25T19:00" }
+    assert.deepEqual(entryOf("negative_trust_anchor", changed, read), {
+      ok: true,
+      entry: { ...read, until: "2026-10-25T19:00:00Z" },
+    })
   })
 })
 

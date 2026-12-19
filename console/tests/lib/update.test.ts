@@ -1,12 +1,12 @@
 // What the update check found, as the part of the popup of the status icon: lib/update.ts, and
-// its words. The rendered part is in tests/features/overview/health-status.test.tsx. The tests
-// run with TZ=UTC, so a time of the server reads the same on every machine.
+// its words. The rendered part is in tests/features/overview/health-status.test.tsx. A test that
+// reads a time sets the zone to UTC itself, so the time reads the same on every machine.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Info, Update } from "../../lib/api/info.ts"
 import { isPrerelease, newerRelease, releaseUrl, updatePart } from "../../lib/update.ts"
-import { english, laterWord } from "../helpers.ts"
+import { english, laterWord, withZone } from "../helpers.ts"
 
 // The words of the part. Each row is a key of common.json and its English text. A change of a word
 // changes this table and common.json together.
@@ -132,34 +132,45 @@ test("waiting says that the first check is still to come", () => {
 })
 
 test("a good check with a newer release names it, with its link and the time of the check", () => {
-  assert.deepEqual(updatePart(info(NEWER)), {
-    main: p("update.newer", { latest: "1.2.0", version: "0.1.0" }),
-    link: { href: URL_120, phrase: p("update.notes", { latest: "1.2.0" }) },
-    notes: [p("update.checked", { time: "2026-11-25 10:14" })],
+  withZone("UTC", () => {
+    assert.deepEqual(updatePart(info(NEWER)), {
+      main: p("update.newer", { latest: "1.2.0", version: "0.1.0" }),
+      link: { href: URL_120, phrase: p("update.notes", { latest: "1.2.0" }) },
+      notes: [p("update.checked", { time: "2026-11-25 10:14" })],
+    })
   })
 })
 
 test("a newer pre-release says so, and its note defines the word", () => {
-  assert.deepEqual(updatePart(info({ ...NEWER, latest: "1.3.0-rc.1", url: URL_RC })), {
-    main: p("update.newerPre", { latest: "1.3.0-rc.1", version: "0.1.0" }),
-    link: { href: URL_RC, phrase: p("update.notes", { latest: "1.3.0-rc.1" }) },
-    notes: [p("update.preNote"), p("update.checked", { time: "2026-11-25 10:14" })],
+  withZone("UTC", () => {
+    assert.deepEqual(updatePart(info({ ...NEWER, latest: "1.3.0-rc.1", url: URL_RC })), {
+      main: p("update.newerPre", { latest: "1.3.0-rc.1", version: "0.1.0" }),
+      link: { href: URL_RC, phrase: p("update.notes", { latest: "1.3.0-rc.1" }) },
+      notes: [p("update.preNote"), p("update.checked", { time: "2026-11-25 10:14" })],
+    })
   })
 })
 
 test("a good check with no newer release says that none is newer", () => {
-  assert.deepEqual(updatePart(info({ state: "ok", checked_at: CHECKED, newer: false })), {
-    main: p("update.none", { version: "0.1.0" }),
-    link: null,
-    notes: [p("update.checked", { time: "2026-11-25 10:14" })],
+  withZone("UTC", () => {
+    assert.deepEqual(updatePart(info({ state: "ok", checked_at: CHECKED, newer: false })), {
+      main: p("update.none", { version: "0.1.0" }),
+      link: null,
+      notes: [p("update.checked", { time: "2026-11-25 10:14" })],
+    })
   })
 })
 
 test("a failed check that keeps a newer release names it, when the check found it, and the reason", () => {
-  assert.deepEqual(updatePart(info(KEPT)), {
-    main: p("update.newer", { latest: "1.2.0", version: "0.1.0" }),
-    link: { href: URL_120, phrase: p("update.notes", { latest: "1.2.0" }) },
-    notes: [p("update.foundThen", { good: "2026-11-24 10:14", time: "2026-11-25 10:14" }), p("update.reason.timeout")],
+  withZone("UTC", () => {
+    assert.deepEqual(updatePart(info(KEPT)), {
+      main: p("update.newer", { latest: "1.2.0", version: "0.1.0" }),
+      link: { href: URL_120, phrase: p("update.notes", { latest: "1.2.0" }) },
+      notes: [
+        p("update.foundThen", { good: "2026-11-24 10:14", time: "2026-11-25 10:14" }),
+        p("update.reason.timeout"),
+      ],
+    })
   })
 })
 
@@ -170,19 +181,23 @@ test("a kept pre-release gets the words of a pre-release too", () => {
 })
 
 test("a failed check that keeps no newer release names the time of the good check", () => {
-  const update: Update = { state: "failed", checked_at: CHECKED, good_at: GOOD, newer: false, reason: "limit" }
-  assert.deepEqual(updatePart(info(update)), {
-    main: p("update.noneThen", { version: "0.1.0", time: "2026-11-24 10:14" }),
-    link: null,
-    notes: [p("update.failedLast", { time: "2026-11-25 10:14" }), p("update.reason.limit")],
+  withZone("UTC", () => {
+    const update: Update = { state: "failed", checked_at: CHECKED, good_at: GOOD, newer: false, reason: "limit" }
+    assert.deepEqual(updatePart(info(update)), {
+      main: p("update.noneThen", { version: "0.1.0", time: "2026-11-24 10:14" }),
+      link: null,
+      notes: [p("update.failedLast", { time: "2026-11-25 10:14" }), p("update.reason.limit")],
+    })
   })
 })
 
 test("a failed check with no good check gives the time and the reason", () => {
-  assert.deepEqual(updatePart(info({ state: "failed", checked_at: CHECKED, reason: "unavailable" })), {
-    main: p("update.failed", { time: "2026-11-25 10:14" }),
-    link: null,
-    notes: [p("update.reason.unavailable")],
+  withZone("UTC", () => {
+    assert.deepEqual(updatePart(info({ state: "failed", checked_at: CHECKED, reason: "unavailable" })), {
+      main: p("update.failed", { time: "2026-11-25 10:14" }),
+      link: null,
+      notes: [p("update.reason.unavailable")],
+    })
   })
 })
 
@@ -192,17 +207,19 @@ test("a reason of a newer server shows its word", () => {
 })
 
 test("a time that the answer does not give drops its note, and the console guesses none", () => {
-  assert.deepEqual(updatePart(info({ ...NEWER, checked_at: undefined }))?.notes, [])
-  assert.deepEqual(updatePart(info({ state: "ok", newer: false }))?.notes, [])
-  assert.deepEqual(updatePart(info({ state: "failed", reason: "connect" })), {
-    main: p("update.failedPlain"),
-    link: null,
-    notes: [p("update.reason.connect")],
+  withZone("UTC", () => {
+    assert.deepEqual(updatePart(info({ ...NEWER, checked_at: undefined }))?.notes, [])
+    assert.deepEqual(updatePart(info({ state: "ok", newer: false }))?.notes, [])
+    assert.deepEqual(updatePart(info({ state: "failed", reason: "connect" })), {
+      main: p("update.failedPlain"),
+      link: null,
+      notes: [p("update.reason.connect")],
+    })
+    const kept = updatePart(info({ ...KEPT, good_at: undefined }))
+    assert.deepEqual(kept?.notes, [p("update.failedLast", { time: "2026-11-25 10:14" }), p("update.reason.timeout")])
+    const none = updatePart(info({ state: "failed", checked_at: CHECKED, newer: false, reason: "limit" }))
+    assert.deepEqual(none?.main, p("update.none", { version: "0.1.0" }))
   })
-  const kept = updatePart(info({ ...KEPT, good_at: undefined }))
-  assert.deepEqual(kept?.notes, [p("update.failedLast", { time: "2026-11-25 10:14" }), p("update.reason.timeout")])
-  const none = updatePart(info({ state: "failed", checked_at: CHECKED, newer: false, reason: "limit" }))
-  assert.deepEqual(none?.main, p("update.none", { version: "0.1.0" }))
 })
 
 test("a newer release with no latest gives no part, because the part cannot name it", () => {
@@ -228,10 +245,12 @@ test("the field of the server decides: a plain tag that the server flags gives t
 })
 
 test("the field of the server decides: a tag with a - that the server does not flag gives no pre-release words", () => {
-  const plain = { ...NEWER, latest: "1.3.0-rc.1", url: URL_RC, prerelease: false }
-  assert.equal(updatePart(info(plain))?.main.key, "update.newer")
-  assert.deepEqual(updatePart(info(plain))?.notes, [p("update.checked", { time: "2026-11-25 10:14" })])
-  assert.equal(newerRelease(info(plain))?.prerelease, false)
+  withZone("UTC", () => {
+    const plain = { ...NEWER, latest: "1.3.0-rc.1", url: URL_RC, prerelease: false }
+    assert.equal(updatePart(info(plain))?.main.key, "update.newer")
+    assert.deepEqual(updatePart(info(plain))?.notes, [p("update.checked", { time: "2026-11-25 10:14" })])
+    assert.equal(newerRelease(info(plain))?.prerelease, false)
+  })
 })
 
 test("a kept release of a failed check takes the field too", () => {

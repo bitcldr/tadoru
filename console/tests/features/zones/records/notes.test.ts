@@ -38,7 +38,7 @@ import {
 } from "../../../../features/zones/records/records-draft.ts"
 import { changedLines } from "../../../../features/zones/records/row-marks.ts"
 import { reviewHelpKey, reviewRows } from "../../../../features/zones/records/review-rows.ts"
-import { english } from "../../../helpers.ts"
+import { english, withZone } from "../../../helpers.ts"
 
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"
@@ -215,19 +215,23 @@ test("noteErrors stops the carry of a time in the past, and a change of the note
 })
 
 test("noteErrors judges a new time: one minute ago, past the year 9999, and one that is to come", () => {
-  const ago = { kind: "set", text: expiryFieldText(NOW - 60) } as const
-  assert.equal(
-    noteErrors(notesOfLine(BARE), { comment: "", expiry: ago }, false, NOW).expiry?.key,
-    "zones.notes.expiryPast",
-  )
-  const far = { kind: "set", text: "10000-01-01T00:00" } as const
-  assert.equal(
-    noteErrors(notesOfLine(BARE), { comment: "", expiry: far }, false, NOW).expiry?.key,
-    "zones.notes.expiryFar",
-  )
-  const soon = { kind: "set", text: expiryFieldText(NOW + 3600) } as const
-  assert.deepEqual(noteErrors(notesOfLine(BARE), { comment: "", expiry: soon }, false, NOW), {})
-  assert.ok(MAX_EXPIRY < (expirySeconds(far.text) ?? 0))
+  // The field holds a time of the browser, and the last second of 9999 is in UTC, so the
+  // test sets the zone to UTC.
+  withZone("UTC", () => {
+    const ago = { kind: "set", text: expiryFieldText(NOW - 60) } as const
+    assert.equal(
+      noteErrors(notesOfLine(BARE), { comment: "", expiry: ago }, false, NOW).expiry?.key,
+      "zones.notes.expiryPast",
+    )
+    const far = { kind: "set", text: "10000-01-01T00:00" } as const
+    assert.equal(
+      noteErrors(notesOfLine(BARE), { comment: "", expiry: far }, false, NOW).expiry?.key,
+      "zones.notes.expiryFar",
+    )
+    const soon = { kind: "set", text: expiryFieldText(NOW + 3600) } as const
+    assert.deepEqual(noteErrors(notesOfLine(BARE), { comment: "", expiry: soon }, false, NOW), {})
+    assert.ok(MAX_EXPIRY < (expirySeconds(far.text) ?? 0))
+  })
 })
 
 test("a time whose text is the text of the read keeps the read to the second", () => {
