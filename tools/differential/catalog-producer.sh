@@ -3,8 +3,9 @@
 # members, and this server is their consumer, with two zones of the kind secondary_catalog. run.sh
 # reads this file after bind-primary.sh and catalog-consumer.sh, whose helpers it takes, and calls
 # catalog_producer once the options are known. It needs the variables of run.sh: here, BINARY,
-# OURS, THEIRS, BASE, IMAGE, CONTAINER, SCRATCH, PID, leave, WAIT, and PRODUCER_RUN: empty for the
-# whole run, `scope` for the control. tools/differential/README.md says what each step checks.
+# OURS, THEIRS, SECOND, BASE, IMAGE, CONTAINER, SCRATCH, PID, SECOND_PID, names, leave, WAIT, and
+# PRODUCER_RUN: empty for the whole run, `scope` for the control, `cross` for the cross-check.
+# tools/differential/README.md says what each step checks.
 
 # The two catalogs of BIND, by name, and the zones of this server that consume them.
 PC_CAT=catalog.invalid
@@ -415,8 +416,127 @@ pc_scope_control() {
 	echo "out-of-scope, and named it in refused."
 }
 
+# The cross-check: this server is the producer of catalog.invalid, as in --catalog-consumer, and
+# BIND and a second scratch server both consume it. Both must make the same members.
+
+# The JSON of a zone of the second server, and a value of a dotted path of it.
+second_row() {
+	curl -s --max-time 5 --unix-socket "$SCRATCH/second/run/api.sock" "http://localhost/api/zones/$1" || true
+}
+second_field() { second_row "$1" | python3 -I -c "$pick" "$2"; }
+
+# The configuration of the second server: config/. alone, so it holds no zone of the fixture, with
+# one secondary catalog zone of the catalog of this server.
+write_second_config() {
+	local root=$SCRATCH/second node
+	mkdir -p "$root/config/zones/catalog-ours" "$root/state" "$root/run"
+	cp -R "$here/config/." "$root/config/"
+	node=$root/config/node.toml
+	sed -i.orig "s/^listen = .*/listen = [\"127.0.0.1:$SECOND\"]/" "$node"
+	rm -f "$node.orig"
+	grep -q "^listen = \[\"127.0.0.1:$SECOND\"\]$" "$node" || die "the listen line of the second server did not take the port"
+	printf 'outbound_addresses = ["127.0.0.1"]\nclock_grace_minutes = 0\n' >>"$node"
+	{
+		echo "name = \"$CAT\""
+		echo 'kind = "secondary_catalog"'
+		echo "primaries = [\"127.0.0.1:$OURS\"]"
+		# Not ".": the names are under test., which this server answers as a name of special use,
+		# and "." takes no name that this server covers already.
+		echo "member_names = ${CROSS_SCOPE:-[\"example.test\", \"joined.test\"]}"
+	} >"$root/config/zones/catalog-ours/zone.toml"
+}
+
+# What a failure prints of the second server: its log, and the report of its catalog.
+second_failure() {
+	echo "--- the second server" >&2
+	tail -30 "$SCRATCH/second.log" >&2 || true
+	echo "--- catalog-ours: state $(second_field catalog-ours catalog.state) ($(second_field catalog-ours catalog.reason)), last sync $(second_field catalog-ours catalog.last_sync.outcome)" >&2
+}
+
+# Whether both consumers answer the SOA of a zone with AA set.
+both_hold() { holds "$THEIRS" "$1" && holds "$SECOND" "$1"; }
+
+# Whether neither consumer holds a zone: BIND refuses it, and the second server answers it with no
+# AA. The names are under test., which the second server answers itself with NXDOMAIN.
+neither_holds() {
+	bind_runs
+	kill -0 "$SECOND_PID" 2>/dev/null || fail "the second server stopped"
+	status_is "$THEIRS" "$1" REFUSED && status_is "$SECOND" "$1" NXDOMAIN && ! holds "$SECOND" "$1"
+}
+
+# Wait before the join: 33 seconds after the last round of NOTIFY of this server, and 61 seconds
+# after the last sync of the second server where it applied or its outcome is not known.
+cross_pace() {
+	local outcome at left
+	catalog_pace
+	outcome=$(second_field catalog-ours catalog.last_sync.outcome)
+	case "$outcome" in
+	applied | unknown) ;;
+	*) return 0 ;;
+	esac
+	at=$(second_field catalog-ours catalog.last_sync.at)
+	[ -n "$at" ] || return 0
+	left=$((at + PC_GAP - $(date +%s)))
+	[ "$left" -le 0 ] || sleep "$left"
+}
+
+catalog_cross() {
+	local name build
+	command -v curl >/dev/null || die "curl is needed to change this server over its socket"
+	[ "$SECOND" != "$OURS" ] && [ "$SECOND" != "$THEIRS" ] || die "--second is a port of the other servers of the run"
+	answers "$SECOND" && die "something already answers on 127.0.0.1:$SECOND. Stop it, or move the port"
+	# One catalog alone, which notifies both consumers.
+	CATALOG_IDS=("$CAT_ID")
+	CATALOG_NAMES=("$CAT")
+	CATALOG_NOTIFY="\"127.0.0.1:$THEIRS\", \"127.0.0.1:$SECOND\""
+	write_catalog_config
+	write_catalog_conf "$SCRATCH/named.conf"
+	write_second_config
+	build=(docker build -q -t "$IMAGE")
+	[ -n "$BASE" ] && build+=(--build-arg "BASE=$BASE")
+	"${build[@]}" "$here/bind" >/dev/null || die "the image of BIND did not build"
+
+	# This server first, then both consumers, so their first transfers find it.
+	"$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
+		--runtime-dir "$SCRATCH/run" >"$SCRATCH/tadoru.log" 2>&1 &
+	PID=$!
+	wait_for 20 holds "$OURS" "$CAT" || fail "this server did not serve $CAT"
+	docker run -d --name "$CONTAINER" --network host --cap-add SYS_PTRACE \
+		-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" "$IMAGE" -4 >/dev/null ||
+		die "BIND did not start"
+	"$BINARY" --config-dir "$SCRATCH/second/config" --state-dir "$SCRATCH/second/state" \
+		--runtime-dir "$SCRATCH/second/run" >"$SCRATCH/second.log" 2>&1 &
+	SECOND_PID=$!
+	LAST_CHANGE=$(date +%s)
+
+	for name in "${names[@]}"; do
+		wait_for "$WAIT" both_hold "$name" || {
+			second_failure
+			fail "BIND and the second server did not both make $name within $WAIT seconds"
+		}
+		echo "BIND and the second server: made $name from $CAT"
+	done
+	wait_for 5 neither_holds "$JOINED" || fail "a consumer holds $JOINED before its join"
+	cross_pace
+	patch_zone "$JOINED_ID" "{\"catalog\": \"$CAT_ID\"}"
+	wait_for "$CATALOG_WAIT" both_hold "$JOINED" || {
+		second_failure
+		fail "BIND and the second server did not both make $JOINED within $CATALOG_WAIT seconds of the join"
+	}
+	echo "BIND and the second server: made $JOINED $(($(date +%s) - LAST_CHANGE)) whole seconds after the join"
+	catalog_loopback
+	sh -c "$snapshot" sh "$SECOND_PID" | python3 "$here/sockets.py" --who "the second server" --expect "$SECOND" ||
+		fail "the second server listens beyond loopback, or not on 127.0.0.1:$SECOND"
+	kill -0 "$PID" 2>/dev/null || { cat "$SCRATCH/tadoru.log" >&2; die "this server stopped"; }
+	echo "BIND and the second server made the same members from the catalog of this server."
+}
+
 catalog_producer() {
 	local build
+	if [ "$PRODUCER_RUN" = cross ]; then
+		catalog_cross
+		return
+	fi
 	command -v nsupdate >/dev/null || die "nsupdate is needed to change the catalogs of BIND"
 	command -v curl >/dev/null || die "curl is needed to read this server over its socket"
 	write_producer_config

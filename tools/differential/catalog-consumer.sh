@@ -11,6 +11,11 @@ CAT_ID=catalog
 CAT=catalog.invalid
 CAT2_ID=catalog2
 CAT2=catalog2.invalid
+# The catalogs that this server makes, and the targets of their NOTIFY. --catalog-cross makes the
+# first alone, and notifies both of its consumers.
+CATALOG_IDS=("$CAT_ID" "$CAT2_ID")
+CATALOG_NAMES=("$CAT" "$CAT2")
+CATALOG_NOTIFY="\"127.0.0.1:$THEIRS\""
 # The zone of the scratch that joins the first catalog and leaves it again.
 JOINED_ID=joined-test
 JOINED=joined.test
@@ -95,13 +100,13 @@ write_catalog_conf() {
 		echo '    allow-query { any; };'
 		echo '    allow-new-zones yes;'
 		echo '    catalog-zones {'
-		for name in "$CAT" "$CAT2"; do
+		for name in "${CATALOG_NAMES[@]}"; do
 			echo "        zone \"$name\" default-primaries { 127.0.0.1 port $OURS; } in-memory yes;"
 		done
 		echo '    };'
 		echo '};'
 		echo 'controls { };'
-		for name in "$CAT" "$CAT2"; do
+		for name in "${CATALOG_NAMES[@]}"; do
 			echo "zone \"$name\" { type secondary; primaries { 127.0.0.1 port $OURS; }; };"
 		done
 	} >"$1"
@@ -123,12 +128,12 @@ write_catalog_config() {
 		die "config/node.toml names outbound_addresses already"
 	echo 'outbound_addresses = ["127.0.0.1"]' >>"$SCRATCH/config/node.toml"
 
-	for id in "$CAT_ID" "$CAT2_ID"; do
+	for id in "${CATALOG_IDS[@]}"; do
 		mkdir -p "$SCRATCH/config/zones/$id"
 		{
 			[ "$id" = "$CAT_ID" ] && echo "name = \"$CAT\"" || echo "name = \"$CAT2\""
 			echo 'kind = "catalog"'
-			echo "notify = [\"127.0.0.1:$THEIRS\"]"
+			echo "notify = [$CATALOG_NOTIFY]"
 			# The control gives the first catalog no rule, so BIND cannot transfer it.
 			if [ "$id" != "$CAT_ID" ] || [ "$CATALOG_RUN" != refused ]; then
 				echo

@@ -1147,6 +1147,9 @@ jobs:
       - name: Check that this server refuses a member outside its member names
         run: ./tools/differential/run.sh --catalog-producer-control
 
+      - name: Check that BIND and a second server make the same members of a catalog of this server
+        run: ./tools/differential/run.sh --catalog-cross
+
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
     name: the tests at the bound of a config root

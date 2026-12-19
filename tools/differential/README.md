@@ -244,6 +244,7 @@ SOA of each member with REFUSED for 30 seconds. The exit status is 0 where it do
 ```bash
 ./tools/differential/run.sh --catalog-producer
 ./tools/differential/run.sh --catalog-producer-control
+./tools/differential/run.sh --catalog-cross
 ```
 
 `--catalog-producer` turns `--catalog-consumer` round. BIND is the primary of two catalog zone files of the scratch,
@@ -283,6 +284,17 @@ seconds from it.
 the three members in scope, not `outside.test`, and name it in `refused` as `out-of-scope`. The exit status is 0 where it
 does.
 
+`--catalog-cross` is the cross-check of the two sides. This server is the producer of `catalog.invalid`, as in
+`--catalog-consumer`, and it makes no second catalog, so one catalog alone notifies. BIND consumes it on
+127.0.0.1:THEIRS, and a second scratch server consumes it on 127.0.0.1:SECOND, 5302, with a secondary catalog zone of
+`member_names` `example.test` and `joined.test`. The second server copies `config/.` alone, and its `node.toml` sets
+`outbound_addresses` and `clock_grace_minutes = 0`. `member_names` is not `.`, because `.` takes no name that this server
+covers already, and it answers the names under `test.` itself, as a name of special use. The catalog notifies both
+consumers. Both are judged the same way, by AA for the SOA of a name. Within 30 seconds, both answer each member. Before
+the join, BIND refuses `joined.test`, and the second server answers it with no AA. The join waits 33 seconds after the last
+round of NOTIFY of this server, and 61 seconds after the last sync of the second server. Within 10 seconds of the join,
+both answer `joined.test`. All three servers listen on loopback alone. A run takes about a minute.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -305,7 +317,7 @@ records file, and holds it to what the zone reader finds.
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
-| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary` and `--catalog-consumer`, and refuses beyond loopback |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary` and the catalog forms, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |

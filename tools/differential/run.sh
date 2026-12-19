@@ -12,7 +12,8 @@
 #   --binary PATH   the tadoru to run. Default target/release/tadoru
 #   --ours PORT     where this server answers on 127.0.0.1. Default 5300
 #   --theirs PORT   where BIND answers on 127.0.0.1. Default 5301
-#   --second PORT   where the second BIND of --bind-primary answers on 127.0.0.1. Default 5302
+#   --second PORT   where the second BIND of --bind-primary, or the second server of --catalog-cross,
+#                   answers on 127.0.0.1. Default 5302
 #   --base IMAGE    the image BIND is installed on. Default the Debian of bind/Dockerfile
 #   --exports       BIND serves what `tadoru zone export` prints for each zone, rather than the
 #                   files. named-checkzone reads each export, and it must warn about nothing that
@@ -82,6 +83,10 @@
 #                   The control of --catalog-producer: the catalog of BIND lists a zone outside
 #                   member_names. This server must make the others, refuse it, and name it in
 #                   refused. The exit status is 0 where it does.
+#   --catalog-cross The cross-check: this server is the producer of a catalog, and BIND on
+#                   127.0.0.1:THEIRS and a second scratch server on 127.0.0.1:SECOND both consume
+#                   it. Both must make each member, and a zone that joins within 10 seconds. It
+#                   takes about a minute, and needs curl.
 #
 # One run takes one form: a second, other form stops the parse.
 #
@@ -160,6 +165,7 @@ while [ $# -gt 0 ]; do
 	--catalog-control) form "$1"; CATALOG=1; CATALOG_RUN=refused; shift ;;
 	--catalog-producer) form "$1"; PRODUCER=1; shift ;;
 	--catalog-producer-control) form "$1"; PRODUCER=1; PRODUCER_RUN=scope; shift ;;
+	--catalog-cross) form "$1"; PRODUCER=1; PRODUCER_RUN=cross; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -217,12 +223,13 @@ done
 
 SCRATCH=$(mktemp -d)
 PID=""
+SECOND_PID=""
 
 # The processes first, then the containers, then the network of the fake root servers, then the
 # scratch directory, each part even where the one before it failed.
 stop() {
 	local pid
-	for pid in "$PID" "$REPLIES_PID"; do
+	for pid in "$PID" "$REPLIES_PID" "$SECOND_PID"; do
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 			kill "$pid" 2>/dev/null || true
 			wait "$pid" 2>/dev/null || true
