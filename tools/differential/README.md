@@ -327,6 +327,58 @@ records, so a transfer takes several messages. BIND gets `transfer-message-size 
   of that key is: BIND logs the TSIG failure of its refresh, and the last try of this server says `tsig-badsig`.
 - Both servers listen on loopback alone.
 
+Then, for each algorithm, the tools of BIND against this server, the denials first. A check of the output of dig asks
+for its lines: the status, AA, and the TSIG record with its algorithm name, its MAC Size and its error. dig and nsupdate
+wait 2 seconds for an answer, and each tool runs under `timeout 30`.
+
+- A query by `dig -y`: NOERROR with AA, signed as the name of the hash, such as `hmac-sha256.` for `hmac-sha256-128`,
+  with the MAC that the key sends, 16 octets there.
+- The AXFR. `tsig/tool.py axfr` asks with no key and under the key of the next algorithm, and each gets REFUSED, the
+  second one signed by that key. Then `dig -y` gets the zone from SOA to SOA, every record, in two messages or more.
+- An update. `nsupdate` with no key gets REFUSED, and `nsupdate -y` adds a record, which this server then answers.
+- BADSIG and BADKEY: `dig -y` with another secret of the key, and with a key that nobody holds. NOTAUTH, with no MAC.
+- BADTIME. `dig -y` under `faketime -f -200` gets a signed answer, inside the fudge of 300 seconds. Under `faketime -f
+  -3600` it gets NOTAUTH and BADTIME, signed, with its own Time Signed and the time of this server in Other Data. The
+  run sets `FAKETIME_DONT_FAKE_MONOTONIC=1`, so the timeouts of dig still hold.
+- BADTRUNC. For each truncated form, `dig -y` sends its short MAC to the full key of the same hash, and gets NOTAUTH
+  and BADTRUNC, with the whole output of the hash as its MAC Size. dig takes no BADTRUNC, so `tsig/tool.py trunc`
+  sends the same short MAC and checks the MAC of the answer: signed by the full key, under the algorithm name of the
+  request.
+
+dig checks the MAC and the time of an answer before its TSIG error, so for each error it prints one line, which the run
+asks for whole:
+
+| Answer | The words of dig 9.20 |
+| ------ | ---------------------- |
+| BADSIG, BADKEY | `;; Couldn't verify signature: tsig indicates error` |
+| BADTIME | `;; Couldn't verify signature: clocks are unsynchronized` |
+| BADTRUNC | `;; Couldn't verify signature: tsig verify failure` |
+
+A MAC that does not check gives `tsig verify failure`, which fails the run, for every answer but BADTRUNC. dig 9.20
+prints those words for every BADTRUNC, also for the BADTRUNC of BIND 9.20, which BIND sends with no MAC. So for
+BADTRUNC the run asks dig for those words, and `tool.py trunc` checks the MAC. `tool.py trunc` also sends the short MAC
+to BIND, whose BADTRUNC must come with no MAC, and a change fails the run.
+
+- The replay. `tsig/tool.py relay` listens on 127.0.0.1:5302 alone, passes each datagram to this server and back, and
+  prints the first query or update that passed. `sockets.py --udp-only` holds it to loopback while it waits. A signed
+  query is captured first, then an update that adds a record. Then the record is deleted. The captured update, sent
+  again, gets NOTAUTH and BADTIME, signed, and so do its octets with another header ID: the replay book of this server
+  holds its MAC. The record stays deleted. The older query, sent again, gets its answer, because a query meets the
+  window of its time alone. `tool.py` checks each MAC itself, by RFC 8945 section 4.3, because dnspython checks only a
+  MAC whose algorithm name is that of its key.
+- NOTIFY in. An update of each zone of BIND brings this server the new serial within 10 seconds, by the NOTIFY of BIND
+  signed by the key and an IXFR. The REFRESH is a day, so the NOTIFY brought it.
+- NOTIFY out. The zone of `hmac-sha512-256` notifies BIND, signed by its `notify_key`. This server spaces its NOTIFY to
+  one address, so it alone notifies, and the run waits for the end of its first round before its update. BIND holds
+  the new serial within 10 seconds of the update, and logs the NOTIFY with the key.
+- The wire name of the truncated forms. dig against BIND gets each answer signed as the name of the hash with the short
+  MAC, as from this server. `tsig/tool.py probe` signs a query as dnspython names the form, such as `hmac-sha256-128`:
+  this server answers it, signed under that name, and BIND answers BADKEY with no MAC. So this server signs as the name of the
+  hash, the one name that both take. A change of the answer of BIND fails the run.
+
+A run took 44 seconds here with the release build, and 59 with a dev build. The build of the image of the tools takes
+about a minute the first time.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -349,10 +401,12 @@ records file, and holds it to what the zone reader finds.
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
-| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary` and the catalog forms, and refuses beyond loopback |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms and `--tsig`, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `tsig.sh`       | The keys and the loads of `--tsig`, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `tsig-checks.sh` | The checks of `--tsig` after the loads, which `run.sh` reads after `tsig.sh` |
+| `tsig/tool.py`  | The relay, the replay, the AXFR, the probe and the short MAC (`trunc`) of `--tsig`, on dnspython in the container of BIND |
 | `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 

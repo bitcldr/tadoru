@@ -14,7 +14,8 @@ take a datagram from any address it is bound to. Each must be bound to 127.0.0.0
 socket in another state is a connection this process opened or took, so it is not a listener.
 
 `--expect PORT` also asks for a listener of TCP and one of UDP on 127.0.0.1:PORT, so a snapshot of
-the wrong process, or of none, fails rather than pass with nothing in it.
+the wrong process, or of none, fails rather than pass with nothing in it. With `--udp-only`, it asks
+for the one of UDP alone, for the relay of `run.sh --tsig`, which takes datagrams alone.
 
 The exit status is 0 where every listener is on loopback, and 1 where one is not or where an
 expected one is missing.
@@ -66,6 +67,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--who", required=True, help="the name of the process, for the report")
     parser.add_argument("--expect", type=int, help="a port it must listen on, on 127.0.0.1")
+    parser.add_argument("--udp-only", action="store_true",
+                        help="with --expect, ask for the listener of UDP alone")
     arguments = parser.parse_args()
 
     inodes, rows = snapshot(sys.stdin.read())
@@ -94,7 +97,7 @@ def main():
     missing = []
     if arguments.expect is not None:
         here = ipaddress.ip_address("127.0.0.1")
-        for kind in ("tcp", "udp"):
+        for kind in ("udp",) if arguments.udp_only else ("tcp", "udp"):
             if (kind, here, arguments.expect) not in listeners:
                 missing.append(kind)
                 print(f"{arguments.who} does not listen on "

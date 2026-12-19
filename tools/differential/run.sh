@@ -89,7 +89,11 @@
 #                   key, with primary_key. The keys of the escaped names a\032b.key.test and
 #                   a\"b.key.test, whose clause `tadoru tsig add` prints, must read in BIND as the
 #                   names that this server holds. A key with another secret on each side must load
-#                   nothing. BIND runs from the image of tsig-record/, which adds its tools, and
+#                   nothing. Then, for each algorithm, dig and nsupdate of BIND against this server:
+#                   a query, an AXFR, an update, BADSIG, BADKEY, BADTIME under faketime, BADTRUNC,
+#                   and the replay of a captured update, through a relay on 127.0.0.1:SECOND. Then
+#                   the NOTIFY both ways, and the wire name of the truncated forms. BIND runs from
+#                   the image of tsig-record/, which adds its tools. It takes about 2 minutes, and
 #                   needs curl. tools/differential/README.md has each step.
 #   --catalog-cross The cross-check: this server is the producer of a catalog, and BIND on
 #                   127.0.0.1:THEIRS and a second scratch server on 127.0.0.1:SECOND both consume
@@ -125,6 +129,8 @@ PRODUCER_RUN=""
 TSIG=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
+# The relay of --tsig, a tool in the container of BIND.
+RELAY_PID=""
 # The fake root servers of --local-root, and their network once it is made.
 ROOT_CONTAINERS=("tadoru-differential-root-a-$$" "tadoru-differential-root-b-$$")
 ROOT_NETWORK=""
@@ -239,7 +245,7 @@ SECOND_PID=""
 # scratch directory, each part even where the one before it failed.
 stop() {
 	local pid
-	for pid in "$PID" "$REPLIES_PID" "$SECOND_PID"; do
+	for pid in "$PID" "$REPLIES_PID" "$SECOND_PID" "$RELAY_PID"; do
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 			kill "$pid" 2>/dev/null || true
 			wait "$pid" 2>/dev/null || true
@@ -252,13 +258,15 @@ stop() {
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
 
-# The TSIG keys of this server and of BIND: a run of its own, in tsig.sh, which takes the helpers of
-# bind-primary.sh.
+# The TSIG keys of this server and of BIND: a run of its own, in tsig.sh and tsig-checks.sh, which
+# take the helpers of bind-primary.sh.
 if [ -n "$TSIG" ]; then
 	# shellcheck source=tools/differential/bind-primary.sh
 	. "$here/bind-primary.sh"
 	# shellcheck source=tools/differential/tsig.sh
 	. "$here/tsig.sh"
+	# shellcheck source=tools/differential/tsig-checks.sh
+	. "$here/tsig-checks.sh"
 	tsig_run
 	exit 0
 fi
