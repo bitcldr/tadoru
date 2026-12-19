@@ -3901,6 +3901,14 @@ exist. A client would follow
 one of two answers, or names no rule of this server read, so this server takes the answer from
 nobody and asks the next upstream or name server first.
 
+The recursive mode makes one exception. Some name servers answer one name with two CNAMEs, each to
+a server of their own, and public resolvers follow one of them. Where a name server of the zone
+sends two CNAMEs with two targets at one name, the walk follows the target that comes first in the
+canonical order of names (RFC 4034 section 6.1). It keeps that CNAME alone, so the client gets one
+chain. The order of the records in the answer does not change the choice. Below a DNAME, two
+CNAMEs are still refused. An upstream in the forwarding mode gets no exception, because its answer
+goes to the client as it arrives.
+
 `dig` straight at the upstream shows the answer as it arrives:
 
 ```bash

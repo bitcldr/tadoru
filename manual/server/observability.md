@@ -816,7 +816,7 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_hedged_queries_total`           | counter |        | Questions also sent to a second server because the first was slow    |
 | `dns_below_root_queries_total`       | counter | `purpose` | Queries that the walk sent for a zone below the root, as the query log counts them: `answer` for the question, `lookup` for the address of a name server, `chain` for a DNSSEC key or DS set. More below the table |
 | `dns_lame_answers_total`             | counter |        | Answers from a server that does not hold the zone it was asked about |
-| `dns_unwalkable_answers_total`       | counter | `fault` | Answers from a name server whose alias chain cannot be walked: `ambiguous` for two links at one name, `crowded` for a name that is an alias and owns other data. The next server of the zone is asked |
+| `dns_unwalkable_answers_total`       | counter | `fault` | Answers from a name server whose alias chain cannot be walked: `ambiguous` for two links at one name that the walk cannot choose between, such as two CNAMEs below a DNAME, `crowded` for a name that is an alias and owns other data. The next server of the zone is asked |
 | `dns_all_lame_total`                 | counter |        | Times every server of a zone answered that way                       |
 | `dns_throttled_addresses_total`      | counter |        | Server addresses put to rest for a minute after three silent replies |
 | `dns_case_mismatches_total`          | counter |        | Replies whose question came back in another letter case than sent    |
