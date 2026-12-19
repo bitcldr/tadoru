@@ -130,6 +130,9 @@ const IXFR: u8 = 1;
 const EDNS: u8 = 2;
 const TIGHT_LIMITS: u8 = 4;
 const FIRST_ALONE: u8 = 8;
+const SIGNED: u8 = 0x10;
+const MIDDLE_UNSIGNED: u8 = 0x20;
+const CHANGED_MAC: u8 = 0x40;
 
 /// The whole zone at serial 7 in three messages to `query`, the first with `expire`.
 fn whole(query: &Message<'static>, expire: Option<u32>) -> Vec<Vec<u8>> {
@@ -248,7 +251,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, Holds)> {
             |seen| seen.outcome == Ok(whole_zone()) && !seen.edns && seen.connections == 2,
         ),
         ("cut-inside-frame", input(0, 0, &cut, &[]), |seen| {
-            seen.outcome == Err(TransferError::Unfinished)
+            seen.outcome == Err(Fault::Reader(TransferError::Unfinished))
         }),
         (
             "outside-the-zone",
@@ -261,7 +264,12 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, Holds)> {
                 ]),
                 &[],
             ),
-            |seen| matches!(seen.outcome, Err(TransferError::OutOfZone(_))),
+            |seen| {
+                matches!(
+                    seen.outcome,
+                    Err(Fault::Reader(TransferError::OutOfZone(_)))
+                )
+            },
         ),
         (
             "past-the-records",
@@ -281,7 +289,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, Holds)> {
                 )]),
                 &[],
             ),
-            |seen| matches!(seen.outcome, Err(TransferError::TooLarge(_))),
+            |seen| matches!(seen.outcome, Err(Fault::Reader(TransferError::TooLarge(_)))),
         ),
         (
             "pointer-into-the-id",
@@ -317,10 +325,10 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, Holds)> {
                 [0] => seen.outcome == Ok(whole_zone()),
                 [id] => {
                     seen.outcome
-                        == Err(TransferError::WrongId {
+                        == Err(Fault::Reader(TransferError::WrongId {
                             expected: *id,
                             got: 0,
-                        })
+                        }))
                 }
                 _ => false,
             },
@@ -334,6 +342,36 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, Holds)> {
             "expire-of-three",
             input(EDNS, 0, &framed(&whole_three), &[]),
             |seen| seen.outcome == Ok(whole_zone()) && seen.expire.is_none(),
+        ),
+        (
+            "signed-whole",
+            input(SIGNED | EDNS, 0, &framed(&whole(&axfr, None)), &[]),
+            |seen| seen.outcome == Ok(whole_zone()) && seen.edns && seen.connections == 1,
+        ),
+        (
+            "signed-unsigned-middle",
+            input(
+                SIGNED | MIDDLE_UNSIGNED,
+                0,
+                &framed(&whole(&plain, None)),
+                &[],
+            ),
+            |seen| seen.outcome == Ok(whole_zone()) && seen.connections == 1,
+        ),
+        (
+            "signed-changed-mac",
+            input(SIGNED | CHANGED_MAC, 0, &framed(&whole(&plain, None)), &[]),
+            |seen| seen.outcome == Err(Fault::Tsig(ReplyFault::Mac)) && seen.connections == 1,
+        ),
+        (
+            "signed-formerr-retry",
+            input(
+                SIGNED | EDNS,
+                0,
+                &framed(&[code(&axfr, Rcode::FORMERR)]),
+                &framed(&whole(&plain, None)),
+            ),
+            |seen| seen.outcome == Ok(whole_zone()) && !seen.edns && seen.connections == 2,
         ),
     ]
 }
@@ -381,12 +419,36 @@ fn the_id_of_the_first_query_decides_the_connections() {
         &framed(&whole(&plain, None)),
     );
     let input = Input::read(&data).unwrap();
-    assert_eq!(model(&input, [0x0012; 2]).1, 2);
-    assert_eq!(model(&input, [0x5157; 2]).1, 1);
+    let served = |id| {
+        [
+            Served::unsigned(&input, 0, id),
+            Served::unsigned(&input, 1, id),
+        ]
+    };
+    assert_eq!(model(&input, &served(0x0012)).unwrap().1, 2);
+    assert_eq!(model(&input, &served(0x5157)).unwrap().1, 1);
 }
 
 /// An input shorter than its control bytes is no input of the target.
 #[tokio::test]
 async fn an_input_shorter_than_its_control_is_none() {
     assert!(transfer_in_for_fuzzing(&[2, 0, 0, 0]).await.is_none());
+}
+
+/// A signed input with a frame that the fixture cannot sign, here three octets that are no
+/// message, is no case of the target: the fake could not sign it as a primary does. The same
+/// frames unsigned are a case. Break: a signed input sends such a frame unsigned.
+#[tokio::test]
+async fn a_signed_input_that_the_fixture_cannot_sign_is_no_case() {
+    let frames = framed(&[vec![1, 2, 3]]);
+    assert!(
+        transfer_in_for_fuzzing(&input(SIGNED, 0, &frames, &[]))
+            .await
+            .is_none()
+    );
+    assert!(
+        transfer_in_for_fuzzing(&input(0, 0, &frames, &[]))
+            .await
+            .is_some()
+    );
 }

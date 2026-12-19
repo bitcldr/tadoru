@@ -580,7 +580,8 @@ fn unwritable(primary: SocketAddr, source: dns_proto::ProtoError) -> TransferFai
     })
 }
 
-#[cfg(any(test, fuzzing))]
+// The signed mode of the harness reads the fixture of `tadoru-core`, which a release build lacks.
+#[cfg(any(all(test, debug_assertions), fuzzing))]
 pub(crate) mod fuzzing;
 
 #[cfg(test)]
