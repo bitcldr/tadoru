@@ -112,9 +112,30 @@ impl<T: Send + 'static> Tracking<T> {
     /// Accept `incoming` on an endpoint that runs on this runtime, with `value` tied to the driver
     /// of its connection.
     pub fn accept(&self, incoming: quinn::Incoming, value: T) -> Accepted {
+        self.accept_by(value, || incoming.accept())
+    }
+
+    /// [`Tracking::accept`] on `config`, in place of the configuration that quinn kept at the first
+    /// packet of the attempt. An endpoint whose configuration changed while the attempt waited in
+    /// its queue then starts it on the configuration of now.
+    pub fn accept_with(
+        &self,
+        incoming: quinn::Incoming,
+        config: Arc<quinn::ServerConfig>,
+        value: T,
+    ) -> Accepted {
+        self.accept_by(value, || incoming.accept_with(config))
+    }
+
+    /// The accept of `accept`, with `value` lent to the spawn of its driver.
+    fn accept_by(
+        &self,
+        value: T,
+        accept: impl FnOnce() -> Result<quinn::Connecting, quinn::ConnectionError>,
+    ) -> Accepted {
         let _turn = lock(&self.turn);
         let lent = Lent::new(&self.next, value);
-        let accepted = incoming.accept();
+        let accepted = accept();
         let claimed = lent.claimed();
         match accepted {
             Ok(connecting) if claimed => Accepted::Tracked(connecting),

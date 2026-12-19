@@ -343,3 +343,81 @@ async fn a_chain_at_its_bound_resumes_over_datagrams_out_of_order() {
         relay.task.abort();
     }
 }
+
+/// An attempt that waits in the queue of quinn while the endpoint turns to a configuration that
+/// asks for a client certificate, with new ticket keys, meets that offer at its accept. The client
+/// offers the ticket of a connection before the change, and the endpoint asks it for its
+/// certificate: a full handshake, so the ticket did not resume.
+///
+/// Breaks: `admit` calls `accept`, not `accept_with`. `Live::install` skips the store of the
+/// configuration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_attempt_meets_the_offer_of_its_accept() {
+    let (certified, root) = testing::another_certified();
+    let off = crypto_with(
+        certified.clone(),
+        Protocol::Doq,
+        &TicketKeys::new(),
+        ClientOffer::Off,
+    )
+    .unwrap();
+    let on = crypto_with(
+        certified,
+        Protocol::Doq,
+        &TicketKeys::new(),
+        ClientOffer::On,
+    )
+    .unwrap();
+    let places = Places::new(Limits::SERVED);
+    let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let mut live = Live::start(bound, Protocol::Doq, TUNING, Some(off)).unwrap();
+    tokio::spawn(accept_loop(
+        live.accepting(),
+        Protocol::Doq,
+        DnsService::new(),
+        places.clone(),
+        |connection: quinn::Connection, admission| async move {
+            connection.closed().await;
+            drop(admission);
+        },
+    ));
+    let identity = Identity::made(|_| {});
+    let showing = Showing::new(Some(identity.certified()));
+    let kept = Tickets::new();
+    let tls = client_showing(root, &[b"doq"], &[&rustls::version::TLS13], &showing, &kept);
+    let client = client_of(tls, None);
+
+    let first = bounded(client.connect(address, "example.test").unwrap())
+        .await
+        .unwrap();
+    bounded(async {
+        while kept.received() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    first.close(quinn::VarInt::from_u32(0), b"");
+    assert!(showing.asks().is_empty(), "the endpoint of `Off` asked");
+
+    let (arrived, go) = places.hold_at(Point::Accept);
+    let waiting = tokio::spawn(client.connect(address, "example.test").unwrap());
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(BOUND))
+        .await
+        .unwrap()
+        .expect("the attempt reached its hold");
+    live.install(Some(on));
+    go.send(()).unwrap();
+    let second = bounded(waiting).await.unwrap().unwrap();
+    assert!(
+        kept.taken() >= 1,
+        "the client offered no ticket, so the test proves nothing"
+    );
+    assert_eq!(
+        showing.asks().len(),
+        1,
+        "the waiting attempt resumed, or met no request for a certificate"
+    );
+    second.close(quinn::VarInt::from_u32(0), b"");
+    live.accepting().close(quinn::VarInt::from_u32(0), b"");
+}

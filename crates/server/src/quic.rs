@@ -244,8 +244,9 @@ pub fn tls_config(
 /// rustls hands each ticket to the ticketer of its configuration alone. So each connection gets a
 /// copy of the template of [`tls_config`] whose ticketer is a view of the shared keys of its own
 /// (`tickets::Handshake`). quinn calls [`start_session`](quinn::crypto::ServerConfig::start_session)
-/// once for each connection, on the configuration that its attempt saw at its first packet, so an
-/// install while an attempt waits does not move it to the new certificate.
+/// once for each connection, on the configuration that the accept loop gave its attempt: the one
+/// that the endpoint serves at the accept, so an install while an attempt waits in the queue of
+/// quinn moves it to the new certificate, its offer and its ticket keys.
 pub struct Crypto {
     /// The template of each connection, whose ticketer seals and opens nothing.
     template: Arc<rustls::ServerConfig>,
@@ -482,6 +483,58 @@ fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
 pub struct Listening {
     endpoint: quinn::Endpoint,
     tracking: Arc<Tracking<Arc<Kept>>>,
+    /// The configuration that the endpoint serves, which each store into quinn writes too. quinn
+    /// keeps the configuration of the first packet of an attempt that waits in its queue, so the
+    /// accept loop gives each attempt this one at its accept instead.
+    current: Arc<Current>,
+}
+
+/// The configuration that an endpoint serves, as [`Listening`] shares it with its accept loop:
+/// `None` while the endpoint serves no certificate. A store holds `turn` across the store into
+/// quinn, and so does the check before a Retry, so no Retry goes out after a clear.
+#[derive(Debug)]
+struct Current {
+    config: arc_swap::ArcSwapOption<quinn::ServerConfig>,
+    turn: Mutex<()>,
+}
+
+impl Current {
+    fn new(config: Option<quinn::ServerConfig>) -> Self {
+        Self {
+            config: arc_swap::ArcSwapOption::new(config.map(Arc::new)),
+            turn: Mutex::new(()),
+        }
+    }
+
+    /// The configuration that the next attempt starts on, or `None` where none serves.
+    fn load(&self) -> Option<Arc<quinn::ServerConfig>> {
+        self.config.load_full()
+    }
+
+    /// Send a Retry to `incoming` where a configuration serves, or refuse it where none does.
+    /// A clear that comes during the check waits for the send. `true` where a Retry went out.
+    fn retry(&self, incoming: quinn::Incoming) -> bool {
+        let _turn = lock(&self.turn);
+        if self.config.load().is_none() {
+            incoming.refuse();
+            return false;
+        }
+        // A Retry fails only for an address already proven, which this one is not.
+        if let Err(failed) = incoming.retry() {
+            failed.into_incoming().refuse();
+        }
+        true
+    }
+}
+
+impl Listening {
+    /// Serve `config` on every attempt that the accept loop takes after this, and give quinn the
+    /// same one for the attempts that arrive.
+    fn serve(&self, config: Option<quinn::ServerConfig>) {
+        let _turn = lock(&self.current.turn);
+        self.current.config.store(config.clone().map(Arc::new));
+        self.endpoint.set_server_config(config);
+    }
 }
 
 impl Listening {
@@ -494,6 +547,21 @@ impl Listening {
     pub fn close(&self, code: quinn::VarInt, reason: &[u8]) {
         self.endpoint.close(code, reason);
     }
+
+    /// Whether the accept loop gives the next attempt a configuration, for a test. A build without
+    /// debug assertions holds no such hook, whatever its features.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[must_use]
+    pub fn serves(&self) -> bool {
+        self.current.load().is_some()
+    }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a
+    /// build fail to compile where the gate is lost.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn serves(&self) {}
 }
 
 /// One running endpoint, with the configuration it started on.
@@ -522,8 +590,22 @@ impl Live {
         tuning: Tuning,
         config: Option<quinn::ServerConfig>,
     ) -> Self {
-        // An install keeps this configuration, so migration stays off in it too.
+        // An install keeps this configuration, so migration stays off in it too. quinn and the
+        // accept loop both take it from now on.
         let config = config.map(fixed);
+        endpoint.serve(config.clone());
+        Self {
+            endpoint,
+            protocol,
+            tuning,
+            config,
+        }
+    }
+
+    /// The endpoint, the protocol it serves and the tuning it was built with, on the
+    /// configuration that the endpoint serves already.
+    fn serving(endpoint: Listening, protocol: Protocol, tuning: Tuning) -> Self {
+        let config = endpoint.current.load().map(|config| (*config).clone());
         Self {
             endpoint,
             protocol,
@@ -543,8 +625,8 @@ impl Live {
         crypto: Option<Arc<Crypto>>,
     ) -> io::Result<Self> {
         let config = crypto.map(|crypto| server_config(crypto, tuning, protocol));
-        let endpoint = bound.endpoint(config.clone())?;
-        Ok(Self::new(endpoint, protocol, tuning, config))
+        let endpoint = bound.endpoint(config)?;
+        Ok(Self::serving(endpoint, protocol, tuning))
     }
 
     /// The endpoint, for [`accept`], for its address and for its close.
@@ -569,7 +651,7 @@ impl Live {
     /// configuration was served before.
     pub fn install(&mut self, crypto: Option<Arc<Crypto>>) {
         let Some(crypto) = crypto else {
-            self.endpoint.endpoint.set_server_config(None);
+            self.endpoint.serve(None);
             return;
         };
         let config = match self.config.take() {
@@ -579,9 +661,7 @@ impl Live {
             }
             None => server_config(crypto, self.tuning, self.protocol),
         };
-        self.endpoint
-            .endpoint
-            .set_server_config(Some(config.clone()));
+        self.endpoint.serve(Some(config.clone()));
         self.config = Some(config);
     }
 
@@ -591,9 +671,7 @@ impl Live {
     pub fn retune(&mut self, tuning: Tuning, crypto: Option<Arc<Crypto>>) {
         self.tuning = tuning;
         self.config = crypto.map(|crypto| server_config(crypto, tuning, self.protocol));
-        self.endpoint
-            .endpoint
-            .set_server_config(self.config.clone());
+        self.endpoint.serve(self.config.clone());
     }
 }
 
@@ -681,13 +759,20 @@ impl Bound {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the QUIC endpoint"))?;
         let tracking = Arc::new(Tracking::new(runtime, drivers));
+        // Fixed once, so the copy of the accept loop and the one of quinn are the same.
+        let config = config.map(fixed);
+        let current = Arc::new(Current::new(config.clone()));
         let endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
-            config.map(fixed),
+            config,
             self.socket,
             Arc::clone(&tracking) as Arc<dyn quinn::Runtime>,
         )?;
-        Ok(Listening { endpoint, tracking })
+        Ok(Listening {
+            endpoint,
+            tracking,
+            current,
+        })
     }
 }
 
@@ -774,7 +859,19 @@ pub struct Places {
     /// Set by a test so that the loop cancels the next task of a connection before its first poll.
     #[cfg(test)]
     abort_next: Arc<AtomicBool>,
+    /// Where the next attempt that reaches a point waits, for a test.
+    #[cfg(test)]
+    hold: Arc<Mutex<Option<(Point, Hold)>>>,
     limits: Limits,
+}
+
+/// A hold of one attempt, for a test: the loop says that it arrived, and waits for the word to go,
+/// or for 5 seconds at most.
+#[cfg(test)]
+#[derive(Debug)]
+struct Hold {
+    reached: std::sync::mpsc::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
 }
 
 /// The meeting that a test set, and the check where loops meet.
@@ -785,10 +882,17 @@ type Meeting = Option<(Point, Arc<Meet>)>;
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
-    /// After a read of the latch that found it clear, and before the accept.
+    /// After a read of the latch that found it clear, and before the last load of the
+    /// configuration and the accept.
     Accept,
     /// Before the take of the threshold of a Retry, for an address that nothing proved.
     Threshold,
+    /// Before the first check of an empty configuration and the permit of the client, for an
+    /// address that a Retry proved.
+    Proven,
+    /// Where the threshold sent an address that nothing proved to a Retry, before the last check
+    /// of an empty configuration.
+    Retry,
 }
 
 /// A meeting of `parties` loops, for a test: each waits until all arrived, or for a second at most.
@@ -858,6 +962,8 @@ impl Places {
             meet: Arc::default(),
             #[cfg(test)]
             abort_next: Arc::default(),
+            #[cfg(test)]
+            hold: Arc::default(),
             limits,
         }
     }
@@ -936,6 +1042,38 @@ impl Places {
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(crate) fn meet_at(&self, point: Point, meet: Arc<Meet>) {
         *lock(&self.meet) = Some((point, meet));
+    }
+
+    /// Hold the next attempt that reaches `point`, for a test. The first channel says that it
+    /// arrived, and a send on the second lets it go.
+    #[cfg(test)]
+    pub(crate) fn hold_at(
+        &self,
+        point: Point,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, arrived) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *lock(&self.hold) = Some((point, Hold { reached, go: wait }));
+        (arrived, go)
+    }
+
+    /// Wait at the hold of `point`, where a test set one, once.
+    #[cfg(test)]
+    fn held(&self, point: Point) {
+        let hold = {
+            let mut slot = lock(&self.hold);
+            match slot.take() {
+                Some((at, hold)) if at == point => Some(hold),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some(hold) = hold {
+            let _ = hold.reached.send(());
+            let _ = hold.go.recv_timeout(Duration::from_secs(5));
+        }
     }
 
     /// Wait at the meeting of `point`, where a test set one. The lock of the meeting is let go
@@ -1140,7 +1278,11 @@ pub async fn accept<F, Fut>(
 ///    with the code of excessive load, and it stays among the attempts that weigh on the threshold
 ///    until quinn drops it.
 pub(crate) async fn accept_loop<F, Fut>(
-    Listening { endpoint, tracking }: Listening,
+    Listening {
+        endpoint,
+        tracking,
+        current,
+    }: Listening,
     protocol: Protocol,
     service: DnsService,
     places: Places,
@@ -1158,7 +1300,8 @@ pub(crate) async fn accept_loop<F, Fut>(
 
     while let Some(incoming) = endpoint.accept().await {
         while serving.try_join_next().is_some() {}
-        let Some(admitted) = admit(incoming, protocol, &service, &places, &tracking) else {
+        let Some(admitted) = admit(incoming, protocol, &service, &places, &tracking, &current)
+        else {
             continue;
         };
         let service = service.clone();
@@ -1188,12 +1331,20 @@ struct Admitted {
 
 /// The checks of an attempt before its handshake, in the order of [`accept_loop`], and its accept:
 /// `None` where the attempt was ignored, sent a Retry or refused.
+///
+/// The attempt starts on `current`, the configuration that the endpoint serves at its accept, not
+/// on the one that quinn kept at its first packet. The last load of `current`, right before the
+/// accept, is the bound: an attempt that loads it after a change of the certificate or of the
+/// offer of a client certificate meets the new one. An endpoint that serves none refuses the
+/// attempt, as quinn refuses a new one then, and sends no Retry: the check before a Retry and its
+/// send hold the lock that a clear takes.
 fn admit(
     incoming: quinn::Incoming,
     protocol: Protocol,
     service: &DnsService,
     places: &Places,
     tracking: &Tracking<Arc<Kept>>,
+    current: &Current,
 ) -> Option<Admitted> {
     let transport = protocol.label();
     // A peer in the mapped form is a forged IPv6 source on this IPv6 only socket. It is ignored
@@ -1238,6 +1389,19 @@ fn admit(
     #[cfg(test)]
     if !proven {
         places.met(Point::Threshold);
+        places.held(Point::Threshold);
+    }
+    #[cfg(test)]
+    if proven {
+        places.held(Point::Proven);
+    }
+    // An attempt that waited in the queue while every slot emptied spends no permit of its client
+    // and gets no certificate that the endpoint no longer serves. The Retry and the accept check
+    // again, as the slots can empty after this.
+    if current.load().is_none() {
+        debug!(%client, transport, "refused a connection: the endpoint serves no certificate");
+        incoming.refuse();
+        return None;
     }
     let pressing = match proven {
         // A proven address skips the threshold, but weighs on it for its handshake.
@@ -1248,13 +1412,15 @@ fn admit(
         },
     };
     let Some(pressing) = pressing else {
+        #[cfg(test)]
+        places.held(Point::Retry);
+        if !current.retry(incoming) {
+            debug!(%client, transport, "refused a connection: the endpoint serves no certificate");
+            return None;
+        }
         counter!(telemetry::QUIC_RETRIES).increment(1);
         #[cfg(test)]
         places.retries.fetch_add(1, Ordering::SeqCst);
-        // A Retry fails only for an address already proven, which this one is not.
-        if let Err(failed) = incoming.retry() {
-            failed.into_incoming().refuse();
-        }
         return None;
     };
     // A proven address takes the permit of its client now, so its handshakes count in its cap.
@@ -1280,7 +1446,14 @@ fn admit(
     });
     #[cfg(test)]
     places.met(Point::Accept);
-    let connecting = match tracking.accept(incoming, Arc::clone(&kept)) {
+    #[cfg(test)]
+    places.held(Point::Accept);
+    let Some(config) = current.load() else {
+        debug!(%client, transport, "refused a connection: the endpoint serves no certificate");
+        incoming.refuse();
+        return None;
+    };
+    let connecting = match tracking.accept_with(incoming, config, Arc::clone(&kept)) {
         Accepted::Tracked(connecting) => connecting,
         Accepted::Untracked(connecting) => {
             #[cfg(test)]

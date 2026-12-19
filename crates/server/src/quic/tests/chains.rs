@@ -1,5 +1,5 @@
 //! The chain of resumptions of DoQ and DoH3 as rustls and quinn run it. A ticket is sealed only
-//! after a valid Finished of the client. An attempt keeps the configuration of its first packet.
+//! after a valid Finished of the client. An attempt starts on the configuration of its accept.
 //! Each connection has a view of the ticket keys of its own. And what a configuration per
 //! connection costs, printed and not held.
 
@@ -191,64 +191,179 @@ fn attempt(
     tokio::spawn(client.connect(address, "example.test").unwrap())
 }
 
-/// An attempt that waits for the accept keeps the configuration of its first packet, so a new
-/// certificate does not move it: the client that trusts the first certificate alone finishes.
-/// The counts of sessions are read right after the accept, before the handshake ends, and the
-/// first configuration started the session, the new one none. A new attempt after the change gets
-/// the new certificate. The same holds for an install and for a retune.
+/// What a test changes on the endpoint while an attempt waits.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    /// An install of a new configuration.
+    Install,
+    /// A retune, which installs a new configuration with new limits.
+    Retune,
+    /// An install of none, as when every slot empties.
+    Clear,
+}
+
+/// An endpoint of DoQ on `crypto` that runs the accept loop, with `places`.
+fn admitting(crypto: Arc<Crypto>, places: &Places) -> (Live, SocketAddr) {
+    let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let live = Live::start(bound, Protocol::Doq, TUNING, Some(crypto)).unwrap();
+    tokio::spawn(accept_loop(
+        live.accepting(),
+        Protocol::Doq,
+        DnsService::new(),
+        places.clone(),
+        |connection: quinn::Connection, admission| async move {
+            connection.closed().await;
+            drop(admission);
+        },
+    ));
+    (live, address)
+}
+
+/// Wait on a thread of its own until the attempt reached its hold.
+async fn reached(arrived: std::sync::mpsc::Receiver<()>) {
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("the attempt reached its hold");
+}
+
+/// An attempt that waits in the queue of quinn starts on the configuration that the endpoint
+/// serves at its accept, not on the one of its first packet: the attempt waits at the hold right
+/// before the last load, the test installs, retunes or clears, and then lets it go. A client that
+/// trusts the second certificate alone finishes on the second configuration, and the first starts
+/// no session. After a clear, the attempt is refused.
 ///
-/// Break: `start_session` of the first configuration starts on the one that `Live` holds now,
-/// through a slot that an install and a retune fill. The new configuration counts a session.
-#[tokio::test]
-async fn a_queued_attempt_keeps_the_configuration_of_its_first_packet() {
-    for retune in [false, true] {
-        let (one, one_root) = testing::another_certified();
+/// Breaks: `admit` calls `accept`, not `accept_with`. `admit` loads the configuration before the
+/// hold. `Live::install` skips the store of the configuration. `Live::retune` skips it.
+/// `Live::install` of none skips it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_attempt_starts_on_the_configuration_at_its_accept() {
+    for change in [Change::Install, Change::Retune, Change::Clear] {
+        let (one, _) = testing::another_certified();
         let (two, two_root) = testing::another_certified();
         let first = crypto(one, Protocol::Doq).unwrap();
         let second = crypto(two, Protocol::Doq).unwrap();
-        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let address = bound.address();
-        let mut live = Live::start(bound, Protocol::Doq, TUNING, Some(Arc::clone(&first))).unwrap();
-        let endpoint = live.accepting().endpoint.clone();
-        let take = || tokio::time::timeout(Duration::from_secs(5), endpoint.accept());
-
-        let trusting_one = client(one_root, Protocol::Doq);
-        let waiting = attempt(&trusting_one, address);
-        let incoming = take().await.unwrap().unwrap();
-        assert_eq!((first.started(), second.started()), (0, 0), "{retune}");
-        if retune {
-            live.retune(TUNING, Some(Arc::clone(&second)));
-        } else {
-            live.install(Some(Arc::clone(&second)));
-        }
-        let accepted = incoming.accept().unwrap();
-        assert_eq!(
-            (first.started(), second.started()),
-            (1, 0),
-            "{retune}: the waiting attempt moved"
-        );
-        let served = tokio::spawn(accepted);
-        let connection = tokio::time::timeout(Duration::from_secs(5), waiting)
-            .await
-            .unwrap()
-            .unwrap()
-            .expect("the client of the first certificate did not finish");
-        served.await.unwrap().unwrap();
+        let places = Places::new(Limits::SERVED);
+        let (mut live, address) = admitting(Arc::clone(&first), &places);
+        let (arrived, go) = places.hold_at(Point::Accept);
 
         let trusting_two = client(two_root, Protocol::Doq);
         let waiting = attempt(&trusting_two, address);
-        let accepted = take().await.unwrap().unwrap().accept().unwrap();
-        assert_eq!((first.started(), second.started()), (1, 1), "{retune}");
-        let served = tokio::spawn(accepted);
-        tokio::time::timeout(Duration::from_secs(5), waiting)
+        reached(arrived).await;
+        match change {
+            Change::Install => live.install(Some(Arc::clone(&second))),
+            Change::Retune => live.retune(
+                Tuning {
+                    max_streams: 7,
+                    ..TUNING
+                },
+                Some(Arc::clone(&second)),
+            ),
+            Change::Clear => live.install(None),
+        }
+        go.send(()).unwrap();
+        let connected = tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap()
-            .unwrap()
-            .expect("the client of the new certificate did not finish");
-        served.await.unwrap().unwrap();
-        connection.close(quinn::VarInt::from_u32(0), b"");
+            .unwrap();
+        match change {
+            Change::Install | Change::Retune => {
+                let connection = connected.unwrap_or_else(|error| {
+                    panic!("{change:?}: the waiting attempt kept the old configuration: {error}")
+                });
+                assert_eq!(
+                    (first.started(), second.started()),
+                    (0, 1),
+                    "{change:?}: the waiting attempt started on the old configuration"
+                );
+                connection.close(quinn::VarInt::from_u32(0), b"");
+            }
+            Change::Clear => {
+                let error = connected.expect_err("a cleared endpoint served the attempt");
+                assert!(refused(&error), "{change:?}: {error:?}");
+                assert_eq!(first.started(), 0, "{change:?}");
+            }
+        }
         live.accepting().close(quinn::VarInt::from_u32(0), b"");
     }
+}
+
+/// An attempt from an address that nothing proved, on an endpoint at its threshold of a Retry,
+/// that waits while every slot empties gets no Retry: it is refused. The clear comes before the
+/// threshold, and after the threshold sent the attempt to a Retry. The control keeps the
+/// configuration, and the attempt gets its Retry and connects.
+///
+/// Break: the Retry skips its check of an empty configuration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_on_an_endpoint_with_no_configuration_gets_no_retry() {
+    for (clear, point) in [
+        (true, Point::Threshold),
+        (true, Point::Retry),
+        (false, Point::Retry),
+    ] {
+        let (one, one_root) = testing::another_certified();
+        let first = crypto(one, Protocol::Doq).unwrap();
+        let places = Places::new(Limits {
+            handshakes: 0,
+            ..Limits::SERVED
+        });
+        let (mut live, address) = admitting(first, &places);
+        let (arrived, go) = places.hold_at(point);
+
+        let trusting_one = client(one_root, Protocol::Doq);
+        let waiting = attempt(&trusting_one, address);
+        reached(arrived).await;
+        if clear {
+            live.install(None);
+        }
+        go.send(()).unwrap();
+        let connected = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        if clear {
+            let error = connected.expect_err("a cleared endpoint served the attempt");
+            assert!(refused(&error), "{point:?}: {error:?}");
+            assert_eq!(
+                places.retries_now(),
+                0,
+                "{point:?}: a cleared endpoint sent a Retry"
+            );
+        } else {
+            connected
+                .expect("the control connects after its Retry")
+                .close(quinn::VarInt::from_u32(0), b"");
+            assert_eq!(places.retries_now(), 1, "the control got no Retry");
+        }
+        live.accepting().close(quinn::VarInt::from_u32(0), b"");
+    }
+}
+
+/// A caller that gives the endpoint a configuration with connection migration on: the copy of the
+/// accept loop holds it with migration off, as quinn's does, so `accept_with` cannot turn it on.
+///
+/// Break: `endpoint_counted` stores the configuration of the caller before `fixed`.
+#[tokio::test]
+async fn the_configuration_of_the_accept_keeps_migration_off() {
+    let (certified, _) = testing::another_certified();
+    let mut config = server_config(
+        crypto(certified, Protocol::Doq).unwrap(),
+        TUNING,
+        Protocol::Doq,
+    );
+    config.migration(true);
+    assert!(
+        format!("{config:?}").contains("migration: true"),
+        "the control"
+    );
+    let listening = bind("127.0.0.1:0".parse().unwrap())
+        .unwrap()
+        .endpoint(Some(config))
+        .unwrap();
+    let kept = format!("{:?}", listening.current.load().expect("a configuration"));
+    assert!(kept.contains("migration: false"), "{kept}");
+    listening.close(quinn::VarInt::from_u32(0), b"");
 }
 
 /// A client of DoQ that trusts `root`, with a store of tickets of its own.
@@ -433,4 +548,97 @@ fn measure_a_configuration_per_connection() {
         }
         _ => println!("set M1 to view, template or time"),
     }
+}
+
+/// A `Live` made over an endpoint that serves no configuration gives quinn the configuration that
+/// it gets, as well as the accept loop, so a client connects. With the copy of the accept loop
+/// alone, quinn refuses the first packet.
+///
+/// Break: `Live::new` stores the configuration of the accept loop alone.
+#[tokio::test]
+async fn a_live_over_an_empty_endpoint_serves_its_configuration_to_quinn_too() {
+    let (certified, root) = testing::another_certified();
+    let config = server_config(
+        crypto(certified, Protocol::Doq).unwrap(),
+        TUNING,
+        Protocol::Doq,
+    );
+    let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let listening = bound.endpoint(None).unwrap();
+    let live = Live::new(listening, Protocol::Doq, TUNING, Some(config));
+    tokio::spawn(accept_loop(
+        live.accepting(),
+        Protocol::Doq,
+        DnsService::new(),
+        Places::new(Limits::SERVED),
+        |connection: quinn::Connection, admission| async move {
+            connection.closed().await;
+            drop(admission);
+        },
+    ));
+    assert!(
+        connects(root, address).await,
+        "quinn and the accept loop serve other configurations"
+    );
+    live.accepting().close(quinn::VarInt::from_u32(0), b"");
+}
+
+/// An attempt from an address that a Retry proved, which waits in the queue while every slot
+/// empties, is refused before it takes the permit of its client. So five such attempts leave the
+/// budget of accepted connections of the client, five for a cap of one open connection, whole,
+/// and the next attempt after a new install connects.
+///
+/// Break: `admit` skips its first check of an empty configuration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cleared_endpoint_takes_no_permit_of_a_proven_client() {
+    let service = DnsService::new();
+    service.reload(
+        tadoru_core::Revision::new(1),
+        pipeline::Settings {
+            rates: tadoru_core::RateLimits::off().with_connections(1),
+            ..pipeline::Settings::default()
+        },
+    );
+    let (one, one_root) = testing::another_certified();
+    let first = crypto(one, Protocol::Doq).unwrap();
+    let places = Places::new(Limits {
+        handshakes: 0,
+        ..Limits::SERVED
+    });
+    let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let mut live = Live::start(bound, Protocol::Doq, TUNING, Some(Arc::clone(&first))).unwrap();
+    tokio::spawn(accept_loop(
+        live.accepting(),
+        Protocol::Doq,
+        service,
+        places.clone(),
+        |connection: quinn::Connection, admission| async move {
+            connection.closed().await;
+            drop(admission);
+        },
+    ));
+    let trusting_one = client(one_root.clone(), Protocol::Doq);
+    for round in 0..5 {
+        let (arrived, go) = places.hold_at(Point::Proven);
+        let waiting = attempt(&trusting_one, address);
+        reached(arrived).await;
+        live.install(None);
+        go.send(()).unwrap();
+        let connected = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let error = connected.expect_err("a cleared endpoint served the attempt");
+        assert!(refused(&error), "{round}: {error:?}");
+        live.install(Some(Arc::clone(&first)));
+    }
+    let last = tokio::time::timeout(Duration::from_secs(5), attempt(&trusting_one, address))
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the refused attempts spent the permits of the client");
+    last.close(quinn::VarInt::from_u32(0), b"");
+    live.accepting().close(quinn::VarInt::from_u32(0), b"");
 }
