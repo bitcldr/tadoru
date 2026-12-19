@@ -12,7 +12,8 @@ validates, the zones read as one set, and every question reads.
 ## Run it
 
 You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`, and the
-forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`.
+forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`. `--tsig` needs `curl`, and runs
+nsupdate and faketime in the container of BIND.
 
 ```bash
 cargo build --release --bin tadoru
@@ -295,6 +296,37 @@ the join, BIND refuses `joined.test`, and the second server answers it with no A
 round of NOTIFY of this server, and 61 seconds after the last sync of the second server. Within 10 seconds of the join,
 both answer `joined.test`. All three servers listen on loopback alone. A run takes about a minute.
 
+## TSIG against BIND
+
+```bash
+./tools/differential/run.sh --tsig
+```
+
+`--tsig` holds the TSIG keys of this server (RFC 8945) to BIND 9.20, for each of the nine algorithms of this server:
+`hmac-sha1`, `hmac-sha1-96`, `hmac-sha224`, `hmac-sha256`, `hmac-sha256-128`, `hmac-sha384`, `hmac-sha384-192`,
+`hmac-sha512` and `hmac-sha512-256`. BIND runs from the image of `tsig-record/`, which adds dig, nsupdate, faketime and
+dnspython of the same release to the image of `bind/`, in the network of the host, on 127.0.0.1:5301 alone. Every tool
+of the run runs in that container, as the user of the run. The zones are small zones of the scratch, each with 200 TXT
+records, so a transfer takes several messages. BIND gets `transfer-message-size 4096`.
+
+- The keys. `tsig-keygen` of the image makes a secret for each algorithm, of the length of its hash, and BIND holds
+  each key. `tsig-keygen` takes no truncated name, so `hmac-sha256-128` takes the secret of `hmac-sha256`. This server
+  starts, and `tadoru tsig add --secret-file -` gives it each secret over its socket. So this server reads the base64
+  of `tsig-keygen`, which ends in its padding. The run checks the padding of the secrets of 20, 32 and 64 octets.
+- The escaped names. `tadoru tsig add` makes the keys `a\032b.key.test` and `a\"b.key.test`, and prints the `key`
+  clause of each. BIND gets the clauses as printed, and its zone takes the key name from the clause.
+- The loads. For each algorithm, BIND is a secondary of a zone of this server, and this server a secondary of a zone
+  of BIND with `primary_key`, both under the key of the algorithm. Within 30 seconds each zone loads, at the serial of
+  its primary. BIND logs each transfer in with its TSIG key and two messages or more, and each AXFR out with the key.
+  This server gives one address 6 starts of a transfer a minute, so each secondary zone of BIND sends from an address
+  of its own, `127.0.N.1`, and the rules of this server take `127.0.0.0/8` with the key. This server sends from
+  `outbound_addresses = ["127.0.0.1"]`.
+- The escaped zones load in BIND too, and its log names each key as `a\032b.key.test` and `a\"b.key.test`. BIND
+  signs with the name that it read, and this server takes only the name that it holds, so the two read one name.
+- The wrong key. `wrong.key.test` has one secret here and another in BIND. Once every other zone is in, neither zone
+  of that key is: BIND logs the TSIG failure of its refresh, and the last try of this server says `tsig-badsig`.
+- Both servers listen on loopback alone.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -320,6 +352,7 @@ records file, and holds it to what the zone reader finds.
 | `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary` and the catalog forms, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `tsig.sh`       | The keys and the loads of `--tsig`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 

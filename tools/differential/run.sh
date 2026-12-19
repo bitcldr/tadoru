@@ -83,6 +83,14 @@
 #                   The control of --catalog-producer: the catalog of BIND lists a zone outside
 #                   member_names. This server must make the others, refuse it, and name it in
 #                   refused. The exit status is 0 where it does.
+#   --tsig          This server and BIND, on 127.0.0.1:THEIRS, sign their transfers with a TSIG key for
+#                   each of the nine algorithms of this server. BIND is a secondary of a zone of this
+#                   server under each key, and this server a secondary of a zone of BIND under each
+#                   key, with primary_key. The keys of the escaped names a\032b.key.test and
+#                   a\"b.key.test, whose clause `tadoru tsig add` prints, must read in BIND as the
+#                   names that this server holds. A key with another secret on each side must load
+#                   nothing. BIND runs from the image of tsig-record/, which adds its tools, and
+#                   needs curl. tools/differential/README.md has each step.
 #   --catalog-cross The cross-check: this server is the producer of a catalog, and BIND on
 #                   127.0.0.1:THEIRS and a second scratch server on 127.0.0.1:SECOND both consume
 #                   it. Both must make each member, and a zone that joins within 10 seconds. It
@@ -114,6 +122,7 @@ CATALOG=""
 CATALOG_RUN=""
 PRODUCER=""
 PRODUCER_RUN=""
+TSIG=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
 # The fake root servers of --local-root, and their network once it is made.
@@ -166,6 +175,7 @@ while [ $# -gt 0 ]; do
 	--catalog-producer) form "$1"; PRODUCER=1; shift ;;
 	--catalog-producer-control) form "$1"; PRODUCER=1; PRODUCER_RUN=scope; shift ;;
 	--catalog-cross) form "$1"; PRODUCER=1; PRODUCER_RUN=cross; shift ;;
+	--tsig) form "$1"; TSIG=1; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -241,6 +251,17 @@ stop() {
 }
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
+
+# The TSIG keys of this server and of BIND: a run of its own, in tsig.sh, which takes the helpers of
+# bind-primary.sh.
+if [ -n "$TSIG" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/tsig.sh
+	. "$here/tsig.sh"
+	tsig_run
+	exit 0
+fi
 
 # BIND as the producer of catalogs that this server consumes: a run of its own, in
 # catalog-producer.sh, which takes the helpers of bind-primary.sh and catalog-consumer.sh.
