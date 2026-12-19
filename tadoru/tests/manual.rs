@@ -772,3 +772,203 @@ fn the_install_page_names_the_default_of_query_from_under_its_upgrade() {
         );
     }
 }
+
+/// The page of TSIG keys holds the table of the algorithms of `TsigAlgorithm::ALL`: one row for
+/// each, with the octets of its MAC, and no other row of an algorithm. Its table of refusals says
+/// which answers carry a signature: none of FORMERR, BADKEY and BADSIG, and each of BADTIME,
+/// BADTRUNC and SERVFAIL. It links to the words of a key file that does not read. The index of the
+/// manual and `README.md` name the page, and each reference `[name]: target` of `README.md` names a
+/// file of the repository, which the link check of the manual does not read. Breaks: a row out, a
+/// wrong length, a stray `hmac-md5` row, a Signed cell turned over, the link to the words out, a
+/// typo in the reference of `README.md`.
+#[test]
+fn the_tsig_page_names_each_algorithm_and_the_words_of_the_key_file() {
+    use tadoru_core::TsigAlgorithm;
+    let page = std::fs::read_to_string(server().join("tsig.md")).expect("tsig.md reads");
+    let cells = |line: &str| {
+        line.split('|')
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let rows: Vec<Vec<String>> = page
+        .lines()
+        .filter(|line| line.starts_with("| `hmac-"))
+        .map(cells)
+        .collect();
+    assert_eq!(
+        rows.len(),
+        TsigAlgorithm::ALL.len(),
+        "tsig.md has {} rows of an algorithm",
+        rows.len()
+    );
+    for algorithm in TsigAlgorithm::ALL {
+        let name = format!("`{}`", algorithm.name());
+        let row = rows.iter().find(|row| row.first() == Some(&name));
+        let octets = row.and_then(|row| row.get(1)).map(String::as_str);
+        assert_eq!(
+            octets,
+            Some(algorithm.mac_len().to_string().as_str()),
+            "tsig.md gives {name} another MAC, or no row"
+        );
+    }
+    let signed = ["BADTIME", "BADTRUNC", "SERVFAIL"];
+    let mut refusals = 0;
+    for row in page.lines().filter(|line| line.starts_with('|')).map(cells) {
+        let [_, answer, cell] = row.as_slice() else {
+            continue;
+        };
+        // A row of a refusal gives its code first, so a row of the log that names one is no row of
+        // the table.
+        if !["FORMERR", "NOTAUTH", "SERVFAIL"]
+            .iter()
+            .any(|code| answer.starts_with(code))
+        {
+            continue;
+        }
+        let wanted = match signed.iter().any(|word| answer.contains(word)) {
+            true => "Yes",
+            false => "No",
+        };
+        assert_eq!(cell, wanted, "tsig.md: the Signed cell of {answer}");
+        refusals += 1;
+    }
+    assert_eq!(refusals, 8, "tsig.md has {refusals} rows of a refusal");
+    assert!(page.contains("](api.md#schema-tsigkeysreason)"));
+    let index = std::fs::read_to_string(manual().join("README.md")).expect("the index reads");
+    assert!(
+        index.contains("](server/tsig.md)"),
+        "manual/README.md lists no tsig.md"
+    );
+    let readme = std::fs::read_to_string(repository().join("README.md")).expect("README.md reads");
+    assert!(
+        readme.contains("][tsig]")
+            && readme
+                .lines()
+                .any(|line| line == "[tsig]: manual/server/tsig.md")
+    );
+    for line in readme.lines() {
+        let Some((name, target)) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once("]: "))
+        else {
+            continue;
+        };
+        if ["http://", "https://", "mailto:", "#"]
+            .iter()
+            .any(|scheme| target.starts_with(scheme))
+        {
+            continue;
+        }
+        let file = target.split('#').next().unwrap_or_default();
+        assert!(
+            linked_file(&repository(), &repository(), file).is_some(),
+            "README.md: [{name}] names {target}, which is no file of the repository"
+        );
+    }
+}
+
+/// No page of the manual and no line of `README.md` says that the server has no TSIG, or that a
+/// transfer needs a rule by address beside its key. The words are read with the line breaks
+/// folded, so a break inside an old sentence does not hide it. Break: put one sentence back.
+#[test]
+fn no_page_says_that_there_is_no_tsig() {
+    const CLAIMS: [&str; 6] = [
+        "Not built yet: TSIG",
+        "This build has no TSIG",
+        "No TSIG.",
+        "TSIG comes in a later version",
+        "This build has no transfer rule by key",
+        "still needs a rule that allows its address",
+    ];
+    let mut texts = vec![(
+        String::from("README.md"),
+        std::fs::read_to_string(repository().join("README.md")).expect("README.md reads"),
+    )];
+    for dir in manual_roots() {
+        for entry in std::fs::read_dir(&dir).expect("a part of the manual is there") {
+            let path = entry.expect("a directory entry").path();
+            if path.extension().is_some_and(|kind| kind == "md") {
+                let text = std::fs::read_to_string(&path).expect("a page reads");
+                texts.push((path.display().to_string(), text));
+            }
+        }
+    }
+    assert!(texts.len() > 5, "manual/ has almost nothing in it");
+    for (name, text) in texts {
+        let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for claim in CLAIMS {
+            assert!(!folded.contains(claim), "{name} still says {claim:?}");
+        }
+    }
+}
+
+/// The text of every `.rs` file under `dir`, with the build output left out.
+fn sources(dir: &Path, out: &mut String) {
+    for entry in std::fs::read_dir(dir).expect("a folder of the sources reads") {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "target") {
+                sources(&path, out);
+            }
+        } else if path.extension().is_some_and(|kind| kind == "rs") {
+            out.push_str(&std::fs::read_to_string(&path).expect("a source file reads"));
+        }
+    }
+}
+
+/// Each line of the log about TSIG that `tsig.md` and `observability.md` quote stands in a source
+/// file of `crates/`, so a line that the code renames fails here. The lines are the first cell of
+/// each row of the table of the log in `tsig.md`, and each row of "Lines to look for" in
+/// `observability.md` that names TSIG, a signed request or a signature. A cell can quote two lines. Break: rename
+/// `could not sign an answer` in the code.
+#[test]
+fn the_log_lines_of_tsig_that_the_pages_quote_stand_in_the_code() {
+    let tsig = std::fs::read_to_string(server().join("tsig.md")).expect("tsig.md reads");
+    let observability =
+        std::fs::read_to_string(server().join("observability.md")).expect("observability.md reads");
+    let section = |page: &str, heading: &str| {
+        let start = page.find(heading).expect("the section is there");
+        let rest = &page[start + heading.len()..];
+        rest[..rest.find("\n## ").unwrap_or(rest.len())].to_string()
+    };
+    let first_cells = |text: &str| {
+        text.lines()
+            .filter(|line| line.starts_with("| `"))
+            .filter_map(|line| line.split('|').nth(1).map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    let mut cells = first_cells(&section(&tsig, "## Logs and metrics"));
+    cells.extend(
+        first_cells(&section(&observability, "## Lines to look for"))
+            .into_iter()
+            .filter(|cell| {
+                [
+                    "TSIG",
+                    "signed request",
+                    "could not sign",
+                    "valid signature",
+                ]
+                .iter()
+                .any(|words| cell.contains(words))
+            }),
+    );
+    let quoted: Vec<&str> = cells
+        .iter()
+        .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+        .collect();
+    assert!(
+        quoted.len() >= 14,
+        "the pages quote {} lines of TSIG",
+        quoted.len()
+    );
+    let mut code = String::new();
+    sources(&repository().join("crates"), &mut code);
+    for line in quoted {
+        assert!(
+            code.contains(line),
+            "no source of crates/ holds the line {line:?}"
+        );
+    }
+}

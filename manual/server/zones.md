@@ -848,8 +848,8 @@ forge its address. Over TCP the connection proves only that the reply reaches th
 program on that machine, or behind the same NAT (Network Address Translation, [RFC
 3022](https://datatracker.ietf.org/doc/html/rfc3022)), can send an update. A forged update from the
 address of your DHCP server can write every name that the rule covers. So keep each rule narrow, and
-allow UDP only for a sender that needs it. This build has no TSIG (transaction signatures), which
-would prove the sender with a shared key. TSIG comes in a later version.
+allow UDP only for a sender that needs it. A rule with `key` proves the sender by a TSIG key
+(transaction signature) that it shares with this server ([TSIG keys](tsig.md)).
 
 ## The serial
 
@@ -1009,9 +1009,9 @@ on a network that you trust, such as a VPN between them. This build has no trans
 
 A transfer request signed with a TSIG key that this server holds gets a signed answer. Each message
 of an AXFR or IXFR carries its own TSIG record, the first and the last included, so the secondary
-checks the whole stream (RFC 8945). A signed request still needs a rule that allows its address,
-and it spends a start of its client as an unsigned one does. This build has no transfer rule by key
-yet.
+checks the whole stream (RFC 8945). A rule of `[[transfer.allow]]` can name a key, alone or beside
+the networks of `from` ([TSIG keys](tsig.md)). A signed request spends a start of its client as an
+unsigned one does.
 
 Each client gets a share of the server. One address runs at most 2 transfers at once and starts at
 most 6 a minute. One range, a `/24` of IPv4 or a `/56` of IPv6, runs at most 2 at once and starts
@@ -2078,9 +2078,6 @@ says what each refusal means.
 ## What this build does not do
 
 - No changes kept across a restart. After one, an IXFR gets the whole zone once.
-- No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
-  trusts a network, and does not prove who sent the update. See [Updates:
-  `[[update.allow]]`](configuration.md#updates-updateallow).
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.

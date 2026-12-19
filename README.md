@@ -40,17 +40,18 @@ The web console lives in the `console/` directory of this repository. [Tadoru Co
 - Dynamic updates of those zones (RFC 2136) from the networks that a rule names, kept in a journal on the disk.
 - Zone transfers of those zones to a secondary server (RFC 5936), over plain TCP, to the networks that a rule names.
 - NOTIFY of those zones to the secondary servers of a list (RFC 1996), at each change of the serial.
+- TSIG keys (RFC 8945) that sign and check zone transfers and NOTIFY, and check updates, with rules by key.
 - A query log in SQLite, with hourly aggregates and redaction decided at write time.
 - Configuration that changes while the server runs, with no restart.
 - Accounts with three roles, API tokens and session cookies.
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 
-Not built yet: TSIG, and the changes of a zone kept across a restart. After a restart, an incremental zone transfer sends the whole zone once.
+Not built yet: the changes of a zone kept across a restart. After a restart, an incremental zone transfer sends the whole zone once.
 
 ## Supported RFCs
 
-Tadoru implements 102 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
+Tadoru implements 104 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation
@@ -82,6 +83,7 @@ The console has its own build in `console/`.
 | [Blocking][blocking]                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients][clients]                           | Name a client, and which entry wins                             |
 | [Local Zones][zones]                         | Write a zone this server answers itself                         |
+| [TSIG keys][tsig]                            | Sign and check transfers and NOTIFY, and check updates, with a key shared with a peer |
 | [The DNS client][dns-client]                 | Ask any DNS server a question, and copy an answer into a zone   |
 | [DNSSEC][dnssec]                             | What AD, CD and a failed signature mean to a client             |
 | [Encrypted DNS][encrypted-dns]               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
@@ -105,6 +107,7 @@ The console has its own build in `console/`.
 [blocking]: manual/server/blocking.md
 [clients]: manual/server/clients.md
 [zones]: manual/server/zones.md
+[tsig]: manual/server/tsig.md
 [dns-client]: manual/server/dns-client.md
 [dnssec]: manual/server/dnssec.md
 [encrypted-dns]: manual/server/encrypted-dns.md

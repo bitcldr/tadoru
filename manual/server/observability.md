@@ -506,12 +506,28 @@ These lines say that a part of the server is not working, while the rest goes on
 | `a zone has used most of its serial space`                                              | The serial of the zone has less than an eighth of its room left. [A history near its end](troubleshooting.md#a-history-near-its-end) says what to do |
 | `a query of the DNS client failed`                                                      | A task of the DNS client panicked or was cancelled. The line names the task by its id, and the message of a panic is on standard error. That query gets no answer from the task. Another query can run once every socket of the failed query has closed |
 | `a socket of a query of the DNS client is still open, so the DNS client stays busy`     | A socket of a query outlived its deadline by 10 seconds. The DNS client takes no other query until the socket closes, and a restart ends it |
+| `the TSIG key file does not read, so the server holds no TSIG key`                      | The server holds no key, so each signed request gets BADKEY and each rule by key allows nobody. `fault` and `tsig_keys` of the health report name the word. Fix the file, as [TSIG keys](tsig.md#a-key) says |
+| `a change of the TSIG keys was not written`                                             | The keys of before stand. `error` names the step that failed. Make the change again |
+| `a change of the TSIG keys ended in a state that is not known, so no TSIG key serves`   | Read `GET /api/tsig-keys`, and make the change again. The next change reads the disk again |
+| `a change of the TSIG keys is in place, and the sync after it failed, so a crash can still lose it` | The change serves. After a crash, read `GET /api/tsig-keys`, and make the change again where it is gone |
+| `a change of the TSIG keys ended without its answer`                                    | Read `GET /api/tsig-keys` to see whether the change took |
+| `a change of a TSIG key ended before it was logged`                                     | Read `GET /api/tsig-keys` to see whether the change took |
+| `the task of the routes of the TSIG keys did not stop cleanly`                          | It comes at a stop. Where a panic caused it, standard error holds the panic. The next start reads the key file again |
+| `could not sign a message of a zone transfer`                                           | The transfer ends. Over TCP its connection closes. Over QUIC only its stream resets, and the connection stays |
+| `could not sign an answer`, `could not write the TC answer of a signed request`         | The query gets no answer. `error` says why |
 
 This line says that somebody guesses at an account:
 
 | Line                                                                                           | What to do |
 | ---------------------------------------------------------------------------------------------- | ---------- |
 | `the failed logins at one account reached the threshold of an hour, from every address together` | The account that `account` names had 100 failed logins in an hour, likely from many addresses. A login of it now waits, from an address that has not logged in to it in the last 30 days. Read [An account that many addresses guess at](troubleshooting.md#an-account-that-many-addresses-guess-at) |
+
+This line says that a peer of a TSIG key fails its checks:
+
+| Line                         | What to do |
+| ---------------------------- | ---------- |
+| `refused a signed request`   | A request signed by a key that this server holds failed a check other than the form of its record. `key`, `client` and `error` say which, and `count` gives the refusals of the key since its last line, which comes once a minute at most. Compare the secret and the clock of the peer, as [TSIG keys](tsig.md#what-a-signed-request-gets) says. A FORMERR, and a name that the server does not hold, log at `debug` |
+| `a peer answered without a valid signature` | A peer of a NOTIFY or a secondary answered without the signature of the key. [A secondary whose primaries fail the TSIG check](troubleshooting.md#a-secondary-whose-primaries-fail-the-tsig-check) says what `reason` means |
 
 ## The metrics endpoint
 
@@ -695,6 +711,7 @@ So a cut counts up to 10 messages that never reached the client.
 A message of a signed transfer counts with the room of its TSIG record in
 `dns_transfer_bytes_total`, in the `octets` of `sent a zone transfer`, and in the octets of the
 hour of its client.
+[TSIG keys](tsig.md#logs-and-metrics) lists each line of the log that is about TSIG.
 
 A NOTIFY to a secondary ([NOTIFY](zones.md#notify)) logs `notified a secondary`. The level is `info`
 at the first answer of that secondary after a start or after a failure, and `debug` after that.

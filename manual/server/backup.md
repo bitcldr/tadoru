@@ -515,6 +515,14 @@ passphrase, `secrets/node/` and `pki/self-signed/` stay sealed in the archive, a
 writes neither. No command carries them to another node, so an archive is the only way they
 travel.
 
+A server with TSIG keys ([TSIG keys](tsig.md)) has one more such place. `secrets/tsig/` holds the
+key file, `secrets/tsig/keys.toml`. Once it exists, a backup without a passphrase is refused. A
+restore puts it back only with the passphrase, as a file of mode 0600 in directories of mode 0700.
+Without the passphrase it stays sealed in the archive, and the restore leaves the keys of this
+server as they are. A restore with the passphrase puts back the keys of the archive: a key added
+since the backup is gone, and a key removed since then is back. A key travels to a peer by its
+`key` clause, or by `tadoru tsig add --secret-file` on the peer.
+
 The archive holds the certificate that `pki/self-signed/current` names when the backup runs. A
 change of the certificate can fail part way. It can leave `current` naming the new certificate
 while the server still serves the old one, and the next change puts the old name back. A backup in

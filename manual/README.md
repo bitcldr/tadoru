@@ -25,6 +25,7 @@ The pages of the server are in `server/`.
 | [Blocking](server/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients](server/clients.md)                           | Name a client, and which entry wins                             |
 | [Local Zones](server/zones.md)                         | Write a zone this server answers itself                         |
+| [TSIG keys](server/tsig.md)                            | Sign and check transfers and NOTIFY, and check updates, with a key shared with a peer |
 | [The DNS client](server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
 | [DNSSEC](server/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
 | [Encrypted DNS](server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
