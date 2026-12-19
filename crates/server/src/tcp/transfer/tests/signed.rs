@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use arc_swap::ArcSwap;
-use dns_proto::{Class, Rcode, Record, Ttl};
+use dns_proto::Rcode;
 use tadoru_core::tsig::{Asked, Replays, StreamCheck};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 use tokio::io::DuplexStream;
@@ -62,36 +62,6 @@ fn now() -> u64 {
 fn signing(mut query: Vec<u8>) -> (Vec<u8>, Asked) {
     let asked = Asked::sign(&mut query, key(), now()).unwrap();
     (query, asked)
-}
-
-/// An IXFR for `example.test.` with the ID `id`, from a client at `serial`.
-fn ixfr(id: u16, serial: u32) -> Vec<u8> {
-    let mut message = Message::query(
-        id,
-        dns_proto::Opcode::QUERY,
-        dns_proto::Question {
-            name: Name::from_text("example.test.").unwrap(),
-            qtype: RecordType::IXFR,
-            qclass: Class::IN,
-        },
-    );
-    message.authorities.push(Record::new(
-        Name::from_text("example.test.").unwrap(),
-        Class::IN,
-        Ttl::new(300).unwrap(),
-        dns_proto::RData::Soa(dns_proto::Soa {
-            mname: Name::from_text("ns.example.test.").unwrap(),
-            rname: Name::from_text("admin.example.test.").unwrap(),
-            serial: dns_proto::Serial::new(serial),
-            refresh: 3600,
-            retry: 600,
-            expire: 604_800,
-            minimum: 300,
-        }),
-    ));
-    let mut bytes = Vec::new();
-    message.write(&mut bytes).unwrap();
-    bytes
 }
 
 /// `wanted`, or a failure past [`BOUND`].
@@ -364,6 +334,7 @@ async fn a_terminator_with_no_message_before_it_is_signed_as_the_first() {
             last: false,
             transfer: Some(Queued {
                 line: Arc::clone(&line),
+                deadline: transfer.deadline(),
                 _place: Arc::clone(&places).try_acquire_owned().unwrap(),
                 last: None,
             }),

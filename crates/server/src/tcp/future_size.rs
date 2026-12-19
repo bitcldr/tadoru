@@ -6,8 +6,9 @@ use super::*;
 
 /// The bytes that the future of one query of a stream may take. It holds the future of
 /// `handle_stream` (3,392 bytes with the signer of a signed answer), the future that streams a zone
-/// transfer and the state of the answer, and measures 3,704. The budget was the measure of 3,664
-/// with a margin of about 7 percent, and keeps 6 percent over the measure now.
+/// transfer, the state of the answer and the facts of a TLS session, and measures 3,744. The budget
+/// was the measure of 3,664 with a margin of about 7 percent, and keeps 5 percent over the measure
+/// now.
 const QUERY_FUTURE_BUDGET: usize = 3_936;
 
 /// Each query of a connection spawns this future, so its size is reserved for each query in
@@ -35,6 +36,7 @@ async fn the_future_of_a_query_of_a_stream_stays_within_its_budget() {
         transport: Transport::Tcp,
         max_udp_payload: 1232,
         transfers: Transfers::Streamed,
+        session: None,
         query: vec![0; 12],
         slot,
     });

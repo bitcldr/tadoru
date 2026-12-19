@@ -222,7 +222,8 @@ impl Timeout {
 /// What one transport changes in the connection loop.
 ///
 /// Plain TCP and DNS over TLS run the same loop. They differ in the transport that every query
-/// names, in how long an idle connection stays open, and in how a connection closes.
+/// names, in how long an idle connection stays open, in how a connection closes, and in the facts
+/// of a TLS session.
 pub(crate) struct Profile<C> {
     /// The transport that the query log and every metric label name.
     pub(crate) transport: Transport,
@@ -235,6 +236,11 @@ pub(crate) struct Profile<C> {
     pub(crate) close: C,
     /// Whether a zone transfer that the pipeline admits streams on this connection.
     pub(crate) transfers: Transfers,
+    /// The facts of the TLS session that this server ended for the connection, read once after
+    /// its handshake, or `None` where no TLS session carries it. Only the transport that ended the
+    /// session sets it. A PROXY header never does, so a relay that saw TLS never makes a
+    /// connection count as encrypted.
+    pub(crate) session: Option<Arc<pipeline::Session>>,
 }
 
 /// Whether the queries of a connection reach the stream entry of the pipeline, which can answer
@@ -243,7 +249,8 @@ pub(crate) struct Profile<C> {
 pub(crate) enum Transfers {
     /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
     /// the transport: REFUSED, with Extended DNS Error 18 where the query carries an OPT record.
-    /// DNS over TLS takes this.
+    /// The listener of DNS over TLS that the binary runs takes this until the primary side of zone
+    /// transfers over TLS opens. The tests of zone transfers over TLS take [`Transfers::Streamed`].
     Refused,
     /// Every query goes through `DnsService::handle_stream`, and a transfer streams. The listener
     /// of plain TCP that [`serve_bound`] runs takes this: the binary opens the serial witness
@@ -259,6 +266,7 @@ fn plain<S>(waits: Waits) -> Profile<fn(S) -> ShutDown<S>> {
         waits,
         close: ShutDown,
         transfers: Transfers::Streamed,
+        session: None,
     }
 }
 
@@ -1055,6 +1063,8 @@ struct QueryTask {
     transport: Transport,
     max_udp_payload: u16,
     transfers: Transfers,
+    /// The facts of the TLS session of the connection, which the context of the query takes.
+    session: Option<Arc<pipeline::Session>>,
     query: Vec<u8>,
     /// The slot that the reader reserved for the answer, before it read the body.
     slot: mpsc::OwnedPermit<Outgoing>,
@@ -1075,6 +1085,7 @@ async fn answer_query(task: QueryTask) {
         transport,
         max_udp_payload,
         transfers,
+        session,
         query,
         slot,
     } = task;
@@ -1089,6 +1100,9 @@ async fn answer_query(task: QueryTask) {
         },
     )
     .with_gate(gate);
+    if let Some(session) = session {
+        context = context.with_session(session);
+    }
     // The reader refused a source that no client rule can name, so this holds. A dropped
     // slot is silence.
     if let Some(address) = relayed.client_address {
@@ -1177,6 +1191,7 @@ async fn serve_connection<S, C, F>(
         waits,
         close,
         transfers,
+        session,
     } = profile;
     let idle_timeout = waits.idle;
     let (mut reader, writer) = tokio::io::split(stream);
@@ -1354,6 +1369,7 @@ async fn serve_connection<S, C, F>(
             transport,
             max_udp_payload,
             transfers,
+            session: session.clone(),
             query,
             slot,
         }));

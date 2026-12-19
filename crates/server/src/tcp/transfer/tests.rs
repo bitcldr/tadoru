@@ -8,7 +8,7 @@ use std::time::Duration;
 use dns_proto::transfer::{Limits, Mode, Reader, Step, TransferError, Transferred};
 use dns_proto::{Message, Name, RecordType};
 use pipeline::{DnsService, QueryContext, Streamed, Transport};
-use tokio::io::{AsyncReadExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, DuplexStream};
 
 use super::*;
 use crate::tcp::{Relayed, plain, read_message, serve_connection, write_answers, write_message};
@@ -16,6 +16,10 @@ use crate::tcp::{Relayed, plain, read_message, serve_connection, write_answers, 
 // The transfers of a signed request: each message signed by the writer, in the order of its
 // writes.
 mod signed;
+
+// The transfers of DNS over TLS: the facts of the session of each connection, the refusals of TLS
+// 1.2 and of no ALPN, and the limits of the loop over TLS.
+mod tls;
 
 /// The peer of every connection of these tests, and the address the rules open the zone to.
 pub(super) const PEER: &str = "192.0.2.1:53535";
@@ -81,6 +85,36 @@ pub(super) fn question(id: u16, name: &[u8], qtype: RecordType) -> Vec<u8> {
     bytes
 }
 
+/// An IXFR for `example.test.` with the ID `id`, from a client at `serial`.
+pub(super) fn ixfr(id: u16, serial: u32) -> Vec<u8> {
+    let mut message = Message::query(
+        id,
+        dns_proto::Opcode::QUERY,
+        dns_proto::Question {
+            name: Name::from_text("example.test.").unwrap(),
+            qtype: RecordType::IXFR,
+            qclass: dns_proto::Class::IN,
+        },
+    );
+    message.authorities.push(dns_proto::Record::new(
+        Name::from_text("example.test.").unwrap(),
+        dns_proto::Class::IN,
+        dns_proto::Ttl::new(300).unwrap(),
+        dns_proto::RData::Soa(dns_proto::Soa {
+            mname: Name::from_text("ns.example.test.").unwrap(),
+            rname: Name::from_text("admin.example.test.").unwrap(),
+            serial: dns_proto::Serial::new(serial),
+            refresh: 3600,
+            retry: 600,
+            expire: 604_800,
+            minimum: 300,
+        }),
+    ));
+    let mut bytes = Vec::new();
+    message.write(&mut bytes).unwrap();
+    bytes
+}
+
 /// A name that the forwarding service of `crate::testing` sends to its slow upstream.
 pub(super) const SLOW: &[u8] = b"\x04slow\x07example\x03net\x00";
 
@@ -130,7 +164,7 @@ pub(super) fn connected(
 }
 
 /// Every message the client reads until the server closes the connection.
-pub(super) async fn until_closed(client: &mut DuplexStream) -> Vec<Vec<u8>> {
+pub(super) async fn until_closed(client: &mut (impl AsyncRead + Unpin)) -> Vec<Vec<u8>> {
     let mut read = Vec::new();
     while let Ok(message) = read_message(client).await {
         read.push(message);
@@ -181,6 +215,15 @@ pub(super) fn whole(read: Result<Transferred, TransferError>) -> Result<usize, T
 /// A transfer of `service`, as the pipeline hands it to a stream transport, on a connection whose
 /// gate is `gate`.
 pub(super) async fn begun(service: &DnsService, gate: &Arc<ConnectionGate>) -> Transfer {
+    begun_as(service, gate, 0x7001).await
+}
+
+/// [`begun`], for the query of the ID `id`.
+pub(super) async fn begun_as(
+    service: &DnsService,
+    gate: &Arc<ConnectionGate>,
+    id: u16,
+) -> Transfer {
     let context = QueryContext::new(
         crate::testing::peer(PEER),
         "192.0.2.53:53".parse().unwrap(),
@@ -194,7 +237,7 @@ pub(super) async fn begun(service: &DnsService, gate: &Arc<ConnectionGate>) -> T
     .with_gate(Arc::clone(gate));
     let mut out = Vec::new();
     match service
-        .handle_stream(&asked(0x7001, RecordType::AXFR), context, &mut out)
+        .handle_stream(&asked(id, RecordType::AXFR), context, &mut out)
         .await
     {
         Streamed::Transfer(transfer) => transfer,
@@ -302,6 +345,7 @@ async fn the_writer_skips_a_cancelled_message_and_never_writes_half() {
             last: false,
             transfer: transfer.map(|line| Queued {
                 line: Arc::clone(line),
+                deadline: Instant::now() + Duration::from_secs(600),
                 _place: Arc::clone(&places).try_acquire_owned().unwrap(),
                 last: None,
             }),
@@ -464,10 +508,10 @@ async fn the_writer_never_takes_a_last_message_past_its_deadline() {
         let deadline = Instant::now() + Duration::from_secs(600);
         let mut queued = Queued {
             line: Arc::clone(&line),
+            deadline,
             _place: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
             last: Some(Last {
                 written,
-                deadline,
                 streams: Arc::clone(&streams),
             }),
         };
@@ -557,6 +601,215 @@ async fn a_last_message_the_writer_meets_past_the_deadline_is_cut() {
     }
     assert_eq!(log.cuts(), ["time-limit", "drain"]);
     assert_eq!(log.sent(), 1);
+}
+
+/// The writer of a connection, spawned over a stream of 1 MiB, and a reader of its client side
+/// spawned beside it, so neither waits for the test to read.
+fn writing(
+    pending: mpsc::Receiver<Outgoing>,
+    streams: &Arc<Streams>,
+) -> (
+    tokio::task::JoinHandle<Option<DuplexStream>>,
+    tokio::task::JoinHandle<Vec<Vec<u8>>>,
+) {
+    let (mut client, server) = tokio::io::duplex(1 << 20);
+    let writer = tokio::spawn(write_answers(
+        pending,
+        server,
+        (
+            crate::testing::peer(PEER),
+            Transport::Tcp,
+            crate::tcp::Waits::DEFAULT.write,
+        ),
+        Arc::clone(streams),
+        Arc::new(AtomicBool::new(false)),
+    ));
+    let reader = tokio::spawn(async move { until_closed(&mut client).await });
+    (writer, reader)
+}
+
+/// Let the writer run until it took every item of the channel of `sender`, while the hand-polled
+/// tasks of the transfers wait. Fails where the channel still holds an item after many turns, so a
+/// test never polls a transfer again before the writer met its queue.
+async fn taken(sender: &mpsc::WeakSender<Outgoing>) {
+    let queued = || {
+        sender
+            .upgrade()
+            .map_or(0, |sender| sender.max_capacity() - sender.capacity())
+    };
+    for _ in 0..1_000 {
+        if queued() == 0 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the writer left {} items in the channel", queued());
+}
+
+/// The bound of a test of the writer on the paused clock, past every deadline that it moves to.
+const WRITER_BOUND: Duration = Duration::from_secs(3_600);
+
+/// A transfer queues its 8 first messages and is then held back. At its deadline the writer takes
+/// all of them from the channel before the task of the transfer runs again. It skips each, and it
+/// names the cut `time-limit`: a drain of the connection before the task runs again leaves that
+/// reason. The client reads one message of the transfer alone, its SERVFAIL. The control, one
+/// second before the deadline, writes the 8 messages, and the transfer then reads back whole.
+///
+/// Breaks: the writer checks the deadline of the last message alone, and the client reads 8
+/// messages past the deadline before the SERVFAIL. Or the writer skips them with no reason, and the
+/// drain names the cut.
+#[tokio::test(start_paused = true)]
+async fn the_writer_skips_a_middle_message_past_the_deadline() {
+    tokio::time::timeout(
+        WRITER_BOUND,
+        the_writer_skips_a_middle_message_past_the_deadline_within(),
+    )
+    .await
+    .expect("the test ended within its bound");
+}
+
+/// The body of [`the_writer_skips_a_middle_message_past_the_deadline`].
+async fn the_writer_skips_a_middle_message_past_the_deadline_within() {
+    let log = crate::testing::logged();
+    let service = open(&texts(300), &["192.0.2.1"]);
+    for at_deadline in [true, false] {
+        let gate = Arc::new(ConnectionGate::default());
+        let streams = Arc::new(Streams::new(
+            Arc::clone(&gate),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        ));
+        let (sender, pending) = mpsc::channel::<Outgoing>(100);
+        let slot = sender.clone().reserve_owned().await.unwrap();
+        let weak = sender.downgrade();
+        drop(sender);
+        let transfer = begun(&service, &gate).await;
+        let deadline = transfer.deadline();
+        // Not spawned: the test alone decides when the task of the transfer runs.
+        let mut streaming = Box::pin(stream(transfer, slot, Arc::clone(&streams)));
+        assert!(poll_once(&mut streaming).await.is_none(), "the task waits");
+        assert_eq!(pending.len(), QUEUED_PER_TRANSFER, "8 messages queued");
+        let at = match at_deadline {
+            true => deadline,
+            false => deadline - Duration::from_secs(1),
+        };
+        tokio::time::advance(at - Instant::now()).await;
+        assert_eq!(Instant::now(), at);
+        // The writer meets the queue before the task of the transfer runs again.
+        let (writer, reader) = writing(pending, &streams);
+        let read = tokio::time::timeout(WRITER_BOUND, async {
+            taken(&weak).await;
+            // A drain before the task of the transfer runs again: where the writer skipped the
+            // queue without a reason, the drain would name the cut.
+            if at_deadline {
+                streams.drain();
+            }
+            streaming.await;
+            drop(writer.await.unwrap());
+            reader.await.unwrap()
+        })
+        .await
+        .expect("the transfer, the writer and the reader ended");
+        match at_deadline {
+            true => {
+                assert_eq!(read.len(), 1, "the SERVFAIL alone");
+                assert_eq!(
+                    read_back(0x7001, &read),
+                    Err(TransferError::Rcode(Rcode::SERVFAIL))
+                );
+            }
+            false => assert_eq!(whole(read_back(0x7001, &read)), Ok(records_of(300))),
+        }
+    }
+    assert_eq!(log.cuts(), ["time-limit"]);
+    assert_eq!(log.sent(), 1);
+}
+
+/// Two transfers share the channel of one connection, the second started 300 seconds after the
+/// first. At the deadline of the first, the writer skips the queued messages of the first alone,
+/// and writes the 8 of the second. Then the connection drains. The client reads one SERVFAIL of
+/// the first, cut as `time-limit`, and the 8 messages of the second and its SERVFAIL, cut as
+/// `drain`. So each item carries the deadline of its own transfer.
+///
+/// Break: the writer reads the latest deadline of the connection, and writes the queued messages
+/// of the first transfer too.
+#[tokio::test(start_paused = true)]
+async fn the_writer_reads_the_deadline_of_each_transfer() {
+    tokio::time::timeout(
+        WRITER_BOUND,
+        the_writer_reads_the_deadline_of_each_transfer_within(),
+    )
+    .await
+    .expect("the test ended within its bound");
+}
+
+/// The body of [`the_writer_reads_the_deadline_of_each_transfer`].
+async fn the_writer_reads_the_deadline_of_each_transfer_within() {
+    let log = crate::testing::logged();
+    let service = open(&texts(300), &["192.0.2.1"]);
+    let gate = Arc::new(ConnectionGate::default());
+    let streams = Arc::new(Streams::new(
+        Arc::clone(&gate),
+        Arc::new(Notify::new()),
+        crate::tcp::Waits::DEFAULT.write,
+    ));
+    let (sender, pending) = mpsc::channel::<Outgoing>(100);
+    let first_slot = sender.clone().reserve_owned().await.unwrap();
+    let second_slot = sender.clone().reserve_owned().await.unwrap();
+    let weak = sender.downgrade();
+    drop(sender);
+    let first = begun_as(&service, &gate, 0x7101).await;
+    let deadline = first.deadline();
+    let mut first = Box::pin(stream(first, first_slot, Arc::clone(&streams)));
+    assert!(poll_once(&mut first).await.is_none(), "the first waits");
+    tokio::time::advance(Duration::from_secs(300)).await;
+    let mut second = Box::pin(stream(
+        begun_as(&service, &gate, 0x7102).await,
+        second_slot,
+        Arc::clone(&streams),
+    ));
+    assert!(poll_once(&mut second).await.is_none(), "the second waits");
+    assert_eq!(pending.len(), 2 * QUEUED_PER_TRANSFER, "8 messages of each");
+    assert_eq!(streams.latest(), Some(deadline + Duration::from_secs(300)));
+    tokio::time::advance(deadline - Instant::now()).await;
+    let (writer, reader) = writing(pending, &streams);
+    let read = tokio::time::timeout(WRITER_BOUND, async {
+        taken(&weak).await;
+        // A drain before the tasks of the transfers run again: the first keeps the reason that
+        // the writer gave it, and the second, whose messages the writer wrote, is cut by the drain.
+        streams.drain();
+        tokio::join!(first, second);
+        drop(writer.await.unwrap());
+        reader.await.unwrap()
+    })
+    .await
+    .expect("both transfers, the writer and the reader ended");
+    assert_eq!(
+        read.iter()
+            .filter(|message| id_of(message) == 0x7101)
+            .count(),
+        1,
+        "the SERVFAIL of the first alone"
+    );
+    assert_eq!(
+        read_back(0x7101, &read),
+        Err(TransferError::Rcode(Rcode::SERVFAIL))
+    );
+    assert_eq!(
+        read.iter()
+            .filter(|message| id_of(message) == 0x7102)
+            .count(),
+        QUEUED_PER_TRANSFER + 1,
+        "the 8 messages of the second, then its SERVFAIL"
+    );
+    assert_eq!(
+        read_back(0x7102, &read),
+        Err(TransferError::Rcode(Rcode::SERVFAIL))
+    );
+    let mut cuts = log.cuts();
+    cuts.sort();
+    assert_eq!(cuts, ["drain", "time-limit"]);
+    assert_eq!(log.sent(), 0);
 }
 
 /// Poll `future` once, and give its output where it is ready.
@@ -979,7 +1232,7 @@ async fn a_half_closed_connection_with_a_slow_writer_closes_by_its_bound() {
 /// `slow_until`, and at once after it, until the transfer ends or the connection closes. Each
 /// message comes with the moment it was read.
 pub(super) async fn paced(
-    client: &mut DuplexStream,
+    client: &mut (impl AsyncRead + Unpin),
     id: u16,
     pace: Duration,
     slow_until: Instant,
@@ -1210,8 +1463,9 @@ async fn a_drain_set_before_the_wait_is_seen() {
         .expect("the drain was kept");
 }
 
-/// DNS over TLS refuses a transfer with Extended DNS Error 18, and the connection answers the next
-/// query. The control, plain TCP, streams the zone.
+/// A connection of DNS over TLS whose profile carries no facts of a TLS session refuses a transfer
+/// with Extended DNS Error 18, and the connection answers the next query. The control, plain TCP,
+/// streams the zone.
 #[tokio::test(start_paused = true)]
 async fn dns_over_tls_refuses_a_transfer_and_goes_on() {
     for transport in [Transport::Tls, Transport::Tcp] {
@@ -1224,6 +1478,7 @@ async fn dns_over_tls_refuses_a_transfer_and_goes_on() {
             },
             close: |stream: DuplexStream| async move { drop(stream) },
             transfers: crate::tcp::Transfers::Streamed,
+            session: None,
         };
         let task = tokio::spawn(serve_connection(
             server,

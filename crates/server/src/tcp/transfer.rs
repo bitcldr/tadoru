@@ -4,7 +4,9 @@
 //! channel of the connection, between the answers of the other queries. One transfer holds at most
 //! [`QUEUED_PER_TRANSFER`] items there, so the other queries keep their place. Every item of a
 //! transfer carries its [`Line`], which the task and the writer share: a transfer that ends early
-//! cancels it, and the writer skips what it still queues, but never cuts a write it began.
+//! cancels it, and the writer skips what it still queues, but never cuts a write it began. The
+//! writer checks the deadline of the transfer as it takes each item, so no item goes out past it
+//! where the task has not run yet to cancel the line.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -228,8 +230,6 @@ impl Line {
 pub(super) struct Last {
     /// Told once the writer wrote the message.
     written: oneshot::Sender<()>,
-    /// The deadline of the transfer. The writer never takes the last message past it.
-    deadline: Instant,
     /// The connection. The writer never takes the last message once it drains.
     streams: Arc<Streams>,
 }
@@ -238,6 +238,8 @@ pub(super) struct Last {
 #[derive(Debug)]
 pub(super) struct Queued {
     line: Arc<Line>,
+    /// The deadline of the transfer. The writer never takes an item past it.
+    deadline: Instant,
     /// One of the places of the transfer in the channel. It comes back as the item drops: after
     /// the writer wrote it or skipped it, or with the channel.
     _place: OwnedSemaphorePermit,
@@ -248,17 +250,19 @@ pub(super) struct Queued {
 impl Queued {
     /// Whether the writer writes this item. It skips an item of a transfer that ended early.
     ///
-    /// The last message it takes by the compare and swap of [`Line`], so the transfer cannot end
-    /// early once its write began, and the writer skips it where the transfer ended first. A writer
-    /// that meets the last message past the deadline, or with a gate that drains before
-    /// [`Streams::drain`] ran, ends the transfer itself, by the same compare and swap, rather than
-    /// wait for another to do it.
+    /// A writer that meets any item past the deadline ends the transfer itself, by the compare and
+    /// swap of [`Line`], rather than wait for the task of the transfer to do it. So a full queue
+    /// never goes out past the deadline while that task waits to run. The last message it takes by
+    /// the same compare and swap, so the transfer cannot end early once its write began, and the
+    /// writer skips it where the transfer ended first. A writer that meets the last message with a
+    /// gate that drains before [`Streams::drain`] ran ends the transfer the same way.
     pub(super) fn take(&self) -> bool {
+        if Instant::now() >= self.deadline {
+            self.line.cancel(CutReason::TimeLimit);
+        }
         match &self.last {
             Some(last) => {
-                if Instant::now() >= last.deadline {
-                    self.line.cancel(CutReason::TimeLimit);
-                } else if last.streams.draining() {
+                if last.streams.draining() {
                     self.line.cancel(CutReason::Drain);
                 }
                 self.line.take()
@@ -431,14 +435,7 @@ async fn run(
                 true => {
                     let (written, heard) = oneshot::channel();
                     let streams = Arc::clone(streams);
-                    (
-                        Some(Last {
-                            written,
-                            deadline,
-                            streams,
-                        }),
-                        Some(heard),
-                    )
+                    (Some(Last { written, streams }), Some(heard))
                 }
                 false => (None, None),
             };
@@ -447,6 +444,7 @@ async fn run(
                 last: false,
                 transfer: Some(Queued {
                     line: Arc::clone(line),
+                    deadline,
                     _place: place,
                     last,
                 }),

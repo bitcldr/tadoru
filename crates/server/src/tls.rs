@@ -25,7 +25,7 @@ use tokio_rustls::server::TlsStream;
 use tracing::debug;
 
 use crate::sessions::{Handshake, Sessions};
-use crate::tcp::{Admission, Bound, Profile};
+use crate::tcp::{Admission, Bound, Profile, Transfers};
 
 /// How long one handshake has, from the accept to the finished handshake.
 ///
@@ -58,6 +58,11 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// A client that offers no protocol is served. A client that offers only other protocols fails
 /// the handshake, which RFC 7301 section 3.2 requires of the server.
 const ALPN: &[u8] = b"dot";
+
+/// Whether the DoT listener that the binary runs streams the zone transfers that the pipeline
+/// admits. Off until the primary side of zone transfers over TLS opens: every transfer over DoT
+/// then goes through `DnsService::handle`, which refuses it.
+const TRANSFERS: Transfers = Transfers::Refused;
 
 /// The certificate a listener serves, which a reload replaces without a new listener.
 ///
@@ -284,6 +289,28 @@ pub async fn serve_bound(
     max_udp_payload: u16,
     waits: crate::tcp::LiveWaits,
 ) -> io::Result<()> {
+    serve_bound_with(
+        bound,
+        (certificate, challenges),
+        service,
+        max_udp_payload,
+        waits,
+        TRANSFERS,
+    )
+    .await
+}
+
+/// [`serve_bound`], whose connections stream the zone transfers that the pipeline admits where
+/// `transfers` says so. The binary passes [`TRANSFERS`], and a test of a transfer over TLS
+/// passes [`Transfers::Streamed`].
+pub(crate) async fn serve_bound_with(
+    bound: Bound,
+    (certificate, challenges): (Live, Challenges),
+    service: DnsService,
+    max_udp_payload: u16,
+    waits: crate::tcp::LiveWaits,
+    transfers: Transfers,
+) -> io::Result<()> {
     let admitting = service.clone();
     crate::tcp::accept_loop(
         bound,
@@ -302,7 +329,7 @@ pub async fn serve_bound(
                     admission,
                     (client, arrived_on, listed),
                     service,
-                    (max_udp_payload, waits),
+                    (max_udp_payload, waits, transfers),
                     (certificate, challenges),
                 )
                 .await;
@@ -322,12 +349,12 @@ pub async fn serve_bound(
 /// A source in `proxy_protocol_from` sends its PROXY header before the handshake, because a load
 /// balancer that relays TLS does not open it. The header and the handshake share one deadline, so
 /// a load balancer that sends nothing holds a slot for 10 seconds at most.
-async fn serve_handshake<S>(
+pub(crate) async fn serve_handshake<S>(
     mut stream: S,
     mut admission: Admission,
     (client, arrived_on, listed): (pipeline::PeerAddress, SocketAddr, bool),
     service: DnsService,
-    (max_udp_payload, waits): (u16, crate::tcp::Waits),
+    (max_udp_payload, waits, transfers): (u16, crate::tcp::Waits, Transfers),
     (certificate, challenges): (Live, Challenges),
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -359,7 +386,7 @@ async fn serve_handshake<S>(
         client,
         arrived_on,
         service,
-        (max_udp_payload, waits),
+        (max_udp_payload, waits, transfers),
         relayed,
     )
     .await;
@@ -535,22 +562,45 @@ fn challenge_for(hello: &rustls::server::ClientHello<'_>, challenges: &Challenge
     }
 }
 
+/// The facts of the TLS session of a DoT connection whose handshake is done, or `None` for a
+/// version that is neither TLS 1.2 nor TLS 1.3, which this listener never agrees.
+///
+/// The facts come from the handshake that this server ran, never from what the peer or a relay
+/// claims. The listener asks for no client certificate, so the session holds no client key.
+pub(crate) fn session_of(connection: &rustls::ServerConnection) -> Option<pipeline::Session> {
+    let version = match connection.protocol_version()? {
+        rustls::ProtocolVersion::TLSv1_3 => pipeline::TlsVersion::Tls13,
+        rustls::ProtocolVersion::TLSv1_2 => pipeline::TlsVersion::Tls12,
+        _ => return None,
+    };
+    // The listener offers `dot` alone, and a handshake of `acme-tls/1` closed before it got here,
+    // so any other value is no ALPN at all.
+    let alpn = (connection.alpn_protocol() == Some(ALPN)).then_some(pipeline::Alpn::Dot);
+    Some(pipeline::Session {
+        version,
+        alpn,
+        client_key: None,
+    })
+}
+
 /// Serve a connection whose handshake is done.
 ///
-/// The connection loop of `tcp.rs` with the three differences of this transport: the transport
-/// every label names, the longer idle timeout, and the close that waits for the client. The read
-/// and the write wait are those of `waits`.
+/// The connection loop of `tcp.rs` with the four differences of this transport: the transport
+/// every label names, the longer idle timeout, the close that waits for the client, and the facts
+/// of the TLS session, read once here, which each query of the connection takes. The read and the
+/// write wait are those of `waits`. A transfer streams where `transfers` says so.
 pub(crate) async fn serve_handshaken<S>(
     stream: TlsStream<S>,
     admission: Admission,
     client: pipeline::PeerAddress,
     arrived_on: SocketAddr,
     service: DnsService,
-    (max_udp_payload, waits): (u16, crate::tcp::Waits),
+    (max_udp_payload, waits, transfers): (u16, crate::tcp::Waits, Transfers),
     relayed: crate::tcp::Relayed,
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let session = session_of(stream.get_ref().1).map(Arc::new);
     crate::tcp::serve_admitted(
         stream,
         admission,
@@ -561,10 +611,12 @@ pub(crate) async fn serve_handshaken<S>(
             transport: Transport::Tls,
             waits: dot_waits(waits),
             close: close_in_order::<S>,
-            // The pipeline refuses a transfer over TLS at either entry, so DNS over TLS calls
-            // `handle`. The gate chooses the entry point alone: the loop, its drain at a half-close
-            // included, is the same for both.
-            transfers: crate::tcp::Transfers::Refused,
+            // The listener of the binary takes `Refused` until the primary side of zone transfers
+            // over TLS opens, so DNS over TLS calls `handle`. The tests of zone transfers over TLS
+            // take `Streamed`. The gate chooses the entry point alone: the loop, its drain at a
+            // half-close included, is the same for both.
+            transfers,
+            session,
         },
         relayed,
     )
@@ -1169,7 +1221,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
-            (1232, waits),
+            (1232, waits, Transfers::Refused),
             (served(), Challenges::default()),
         ));
 
@@ -1251,7 +1303,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service.clone(),
-            (1232, crate::tcp::Waits::DEFAULT),
+            (1232, crate::tcp::Waits::DEFAULT, Transfers::Refused),
             (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[]));
@@ -1498,7 +1550,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
-            (1232, crate::tcp::Waits::DEFAULT),
+            (1232, crate::tcp::Waits::DEFAULT, Transfers::Refused),
             (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
@@ -1544,7 +1596,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
-            (1232, crate::tcp::Waits::DEFAULT),
+            (1232, crate::tcp::Waits::DEFAULT, Transfers::Refused),
             (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
