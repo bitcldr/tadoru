@@ -370,6 +370,12 @@ fn settings_of(
             "names a TSIG key, and a member names no key from its catalog in this build. Write \
              notify_key in the zone.toml of the member, or in [zones] of server.toml",
         ),
+        (
+            "primary_key",
+            table.primary_key.is_some(),
+            "names a TSIG key, and a member names no key from its catalog in this build. Write \
+             primary_key in the zone.toml of the member",
+        ),
         ("name", !profile && table.name.is_some(), group),
         ("take", !profile && table.take.is_some(), group),
     ];

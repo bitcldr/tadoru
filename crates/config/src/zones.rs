@@ -59,6 +59,9 @@ mod local_root;
 mod local_root_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod primary_key_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod revision_answer_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -216,6 +219,9 @@ pub struct Secondary {
     zonemd: Option<ZonemdPolicy>,
     notify_from: Option<Vec<IpNet>>,
     notifiers: Option<zone::Notifiers>,
+    /// The TSIG key of the primaries, in lower case, from the file alone: a member whose file
+    /// writes no `primaries` keeps it here, and never takes one of its catalog.
+    primary_key: Option<dns_proto::Name<'static>>,
     member: Option<ConsumerMember>,
 }
 
@@ -236,6 +242,12 @@ impl Secondary {
     /// path reads. `None` for a member whose file writes no `primaries`.
     pub fn notifiers(&self) -> Option<&zone::Notifiers> {
         self.notifiers.as_ref()
+    }
+
+    /// The TSIG key of the primaries that `zone.toml` names, in lower case, or `None` where it
+    /// names none.
+    pub fn primary_key(&self) -> Option<&dns_proto::Name<'static>> {
+        self.primary_key.as_ref()
     }
 }
 
@@ -1102,9 +1114,16 @@ fn read_entry_with(
         }
         // Who can notify it rides with the zone, so the query path reads its primaries and its
         // `notify_from` in force from the zone that it finds at the apex, and a copy keeps them.
-        let notifiers = match &taken {
-            Some(taken) => Some(taken.notifiers(&meta_path)?),
-            None => checked
+        // The key of the primaries is the zone's own, so a member that takes the primaries of
+        // its catalog keeps the key of its file beside them.
+        let notifiers = match (&taken, checked.kind()) {
+            (Some(taken), ZoneKind::Secondary(secondary)) => Some(
+                taken
+                    .notifiers(&meta_path)?
+                    .with_key(secondary.primary_key.clone()),
+            ),
+            (Some(taken), _) => Some(taken.notifiers(&meta_path)?),
+            (None, _) => checked
                 .kind()
                 .copy()
                 .and_then(|copy| copy.notifiers.cloned()),
@@ -1692,12 +1711,13 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
 
 /// The refusal of a key of a secondary on a zone of the kind `kind`, which reads none of them: the
 /// four bounds of its timers, `zonemd`, because such a zone takes no copy to verify, and
-/// `notify_from`, because such a zone takes no NOTIFY.
+/// `notify_from` and `primary_key`, because such a zone takes no NOTIFY and asks no primary.
 fn refuse_secondary_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
     let written = written_bounds(raw).0.map(|value| value.is_some());
     let keys = SECONDARY_KEYS.iter().zip(written).chain([
         (&"zonemd", raw.zonemd.is_some()),
         (&"notify_from", raw.notify_from.is_some()),
+        (&"primary_key", raw.primary_key.is_some()),
     ]);
     for (key, set) in keys {
         if set {
@@ -1886,12 +1906,28 @@ fn secondary_of(
         .as_deref()
         .map(|entries| crate::notify::networks_of(meta, "notify_from", entries))
         .transpose()?;
+    // A member takes no key of its catalog, so the catalog names none in this build, and a member
+    // names its own.
+    if word == SECONDARY_CATALOG && raw.primary_key.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "primary_key",
+            "names a TSIG key, and a secondary catalog zone names no key of its primaries in this \
+             build. Delete it, or write primary_key in the zone.toml of a member",
+        ));
+    }
+    let primary_key = raw
+        .primary_key
+        .as_deref()
+        .map(|text| crate::notify::key_of_text(meta, "primary_key", text))
+        .transpose()?;
     // `primaries_of` refused a list with no address, and `networks_of` one past 64 networks, so
     // `new` refuses nothing that reaches it.
     let notifiers = primaries
         .as_ref()
         .map(|primaries| {
             zone::Notifiers::new(primaries.iter().copied().collect(), notify_from.clone())
+                .map(|notifiers| notifiers.with_key(primary_key.clone()))
                 .ok_or_else(|| {
                     ConfigError::invalid(
                         meta,
@@ -1910,6 +1946,7 @@ fn secondary_of(
         zonemd,
         notify_from,
         notifiers,
+        primary_key,
         member,
     })
 }

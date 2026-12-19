@@ -1060,8 +1060,17 @@ spacing is best effort. The secondary can transfer from another address, or its 
 use a start, so a transfer can still get SERVFAIL at a limit. The secondary then asks again at the
 RETRY of the SOA record, 15 minutes by default.
 
-A secondary takes a NOTIFY only from an address that it knows as a primary of the zone. The source
-address follows `outbound_addresses` of `node.toml`:
+A secondary takes a NOTIFY only from an address that it knows as a primary of the zone, or from
+inside its `notify_from`. An address proves no sender, so a secondary that names `primary_key` also
+needs the signature of that key ([The TSIG key of the
+primaries](configuration.md#the-tsig-key-of-the-primaries)). A NOTIFY from such a sender, with no
+signature or signed by another key, gets no answer over UDP. Over TCP it gets REFUSED, or BADVERS
+where its OPT record names a version of EDNS other than 0. A NOTIFY whose signature fails gets its
+TSIG error over TCP, as for any zone. Over UDP only a signed TSIG error goes out, BADTIME or
+BADTRUNC, and an unsigned one gets no answer.
+
+The source address of a NOTIFY that this server sends follows `outbound_addresses` of
+`node.toml`:
 
 - an empty list lets the system pick the source address, as for every query of this server;
 - a list with addresses sends from the first of them in the family of the secondary;
@@ -1956,8 +1965,8 @@ also loses `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, s
 catalog. A stub
 that becomes a primary loses `primaries`, `dnssec` and `rebind_protection`. A primary that becomes a
 secondary loses `update`, `default_ttl`, `ns_ttl`, `record_expiry` and `serial`. A secondary that
-becomes a primary or a stub loses `notify_from`, `min_refresh`, `max_refresh`, `min_retry`,
-`max_retry` and `zonemd`, and `primaries` too, except where it becomes a stub that learns its
+becomes a primary or a stub loses `notify_from`, `primary_key`, `min_refresh`, `max_refresh`,
+`min_retry`, `max_retry` and `zonemd`, and `primaries` too, except where it becomes a stub that learns its
 servers. A secondary that becomes a stub also loses `query_from`, `notify`, `notify_key` and
 `transfer`. A stub
 that becomes a secondary loses `dnssec` and `rebind_protection`. A stub made of a primary takes the

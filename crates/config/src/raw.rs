@@ -1374,6 +1374,14 @@ pub struct Zone {
     /// `notify_from` of `[zones]` whole. Up to 64 entries, each an address or a subnet. `[]` lets
     /// the primaries alone notify it. On a secondary or a secondary catalog zone alone.
     pub notify_from: Option<Vec<String>>,
+    /// The TSIG key of the primaries of this secondary: the name of a key of the server, such as
+    /// `xfr.example.com`. The secondary signs its checks of the serial and its transfers with it,
+    /// and takes a NOTIFY only where the key signed it, from a sender that its primaries or
+    /// `notify_from` allow. Without it, the checks and the transfers go unsigned, and a NOTIFY is
+    /// taken signed or not. Where the server does not hold the key, the secondary takes no NOTIFY
+    /// and checks and transfers nothing, and the log warns at each revision. On a secondary alone,
+    /// a member of a secondary catalog zone included, which never takes the key of its catalog.
+    pub primary_key: Option<String>,
     /// The least time between two checks of the serial of a secondary, in seconds, in place of
     /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
     /// 2147483647. On a secondary or a secondary catalog zone alone.
@@ -1467,6 +1475,9 @@ pub struct MemberSettings {
     pub notify_key: Option<String>,
     /// Who, beside its primaries, can notify a member, as `notify_from` of `zone.toml`.
     pub notify_from: Option<Vec<String>>,
+    /// Refused in this build: a member names the TSIG key of its primaries in its own
+    /// `zone.toml`.
+    pub primary_key: Option<String>,
     /// As `min_refresh` of `zone.toml`, for a member.
     pub min_refresh: Option<u32>,
     /// As `max_refresh` of `zone.toml`, for a member.
@@ -1890,6 +1901,7 @@ mod tests {
             notify: Some(vec![String::from("192.0.2.53")]),
             notify_key: Some(String::from("notify.example.com")),
             notify_from: Some(vec![String::from("10.0.0.0/24")]),
+            primary_key: Some(String::from("xfr.example.com")),
             min_refresh: Some(300),
             max_refresh: Some(86400),
             min_retry: Some(60),

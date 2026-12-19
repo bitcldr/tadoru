@@ -38,13 +38,14 @@ pub(super) const KEYS_BYTES: usize = 256 * 1024;
 
 /// The most settings that the uses of every key of one list hold together: one for each name of a
 /// key in each rule of transfers, in `server.toml` and in the `zone.toml` of each zone, in each
-/// rule of updates with `key` of each zone, in each rule of `[[update.forward]]` of each zone, and
-/// one for the `notify_key` of each file.
+/// rule of updates with `key` of each zone, in each rule of `[[update.forward]]` of each zone, one
+/// for the `notify_key` of each file, and one for the `primary_key` of each zone.
 pub(super) const MOST_USES: usize =
     (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS
         + zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS
         + zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS
-        + (zone::MAX_ZONES + 1);
+        + (zone::MAX_ZONES + 1)
+        + zone::MAX_ZONES;
 
 /// The longest setting that names a key. A setting of the rules of updates, whose index has up to
 /// [`super::reply::INDEX_DIGITS`] digits, is no longer.

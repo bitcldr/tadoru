@@ -236,29 +236,36 @@ fn may_be_gone(answer: &KeyAnswer) -> bool {
 /// while the key goes, either this read sees the revision or the revision sees the set without the
 /// key, and a revision that names a removed key always warns.
 ///
-/// A file warns once for its rules and once for the key of its NOTIFY, each in the words of the
-/// warning of a revision, so the words of a NOTIFY say that it stops. A rule of `[[update.forward]]`
-/// with `from` gives no warning here: without the key in the set, it forwards the updates of the
-/// name as those of a key that the server does not hold. A rule of `key` alone then forwards
-/// nobody, so it warns as any rule does.
+/// A file warns once for its rules, once for the key of its NOTIFY and once for the key of its
+/// primaries, each in the words of the warning of a revision, so the words of a NOTIFY and of the
+/// primaries say what stops. A rule of `[[update.forward]]` with `from` gives no warning here:
+/// without the key in the set, it forwards the updates of the name as those of a key that the
+/// server does not hold. A rule of `key` alone then forwards nobody, so it warns as any rule does.
 fn named_after_remove(live: &config::Live, name: &Name<'static>) {
+    use config::tsig_uses::KeyRole;
     let snapshot = live.snapshot();
     let uses = config::tsig_uses::KeyUses::of(&snapshot);
-    let mut files: Vec<(Option<&zone::ZoneId>, bool)> = Vec::new();
-    for place in uses
-        .of_key(name)
-        .iter()
-        .filter(|place| !place.forwards_by_from(&snapshot))
-    {
-        let file = (place.zone.as_ref(), place.signs_notify());
+    let mut files: Vec<(Option<&zone::ZoneId>, KeyRole)> = Vec::new();
+    for place in uses.of_key(name) {
+        // A rule of `[[update.forward]]` of `key` alone warns in the words of a rule, once with
+        // the other rules of its file, and one with `from` does not warn.
+        let role = match place.role(&snapshot) {
+            KeyRole::Forward { from: true } => continue,
+            KeyRole::Forward { from: false } => KeyRole::Rule,
+            role => role,
+        };
+        let file = (place.zone.as_ref(), role);
         if !files.contains(&file) {
             files.push(file);
         }
     }
-    for (zone, notify) in files {
-        let words = match notify {
-            true => config::transfer::unheld_notify(zone, name),
-            false => config::transfer::unheld(zone, name),
+    for (zone, role) in files {
+        let words = match (role, zone) {
+            (KeyRole::Notify, _) => config::transfer::unheld_notify(zone, name),
+            (KeyRole::Primaries, Some(id)) => config::transfer::unheld_primary(id, name),
+            (KeyRole::Rule | KeyRole::Forward { .. } | KeyRole::Primaries, _) => {
+                config::transfer::unheld(zone, name)
+            }
         };
         tracing::warn!(target: TARGET, key = %shown(name), "{words}");
     }

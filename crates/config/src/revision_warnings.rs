@@ -67,6 +67,8 @@ pub enum WarningCode {
     TransferUnheldKey,
     /// `notify_key` names a TSIG key that this server does not hold.
     TransferUnheldNotifyKey,
+    /// `primary_key` of a secondary names a TSIG key that this server does not hold.
+    TransferUnheldPrimaryKey,
     /// The rules of a member refuse a network that can read its catalog zone.
     CatalogRefuses,
     /// A member with no rule of its own holds an ANAME.
@@ -121,6 +123,7 @@ impl WarningCode {
         Self::TransferOversized,
         Self::TransferUnheldKey,
         Self::TransferUnheldNotifyKey,
+        Self::TransferUnheldPrimaryKey,
         Self::CatalogRefuses,
         Self::CatalogAname,
         Self::CatalogUnread,
@@ -362,6 +365,7 @@ impl TransferWarning {
             Self::Oversized { .. } => WarningCode::TransferOversized,
             Self::UnheldKey { .. } => WarningCode::TransferUnheldKey,
             Self::UnheldNotifyKey { .. } => WarningCode::TransferUnheldNotifyKey,
+            Self::UnheldPrimaryKey { .. } => WarningCode::TransferUnheldPrimaryKey,
         }
     }
 }

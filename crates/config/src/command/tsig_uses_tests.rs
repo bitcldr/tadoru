@@ -7,7 +7,7 @@ use std::sync::Arc;
 use dns_proto::Name;
 
 use super::tests::{command, manager};
-use crate::tsig_uses::{KeyUse, KeyUses};
+use crate::tsig_uses::{KeyRole, KeyUse, KeyUses};
 use crate::{Live, Payload};
 
 /// A file of `path` with `content`, created.
@@ -170,11 +170,10 @@ fn the_rules_of_a_forward_name_their_keys_in_both_reads() {
             at(Some("corp"), "update.forward[1].key"),
         ]
     );
-    assert!(!places[0].forwards_updates());
-    assert!(places[1].forwards_updates());
-    // The rule of the place has `from`, so the name still forwards as a key of a client.
-    assert!(places[1].forwards_by_from(&live.snapshot()));
-    assert!(!places[0].forwards_by_from(&live.snapshot()));
+    // The rule of the second place has `from`, so the name still forwards as a key of a client.
+    let snapshot = live.snapshot();
+    assert_eq!(places[0].role(&snapshot), KeyRole::Rule);
+    assert_eq!(places[1].role(&snapshot), KeyRole::Forward { from: true });
     assert_eq!(
         of_files.of_key(&named("client.example")),
         [at(Some("corp"), "update.forward[1].key")]
@@ -248,11 +247,65 @@ fn the_key_of_a_notify_is_named_in_both_reads() {
         ]
     );
     assert_eq!(
-        places.iter().map(KeyUse::signs_notify).collect::<Vec<_>>(),
+        places
+            .iter()
+            .map(|place| place.role(&live.snapshot()) == KeyRole::Notify)
+            .collect::<Vec<_>>(),
         [false, true, false, true]
     );
     assert_eq!(
         of_files.of_key(&named("own.example")),
         [at(Some("alpha"), "notify_key")]
+    );
+}
+
+/// The key of the primaries is named at `primary_key` of a secondary, after the key of its NOTIFY.
+/// The one place of a key here is a disabled member of a secondary catalog zone, whose own file
+/// names it while it takes the primaries of its catalog. The snapshot in force and the files of
+/// its generation give the same places, and each place says its role. Breaks: the read of the
+/// snapshot, and the read of the generation, each without the key of the primaries.
+#[test]
+fn the_key_of_the_primaries_is_named_in_both_reads() {
+    let (_dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager.with_live(Arc::clone(&live));
+    let batch = Payload::Batch(vec![
+        created(
+            "zones/catalog/zone.toml",
+            "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+             primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n",
+        ),
+        created(
+            "zones/shop/zone.toml",
+            "name = \"shop.partner.example\"\nkind = \"secondary\"\nmember_of = \"catalog\"\n\
+             member_label = \"xcagvnti\"\nenabled = false\nprimary_key = \"Shop.Key.\"\n",
+        ),
+        created(
+            "zones/corp/zone.toml",
+            "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n\
+             notify_key = \"both.example\"\nprimary_key = \"both.example\"\n",
+        ),
+    ]);
+    let applied = manager.submit(command("primaries", batch), 100).unwrap();
+    let of_snapshot = KeyUses::of(&live.snapshot());
+    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    assert_eq!(of_snapshot, of_files);
+    assert_eq!(
+        of_files.of_key(&named("shop.key")),
+        [at(Some("shop"), "primary_key")]
+    );
+    let both = of_files.of_key(&named("both.example"));
+    assert_eq!(
+        both,
+        [
+            at(Some("corp"), "notify_key"),
+            at(Some("corp"), "primary_key")
+        ]
+    );
+    assert_eq!(
+        both.iter()
+            .map(|place| place.role(&live.snapshot()))
+            .collect::<Vec<_>>(),
+        [KeyRole::Notify, KeyRole::Primaries]
     );
 }

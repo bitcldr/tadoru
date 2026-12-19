@@ -37,8 +37,9 @@ pub fn key_of<'z>(
         .or_else(|| defaults.notify_key())
 }
 
-/// The name of a `notify_key` of `file`, read by the rules of a key of the set, in lower case, at
-/// `setting`: `zones.notify_key` in `server.toml` and `notify_key` in `zone.toml`.
+/// The name of a key of `file`, read by the rules of a key of the set, in lower case, at
+/// `setting`: `zones.notify_key` in `server.toml`, and `notify_key` and `primary_key` in
+/// `zone.toml`.
 pub(crate) fn key_of_text(
     file: &Path,
     setting: &str,
@@ -107,8 +108,9 @@ pub(crate) fn list_of(
 /// from `text`. For a notify list, `zones.notify` of `server.toml` and `notify` of `zone.toml`, the
 /// text stays as it was where both texts check to the same list: `GET /api/server` answers
 /// `192.0.2.53:53` for an entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing.
-/// So for the key of a NOTIFY, `zones.notify_key` and `notify_key`: the answer names the key in
-/// lower case without its last dot, which reads as the key that the file writes in another form.
+/// So for the key of a NOTIFY, `zones.notify_key` and `notify_key`, and for the key of the
+/// primaries, `primary_key`: the answer names the key in lower case without its last dot, which
+/// reads as the key that the file writes in another form.
 /// Any other setting, and a text that the check refuses, gets `changed`.
 pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed: String) -> String {
     let named = |name: &str, keys: &[&str]| {
@@ -155,6 +157,14 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
             let meta = crate::zones::validate_meta(&raw, file).ok()?;
             let overrides = crate::zones::overrides_of(&raw, &meta, file).ok()?;
             return Some(overrides.notify_key().cloned());
+        }
+        if named(crate::zones::META, &["primary_key"]) {
+            let raw = toml::from_str::<crate::raw::Zone>(text).ok()?;
+            let meta = crate::zones::validate_meta(&raw, file).ok()?;
+            return Some(match meta.kind() {
+                crate::zones::ZoneKind::Secondary(secondary) => secondary.primary_key().cloned(),
+                _ => None,
+            });
         }
         None
     };

@@ -95,6 +95,13 @@ fn each_case_has_its_code_and_its_word() {
             },
             "transfer_unheld_notify_key",
         ),
+        (
+            TransferWarning::UnheldPrimaryKey {
+                id: id("home"),
+                key: name("gone.example."),
+            },
+            "transfer_unheld_primary_key",
+        ),
     ];
     let catalogs = [
         (
@@ -167,7 +174,7 @@ fn each_case_has_its_code_and_its_word() {
     let mut words: Vec<&String> = said.iter().map(|(got, _)| got).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 17, "each code once");
+    assert_eq!(words.len(), 18, "each code once");
 }
 
 /// A cut list keeps the first 64 in their order and counts the whole list, and a list of 64 or
@@ -309,6 +316,10 @@ const CODE_WORDS: &[(WarningCode, &str)] = &[
     (
         WarningCode::TransferUnheldNotifyKey,
         "transfer_unheld_notify_key",
+    ),
+    (
+        WarningCode::TransferUnheldPrimaryKey,
+        "transfer_unheld_primary_key",
     ),
     (WarningCode::CatalogRefuses, "catalog_refuses"),
     (WarningCode::CatalogAname, "catalog_aname"),

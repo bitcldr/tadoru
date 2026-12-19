@@ -428,6 +428,13 @@ pub struct ReplicationRow {
     /// where that names none either. A zone whose key the server does not hold sends no NOTIFY.
     #[schema(required = true)]
     pub notify_key: Option<String>,
+    /// The TSIG key of the primaries of a secondary zone: the `primary_key` of `zone.toml`, in
+    /// lower case and without its last dot, such as `xfr.example.com`. The zone signs its checks
+    /// and its transfers with it, and takes a NOTIFY only where it signed it. `null` where the file
+    /// names none, and for a zone of another kind. A member of a secondary catalog zone shows the
+    /// key of its own file, since it never takes one of its catalog.
+    #[schema(required = true)]
+    pub primary_key: Option<String>,
 }
 
 /// The `[transfer]` table of the `zone.toml` of a zone: who can transfer it, in place of the rules
@@ -1134,6 +1141,10 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
             .notify_written()
             .map(|list| list.targets().iter().map(ToString::to_string).collect()),
         notify_key: overrides.notify_key().map(config::transfer::shown_key),
+        primary_key: overrides
+            .notifiers()
+            .and_then(zone::Notifiers::key)
+            .map(config::transfer::shown_key),
     }
 }
 

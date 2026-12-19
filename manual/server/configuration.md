@@ -3229,6 +3229,7 @@ kind = "primary"
 | `serial`            | From `[zones]` | `increment`, `unixtime` or `date`                            | How the server moves the serial of this zone   |
 | `query_from`        | From `[zones]` | Up to 64 entries                                             | The networks whose clients get answers here    |
 | `notify_from`       | From `[zones]` | Up to 64 entries                                             | Who, beside the primaries, can notify the copy |
+| `primary_key`       |                | The name of a TSIG key                                       | The key of the primaries of a secondary        |
 | `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                                     | The least time between two checks of the copy  |
 | `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds                          | The most time between two checks of the copy   |
 | `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                                     | The least wait after a failed check            |
@@ -3402,6 +3403,46 @@ where no check came after it. `expires` is the deadline of the copy. Each time i
   `checked`, and shows no `expires`.
 - A check moves `expires` first and `checked` next, with no lock. So a read while a check ends can
   show the `expires` of that check beside the `checked` of the check before it.
+
+### The TSIG key of the primaries
+
+`primary_key` names the TSIG key that a secondary shares with its primaries. It is the name of a
+key of this server, which `tadoru tsig list` and `GET /api/tsig-keys` show.
+
+```toml
+# zones/corp-example/zone.toml: the copy and its NOTIFY are signed by one key
+name = "corp.example"
+kind = "secondary"
+primaries = ["10.0.0.53"]
+primary_key = "xfr.corp.example"
+```
+
+- The secondary signs each check of the serial and each transfer with the key, and takes an answer
+  only where the key signed it. It takes a NOTIFY only where the key signed it, from a sender that
+  its `primaries` or `notify_from` allow. A NOTIFY from such a sender, with no signature or signed
+  by another key, gets no answer over UDP. Over TCP it gets REFUSED, or BADVERS where its OPT
+  record names a version of EDNS other than 0. A NOTIFY whose signature fails gets its TSIG error
+  over TCP, as for any zone. Over UDP only a signed TSIG error goes out, BADTIME or BADTRUNC, and
+  an unsigned one, such as BADKEY or BADSIG, gets no answer. A secondary with no `primary_key` signs no check and no transfer, and takes a
+  NOTIFY signed by any key of this server, or not signed. Its `notify_key` still signs the NOTIFY
+  that it sends.
+- One key covers every primary of the zone.
+- The name reads as a key of the set does: a domain name, with or without its last dot, compared
+  in any case. A name that does not read is refused at `primary_key`.
+- A key that this server does not hold stops the zone: it takes no NOTIFY, and it checks and
+  transfers nothing, so its copy serves until it expires. It never falls back to an unsigned
+  exchange. The server warns as each revision starts to run: "Zone `<id>` names TSIG key `<name>`
+  in primary_key. This server does not hold that key, so it rejects NOTIFY and cannot check or
+  transfer the zone."
+- A member of a secondary catalog zone names the key in its own `zone.toml`, and never takes one
+  of its catalog. A secondary catalog zone, `[member]` and `[[group]]` refuse the key in this
+  build. A primary, a stub, a catalog zone and a local root refuse it.
+- `PATCH /api/zones/{id}` takes `{"primary_key": "xfr.corp.example"}`, and `{"primary_key": null}`
+  takes the key out. `GET /api/zones/{id}` answers it in `replication.primary_key`, in lower case
+  and without its last dot, or `null` where the zone names none. The answer, sent back, changes
+  nothing.
+- `DELETE /api/tsig-keys/{name}` refuses a key that a `primary_key` names, with `409
+  tsig-key-in-use`.
 
 ### ZONEMD of a secondary
 
@@ -3667,7 +3708,9 @@ take = false
 
 A secondary catalog zone takes every key of a [secondary zone](#a-secondary-zone), with the same
 ranges, for its own copy: `primaries`, `enabled`, `query_from`, `notify`, `[[transfer.allow]]`,
-`notify_from`, the four bounds of its timers and `zonemd`. It refuses `[[update.forward]]`. Without `query_from`, it answers
+`notify_from`, the four bounds of its timers and `zonemd`. It refuses `[[update.forward]]`. It
+refuses `primary_key` in this build: a member never takes the key of its catalog, so each member
+names its key in its own `zone.toml`. Without `query_from`, it answers
 loopback alone, `127.0.0.0/8` and `::1/128`, as a catalog zone does. It holds `zone.toml` alone,
 and refuses the keys of a primary and of a stub as a secondary does. It refuses the keys of a
 member of a catalog zone, because a catalog lists a primary or a secondary. It counts toward the
@@ -3705,7 +3748,8 @@ A refusal names the place of the setting, such as `member.min_refresh` or `group
 a `max_retry` below the `min_retry`. `[member]` and a `[[group]]` refuse every other key of
 `zone.toml`: a key of a primary or of a stub with the words of its kind, `enabled`, because a
 member turns off in its own `zone.toml`, and `zonemd`, because a member takes it from its own
-`zone.toml` or from `[zones]`. A rule of `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
+`zone.toml` or from `[zones]`. They refuse `notify_key` and `primary_key` in this build: a member
+names a TSIG key in its own `zone.toml`. A rule of `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
 names no TSIG key in this release, and `key` there is refused at its place, such as
 `member.transfer.allow[0].key`. Write a rule with a key in the `zone.toml` of the member.
 `[[member.update.forward]]` and `[[group.update.forward]]` are refused the same way: write the rules

@@ -1451,3 +1451,68 @@ fn the_stop_joins_the_read_of_a_held_remove() {
             .unwrap();
     });
 }
+
+/// A snapshot of revision `revision` whose secondary `corp` names the key `key` for its primaries,
+/// and no rule and no NOTIFY name it.
+fn of_the_primaries(revision: u64, key: &str) -> config::Snapshot {
+    let primaries = vec!["10.0.0.53:53".parse().unwrap()];
+    let notifiers = zone::Notifiers::new(primaries, None)
+        .unwrap()
+        .with_key(Some(Name::from_text(key).unwrap()));
+    let zone = zone::Zone::unloaded(
+        zone::ZoneId::new("corp").unwrap(),
+        Name::from_text("corp.example").unwrap(),
+    )
+    .with_overrides(zone::Overrides::default().with_notifiers(Some(notifiers)));
+    let raw: config::raw::Server = toml::from_str("").unwrap();
+    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    config::Snapshot::new(
+        revision,
+        config::Node::default(),
+        server,
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
+    )
+}
+
+/// A remove held at its rename, and a revision landed meanwhile whose secondary names the key for
+/// its primaries: after the remove, the file warns in the words of the primaries, and not in the
+/// words of a rule. Break: the words of a rule for the place of the primaries.
+#[test]
+fn a_remove_of_the_key_of_the_primaries_warns_that_the_zone_stops() {
+    let text = traced(false, |kept| async move {
+        let rig = Arc::new(rig().await);
+        let key = "xfr.example";
+        let (status, body) = rig.add(serde_json::json!({"name": key})).await;
+        assert_eq!(status, 201, "{body}");
+        let (reached, release) = rig.files.faults.hold(Step::Rename);
+        let removing = tokio::spawn({
+            let rig = Arc::clone(&rig);
+            async move { rig.remove(key).await }
+        });
+        tokio::time::timeout(DEADLINE, reached)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.live.publish(of_the_primaries(2, key));
+        release.send(()).unwrap();
+        logged_within(
+            &kept,
+            "Zone corp names TSIG key xfr.example in primary_key. This server does not hold that \
+             key, so it rejects NOTIFY and cannot check or transfer the zone.",
+        )
+        .await;
+        let (status, body) = tokio::time::timeout(DEADLINE, removing)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 200, "{body}");
+        Arc::into_inner(rig).unwrap().stop().await;
+    });
+    assert!(
+        !text.contains("zone corp names the key xfr.example, which"),
+        "{text}"
+    );
+}

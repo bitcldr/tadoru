@@ -209,6 +209,7 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
             notify,
             notify_key,
             ("notify_from", "notify_from = [\"192.0.2.9\"]"),
+            ("primary_key", "primary_key = \"xfr.example\""),
             ("min_refresh", "min_refresh = \"5m\""),
             ("max_refresh", "max_refresh = \"1d\""),
             ("min_retry", "min_retry = \"1m\""),

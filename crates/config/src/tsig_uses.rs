@@ -22,28 +22,49 @@ pub struct KeyUse {
     /// The zone whose `zone.toml` names the key, or `None` for `server.toml`.
     pub zone: Option<ZoneId>,
     /// The setting, as it is spelled in its file: the rule that names the key, such as
-    /// `transfer.allow[0].key`, `update.allow[0].key` or `update.forward[0].key`, or `zones.transfer.allow[0].key` in
-    /// `server.toml`, or the key of a NOTIFY, `notify_key` or `zones.notify_key`.
+    /// `transfer.allow[0].key`, `update.allow[0].key` or `update.forward[0].key`, or
+    /// `zones.transfer.allow[0].key` in `server.toml`, the key of a NOTIFY, `notify_key` or
+    /// `zones.notify_key`, or the key of the primaries of a secondary, `primary_key`.
     pub setting: String,
 }
 
+/// What a setting that names a key does with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRole {
+    /// A rule of transfers or of updates: the key lets its holders in.
+    Rule,
+    /// A rule of `[[update.forward]]`, such as `update.forward[0].key`: the key of the updates that
+    /// a secondary forwards. `from` where the rule has `from` too: without the key in the set, such
+    /// a rule still forwards the updates that claim the name from inside `from`, as those of a key
+    /// that the server does not hold. A rule of `key` alone then forwards nobody.
+    Forward { from: bool },
+    /// `notify_key` or `zones.notify_key`: the key signs the NOTIFY of the zones.
+    Notify,
+    /// `primary_key`: the key of the primaries of a secondary, which signs its NOTIFY in, its
+    /// checks and its transfers.
+    Primaries,
+}
+
 impl KeyUse {
-    /// Whether the setting is the key of a NOTIFY, `notify_key` or `zones.notify_key`.
-    pub fn signs_notify(&self) -> bool {
-        self.setting == ZONE_NOTIFY || self.setting == SERVER_NOTIFY
+    /// What the setting does with the key, in `snapshot`, which says whether a rule of
+    /// `[[update.forward]]` has `from`.
+    pub fn role(&self, snapshot: &crate::Snapshot) -> KeyRole {
+        if let Some(at) = self.forward_rule() {
+            return KeyRole::Forward {
+                from: self.forward_from(at, snapshot),
+            };
+        }
+        match self.setting.as_str() {
+            ZONE_NOTIFY | SERVER_NOTIFY => KeyRole::Notify,
+            ZONE_PRIMARIES => KeyRole::Primaries,
+            _ => KeyRole::Rule,
+        }
     }
 
-    /// Whether the setting is a rule of `[[update.forward]]`, such as `update.forward[0].key`.
-    pub fn forwards_updates(&self) -> bool {
-        self.forward_rule().is_some()
-    }
-
-    /// Whether the setting is the key of a rule of `[[update.forward]]` that has `from` in
-    /// `snapshot`. Without the key in the set, such a rule still forwards the updates that claim
-    /// the name from inside `from`, as those of a key that the server does not hold. A rule of
-    /// `key` alone then forwards nobody.
-    pub fn forwards_by_from(&self, snapshot: &crate::Snapshot) -> bool {
-        let (Some(at), Some(id)) = (self.forward_rule(), self.zone.as_ref()) else {
+    /// Whether the rule `at` of `[[update.forward]]` of the zone of the setting has `from` in
+    /// `snapshot`.
+    fn forward_from(&self, at: usize, snapshot: &crate::Snapshot) -> bool {
+        let Some(id) = self.zone.as_ref() else {
             return false;
         };
         snapshot
@@ -85,12 +106,14 @@ const FORWARD_RULES: &str = crate::zones::update_forward::SETTING;
 /// The setting of the key of the NOTIFY of `server.toml`, and of a `zone.toml`.
 const SERVER_NOTIFY: &str = "zones.notify_key";
 const ZONE_NOTIFY: &str = "notify_key";
+/// The setting of the key of the primaries of a secondary, in its `zone.toml`.
+const ZONE_PRIMARIES: &str = "primary_key";
 
 impl KeyUses {
     /// The places of `snapshot`: `server.toml` first, then the zones of an operator in the order of
     /// their ids, a zone turned off too. Inside a file come the rules of transfers in their order,
     /// then the rules of updates in theirs, then those of `[[update.forward]]`, then the key of the
-    /// NOTIFY.
+    /// NOTIFY, then the key of the primaries.
     pub fn of(snapshot: &crate::Snapshot) -> Self {
         let mut uses = Self::default();
         let defaults = snapshot.server.zone_defaults();
@@ -115,6 +138,8 @@ impl KeyUses {
                 uses.add_keys(Some(zone.id()), FORWARD_RULES, keys);
             }
             uses.add_notify(Some(zone.id()), ZONE_NOTIFY, zone.overrides().notify_key());
+            let primaries = zone.overrides().notifiers().and_then(zone::Notifiers::key);
+            uses.add_notify(Some(zone.id()), ZONE_PRIMARIES, primaries);
         }
         uses
     }
@@ -162,6 +187,8 @@ impl KeyUses {
             }
             let key = notify_key_in(&path, ZONE_NOTIFY, table.get("notify_key"))?;
             uses.add_notify(Some(&id), ZONE_NOTIFY, key.as_ref());
+            let key = notify_key_in(&path, ZONE_PRIMARIES, table.get(ZONE_PRIMARIES))?;
+            uses.add_notify(Some(&id), ZONE_PRIMARIES, key.as_ref());
         }
         Ok(uses)
     }
@@ -178,7 +205,8 @@ impl KeyUses {
         self.add_keys(zone, setting, rules.rules().iter().map(TransferRule::keys));
     }
 
-    /// The place of the key of the NOTIFY `key`, the setting `setting` of the file of `zone`.
+    /// The place of the key `key` of one setting, `setting` of the file of `zone`: the key of a
+    /// NOTIFY or of the primaries.
     fn add_notify(&mut self, zone: Option<&ZoneId>, setting: &str, key: Option<&Name<'static>>) {
         if let Some(key) = key {
             self.by_key.entry(folded(key)).or_default().push(KeyUse {
@@ -238,8 +266,8 @@ fn table_of(path: &Path, bytes: &[u8]) -> Result<toml::Table, ConfigError> {
     toml::from_str(text).map_err(|error| ConfigError::invalid(path, "content", error.to_string()))
 }
 
-/// The key of the NOTIFY `value` of the file at `path`, the setting `setting`, read by the reader of
-/// the file, or `None` where the file writes none.
+/// The key `value` of one setting of the file at `path`, `setting`, the key of a NOTIFY or of the
+/// primaries, read by the reader of the file, or `None` where the file writes none.
 fn notify_key_in(
     path: &Path,
     setting: &str,

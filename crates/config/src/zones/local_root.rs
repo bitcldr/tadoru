@@ -185,6 +185,7 @@ pub(super) fn local_root_of(
         notify,
         notify_key,
         notify_from,
+        primary_key,
         // The clamps of a secondary, refused through `written_bounds`.
         min_refresh: _,
         max_refresh: _,
@@ -245,6 +246,14 @@ pub(super) fn local_root_of(
             "notify_from",
             "is a key of a secondary zone, and a local root takes no NOTIFY: it reads the root \
              zone from its sources on its own timers. Delete it",
+        ));
+    }
+    if primary_key.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "primary_key",
+            "is a key of a secondary zone, and a local root takes no NOTIFY and asks its sources \
+             with no key. Delete it",
         ));
     }
     if zonemd.is_some() {

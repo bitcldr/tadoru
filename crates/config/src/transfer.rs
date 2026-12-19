@@ -459,6 +459,10 @@ pub enum TransferWarning {
         id: Option<ZoneId>,
         key: Name<'static>,
     },
+    /// The `primary_key` of the secondary `id` names a TSIG key that the key set does not hold, so
+    /// the zone takes no NOTIFY, and checks and transfers nothing.
+    #[error("{}", unheld_primary(id, key))]
+    UnheldPrimaryKey { id: ZoneId, key: Name<'static> },
 }
 
 /// The words of a key that the set does not hold, named by the rules of `id`, or of `[zones]`.
@@ -488,12 +492,23 @@ pub fn unheld_notify(id: Option<&ZoneId>, key: &Name<'_>) -> String {
     }
 }
 
+/// The words of a `primary_key` that the set does not hold, of the secondary `id`.
+pub fn unheld_primary(id: &ZoneId, key: &Name<'_>) -> String {
+    format!(
+        "Zone {id} names TSIG key {} in primary_key. This server does not hold that key, so it \
+         rejects NOTIFY and cannot check or transfer the zone.",
+        shown_key(key)
+    )
+}
+
 /// The warnings of each key that a rule of `defaults` or of a zone of `zones` names and `keys` does
 /// not hold: those of `server.toml` first, then each zone of an operator in the order of the set,
 /// a zone turned off included. Each name once for each file, in the order of its first rule: the
 /// rules of transfers, then those of updates, then the rules of `[[update.forward]]` of `key`
 /// alone, which forward nobody without the key. The `notify_key` of a file comes after its rules,
-/// with words of its own, also where a rule of the file names the same key: the NOTIFY stops.
+/// with words of its own, also where a rule of the file names the same key: the NOTIFY stops. The
+/// `primary_key` of a secondary comes last, with words of its own too: the NOTIFY in, the checks
+/// and the transfers stop.
 pub fn key_warnings(
     defaults: &ZoneDefaults,
     zones: &Zones,
@@ -503,6 +518,7 @@ pub fn key_warnings(
     let mut of = |id: Option<&ZoneId>,
                   named_keys: Vec<&Name<'static>>,
                   notify_key: Option<&Name<'static>>,
+                  primary_key: Option<&Name<'static>>,
                   path: PathBuf| {
         let mut named: Vec<&Name<'static>> = Vec::new();
         for key in named_keys {
@@ -519,9 +535,18 @@ pub fn key_warnings(
         }
         if let Some(key) = notify_key.filter(|key| keys.get(key).is_none()) {
             out.push((
-                path,
+                path.clone(),
                 TransferWarning::UnheldNotifyKey {
                     id: id.cloned(),
+                    key: key.clone(),
+                },
+            ));
+        }
+        if let (Some(id), Some(key)) = (id, primary_key.filter(|key| keys.get(key).is_none())) {
+            out.push((
+                path,
+                TransferWarning::UnheldPrimaryKey {
+                    id: id.clone(),
                     key: key.clone(),
                 },
             ));
@@ -534,6 +559,7 @@ pub fn key_warnings(
         None,
         transfer_keys(defaults.transfer()),
         defaults.notify_key(),
+        None,
         PathBuf::from(crate::server::FILE),
     );
     for zone in zones
@@ -552,11 +578,12 @@ pub fn key_warnings(
             named.extend(crate::zones::update_forward::keys_alone(rules));
         }
         let notify_key = zone.overrides().notify_key();
-        if !named.is_empty() || notify_key.is_some() {
+        let primary_key = zone.overrides().notifiers().and_then(zone::Notifiers::key);
+        if !named.is_empty() || notify_key.is_some() || primary_key.is_some() {
             let path = Path::new(crate::zones::DIR)
                 .join(zone.id().as_str())
                 .join(crate::zones::META);
-            of(Some(zone.id()), named, notify_key, path);
+            of(Some(zone.id()), named, notify_key, primary_key, path);
         }
     }
     out

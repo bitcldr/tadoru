@@ -50,6 +50,7 @@ const KEYS: &[&str] = &[
     "notify",
     "notify_key",
     "notify_from",
+    "primary_key",
     "min_refresh",
     "max_refresh",
     "min_retry",
