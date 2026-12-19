@@ -14,7 +14,7 @@
 # stage installs a pinned corepack with npm, and the pin moves by hand. tadoru/tests/packaging.rs
 # holds both to mise.toml. The stage runs on the platform of the build, so a build for amd64 and
 # arm64 builds the console once: its files are the same for both.
-FROM --platform=$BUILDPLATFORM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS console
+FROM --platform=$BUILDPLATFORM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS console
 WORKDIR /src/console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN npm install --global corepack@0.36.0
