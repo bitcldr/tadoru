@@ -81,6 +81,28 @@ fn tick_until(run: &Run, what: &str, holds: impl Fn() -> bool) {
     }
 }
 
+/// Step the clock by `by`, and wait until the writer ended its whole turn at the new time.
+fn step_turn(run: &Run, by: Duration) {
+    run.step(by);
+    let now = run.clock.mono();
+    until("the turn of the writer at the step", || {
+        run.clock.writer_waits() >= now
+    });
+}
+
+/// [`tick_until`] in turn with the writer: each tenth of a second ends its turn before the look,
+/// so the look sees a try at the tick of its second, and the clock never runs past it.
+fn turns_until(run: &Run, what: &str, holds: impl Fn() -> bool) {
+    let began = std::time::Instant::now();
+    while !holds() {
+        assert!(
+            began.elapsed() < PATIENCE,
+            "{what}: not within {PATIENCE:?}"
+        );
+        step_turn(run, Duration::from_millis(100));
+    }
+}
+
 /// Why the job stalled, where it did.
 fn stalled(run: &Run) -> Option<String> {
     run.flow().health().redaction_stopped
@@ -112,19 +134,20 @@ fn the_boundary_write_stalls_after_60_tries_a_second_apart() {
         run.recorder.fail(Step::Write, JOB_NEW, Errno::NOSPC);
     }
     run.flow().shared().leave_epoch(epoch);
-    tick_until(&run, "the first failed try", || {
+    // Each step ends the turn of the writer before the look: a busy writer that fell behind
+    // the ticks let the clock pass the second of the next try, which then came in the 900 ms.
+    turns_until(&run, "the first failed try", || {
         failures(&run, Step::Write, JOB_NEW) == 1
     });
     for tried in 1..TRIES {
-        run.step(Duration::from_millis(900));
-        std::thread::sleep(Duration::from_millis(20));
+        step_turn(&run, Duration::from_millis(900));
         assert_eq!(
             failures(&run, Step::Write, JOB_NEW),
             tried,
             "a try before its second"
         );
         assert!(stalled(&run).is_none(), "a stall at {tried} tries");
-        tick_until(&run, "the next try", || {
+        turns_until(&run, "the next try", || {
             failures(&run, Step::Write, JOB_NEW) == tried + 1
         });
     }
