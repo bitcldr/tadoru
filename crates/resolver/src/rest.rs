@@ -159,6 +159,12 @@ impl Rest {
         self.level
     }
 
+    /// Whether the upstream is at its longest rest, where a probe that gets no answer leaves the
+    /// rest as long as it was.
+    pub(crate) const fn longest(self) -> bool {
+        self.level >= MOST_LEVEL
+    }
+
     /// Whether three silent attempts in a row made the upstream suspect, and no probe settled it.
     pub const fn suspect(self) -> bool {
         self.suspect
