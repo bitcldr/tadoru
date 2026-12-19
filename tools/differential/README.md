@@ -12,7 +12,7 @@ validates, the zones read as one set, and every question reads.
 ## Run it
 
 You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`, and the
-forms of catalog zones need `curl`.
+forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`.
 
 ```bash
 cargo build --release --bin tadoru
@@ -239,6 +239,50 @@ NOTIFY, which the burst of two takes.
 `--catalog-control` gives the first catalog no transfer rule. BIND must log the refusal of its transfer, and answer the
 SOA of each member with REFUSED for 30 seconds. The exit status is 0 where it does, and no question is asked.
 
+## This server as a consumer of a catalog of BIND
+
+```bash
+./tools/differential/run.sh --catalog-producer
+./tools/differential/run.sh --catalog-producer-control
+```
+
+`--catalog-producer` turns `--catalog-consumer` round. BIND is the primary of two catalog zone files of the scratch,
+`catalog.invalid` and `catalog2.invalid`, and of their members: `example.test` and `sub.example.test` from the fixture,
+and two small zones of the scratch, `added.test` and `moved.test`. The catalogs have a REFRESH of a day, so only a NOTIFY
+brings a change soon. BIND notifies this server of each change with `notify-delay 0`, takes the updates of `nsupdate` from
+127.0.0.1, and writes their journal beside the files. This server copies `config/.` alone, so it holds no zone of the
+fixture, and it has two zones of the kind `secondary_catalog`, `catalog-bind` and `catalog2-bind`, with `member_names`
+`example.test`, `added.test`, `moved.test` and `bulk.test`. Its `node.toml` sets `clock_grace_minutes = 0`, because no
+sync runs before the clock gate trusts the clock. A run takes about 4 and a half minutes, and the control a few seconds.
+
+This server makes at most one sync of a catalog in 60 seconds. So before each change of a catalog, the run reads the last
+sync of that catalog over the API socket, and where it applied, or its outcome is not known, it waits for the end of 61
+seconds from it.
+
+- The members. Within 30 seconds, each member of `catalog.invalid` appears here, with the label of the catalog of BIND,
+  and answers its SOA with AA set. Then both servers answer every question, as in the other forms.
+- The add. `nsupdate` adds `added.test` to `catalog.invalid`, and BIND logs that it sends the NOTIFY of the new serial.
+  Within 10 seconds of the update, `added.test` appears here and answers with AA.
+- The removal. `nsupdate` removes it. Within 10 seconds, its row is gone, and this server answers its SOA with no AA.
+  The names are under `test.`, which this server answers itself with NXDOMAIN, as a name of special use.
+- The new label. One update moves `sub.example.test` to a new label. Within 10 seconds, the member has the new label and
+  a new id, and the row of the old id is gone. Then it answers with AA again.
+- Two version records. A second `version` TXT breaks the catalog. Within 10 seconds, the copy of this server holds the new
+  serial, the state of the catalog is `broken` with the reason of two TXT records, and the set of ids and labels does not
+  change. A broken catalog makes no plan, so the serial of the report stays. When the second record goes, the plan reads
+  the new serial, the state is `valid`, and the set is the same.
+- Too many members. 60 more PTR records, against the `max_members` of 50, give the state `over-limit` at the new serial,
+  with the same set. When they go, the state is `valid` again with the same set.
+- The move. `nsupdate` adds a `coo` of `moved.test` to `catalog2.invalid`. Within 10 seconds, the member is `leaving_to`
+  `catalog2.invalid.`. Then `nsupdate` adds `moved.test` to the second catalog with the same label. Within 30 seconds, it
+  is made by `catalog2-bind`, with the same id and the same serial and time of its copy, and it answers with AA at each
+  poll of the move. When the old PTR goes, the member stays in `catalog2-bind`, and `catalog-bind` refuses nothing.
+- Both servers listen on loopback alone.
+
+`--catalog-producer-control` lists `outside.test` in `catalog.invalid` too, outside `member_names`. This server must make
+the three members in scope, not `outside.test`, and name it in `refused` as `out-of-scope`. The exit status is 0 where it
+does.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -264,6 +308,7 @@ records file, and holds it to what the zone reader finds.
 | `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary` and `--catalog-consumer`, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 
 ## The policy of both servers

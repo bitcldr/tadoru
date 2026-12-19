@@ -70,6 +70,18 @@
 #                   The control of --catalog-consumer: the first catalog has no transfer rule, and
 #                   BIND must log the refusal and make none of its members. The exit status is 0
 #                   where it does.
+#   --catalog-producer
+#                   BIND, on 127.0.0.1:THEIRS, is the primary of two catalog zones and of their
+#                   members, and this server consumes both with two secondary catalog zones. Each
+#                   member must appear here and serve, with answers that agree with BIND; a member
+#                   that BIND adds, removes or labels again must follow within 10 seconds, brought by
+#                   the NOTIFY of BIND; two version records and too many members must change
+#                   nothing; and a coo must move a member with its copy. It takes about 4 and a
+#                   half minutes, and needs nsupdate and curl. tools/differential/README.md has each step.
+#   --catalog-producer-control
+#                   The control of --catalog-producer: the catalog of BIND lists a zone outside
+#                   member_names. This server must make the others, refuse it, and name it in
+#                   refused. The exit status is 0 where it does.
 #
 # One run takes one form: a second, other form stops the parse.
 #
@@ -95,6 +107,8 @@ BIND_RUN=""
 LOCALROOT=""
 CATALOG=""
 CATALOG_RUN=""
+PRODUCER=""
+PRODUCER_RUN=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
 # The fake root servers of --local-root, and their network once it is made.
@@ -144,6 +158,8 @@ while [ $# -gt 0 ]; do
 	--local-root) form "$1"; LOCALROOT=1; shift ;;
 	--catalog-consumer) form "$1"; CATALOG=1; shift ;;
 	--catalog-control) form "$1"; CATALOG=1; CATALOG_RUN=refused; shift ;;
+	--catalog-producer) form "$1"; PRODUCER=1; shift ;;
+	--catalog-producer-control) form "$1"; PRODUCER=1; PRODUCER_RUN=scope; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -218,6 +234,19 @@ stop() {
 }
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
+
+# BIND as the producer of catalogs that this server consumes: a run of its own, in
+# catalog-producer.sh, which takes the helpers of bind-primary.sh and catalog-consumer.sh.
+if [ -n "$PRODUCER" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/catalog-consumer.sh
+	. "$here/catalog-consumer.sh"
+	# shellcheck source=tools/differential/catalog-producer.sh
+	. "$here/catalog-producer.sh"
+	catalog_producer
+	exit 0
+fi
 
 # BIND as the consumer of the catalogs of this server: a run of its own, in catalog-consumer.sh,
 # which takes the helpers of bind-primary.sh.
