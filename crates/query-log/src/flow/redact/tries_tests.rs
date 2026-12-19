@@ -344,6 +344,17 @@ fn month_of_now() -> String {
     format!("telemetry/{}", crate::rollup::month_path(year, month))
 }
 
+/// Step the clock a minute, and wait until the writer ended its whole turn at the new time. A
+/// pause of a fixed length let a busy writer fall behind the clock: a try of a minute then came
+/// after the look of the test, or not at all, and a count of tries in minutes fell short.
+fn minute(run: &Run) {
+    run.step(Duration::from_secs(60));
+    let now = run.clock.mono();
+    until("the turn of the writer at the minute", || {
+        run.clock.writer_waits() >= now
+    });
+}
+
 /// Step the clock a minute at a time until `holds`, for `most` minutes. `each` runs before each
 /// look.
 fn minutes_until(
@@ -358,8 +369,7 @@ fn minutes_until(
         if holds() {
             return;
         }
-        run.step(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(30));
+        minute(run);
     }
     assert!(holds(), "{what}: not within {most} minutes");
 }
@@ -367,8 +377,7 @@ fn minutes_until(
 /// Step the clock a minute at a time, `count` times.
 fn minutes(run: &Run, count: u32) {
     for _ in 0..count {
-        run.step(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(30));
+        minute(run);
     }
 }
 

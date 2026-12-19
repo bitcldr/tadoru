@@ -15,10 +15,13 @@ on:
 permissions:
   contents: read
 
-# A new push makes the coverage of the one before it old, so the new run cancels the old one.
+# A new push to a pull request makes the coverage of the one before it old, so the new run cancels
+# the old one. On main a run is not cancelled: Coveralls compares a pull request with the report
+# of its base commit, and finds none where that run was cancelled. A push that comes while a run of
+# main goes waits for it, and GitHub keeps only the newest of the runs that wait.
 concurrency:
   group: coverage-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
