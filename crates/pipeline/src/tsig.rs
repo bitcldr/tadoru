@@ -312,11 +312,44 @@ fn opcode_of(query: &[u8]) -> Option<Opcode> {
 }
 
 /// The seconds since 1970 of the wall clock, which TSIG reads whatever the clock gate says: it has
-/// no other clock, and a BADTIME shows the time of this server to the peer.
+/// no other clock, and a BADTIME shows the time of this server to the peer. A test or the fuzz
+/// target can hold it at one second for its thread, with `FixedNow`.
 pub(crate) fn unix_now() -> u64 {
+    #[cfg(any(test, fuzzing))]
+    if let Some(fixed) = FIXED_NOW.with(std::cell::Cell::get) {
+        return fixed;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+#[cfg(any(test, fuzzing))]
+thread_local! {
+    /// The second that [`unix_now`] gives on this thread while a [`FixedNow`] lives.
+    static FIXED_NOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Holds [`unix_now`] at one second on this thread until it drops, so a check that judges a request
+/// and the service that answers it read the same time. The runtime of the fuzz target and of a
+/// test is of the current thread, so every step of a request reads it.
+#[cfg(any(test, fuzzing))]
+pub(crate) struct FixedNow(());
+
+#[cfg(any(test, fuzzing))]
+impl FixedNow {
+    /// Hold the clock of this thread at `seconds`.
+    pub(crate) fn at(seconds: u64) -> Self {
+        FIXED_NOW.with(|fixed| fixed.set(Some(seconds)));
+        Self(())
+    }
+}
+
+#[cfg(any(test, fuzzing))]
+impl Drop for FixedNow {
+    fn drop(&mut self) {
+        FIXED_NOW.with(|fixed| fixed.set(None));
+    }
 }
 
 /// The outcome of a request that passed every check.

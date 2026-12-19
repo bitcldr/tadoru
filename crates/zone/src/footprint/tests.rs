@@ -230,9 +230,20 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
     let from: Vec<IpNet> = (0..64u8)
         .map(|n| IpNet::new([10, 1, 0, n].into(), 32).unwrap())
         .collect();
-    let notified = zone("")
-        .with_overrides(overrides.with_notifiers(crate::Notifiers::new(primaries(), Some(from))));
+    let notified = zone("").with_overrides(
+        overrides
+            .clone()
+            .with_notifiers(crate::Notifiers::new(primaries(), Some(from))),
+    );
     assert!(more(&notified, &secondary) >= 64 * net, "the notify_from");
+    // The key that must sign a NOTIFY in, a name of 128 octets, on the notifiers.
+    let keyed =
+        zone("").with_overrides(overrides.with_notifiers(
+            crate::Notifiers::new(primaries(), None).map(|notifiers| {
+                notifiers.with_key(Some(dns_proto::Name::from_text(&long).unwrap()))
+            }),
+        ));
+    assert!(more(&keyed, &secondary) >= 128, "the key of the primaries");
 
     let mut stopped = zone("");
     stopped.stopped = Some(Arc::from("r".repeat(1_000)));

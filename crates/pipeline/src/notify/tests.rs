@@ -16,6 +16,8 @@ use zone::{Notifiers, Overrides, Zone, ZoneId, Zones};
 use super::*;
 use crate::{QueryContext, Relays, Response, Settings, Streamed};
 
+// The key of the primaries of a secondary zone, by the table of each transport.
+mod primary_key;
 mod seen;
 mod slots;
 // The verdict of the TSIG step in the path of a NOTIFY, by transport.

@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 
-use dns_proto::IpNet;
+use dns_proto::{IpNet, Name};
 
 /// The notify list of a zone, or of `[zones]`: the addresses of the secondaries to notify, each
 /// once, in the order of the file. Each address is canonical ([`NotifyTargets::canonical`]), so an
@@ -89,10 +89,15 @@ impl NotifyTargets {
 ///
 /// The primaries can always notify their zone, whatever `notify_from` says. An address proves a
 /// network and no sender, so the networks bound the reach of a forged NOTIFY rather than close it.
+/// The proof is a signature: a zone that names a TSIG key for its primaries takes a NOTIFY only
+/// where that key signed it, from a sender that the addresses allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notifiers {
     primaries: Vec<SocketAddr>,
     from: Option<Vec<IpNet>>,
+    /// The name of the TSIG key that must sign each NOTIFY of the zone, in lower case, or `None`
+    /// where the zone names none. Always the key of the zone's own `zone.toml`.
+    key: Option<Name<'static>>,
 }
 
 /// Who the sender of a NOTIFY is to a secondary zone ([`Notifiers::sender`]).
@@ -125,7 +130,18 @@ impl Notifiers {
             .into_iter()
             .map(NotifyTargets::canonical)
             .collect();
-        Some(Self { primaries, from })
+        Some(Self {
+            primaries,
+            from,
+            key: None,
+        })
+    }
+
+    /// These notifiers with `key` as the TSIG key that must sign each NOTIFY of the zone, or with
+    /// none where `key` is `None`.
+    #[must_use]
+    pub fn with_key(self, key: Option<Name<'static>>) -> Self {
+        Self { key, ..self }
     }
 
     /// The primaries, in the order of the file.
@@ -136,6 +152,12 @@ impl Notifiers {
     /// The networks of the zone's own `notify_from`, or `None` where its `zone.toml` names none.
     pub fn from(&self) -> Option<&[IpNet]> {
         self.from.as_deref()
+    }
+
+    /// The TSIG key that must sign each NOTIFY of the zone, or `None` where any signature that
+    /// passed, and none, will do.
+    pub fn key(&self) -> Option<&Name<'static>> {
+        self.key.as_ref()
     }
 
     /// Who `sender` is to the zone. A primary is matched by its address, whatever the port and the
@@ -179,7 +201,8 @@ impl Notifiers {
             .from
             .as_ref()
             .map_or(0, |from| crate::footprint::items::<IpNet>(from.capacity()));
-        crate::footprint::sum([primaries, from])
+        let key = self.key.as_ref().map_or(0, Name::heap_bound);
+        crate::footprint::sum([primaries, from, key])
     }
 }
 

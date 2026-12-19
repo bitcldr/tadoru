@@ -8,9 +8,11 @@
 //! sender: the primary `192.0.2.53`, a host inside the `notify_from` of `[zones]`, or a stranger.
 //! Divided by 3, an odd quotient sends a query over UDP or TCP from a load balancer with a PROXY
 //! header that names the sender. Divided by 6, a quotient of 3 modulo 4 builds the service with no
-//! slots of NOTIFY, which answers as it did before them. The service holds three secondaries:
-//! `corp.test` with no copy, `copy.test` with a copy at serial 7, and `\000.`, whose name a pointer
-//! into the header writes. The two other bytes are the size limit of the server over UDP.
+//! slots of NOTIFY, which answers as it did before them. The service holds four secondaries:
+//! `corp.test` with no copy, `copy.test` with a copy at serial 7, `\000.`, whose name a pointer
+//! into the header writes, and `key.test`, which names the TSIG key of its primaries. The service
+//! with slots holds that key, [`KEY`]. The two other bytes are the size limit of the server over
+//! UDP.
 //!
 //! The rules:
 //!
@@ -20,22 +22,26 @@
 //!   and no wake. The profile comes before the rule of a stranger over a stream.
 //! - A datagram behind a PROXY header gets no answer and no wake.
 //! - An answer reads, carries QR and opcode 4, and echoes the ID. Over UDP it is no longer than
-//!   the query. NOERROR carries AA and the one question of the request.
+//!   the query, and than the query and the record of a signature where the request passed the
+//!   TSIG step. NOERROR carries AA and the one question of the request.
 //! - DNS over TLS, HTTPS and QUIC always answer REFUSED or BADVERS, and wake nothing.
 //! - A stranger gets no answer over UDP, and REFUSED, FORMERR or BADVERS over TCP. It wakes
 //!   nothing and leaves no slot.
-//! - A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, it
-//!   carries no signature, the TSIG step refuses nothing of it, and its name is the apex of a
-//!   secondary, in any case of its letters. A TSIG record that the step refuses, such as one in the
-//!   answer section, stops the request before its body counts.
+//! - A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, and
+//!   its name is the apex of a secondary, in any case of its letters, and the TSIG step passes it:
+//!   with no record, or signed by a key of the set, for a zone that names no key, and signed by
+//!   the key that the zone names alone otherwise. A TSIG record that the step refuses, such as one
+//!   in the answer section, stops the request before its body counts. The oracle judges each query
+//!   with the key of the service at [`NOW`], the second at which the mode holds the clock of the
+//!   service, so the two read one time and a signature at the edge of its window has one verdict.
 //!   One that commits wakes once, and gets NOERROR or BADVERS, or over UDP no answer: a datagram
 //!   can commit and find no room for its answer. One that does not commit wakes nothing, leaves no
 //!   slot and gets no NOERROR.
 //! - BADVERS answers a request whose OPT record names a version of EDNS other than 0, and only
 //!   such a request, on any transport and to any sender. The one exception: a NOTIFY whose TSIG
 //!   record the TSIG step refuses, which a sender that the zone allows sends over TCP, must get
-//!   that refusal, because the step comes first. The service holds no key, so its refusals are
-//!   unsigned, and over UDP they never go out.
+//!   that refusal, because the step comes first. An unsigned refusal never goes out over UDP. A
+//!   signed one, BADTIME or BADTRUNC, needs a MAC that checks, which only a seed can carry.
 //! - A slot is of a zone of the fixture, holds the check, and names the primary as its sender
 //!   where the primary sent the NOTIFY and nobody else. A commit whose hint the zone does not hold
 //!   leaves a slot, and one with the serial that the zone holds leaves none.
@@ -43,8 +49,11 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
 use dns_proto::notify::{NotifyError, Received};
 use dns_proto::{Header, Message, MessageKind, Name, Opcode, Rcode};
+use tadoru_core::tsig::{Judged, Replays, TsigRefusal};
+use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 use super::{Notifies, NotifyWake, outside_profile};
 use crate::{DnsService, QueryContext, Relays, Response, Settings, Streamed, Transport};
@@ -54,20 +63,53 @@ const INSIDE: [u8; 4] = [198, 51, 100, 9];
 const STRANGER: [u8; 4] = [203, 0, 113, 7];
 const BALANCER: [u8; 4] = [192, 0, 2, 200];
 
+/// The TSIG key that the service holds, and that `key.test` names for its primaries.
+const KEY: &str = "key.fuzz.test.";
+
+/// The second since 1970 at which the mode holds the clock of the TSIG step, and at which the oracle
+/// judges each query. A seed signed at it passes the check of the time, whenever the target runs.
+const NOW: u64 = 1_800_000_000;
+
+/// The secret of [`KEY`], 32 octets.
+const SECRET: &[u8] = b"the secret of the fuzz key, 32 o";
+
+/// [`KEY`], of `hmac-sha256`.
+fn key() -> Option<TsigKey> {
+    TsigKey::new(&Name::from_text(KEY)?, TsigAlgorithm::HmacSha256, SECRET).ok()
+}
+
+/// The set of the service: [`KEY`].
+fn keys() -> TsigKeys {
+    let mut keys = TsigKeys::new();
+    if let Some(key) = key() {
+        let _ = keys.add(key);
+    }
+    keys
+}
+
 /// The three secondaries of the module documentation, built once.
 fn zones() -> Arc<zone::Zones> {
     static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
     ZONES
         .get_or_init(|| {
-            let notifiers = || {
-                zone::Notifiers::new(vec![SocketAddr::from((PRIMARY, 53))], None)
-                    .map(|notifiers| zone::Overrides::default().with_notifiers(Some(notifiers)))
+            let keyed = |key: Option<Name<'static>>| {
+                zone::Notifiers::new(vec![SocketAddr::from((PRIMARY, 53))], None).map(|notifiers| {
+                    zone::Overrides::default().with_notifiers(Some(notifiers.with_key(key)))
+                })
             };
+            let notifiers = || keyed(None);
             let unloaded = |id: &str, apex: &str| {
                 let zone =
                     zone::Zone::unloaded(zone::ZoneId::new(id).ok()?, Name::from_text(apex)?);
                 Some(zone.with_overrides(notifiers()?))
             };
+            let signing = (|| {
+                let zone = zone::Zone::unloaded(
+                    zone::ZoneId::new("key-test").ok()?,
+                    Name::from_text("key.test")?,
+                );
+                Some(zone.with_overrides(keyed(Some(Name::from_text(KEY)?))?))
+            })();
             let copy = (|| {
                 let text = "$TTL 300\n@ IN SOA ns admin 7 3600 600 604800 300\n@ IN NS ns\n\
                             ns IN A 192.0.2.1\n";
@@ -79,6 +121,7 @@ fn zones() -> Arc<zone::Zones> {
                 unloaded("corp-test", "corp.test"),
                 unloaded("odd", "\\000."),
                 copy,
+                signing,
             ];
             let zones = zones.into_iter().flatten().collect();
             Arc::new(zone::Zones::new(zones, zone::Served::Upstream).unwrap_or_default())
@@ -143,6 +186,17 @@ fn notify_input(data: &[u8]) -> Option<(Picked, &[u8])> {
 /// NOTIFY mode, and the rule that failed otherwise.
 pub async fn notify_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
     let (picked, query) = notify_input(data)?;
+    Some(match ran(picked, query).await? {
+        Ok((response, out, wake, _service)) => checked(picked, query, response, &out, &wake),
+        Err(failed) => Err(failed),
+    })
+}
+
+/// What the service of the mode does with `query`, sent as `picked` says: its response, the octets
+/// that it wrote, the end of its wake, and the service, which holds the other end of the wake.
+/// `None` where the context does not build.
+async fn ran(picked: Picked, query: &[u8]) -> Option<Result<Ran, String>> {
+    let _now = crate::tsig::FixedNow::at(NOW);
     let settings = Settings {
         zones: zones(),
         zone_notify_from: dns_proto::IpNet::parse("198.51.100.0/24")
@@ -156,7 +210,10 @@ pub async fn notify_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
     let service = DnsService::new().built_with(settings);
     let service = match picked.bare {
         true => service,
-        false => service.with_notifies(notifies),
+        false => service.with_notifies(notifies).with_tsig(
+            Arc::new(ArcSwap::from_pointee(keys())),
+            Arc::new(Replays::new()),
+        ),
     };
     let peer = match picked.relayed {
         true => SocketAddr::from((BALANCER, 40000)),
@@ -186,8 +243,11 @@ pub async fn notify_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
             Streamed::Transfer(_) => return Some(Err(String::from("a NOTIFY began a transfer"))),
         },
     };
-    Some(checked(picked, query, response, &out, &wake))
+    Some(Ok((response, out, wake, service)))
 }
+
+/// What [`ran`] gives.
+type Ran = (Response, Vec<u8>, NotifyWake, DnsService);
 
 /// The rules of the module documentation for one input.
 fn checked(
@@ -238,8 +298,16 @@ fn checked(
             false => Ok(()),
         };
     }
+    let verdict = Verdict::of(query, transport);
+    let refusal = verdict.refusal.as_ref();
+    // The octets that a signature adds to an answer over UDP, beyond the length of the request.
+    let room = match (&verdict.signer, refusal) {
+        (Some((_, room)), _) => *room,
+        (None, Some(refusal)) if refusal.is_signed() => usize::MAX,
+        _ => 0,
+    };
     let answer = match answered {
-        true => Some(answer_of(query, out, transport)?),
+        true => Some(answer_of(query, out, transport, room)?),
         false => None,
     };
     let rcode = answer.as_ref().map(Message::rcode);
@@ -256,17 +324,15 @@ fn checked(
         ));
     }
     // The code of the refusal of the TSIG step, which comes before BADVERS.
-    let refused = crate::transfer::fuzzing::step_refusal(query, transport)
-        .map(|refusal| refusal.rcode())
-        .filter(|refused| rcode == Some(*refused));
-    if refused.is_some() && transport.is_datagram() {
+    let refused = refusal.filter(|refused| rcode == Some(refused.rcode()));
+    if refused.is_some_and(|refused| !refused.is_signed()) && transport.is_datagram() {
         return Err(String::from("an unsigned refusal of a NOTIFY over UDP"));
     }
     // A NOTIFY whose body reads, from the primary or a host inside `notify_from`, at the apex of a
     // secondary, over plain TCP, gets the refusal of the step where the step refuses it.
     let allowed =
         picked.who != Who::Stranger && read.as_ref().is_ok_and(|read| secondary_at(read.apex()));
-    if let Some(refusal) = crate::transfer::fuzzing::step_refusal(query, transport)
+    if let Some(refusal) = refusal
         && allowed
         && !transport.is_datagram()
         && !transport.is_encrypted()
@@ -283,9 +349,13 @@ fn checked(
         ));
     }
     if transport.is_encrypted() {
-        if !matches!(rcode, Some(Rcode::REFUSED | Rcode::BADVERS)) || pending != 0 {
+        if !matches!(rcode, Some(Rcode::REFUSED | Rcode::BADVERS))
+            || pending != 0
+            || !slots.is_empty()
+        {
             return Err(format!(
-                "an encrypted NOTIFY got {rcode:?} and {pending} wakes"
+                "an encrypted NOTIFY got {rcode:?}, {pending} wakes and {} slots",
+                slots.len()
             ));
         }
         return Ok(());
@@ -303,15 +373,21 @@ fn checked(
         }
         return Ok(());
     }
-    // A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, it
-    // carries no signature, the TSIG step refuses nothing of it, and its name is the apex of a
-    // secondary of the fixture. The step comes first, so a request that it refuses, such as one
-    // with a TSIG record in its answer section, never reaches the body.
-    let stepped = crate::transfer::fuzzing::step_refusal(query, transport).is_none();
+    // A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, its
+    // name is the apex of a secondary of the fixture, and the TSIG step passes it with the key
+    // that the zone names, or with no key or any key where the zone names none. The step comes
+    // first, so a request that it refuses under the key of the service, such as one with a TSIG
+    // record in its answer section, never reaches the body.
+    let stepped = verdict.refusal.is_none();
     let commits = stepped
-        && read
-            .as_ref()
-            .is_ok_and(|read| !read.signed() && secondary_at(read.apex()));
+        && read.as_ref().is_ok_and(|read| {
+            secondary_at(read.apex())
+                && match (&verdict.signer, named_key(read.apex())) {
+                    (None, None) => verdict.unsigned,
+                    (Some((signer, _)), named) => named.is_none_or(|named| named == *signer),
+                    (None, Some(_)) => false,
+                }
+        });
     if commits && pending != 1 {
         return Err(format!("a NOTIFY that commits got {rcode:?} and no wake"));
     }
@@ -335,8 +411,54 @@ fn secondary_at(apex: &Name<'_>) -> bool {
         .is_some_and(|zone| zone.enabled() && zone.overrides().notifiers().is_some())
 }
 
-/// The answer in `out` to `query`, held to the rules of every answer to a NOTIFY.
-fn answer_of(query: &[u8], out: &[u8], transport: Transport) -> Result<Message<'static>, String> {
+/// What the TSIG step of the service gives a query, as the oracle reads it.
+struct Verdict {
+    /// The request carries no TSIG record.
+    unsigned: bool,
+    /// The key that signed a request that passed, and the octets of the record of its answer.
+    signer: Option<(Name<'static>, usize)>,
+    /// The refusal of a request that failed a check.
+    refusal: Option<TsigRefusal>,
+}
+
+impl Verdict {
+    /// The verdict of `query` over `transport` with the key of the service, at [`NOW`], the second
+    /// at which the step of the service reads its clock.
+    fn of(query: &[u8], transport: Transport) -> Self {
+        let judged = tadoru_core::tsig::judge(query, &keys(), &Replays::new(), transport, NOW);
+        let mut verdict = Self {
+            unsigned: false,
+            signer: None,
+            refusal: None,
+        };
+        match judged {
+            Judged::Unsigned => verdict.unsigned = true,
+            Judged::Response => {}
+            Judged::Signed(signed) => {
+                verdict.signer = Some((signed.key().name().clone(), signed.trailer_len()));
+            }
+            Judged::Refused(refusal) => verdict.refusal = Some(refusal),
+            Judged::Foreign(foreign) => verdict.refusal = Some(foreign.into_refusal()),
+        }
+        verdict
+    }
+}
+
+/// The key that the secondary of the fixture at `apex` names for its primaries.
+fn named_key(apex: &Name<'_>) -> Option<Name<'static>> {
+    zones()
+        .at_apex(apex)
+        .and_then(|zone| zone.overrides().notifiers()?.key().cloned())
+}
+
+/// The answer in `out` to `query`, held to the rules of every answer to a NOTIFY. Over UDP it is no
+/// longer than `query` and `room`, the octets that a signature adds.
+fn answer_of(
+    query: &[u8],
+    out: &[u8],
+    transport: Transport,
+    room: usize,
+) -> Result<Message<'static>, String> {
     let answer = Message::parse(out)
         .map_err(|error| format!("an answer that does not read: {error}"))?
         .into_owned();
@@ -347,7 +469,7 @@ fn answer_of(query: &[u8], out: &[u8], transport: Transport) -> Result<Message<'
     if answer.id != header.id {
         return Err(String::from("an answer with another ID"));
     }
-    if transport.is_datagram() && out.len() > query.len() {
+    if transport.is_datagram() && out.len() > query.len().saturating_add(room) {
         return Err(format!("{} octets over UDP to {}", out.len(), query.len()));
     }
     if answer.rcode() == Rcode::NOERROR {
@@ -378,7 +500,7 @@ fn slot_rules(
     }
     let sender = (picked.who == Who::Primary).then(|| SocketAddr::from((PRIMARY, 53)));
     if let Some(slot) = slots.first() {
-        let known = ["corp-test", "copy-test", "odd"].contains(&slot.zone().as_str());
+        let known = ["corp-test", "copy-test", "odd", "key-test"].contains(&slot.zone().as_str());
         if !known || !slot.check() || slot.sender() != sender {
             return Err(format!("a slot of the wrong shape: {slot:?}"));
         }
@@ -510,7 +632,108 @@ mod tests {
                     &of_a_stranger_key(notify(0x2400, "corp.test", None, Some((0, 1)), false)),
                 ),
             ),
+            (
+                "notify-key-unsigned-udp",
+                input(0, &notify(0x2400, "key.test", None, Some((0, 0)), false)),
+            ),
+            (
+                "notify-key-unsigned-tcp",
+                input(1, &notify(0x2400, "KEY.TEST", None, Some((0, 0)), false)),
+            ),
+            ("notify-key-stale-udp", input(0, &signed_at(1))),
+            ("notify-key-stale-tcp", input(1, &signed_at(1))),
+            ("notify-key-signed-udp", input(0, &signed_at(NOW))),
+            ("notify-key-signed-tcp", input(1, &signed_at(NOW))),
+            ("notify-key-edge-tcp", input(1, &signed_at(NOW - 300))),
+            ("notify-key-past-edge-tcp", input(1, &signed_at(NOW - 301))),
         ]
+    }
+
+    /// A NOTIFY of `key.test` with no hint, signed by [`KEY`] at `at`, the seconds since 1970.
+    fn signed_at(at: u64) -> Vec<u8> {
+        let mut query = notify(0x2400, "key.test", None, None, false);
+        let key = Arc::new(key().unwrap());
+        tadoru_core::tsig::Asked::sign(&mut query, key, at).unwrap();
+        query
+    }
+
+    /// The seed of `name`, as the mode reads it.
+    fn seed(name: &str) -> Vec<u8> {
+        seeds()
+            .into_iter()
+            .find(|(seed, _)| *seed == name)
+            .map(|(_, data)| data)
+            .unwrap()
+    }
+
+    /// The signed seeds of `key.test`, from the primary: the one of [`NOW`] over UDP and TCP, and
+    /// the one at the edge of the window, 300 seconds before it, reach the commit, and the checks
+    /// pass. The one a second past the edge gets BADTIME, signed, and commits nothing, and the
+    /// checks pass too. The service and the oracle read the one second [`NOW`], so no read of the
+    /// clock between them can move a verdict. Break: the oracle reads the wall clock again.
+    #[tokio::test]
+    async fn the_signed_seeds_meet_the_window_at_its_edge() {
+        for (name, commits) in [
+            ("notify-key-signed-udp", true),
+            ("notify-key-signed-tcp", true),
+            ("notify-key-edge-tcp", true),
+            ("notify-key-past-edge-tcp", false),
+        ] {
+            let data = seed(name);
+            let (picked, query) = notify_input(&data).unwrap();
+            let (response, out, wake, _service) = ran(picked, query).await.unwrap().unwrap();
+            assert_eq!(response, Response::Answered, "{name}");
+            assert_eq!(wake.pending(), usize::from(commits), "{name}");
+            if !commits {
+                let refused = crate::tests::tsig::refusal_of(&out);
+                let badtime = Some(dns_proto::tsig::TsigError::BADTIME);
+                assert_eq!(refused, (Rcode::NOTAUTH, badtime, true), "{name}");
+            }
+            assert_eq!(
+                checked(picked, query, response, &out, &wake),
+                Ok(()),
+                "{name}"
+            );
+        }
+    }
+
+    /// The checks refuse a commit of an unsigned NOTIFY of `key.test`: a service whose zone names
+    /// no key commits it, and the checks fail on it. The control: the service of the mode refuses
+    /// it, and passes. Break: the oracle takes an unsigned NOTIFY for every zone.
+    #[tokio::test]
+    async fn the_checks_refuse_an_unsigned_commit_for_a_zone_with_a_key() {
+        let data = input(1, &notify(0x2400, "key.test", None, None, false));
+        let (picked, query) = notify_input(&data).unwrap();
+        assert_eq!(notify_for_fuzzing(&data).await, Some(Ok(())));
+        let open =
+            zone::Zone::unloaded(
+                zone::ZoneId::new("key-test").unwrap(),
+                Name::from_text("key.test").unwrap(),
+            )
+            .with_overrides(zone::Overrides::default().with_notifiers(
+                zone::Notifiers::new(vec![SocketAddr::from((PRIMARY, 53))], None),
+            ));
+        let (notifies, wake) = Notifies::new();
+        let service = DnsService::new()
+            .built_with(Settings {
+                zones: Arc::new(zone::Zones::new(vec![open], zone::Served::Upstream).unwrap()),
+                rates: tadoru_core::RateLimits::off(),
+                ..Settings::default()
+            })
+            .with_notifies(notifies);
+        let ctx = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((PRIMARY, 40000))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 10], 53)),
+            Transport::Tcp,
+            1232,
+            Relays::PLAIN,
+        );
+        let mut out = Vec::new();
+        let Streamed::Once(response) = service.handle_stream(query, ctx, &mut out).await else {
+            panic!("a NOTIFY is no transfer");
+        };
+        assert_eq!(wake.pending(), 1, "the open zone commits");
+        assert!(checked(picked, query, response, &out, &wake).is_err());
     }
 
     /// The oracle requires the refusal of the TSIG step for a NOTIFY of the primary over TCP: the
@@ -589,6 +812,39 @@ mod tests {
             ))
         );
         assert_eq!(checked(picked, query, response, &out, &wake), Ok(()));
+    }
+
+    /// The checks refuse a slot that an encrypted NOTIFY left with no wake: here a slot of a commit
+    /// over TCP whose wake was seen, read back as if a NOTIFY over DoT had left it beside its
+    /// REFUSED. The control: the same answer with no slot passes. Break: the encrypted branch reads
+    /// no slot.
+    #[tokio::test]
+    async fn the_checks_refuse_a_slot_of_an_encrypted_notify() {
+        let (_, query, out, mut wake, _service) = committed_over_tcp(Some((0, 0))).await;
+        assert_eq!(wake.pending(), 1, "the commit wakes the refresh");
+        tokio::time::timeout(std::time::Duration::from_secs(5), wake.woken())
+            .await
+            .expect("the wake that waits")
+            .unwrap();
+        assert_eq!(wake.pending(), 0);
+        let mut refused = Message::parse(&out).unwrap().into_owned();
+        refused.set_rcode(Rcode::REFUSED);
+        refused.flags = refused.flags.with_authoritative(false);
+        let mut answer = Vec::new();
+        refused.write(&mut answer).unwrap();
+        let data = input(2, &query);
+        let (picked, query) = notify_input(&data).unwrap();
+        assert_eq!(picked.transport, Transport::Tls);
+        let failed = checked(picked, query, Response::Answered, &answer, &wake);
+        assert!(
+            failed.as_ref().is_err_and(|why| why.contains("1 slots")),
+            "{failed:?}"
+        );
+        let (_, empty) = Notifies::new();
+        assert_eq!(
+            checked(picked, query, Response::Answered, &answer, &empty),
+            Ok(())
+        );
     }
 
     /// A NOTIFY of `corp.test` from the primary over TCP, with an OPT record of `opt`, as the

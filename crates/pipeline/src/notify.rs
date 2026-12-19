@@ -24,7 +24,9 @@
 //!    BADSIG): a forger can send one from any address inside the primaries or `notify_from`. A
 //!    signed refusal (BADTIME, BADTRUNC) goes out over UDP, and every refusal over TCP. Over UDP a
 //!    client outside the recursion list meets the table of strangers first. A NOTIFY that the step
-//!    passed reads without its record and goes on. A refusal comes before BADVERS.
+//!    passed reads without its record and goes on. A refusal comes before BADVERS. A zone that
+//!    names a TSIG key for its primaries then takes only a NOTIFY that the key signed: any other
+//!    gets no answer over UDP and REFUSED over TCP, signed where another key signed it.
 //! 6. The commit: the slot of the zone takes the NOTIFY, and the wake goes to the refresh. Where
 //!    either cannot, the NOTIFY gets no answer, so the primary sends it again.
 //! 7. The answer: NOERROR with QR and AA, the question copied, and an OPT record where the request
@@ -508,6 +510,24 @@ impl DnsService {
             refused_line(Some(&read), ctx, "a TSIG error");
             received(RESULT_REFUSED);
             return self.notify_answered(query, Some(&read), Rcode::FORMERR, ctx, policy, out);
+        }
+        // A zone that names a key for its primaries takes a NOTIFY only where that key signed it:
+        // an unsigned request, and one of another key that passed, are refused as a stranger is.
+        // A key that the set does not hold signs nothing that passes, so the zone takes none.
+        if let Some(key) = zone.overrides().notifiers().and_then(zone::Notifiers::key)
+            && ctx.signed_by() != Some(key)
+        {
+            refused_line(
+                Some(&read),
+                ctx,
+                "not signed by the key of the zone's primaries",
+            );
+            counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_NOTIFY).increment(1);
+            received(RESULT_REFUSED);
+            return match transport.is_datagram() {
+                true => Response::Drop,
+                false => self.notify_answered(query, Some(&read), Rcode::REFUSED, ctx, policy, out),
+            };
         }
         // 6. The commit.
         let first = match notifies.commit(zones, zone, policy.revision, read.serial(), sender) {
