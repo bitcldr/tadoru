@@ -3787,13 +3787,17 @@ other upstreams of its route, and only where they all failed the question. At th
 the same question asks it again. If that gets no answer, the rest doubles: 120 seconds, then 240,
 then 300 seconds at most. Any reply ends the rest. A client's own questions never rest an upstream,
 so a client that asks for names that time out cannot take a route down. The log says when an
-upstream is suspect, when a rest starts or grows, and when it ends. Each line names the route, which
-is `ordinary` or the suffix of a `[[forward]]`:
+upstream is suspect, when a rest starts or grows, and when it ends. When the rest reaches 300
+seconds, one `WARN` line says so. After it, each probe that gets no answer logs at `DEBUG`, so an
+upstream that is gone for days does not write a warning every five minutes.
+`dns_upstream_rests_total` still counts each of those probes. Each line names the route, which is
+`ordinary` or the suffix of a `[[forward]]`:
 
 ```
 INFO an upstream answered nothing three times in a row, so the server asks it a question of its own route=ordinary upstream=192.0.2.1:53 protocol=udp
 WARN an upstream answered nothing, nor the server's own question, so it is asked after the others until its rest ends route=ordinary upstream=192.0.2.1:53 protocol=udp seconds=60
 WARN the probe of an upstream at rest got no answer, so it rests again route=home.lan. upstream=192.168.1.1:53 protocol=udp seconds=120
+WARN the probe of an upstream at rest got no answer, so it rests the longest rest. It is probed at the end of each rest, and a probe with no answer logs at debug from now on route=home.lan. upstream=192.168.1.1:53 protocol=udp seconds=300
 INFO an upstream at rest answered again route=ordinary upstream=192.0.2.1:53 protocol=udp
 ```
 
