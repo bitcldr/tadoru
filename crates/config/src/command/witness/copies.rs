@@ -38,6 +38,13 @@ pub(in crate::command) enum CopyJudged {
 pub(in crate::command) struct CopyRow {
     row: WitnessRow,
     adopt: bool,
+    /// The row moves to the copy whatever it held: the first whole copy that a new TSIG key of
+    /// the primaries signed, behind the row, at its serial with another digest, or past the bound.
+    rekey: bool,
+    /// The serials of the row before a rekey, from its first serial to its last, which a
+    /// secondary of this one can still hold: the quarantine row that the write of the rekey
+    /// writes, and the whole-zone time of the apex.
+    old: Option<state::OldSerials>,
 }
 
 impl CopyRow {
@@ -46,10 +53,22 @@ impl CopyRow {
         self.adopt
     }
 
+    /// The apex of the row, in lowercased wire form, and the serials that a rekey leaves behind,
+    /// where the write is a rekey.
+    pub(in crate::command) fn rekeyed(&self) -> Option<(&[u8], state::OldSerials)> {
+        self.old.map(|old| (self.row.apex.as_slice(), old))
+    }
+
+    /// The largest EXPIRE of the row, which the deadline of a quarantine row counts.
+    pub(in crate::command) fn max_expire(&self) -> Option<u32> {
+        self.row.max_expire
+    }
+
     fn write(&self) -> WitnessWrite {
-        match self.adopt {
-            true => WitnessWrite::AdoptDigest(self.row.clone()),
-            false => WitnessWrite::Serve(self.row.clone()),
+        match (self.rekey, self.adopt) {
+            (true, _) => WitnessWrite::Rekey(self.row.clone()),
+            (false, true) => WitnessWrite::AdoptDigest(self.row.clone()),
+            (false, false) => WitnessWrite::Serve(self.row.clone()),
         }
     }
 }
@@ -135,6 +154,24 @@ impl crate::command::Locked<'_> {
         self.judge_copy_at(CopyAt::of(zone), digest, expire, now)
     }
 
+    /// [`Locked::judge_copy`] for the first whole copy under a `primary_key` that did not sign the
+    /// copy before: a serial behind the row, another digest at its serial, and a serial past the
+    /// bound from its first serial each move the row to the copy, whose history starts there. The
+    /// copy that the row covered came unsigned or under another key, so its history proves
+    /// nothing. The write of that row writes a quarantine row of the old serials, so no IXFR
+    /// answer sends a difference across the change. A serial ahead of the row, or the serial and
+    /// the digest of the row, are judged as for any copy, and the history goes on. A stop of the
+    /// witness at the apex still refuses the copy.
+    pub(in crate::command) fn judge_rekeyed_copy(
+        &self,
+        zone: &zone::Zone,
+        digest: ContentDigest,
+        expire: u32,
+        now: i64,
+    ) -> Result<CopyJudged, LoadRefused> {
+        self.judge_copy_with(CopyAt::of(zone), digest, expire, now, true)
+    }
+
     /// The judgment of `copy`, a copy whose digest is `digest`, against the row of its
     /// apex, with `expire`, the expire of the copy after the clamp of its zone, and `now` for the
     /// time of the row.
@@ -149,6 +186,18 @@ impl crate::command::Locked<'_> {
         digest: ContentDigest,
         expire: u32,
         now: i64,
+    ) -> Result<CopyJudged, LoadRefused> {
+        self.judge_copy_with(copy, digest, expire, now, false)
+    }
+
+    /// [`Locked::judge_copy_at`], or [`Locked::judge_rekeyed_copy`] where `rekey` is set.
+    fn judge_copy_with(
+        &self,
+        copy: CopyAt<'_>,
+        digest: ContentDigest,
+        expire: u32,
+        now: i64,
+        rekey: bool,
     ) -> Result<CopyJudged, LoadRefused> {
         let witness = self.witness_lock();
         let Some(held) = witness.as_ref() else {
@@ -175,8 +224,28 @@ impl crate::command::Locked<'_> {
                 max_expire: row.and_then(|row| row.max_expire).max(Some(expire)),
             },
             adopt,
+            rekey: false,
+            old: None,
         };
-        match verdict(row, serial, digest) {
+        let verdict = verdict(row, serial, digest);
+        if rekey
+            && matches!(
+                verdict,
+                Verdict::SameSerial | Verdict::Behind | Verdict::Bound
+            )
+        {
+            let moved = written(false);
+            return Ok(CopyJudged::Row(CopyRow {
+                row: WitnessRow {
+                    first: serial,
+                    ..moved.row
+                },
+                adopt: false,
+                rekey: true,
+                old: row.map(|row| state::OldSerials::new(row.first, row.serial)),
+            }));
+        }
+        match verdict {
             Verdict::Ahead => Ok(CopyJudged::Row(written(false))),
             Verdict::Adopt => Ok(CopyJudged::Row(written(true))),
             Verdict::Same => Ok(CopyJudged::Same {
@@ -188,6 +257,8 @@ impl crate::command::Locked<'_> {
                             ..row.clone()
                         },
                         adopt: false,
+                        rekey: false,
+                        old: None,
                     }),
             }),
             Verdict::SameSerial => Err(LoadRefused::SameSerial { serial }),
@@ -228,6 +299,92 @@ impl crate::command::Locked<'_> {
         Some(reason)
     }
 
+    /// Whether the apex `apex` holds the mark of a rekey that its batch has not written: a crash
+    /// came after the load marked it and before the batch of its row. The copy of such an apex
+    /// proves nothing under its key yet. `false` where the process holds no witness.
+    pub(in crate::command) fn rekey_pending_at(&self, apex: &dns_proto::Name<'static>) -> bool {
+        self.witness_lock().as_ref().is_some_and(|held| {
+            held.rekey_pending
+                .contains(&apex.wire().to_ascii_lowercase())
+        })
+    }
+
+    /// Mark `apex`, the apex of zone `id`, before the load of a rekey puts its copy in place, and
+    /// sync. The batch of the rekey takes the mark out with its row. A write that fails reads the
+    /// marks back from the store, and the load stops, so no copy of a rekey stands without its
+    /// mark.
+    ///
+    /// # Errors
+    ///
+    /// The failed write.
+    pub(in crate::command) fn write_rekey_pending(
+        &self,
+        id: &zone::ZoneId,
+        apex: &[u8],
+    ) -> Result<(), state::StoreError> {
+        let mut witness = self.witness_lock();
+        let Some(held) = witness.as_mut() else {
+            return Ok(());
+        };
+        // A mark that stands, of a rekey of this apex that did not end, covers this one too.
+        if held.rekey_pending.contains(apex) {
+            return Ok(());
+        }
+        let write = WitnessWrite::RekeyPending {
+            apex: apex.to_vec(),
+        };
+        let Err(error) = held.store.record(&[write]) else {
+            held.rekey_pending.insert(apex.to_vec());
+            return Ok(());
+        };
+        let reloaded = held.reload();
+        drop(witness);
+        tracing::error!(
+            zone = %id,
+            %error,
+            read_back = reloaded.is_ok(),
+            "the mark of a rekey of a secondary zone was not written, so its copy does not load"
+        );
+        Err(error)
+    }
+
+    /// Take out the mark of a rekey of `apex`, the apex of zone `id`, in a batch of its own, where
+    /// one stands: the load of a zone whose copy the key did not sign wrote no row, as for a copy
+    /// that the zone serves already. It runs after the copy is in place.
+    ///
+    /// # Errors
+    ///
+    /// The failed write, after which the marks read back from the store.
+    pub(in crate::command) fn clear_rekey_pending(
+        &self,
+        id: &zone::ZoneId,
+        apex: &dns_proto::Name<'static>,
+    ) -> Result<(), state::StoreError> {
+        let apex = apex.wire().to_ascii_lowercase();
+        let mut witness = self.witness_lock();
+        let Some(held) = witness.as_mut() else {
+            return Ok(());
+        };
+        if !held.rekey_pending.contains(&apex) {
+            return Ok(());
+        }
+        let write = WitnessWrite::RekeyCleared { apex: apex.clone() };
+        let Err(error) = held.store.record(&[write]) else {
+            held.rekey_pending.remove(&apex);
+            return Ok(());
+        };
+        let reloaded = held.reload();
+        drop(witness);
+        tracing::error!(
+            zone = %id,
+            %error,
+            read_back = reloaded.is_ok(),
+            "the mark of a rekey of a secondary zone was not taken out, so a start holds its copy \
+             with no key"
+        );
+        Err(error)
+    }
+
     /// Write `row`, the row of the copy of zone `id`, and sync. A write that fails can be on the
     /// disk all the same, so the rows read back from the store, and the next judgment counts from
     /// what the store holds. The zone serves the copy before the load either way: its row covers
@@ -241,16 +398,75 @@ impl crate::command::Locked<'_> {
         id: &zone::ZoneId,
         row: &CopyRow,
     ) -> Result<(), state::StoreError> {
+        self.write_copy_row_clearing(id, row, false)
+    }
+
+    /// [`Locked::write_copy_row`] for the load of a zone whose copy the key in force did not sign
+    /// yet, where `clears` is set: the batch of the row also takes out the mark of a rekey of its
+    /// apex, where one stands. So a copy that a whole transfer under the key proved holds no mark,
+    /// also where the row is a serve or the digest of the copy. A rekey takes the mark out in its
+    /// own write.
+    ///
+    /// # Errors
+    ///
+    /// As [`Locked::write_copy_row`].
+    pub(in crate::command) fn write_copy_row_clearing(
+        &self,
+        id: &zone::ZoneId,
+        row: &CopyRow,
+        clears: bool,
+    ) -> Result<(), state::StoreError> {
         let mut witness = self.witness_lock();
         let Some(held) = witness.as_mut() else {
             return Ok(());
         };
-        let Err(error) = held.store.record(&[row.write()]) else {
+        let mut writes = vec![row.write()];
+        let clears = clears || row.rekey;
+        if clears && !row.rekey && held.rekey_pending.contains(&row.row.apex) {
+            writes.push(WitnessWrite::RekeyCleared {
+                apex: row.row.apex.clone(),
+            });
+        }
+        let Err(error) = held.store.record(&writes) else {
             held.take_written([&row.row]);
+            // The batch took the mark of a rekey out with the row.
+            if clears {
+                held.rekey_pending.remove(&row.row.apex);
+            }
+            // The quarantine row that the rekey wrote is the whole-zone time of its apex from now
+            // on, as the next start reads it from the store.
+            let quarantine = row
+                .rekeyed()
+                .map(|(apex, _)| (apex.to_vec(), held.store.quarantine_of(apex)));
+            drop(witness);
+            match quarantine {
+                Some((_, Ok(Some(quarantine)))) => {
+                    self.witness_book().hold_whole_zone_time(quarantine);
+                }
+                Some((apex, read)) => {
+                    let error = read.err().map(|error| error.to_string());
+                    tracing::warn!(
+                        zone = %id,
+                        error = error.as_deref().unwrap_or("no row"),
+                        "the quarantine row of a rekey of a secondary zone did not read back, so \
+                         each IXFR of its apex gets the whole zone until the next start"
+                    );
+                    self.witness_book()
+                        .hold_whole_zone_time(unknown_quarantine(apex, &row.row));
+                }
+                None => {}
+            }
             return Ok(());
         };
         let reloaded = held.reload();
         drop(witness);
+        // A write that failed can be on the disk all the same, with a quarantine row wider than
+        // the one that the load put in place. So each IXFR of the apex gets the whole zone until
+        // the next start reads the row of the store.
+        if let Some((apex, _)) = row.rekeyed() {
+            self.witness_book()
+                .hold_whole_zone_time(unknown_quarantine(apex.to_vec(), &row.row));
+        }
         tracing::error!(
             zone = %id,
             serial = row.row.serial.value(),
@@ -259,5 +475,23 @@ impl crate::command::Locked<'_> {
             "a write of the serial witness failed, so the copy of a secondary zone does not load"
         );
         Err(error)
+    }
+}
+
+/// The whole-zone time of `apex` where the quarantine row that a rekey wrote is not known: a write
+/// that failed and can be on the disk all the same, or a row that did not read back. It covers
+/// every serial, until the time of `row` plus the largest EXPIRE of the field, so each IXFR of the
+/// apex gets the whole zone until the next start reads the row of the store.
+fn unknown_quarantine(apex: Vec<u8>, row: &WitnessRow) -> state::QuarantineRow {
+    state::QuarantineRow {
+        apex,
+        until: UnixSeconds::new(
+            row.served_at
+                .value()
+                .saturating_add(i64::from(state::UNKNOWN_EXPIRE)),
+        ),
+        max_expire: None,
+        command: [0; 16],
+        old: state::OldSerials::EVERY,
     }
 }

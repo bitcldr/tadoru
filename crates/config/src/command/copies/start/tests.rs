@@ -43,6 +43,7 @@ fn read(id: &str, apex: &str) -> Read {
             deadline: cell,
             stamp,
             start: None,
+            key: None,
         },
         fate: Fate::Serves(None),
     }

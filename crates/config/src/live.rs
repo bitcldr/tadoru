@@ -801,6 +801,19 @@ impl Live {
         answer
     }
 
+    /// Whether a caller holds the lock of the publish now, for a test of a caller that must run
+    /// under it, such as the spawn of a try of the refresh task. It builds for the tests and with
+    /// the feature `test-support` in a build with debug assertions alone.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn publish_held_for_tests(&self) -> bool {
+        self.publishing.try_lock().is_err()
+    }
+
+    /// The twin of [`Live::publish_held_for_tests`] for a build with no hook.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn publish_held_for_tests(&self) {}
+
     /// The publishing lock, taken, poisoned or not.
     ///
     /// Poison says a panic happened while somebody held it, and the question is whether that leaves

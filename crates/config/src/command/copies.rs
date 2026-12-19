@@ -169,6 +169,11 @@ pub enum CopyGone {
     Idle { id: ZoneId, usage: root::RootUse },
 }
 
+/// A key of `primary_key` in the words of a refusal: its name without the last dot, or "none".
+fn shown(key: Option<&Name<'static>>) -> String {
+    key.map_or_else(|| String::from("none"), crate::transfer::shown_key)
+}
+
 /// Why a copy did not load. A refusal at steps 1 to 3 writes nothing. A failure at steps 4 to 6
 /// ends the load there, and the zone serves the copy before it.
 #[derive(Debug, thiserror::Error)]
@@ -203,6 +208,29 @@ pub enum LoadRefused {
         verified: ZonemdPolicy,
         in_force: ZonemdPolicy,
     },
+    /// A revision changed `primary_key` of the zone after the start of the try, also to another
+    /// key and back, or turned the zone off or on with a key. The try signed with `tried`, and
+    /// the key in force is `in_force`. The task starts a new try at once.
+    #[error(
+        "a revision changed primary_key, or turned the zone off or on, after the try started, so \
+         the try changes nothing: no copy loads and no deadline moves (the try signed with {}, and \
+         the key in force is {})",
+        shown(.tried.as_ref()),
+        shown(.in_force.as_ref())
+    )]
+    KeyChanged {
+        tried: Option<Name<'static>>,
+        in_force: Option<Name<'static>>,
+    },
+    /// A check, or a load of differences, of a copy that the key in force did not sign: the copy
+    /// came unsigned or under another key, or no copy stands. Only a whole transfer signed under
+    /// the key replaces such a copy, so the check moves no deadline and the differences do not
+    /// load.
+    #[error(
+        "no whole transfer signed under primary_key has proved the copy yet, so the check moves no \
+         deadline and no differences load"
+    )]
+    Unproven,
     /// The serial of the row, with other records. The primary changed its zone and kept its
     /// serial.
     #[error(
@@ -262,6 +290,9 @@ pub struct HeldCopy {
     /// What the start found of the copy that it read from the disk, and `None` for a copy that a
     /// load put in place.
     start: Option<StartCheck>,
+    /// The TSIG key that signed the transfer of the copy, as the header of its file names it, or
+    /// `None` for a copy that came unsigned. Boxed, so a copy of no key stays small.
+    key: Option<Box<Name<'static>>>,
 }
 
 /// What a start found of the copy of a secondary that it read from the disk and took: the value of
@@ -350,6 +381,11 @@ impl HeldCopy {
         self.start.as_ref()
     }
 
+    /// The TSIG key that signed the transfer of the copy, or `None` for a copy that came unsigned.
+    pub fn key(&self) -> Option<&Name<'static>> {
+        self.key.as_deref()
+    }
+
     /// This copy of the book with `copy` in its place, the same copy with other values of
     /// `zone.toml`: the digest, the deadline and the stamp stay.
     pub(in crate::command) fn with_copy(self, copy: Arc<Copy>) -> Self {
@@ -427,6 +463,25 @@ impl ZonesHandle<'_> {
         applying.locked().held_copy(id)
     }
 
+    /// The copy of zone `id` that the applier holds, as [`ZonesHandle::held_copy`], and whether
+    /// the `primary_key` in force did not sign it ([`unproven`]): each try of such a zone is a
+    /// whole transfer. Read in one hold of the lock, against the revision in force.
+    pub fn held_copy_proof(self, id: &ZoneId) -> (Option<HeldCopy>, bool) {
+        let Ok(applying) = self.manager.hold_applying() else {
+            return (None, false);
+        };
+        let locked = applying.locked();
+        let held = locked.held_copy(id);
+        let key = self.manager.live.as_ref().and_then(|live| {
+            served_zone(&live.snapshot(), id)
+                .and_then(|zone| zone.overrides().notifiers())
+                .and_then(zone::Notifiers::key)
+                .cloned()
+        });
+        let unproven = unproven(key.as_ref(), held.as_ref());
+        (held, unproven)
+    }
+
     /// The octets that the copies in memory hold ([`Copy::footprint`]): each the zone that it
     /// serves and the records as its primary sent them, and the copy of the local root
     /// ([`zone::copy::RootRecords::footprint`]).
@@ -498,6 +553,18 @@ impl ConfigManager {
             }
             .into());
         }
+        if let Some(ask) = ask {
+            ask.key_refusal(&secondary, locked.zone_book().key_turn_of(&published, id))?;
+        }
+        // A copy that the key in force did not sign takes only a whole transfer under the key, and
+        // the first one that loads may move the serial witness back once: the copy before came
+        // unsigned or under another key, so its history proves nothing.
+        let unproven =
+            ask.is_some() && unproven(secondary.primary_key(), locked.held_copy(id).as_ref());
+        if unproven && load.transfer != CopyTransfer::Whole {
+            return Err(LoadRefused::Unproven.into());
+        }
+        let rekey = unproven;
         // The deadline of the copy from the bounds in force now, and the header of the staged copy
         // with it, before anything is written.
         if let Some(ask) = ask {
@@ -513,17 +580,24 @@ impl ConfigManager {
         // them in place. The cells of the copy before stay as they are, so a query that still
         // holds that zone reads its own deadline, and a load that fails below moves nothing.
         let stamp = CopyStamp::new(load.from, load.transferred, load.transferred);
-        let ended = Kept::of(&load);
+        let ended = Kept::of(&load, ask);
         let copy = Arc::new(
             with_served_values(&published, id, load.copy)
                 .with_deadline(&CopyDeadline::new(load.expires))
                 .with_stamp(&stamp),
         );
         let zone = copy.zone();
+        // Whether the load takes out a mark of a rekey: a copy that the key in force did not sign,
+        // or a mark that stands of a rekey that failed before its row, also where the key in force
+        // went back to the key that signed the copy before.
+        let clears = unproven || locked.rekey_pending_at(zone.apex());
         // Step 2: the serial witness judges the copy. The row covers the expire of the copy after
         // the clamps, and the deadline that the load sets too.
         let expire = expire_of(&secondary, zone).max(seconds_until(load.transferred, load.expires));
-        let judged = locked.judge_copy(zone, digest, expire, now)?;
+        let judged = match rekey {
+            true => locked.judge_rekeyed_copy(zone, digest, expire, now)?,
+            false => locked.judge_copy(zone, digest, expire, now)?,
+        };
         let serving = serving_under_lock(&published, early.as_deref(), early_serving, id, serial);
         let row = match judged {
             CopyJudged::Same { expire } if serving == Some(digest) => {
@@ -552,6 +626,13 @@ impl ConfigManager {
                 };
                 installed.map_err(LoadRefused::Source)?;
                 checked.map_err(LoadRefused::Check)?;
+                // The copy that the key proved is in place, with no row to carry the end of the
+                // mark of a rekey, so it goes in a batch of its own.
+                if clears {
+                    locked
+                        .clear_rekey_pending(id, zone.apex())
+                        .map_err(LoadRefused::Row)?;
+                }
                 // The copy that serves stays, with its primary and its transfer, and the transfer
                 // counts as a check that found it current: its last check moves.
                 let kept = served_copy(&published, locked.held_copy(id).as_ref(), id);
@@ -574,6 +655,28 @@ impl ConfigManager {
             CopyJudged::Row(row) => Some(row),
             CopyJudged::Unjudged => None,
         };
+        // A rekey leaves the old serials of the row behind, which a secondary of this one can still
+        // hold: the publish of the copy and each one after it are in a whole-zone time, so no IXFR
+        // answer sends a difference across the change. The write of the row writes the same
+        // quarantine row to the store.
+        if let Some((apex, old)) = row
+            .as_ref()
+            .and_then(crate::command::witness::copies::CopyRow::rekeyed)
+        {
+            let max_expire = row
+                .as_ref()
+                .and_then(crate::command::witness::copies::CopyRow::max_expire);
+            let wait = i64::from(max_expire.unwrap_or(state::UNKNOWN_EXPIRE));
+            locked
+                .witness_book()
+                .widen_whole_zone_time(state::QuarantineRow {
+                    apex: apex.to_vec(),
+                    until: tadoru_core::UnixSeconds::new(now.saturating_add(wait)),
+                    max_expire,
+                    command: [0; 16],
+                    old,
+                });
+        }
         // Step 3: the set with the copy, checked with the held zones as the next generation reads
         // them, with its lists.
         let held = self
@@ -591,6 +694,16 @@ impl ConfigManager {
             }
             _ => locked.listed(zones, PublishedAs::Generation),
         };
+        // The mark of a rekey, before its copy is in place: a crash before the batch of its row
+        // leaves the mark, and the start then holds that copy with no key.
+        if let Some((apex, _)) = row
+            .as_ref()
+            .and_then(crate::command::witness::copies::CopyRow::rekeyed)
+        {
+            locked
+                .write_rekey_pending(id, apex)
+                .map_err(LoadRefused::Row)?;
+        }
         // Step 4: the source.
         #[cfg(test)]
         hooks::fail_at(hooks::Step::Source).map_err(LoadRefused::Source)?;
@@ -610,9 +723,17 @@ impl ConfigManager {
         if hooks::crashes_after(hooks::Step::Check) {
             return Err(Ended::Crashed);
         }
-        // Step 6: the row.
-        if let Some(row) = &row {
-            locked.write_copy_row(id, row).map_err(LoadRefused::Row)?;
+        // Step 6: the row. A copy that the key in force did not sign yet takes the mark of a rekey
+        // of its apex out, with its row or in a batch of its own: the whole transfer under the key
+        // proves the copy now in place, whatever the judgment of its row.
+        match &row {
+            Some(row) => locked
+                .write_copy_row_clearing(id, row, clears)
+                .map_err(LoadRefused::Row)?,
+            None if clears => locked
+                .clear_rekey_pending(id, zone.apex())
+                .map_err(LoadRefused::Row)?,
+            None => {}
         }
         #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Row) {
@@ -782,6 +903,7 @@ impl Locked<'_> {
             deadline,
             stamp,
             start: None,
+            key: load.key.map(Box::new),
         };
         self.zone_book().keep_copy(id, held.clone());
         held
@@ -854,16 +976,28 @@ struct Kept {
     from: SocketAddr,
     transferred: SystemTime,
     expires: SystemTime,
+    /// The key that signed the try of the load, which the header of the staged copy names.
+    key: Option<Name<'static>>,
 }
 
 impl Kept {
-    fn of(load: &CopyLoad) -> Self {
+    fn of(load: &CopyLoad, ask: Option<&CopyAsk>) -> Self {
         Self {
             from: load.from,
             transferred: load.transferred,
             expires: load.expires,
+            key: ask.and_then(|ask| ask.key.clone()),
         }
     }
+}
+
+/// Whether the copy `held` is unproven under `key`, the `primary_key` in force: a key stands, and
+/// the copy came unsigned or under another key, or no copy stands. A copy that the key in force
+/// signed stays proven across a restart and across a zone turned off and on, since its file names
+/// the key. Each try of an unproven zone is a whole transfer, its check moves no deadline, and the
+/// first whole copy under the key that loads may move the serial witness back once.
+pub(in crate::command) fn unproven(key: Option<&Name<'static>>, held: Option<&HeldCopy>) -> bool {
+    key.is_some() && held.and_then(HeldCopy::key) != key
 }
 
 /// The stamp that the zone of `copy` carries, with its last check moved to the end of the transfer

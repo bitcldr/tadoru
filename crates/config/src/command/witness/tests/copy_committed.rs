@@ -36,6 +36,8 @@ fn ask_of(manager: &ConfigManager, live: &Live, expire: Option<u32>) -> CopyAsk 
         expire,
         generation,
         holds: Box::new(|| AskHolds::Holds),
+        key: None,
+        key_turn: 0,
     }
 }
 

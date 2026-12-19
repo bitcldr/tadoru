@@ -333,7 +333,9 @@ pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         | LoadRefused::Left
         | LoadRefused::Off
         | LoadRefused::Gone(_)
-        | LoadRefused::Changed { .. } => Stop::End(Why::Other(refused.to_string())),
+        | LoadRefused::Changed { .. }
+        | LoadRefused::KeyChanged { .. }
+        | LoadRefused::Unproven => Stop::End(Why::Other(refused.to_string())),
         LoadRefused::SameSerial { serial } => Stop::Next(Why::KeptSerial { serial: *serial }),
         LoadRefused::Behind { serial, witness } => Stop::Next(Why::Behind {
             serial: *serial,
@@ -367,6 +369,8 @@ pub(super) fn load_class(refused: &LoadRefused) -> Ended {
         | LoadRefused::Off
         | LoadRefused::Gone(_)
         | LoadRefused::Changed { .. }
+        | LoadRefused::KeyChanged { .. }
+        | LoadRefused::Unproven
         | LoadRefused::Source(_)
         | LoadRefused::Check(_)
         | LoadRefused::Row(_)
@@ -601,6 +605,9 @@ impl With<'_> {
                     false => AskHolds::Left,
                 }
             }),
+            // The task signs no try yet, so its ask names no key and no key turn.
+            key: None,
+            key_turn: 0,
         }
     }
 

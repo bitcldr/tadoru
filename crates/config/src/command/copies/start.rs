@@ -439,6 +439,7 @@ impl Locked<'_> {
         let header = stored.header();
         let (from, transferred, expires) = (header.from(), header.transferred(), header.expires());
         let deadline = stored.deadline();
+        let key = header.key().cloned().map(Box::new);
         // The last check where `secondary.checked` gave the deadline, and else the transfer.
         let stamp = CopyStamp::new(from, transferred, stored.checked().unwrap_or(transferred));
         let mut copy = stored.into_copy();
@@ -450,13 +451,23 @@ impl Locked<'_> {
         // The cell of the deadline that the zone of the copy answers by, and its stamp, before
         // any set takes the zone, so the set and the book share them.
         let cell = CopyDeadline::new(deadline);
-        let held = HeldCopy {
+        let mut held = HeldCopy {
             copy: Arc::new(copy.with_deadline(&cell).with_stamp(&stamp)),
             digest,
             deadline: cell,
             stamp,
             start,
+            key,
         };
+        // A copy whose rekey left its mark proves nothing under its key: a crash came after the
+        // load marked the apex and before the batch of its row, so the copy on the disk can be the
+        // new one, behind its row or at its serial with other records. The book holds it with no
+        // key, whatever the start does with it, and the next whole copy under the key in force is
+        // a rekey again. A copy with no mark keeps its key, also behind a row that a raise or a
+        // restore moved ahead.
+        if self.rekey_pending_at(held.copy.zone().apex()) {
+            held.key = None;
+        }
         let zone = held.copy.zone();
         // A stop of the start that holds the zone already, such as one of its recovery, holds
         // its copy too. A stop of the witness lasts, so it comes first, and no other stop hides it.

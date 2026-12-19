@@ -65,6 +65,15 @@ pub(in crate::command) struct ZoneBook {
 struct Generations {
     written: bool,
     held: std::collections::HashMap<zone::ZoneId, (dns_proto::Name<'static>, u64)>,
+    /// The TSIG key of the primaries of each secondary zone of the last revision noted, and
+    /// whether the zone was on.
+    keys: std::collections::HashMap<zone::ZoneId, (Option<dns_proto::Name<'static>>, bool)>,
+    /// The key turn of each secondary zone: the revision that last changed its key, or turned it
+    /// off or on while a key stood before or after, and 0 where no noted revision did. A try
+    /// takes the turn when it starts, and the lock refuses its load and its check where the turn
+    /// moved since. So a try never crosses a change of the key, also one that goes from a key to
+    /// another and back, which leaves the name the same.
+    turns: std::collections::HashMap<zone::ZoneId, u64>,
 }
 
 impl Generations {
@@ -73,6 +82,7 @@ impl Generations {
     /// zone that `snapshot` holds as no secondary goes.
     fn note(&mut self, snapshot: &crate::live::Snapshot) {
         self.written = true;
+        self.note_keys(snapshot);
         self.held.retain(|id, _| snapshot.secondaries.contains(id));
         for id in snapshot.secondaries.iter() {
             let Some(apex) = apex_in(snapshot, id) else {
@@ -87,6 +97,38 @@ impl Generations {
                 self.held
                     .insert(id.clone(), (apex.clone(), snapshot.revision));
             }
+        }
+    }
+}
+
+impl Generations {
+    /// Note the key of the primaries of each secondary zone of `snapshot`, and move the key turn
+    /// ([`Generations::turns`]) of each zone whose key, or whose state on or off with a key, the
+    /// revision changes. Each revision is noted as it is published, so a change that the refresh
+    /// task never reads, such as a key changed and changed back, moves the turn all the same. A
+    /// zone noted for the first time keeps the turn 0.
+    fn note_keys(&mut self, snapshot: &crate::live::Snapshot) {
+        self.keys.retain(|id, _| snapshot.secondaries.contains(id));
+        self.turns.retain(|id, _| snapshot.secondaries.contains(id));
+        for id in snapshot.secondaries.iter() {
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id);
+            let key = zone
+                .and_then(|zone| zone.overrides().notifiers())
+                .and_then(zone::Notifiers::key)
+                .cloned();
+            let on = zone.is_some_and(zone::Zone::enabled);
+            let now = (key, on);
+            let turned = self
+                .keys
+                .get(id)
+                .is_some_and(|before| *before != now && (before.0.is_some() || now.0.is_some()));
+            if turned {
+                self.turns.insert(id.clone(), snapshot.revision);
+            }
+            self.keys.insert(id.clone(), now);
         }
     }
 }
@@ -306,6 +348,21 @@ impl ZoneBook {
             generations.note(published);
         }
         generations.held.get(id).cloned()
+    }
+
+    /// The key turn of the secondary zone `id` ([`Generations::turns`]) in `published`, the
+    /// revision in force under the lock of the applier. It seeds the notes from `published` where
+    /// no revision noted them since the start, as [`ZoneBook::generation_of`] does.
+    pub(in crate::command) fn key_turn_of(
+        &self,
+        published: &crate::live::Snapshot,
+        id: &zone::ZoneId,
+    ) -> u64 {
+        let mut generations = self.generations_held();
+        if !generations.written {
+            generations.note(published);
+        }
+        generations.turns.get(id).copied().unwrap_or(0)
     }
 
     /// Give the secondary zone `id` at `apex` the generation `revision`, a revision just

@@ -10,13 +10,16 @@
 //! binary does that with the gate of the pipeline, so nothing pays for a list that no answer
 //! reads.
 //!
-//! An apex inside its whole-zone time, after `reset`, `accept` or `raise`, publishes
+//! An apex inside its whole-zone time, after `reset`, `accept`, `raise` or a rekey, publishes
 //! `Fresh(WholeZoneTime)` at every publish, whatever else the publish is. It is inside it until its
 //! `until` passed and both the zone before the publish and the zone after it serve a serial ahead
 //! of the arc of old serials of its quarantine row, so no difference starts or ends at a serial of
 //! the arc. The manager keeps the `until` and the arc of each quarantine row that the start read
 //! ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
-//! stopped, so nothing reads it again before the next start.
+//! stopped but one. The load of the copy of a secondary whose new TSIG key moved its witness row
+//! (a rekey) writes the quarantine row of the old serials in the batch of the row. Under the lock
+//! of the applier, before the publish of the copy, the load puts that row in the map too, so the
+//! publish of the copy is already in its whole-zone time.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};

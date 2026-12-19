@@ -72,6 +72,9 @@ mod secondary_catalog;
 mod secondary_catalog_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod secondary_key_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
 pub mod update_forward;
 #[cfg(test)]
@@ -1245,6 +1248,7 @@ pub struct SecondaryZone {
     zonemd: ZonemdPolicy,
     written_zonemd: Option<ZonemdPolicy>,
     catalog: bool,
+    primary_key: Option<Name<'static>>,
 }
 
 impl SecondaryZone {
@@ -1281,6 +1285,12 @@ impl SecondaryZone {
     /// makes.
     pub fn is_catalog(&self) -> bool {
         self.catalog
+    }
+
+    /// The TSIG key that signs each check and each transfer of the zone, in lower case, from its
+    /// own `zone.toml`: a member never takes one of its catalog. `None` where it names none.
+    pub fn primary_key(&self) -> Option<&Name<'static>> {
+        self.primary_key.as_ref()
     }
 }
 
@@ -1333,6 +1343,7 @@ pub fn secondaries_in(
             zonemd: copy.zonemd(defaults),
             written_zonemd: copy.written_zonemd,
             catalog: matches!(checked.kind(), ZoneKind::SecondaryCatalog(_)),
+            primary_key: copy.primary_key.cloned(),
         });
     }
     Ok(secondaries)

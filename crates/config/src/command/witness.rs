@@ -87,6 +87,9 @@ pub(super) struct Held {
     rows: BTreeMap<Vec<u8>, WitnessRow>,
     /// Every row past the bound, by its apex.
     past_bound: BTreeMap<Vec<u8>, PastBoundRow>,
+    /// Each apex whose copy of a secondary is in a rekey that its batch has not written yet: a
+    /// start holds its copy with no key.
+    rekey_pending: std::collections::BTreeSet<Vec<u8>>,
     /// The time of the start: the time of the rows that it seeds and of the mark.
     at: i64,
     /// Whether the seed is still owed: a first start, or a first start that stopped before its
@@ -467,6 +470,7 @@ impl Held {
             .into_iter()
             .map(|row| (row.apex.clone(), row))
             .collect();
+        self.rekey_pending = rows.rekey_pending.into_iter().collect();
         self.publish_serials();
         Ok(())
     }
@@ -742,6 +746,7 @@ impl WitnessHandle<'_> {
                 .into_iter()
                 .map(|row| (row.apex.clone(), row))
                 .collect(),
+            rekey_pending: start.rows.rekey_pending.into_iter().collect(),
             at: now,
             seed_owed,
             waits_published: false,

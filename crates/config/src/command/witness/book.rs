@@ -28,6 +28,40 @@ impl WitnessBook {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = deadlines;
     }
 
+    /// Widen the whole-zone time of the apex of `row` with `row`, a quarantine row that a rekey of
+    /// a copy writes under the lock of the applier, before the publish of the copy: the later
+    /// deadline, the larger EXPIRE and both arcs of old serials. A start reads the rows of the store
+    /// again, so a write that fails after this leaves a time that only asks for whole zones.
+    pub(in crate::command) fn widen_whole_zone_time(&self, row: state::QuarantineRow) {
+        let mut times = self
+            .whole_zone_times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let widened = match times.remove(&row.apex) {
+            Some(held) if held.until >= row.until => state::QuarantineRow {
+                max_expire: held.max_expire.max(row.max_expire),
+                old: held.old.with(row.old),
+                ..held
+            },
+            Some(held) => state::QuarantineRow {
+                max_expire: held.max_expire.max(row.max_expire),
+                old: held.old.with(row.old),
+                ..row
+            },
+            None => row,
+        };
+        times.insert(widened.apex.clone(), widened);
+    }
+
+    /// Keep `row` as the whole-zone time of its apex, in place of the one before: the row that the
+    /// store holds after a write of a rekey.
+    pub(in crate::command) fn hold_whole_zone_time(&self, row: state::QuarantineRow) {
+        self.whole_zone_times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(row.apex.clone(), row);
+    }
+
     /// Run `f` over the quarantine rows with the leaf lock of the map held, which `f` holds as
     /// long as it runs: it takes no other lock of the manager.
     pub(in crate::command) fn with_whole_zone_times<R>(

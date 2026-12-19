@@ -529,6 +529,9 @@ pub(crate) struct CopyKeys<'a> {
     bounds: WrittenBounds,
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
     pub(crate) written_zonemd: Option<ZonemdPolicy>,
+    /// The TSIG key of the primaries that `zone.toml` names. A member names its own, and a
+    /// secondary catalog zone names none in this build.
+    pub(crate) primary_key: Option<&'a dns_proto::Name<'static>>,
 }
 
 impl CopyKeys<'_> {
@@ -565,12 +568,14 @@ impl ZoneKind {
                 notifiers: secondary.notifiers.as_ref(),
                 bounds: secondary.bounds,
                 written_zonemd: secondary.zonemd,
+                primary_key: secondary.primary_key.as_ref(),
             }),
             Self::SecondaryCatalog(catalog) => Some(CopyKeys {
                 primaries: Some(&catalog.primaries),
                 notifiers: Some(&catalog.notifiers),
                 bounds: catalog.bounds,
                 written_zonemd: catalog.zonemd,
+                primary_key: None,
             }),
             Self::Primary | Self::Stub(_) | Self::Catalog | Self::LocalRoot(_) => None,
         }

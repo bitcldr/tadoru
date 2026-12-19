@@ -184,7 +184,14 @@ fn a_state_file_with_no_part_stays_as_it_was() {
         {
             let hand = rusqlite::Connection::open(&file).unwrap();
             let mut statements = String::from("BEGIN;");
-            for table in ["store", "witness", "applied", "quarantine", "uncovered"] {
+            for table in [
+                "store",
+                "witness",
+                "applied",
+                "quarantine",
+                "uncovered",
+                "rekey_pending",
+            ] {
                 statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
             }
             statements.push_str("DELETE FROM schema_parts WHERE part = 'serials'; COMMIT;");

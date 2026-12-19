@@ -44,6 +44,14 @@ pub struct CopyAsk {
     pub generation: u64,
     /// Whether the try still holds, which the lock asks before anything is written.
     pub holds: Box<dyn Fn() -> AskHolds + Send + Sync>,
+    /// The TSIG key that the try signed each query with, in lower case, or `None` where it signed
+    /// none. The lock refuses a try whose key is not the `primary_key` in force, as
+    /// [`LoadRefused::KeyChanged`].
+    pub key: Option<dns_proto::Name<'static>>,
+    /// The key turn of the zone that the try read when it started ([`SecondaryBook::key_turn`]).
+    /// The lock refuses a try whose turn moved since, as [`LoadRefused::KeyChanged`]: a revision
+    /// changed the key, also to another and back, or turned the zone off or on with a key.
+    pub key_turn: u64,
 }
 
 impl std::fmt::Debug for CopyAsk {
@@ -55,6 +63,25 @@ impl std::fmt::Debug for CopyAsk {
 }
 
 impl CopyAsk {
+    /// The refusal where the try signed with another key than the `primary_key` of `secondary`,
+    /// the zone of the revision in force, or where `turn`, the key turn of the zone in force, is
+    /// not the one that the try read: a copy taken unsigned, or under another key, never loads or
+    /// moves a deadline once a revision names a key, and nor does a try that a change of the key
+    /// crossed.
+    pub(super) fn key_refusal(
+        &self,
+        secondary: &crate::zones::SecondaryZone,
+        turn: u64,
+    ) -> Result<(), LoadRefused> {
+        match secondary.primary_key() == self.key.as_ref() && turn == self.key_turn {
+            true => Ok(()),
+            false => Err(LoadRefused::KeyChanged {
+                tried: self.key.clone(),
+                in_force: secondary.primary_key().cloned(),
+            }),
+        }
+    }
+
     /// The refusal where the try no longer holds.
     pub(super) fn refusal(&self) -> Result<(), LoadRefused> {
         match (self.holds)() {
@@ -91,6 +118,10 @@ impl CopyAsk {
 pub struct SecondaryBook {
     pub copy: Option<HeldCopy>,
     pub generation: u64,
+    /// The key turn of the zone: the revision that last changed its `primary_key`, or turned it
+    /// off or on with a key, and 0 where none did since the start. A try carries it in its
+    /// [`CopyAsk::key_turn`], and a change of it starts a try at once.
+    pub key_turn: u64,
 }
 
 /// A check of the copy that worked, as the task asks for it: the serial that the primary holds,
@@ -125,6 +156,7 @@ impl ZonesHandle<'_> {
         Some(SecondaryBook {
             copy: locked.held_copy(id),
             generation,
+            key_turn: locked.zone_book().key_turn_of(&published, id),
         })
     }
 
@@ -184,3 +216,7 @@ impl ZonesHandle<'_> {
         })
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_tests;

@@ -338,6 +338,8 @@ impl Server {
             expire: None,
             generation,
             holds: Box::new(|| crate::command::copies::AskHolds::Holds),
+            key: None,
+            key_turn: 0,
         };
         self.manager()
             .zones()
