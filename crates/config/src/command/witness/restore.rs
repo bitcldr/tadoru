@@ -203,7 +203,7 @@ impl WitnessPreflight {
     }
 
     /// The row of the apex `apex` after the restore, as the judgment reads it, for the build of a
-    /// catalog zone of the revision that the restore puts back ([`crate::zones::Rows`]). `None`
+    /// catalog zone of the revision that the restore puts back ([`settings::zones::Rows`]). `None`
     /// where the apex has no row there, or a row past the bound.
     pub fn witnessed(&self, apex: &dns_proto::Name<'_>) -> Option<zone::Witnessed> {
         let content = &self.rows.get(&apex.wire().to_ascii_lowercase())?.content;
@@ -1244,7 +1244,7 @@ impl RestoreJudgment {
     /// The line of each secondary zone and of the local root of `restored`, the revision that a
     /// restore puts back, in the order of the ids: each transfers again, whatever the witness
     /// holds, so it needs no judgment.
-    pub fn transfers_again(restored: &crate::Unserved) -> Vec<Self> {
+    pub fn transfers_again(restored: &settings::Unserved) -> Vec<Self> {
         let mut judged: Vec<Self> = restored
             .zones
             .iter()
@@ -1271,7 +1271,7 @@ impl RestoreJudgment {
 /// journal serves can move once more at the next start. A catalog zone that `restored` built
 /// ahead of its row moved in its build, so it gets the line of a move too.
 pub fn restore_judgments(
-    restored: &crate::Unserved,
+    restored: &settings::Unserved,
     preflight: &WitnessPreflight,
     now: i64,
 ) -> Vec<RestoreJudgment> {

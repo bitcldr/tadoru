@@ -1205,7 +1205,7 @@ impl ConfigManager {
     /// its journals replayed, or `None` where no revision runs.
     fn heads_of_revision(
         &self,
-    ) -> Result<Option<(Vec<ZoneAtHead>, crate::live::Snapshot)>, WitnessCommandError> {
+    ) -> Result<Option<(Vec<ZoneAtHead>, settings::live::Snapshot)>, WitnessCommandError> {
         let refused =
             |error: super::super::CommandError| WitnessCommandError::Refused(error.to_string());
         self.next_start_decides()?;

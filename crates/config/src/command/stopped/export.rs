@@ -2,8 +2,8 @@
 
 use crate::command::journal::updates::ReadFor;
 use crate::command::{CommandError, ConfigManager};
-use crate::error::ConfigError;
 use crate::generation::Generations;
+use settings::error::ConfigError;
 
 /// Zone `id` of the active revision at its head, as `tadoru zone export` reads it with no server
 /// ([`zone_at_head`]).

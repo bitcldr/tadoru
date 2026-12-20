@@ -20,12 +20,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 // The set of files, its digests and the scope of a file, which the checks of a set read too.
-pub(crate) use crate::file_set::digest_of;
-pub use crate::file_set::{Digests, FileSet, Scope};
+pub(crate) use settings::file_set::digest_of;
+pub use settings::file_set::{Digests, FileSet, Scope};
 
 use crate::atomic;
-use crate::error::ConfigError;
 pub use catalogs::{CatalogMembers, Catalogs, SyncRecord};
+use settings::error::ConfigError;
 use zone_store::journal::exactly;
 pub use zone_store::journal::{JournalMark, ZoneMarks};
 
@@ -1276,7 +1276,7 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
 /// rollback can reach where one is damaged. A bound by size was the first version, and review
 /// found that nothing changes at any one size.
 fn links_between_generations(path: &Path) -> bool {
-    crate::zones::is_zone_file(path) || crate::is_list_file(path)
+    settings::zones::is_zone_file(path) || settings::is_list_file(path)
 }
 
 /// Make `target` a hard link to the file at `path` in `parent`, where that is a regular file that

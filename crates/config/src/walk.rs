@@ -29,7 +29,7 @@ use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// What the walk says about a symbolic link inside a root.
 pub(crate) const LINK: &str = "is a symbolic link. A configuration file is one this server \

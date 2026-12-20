@@ -415,7 +415,7 @@ pub fn marks(
         }
         let meta = Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let held =
             parent.is_some_and(|parent| parent.manifest.iter().any(|entry| entry.path == meta));
         // A rollback also lists a zone whose current journal under the parent is lost:

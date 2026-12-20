@@ -2,7 +2,7 @@
 //! command that compares it with a generation, and one zone directory for `tadoru config validate`.
 //!
 //! They walk the config root through held directories, with no link followed, and hand the files
-//! that they read to the rules of [`crate::zones`], which a file set goes through as well. So the
+//! that they read to the rules of [`settings::zones`], which a file set goes through as well. So the
 //! root and a file set accept the same trees.
 
 use std::borrow::Cow;
@@ -12,8 +12,8 @@ use std::path::Path;
 use tadoru_core::zone_folder::DIR;
 use zone::{Served, ZoneId, Zones};
 
-use crate::error::ConfigError;
-use crate::zones::{
+use settings::error::ConfigError;
+use settings::zones::{
     self, Catalogs, META, Part, Parts, RECORDS, another_spelling, assemble, part_of,
     spelled_like_dir,
 };
@@ -212,9 +212,9 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
         let name = name.map_err(|refused| refused.into_config("zones"))?;
         let path = directory.join(&name);
         // An editor's leavings are skipped, the same as everywhere else this walks a directory a
-        // person writes into (`crate::skipped::skipped_name`). The name rather than the path,
+        // person writes into (`settings::skipped::skipped_name`). The name rather than the path,
         // because the path rule holds one file at the top of the config root.
-        if crate::skipped::skipped_name(&name).is_some() {
+        if settings::skipped::skipped_name(&name).is_some() {
             continue;
         }
         match zones
@@ -310,7 +310,7 @@ fn parts_in(
         .map_err(|refused| refused.into_config("zones"))?
     {
         let name = name.map_err(|refused| refused.into_config("zones"))?;
-        if crate::skipped::skipped_name(&name).is_some() {
+        if settings::skipped::skipped_name(&name).is_some() {
             continue;
         }
         // Judged before it is read, the same order the write path uses: a file that is not one
@@ -372,7 +372,7 @@ fn text_in(
         }
         _ => return Err(ConfigError::invalid(path, "zones", "is not a regular file")),
     }
-    // The bound of the part, the one `crate::max_bytes_of` gives on the write path. The look above
+    // The bound of the part, the one `settings::max_bytes_of` gives on the write path. The look above
     // gives the message about a link, and this read opens relative to the held directory without
     // following one, so a swap between the two reads nothing from outside the directory.
     let bytes = directory
@@ -443,7 +443,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
 /// answer is the revision in force at that moment.
 pub fn in_force_shows_client_identity(
     generations: &crate::Generations,
-    published: Option<&crate::live::Snapshot>,
+    published: Option<&settings::live::Snapshot>,
 ) -> bool {
     let Ok(Some(revision)) = generations.current() else {
         return false;
@@ -474,7 +474,7 @@ pub fn in_force_shows_client_identity(
         let Ok(bytes) = zones
             .open(std::ffi::OsStr::new(id.as_str()))
             .and_then(|zone| {
-                zone.read_file(std::ffi::OsStr::new(META), crate::max_bytes_of(&meta))
+                zone.read_file(std::ffi::OsStr::new(META), settings::max_bytes_of(&meta))
             })
         else {
             continue;
@@ -485,7 +485,7 @@ pub fn in_force_shows_client_identity(
         if !zones::says_kind(text, zones::SECONDARY) {
             continue;
         }
-        let Ok(raw) = toml::from_str::<crate::raw::Zone>(text) else {
+        let Ok(raw) = toml::from_str::<settings::raw::Zone>(text) else {
             continue;
         };
         if let Ok(checked) = zones::validate_meta(&raw, &meta)

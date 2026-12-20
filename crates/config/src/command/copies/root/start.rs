@@ -29,9 +29,9 @@ use super::super::{StartCheck, seconds_until};
 use super::{HeldRoot, Noted, RootGeneration};
 use crate::command::witness::copies::CopyJudged;
 use crate::command::{CommandError, Locked, ZonesHandle};
-use crate::live::Snapshot;
-use crate::zonemd_check::{Verification, judged};
-use crate::zones::ZonemdPolicy;
+use settings::live::Snapshot;
+use settings::zonemd_check::{Verification, judged};
+use settings::zones::ZonemdPolicy;
 
 /// What [`ZonesHandle::set_aside_root`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

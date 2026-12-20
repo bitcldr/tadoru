@@ -6,7 +6,7 @@ use zone::ZoneId;
 
 use super::{MarkedAtHead, ZoneState, marked_at_head};
 use crate::command::ZonesHandle;
-use crate::live::Snapshot;
+use settings::live::Snapshot;
 
 impl ZonesHandle<'_> {
     /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it

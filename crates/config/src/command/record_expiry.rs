@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 
 use super::{CommandError, ConfigManager, Payload};
 use crate::command::journal::updates::{ReadFor, ZoneRecord};
-use crate::error::{ConfigError, Rule};
 use crate::generation::{ConfigGeneration, FileSet};
+use settings::error::{ConfigError, Rule};
 
 /// How many records a refusal or a warning names.
 const NAMED: usize = 5;
@@ -82,7 +82,7 @@ impl ConfigManager {
     pub(super) fn expiry_turns(
         &self,
         payload: &Payload,
-        checked: &crate::Unserved,
+        checked: &settings::Unserved,
         parent: Option<&ConfigGeneration>,
         files: &FileSet,
     ) -> Result<Turns, CommandError> {
@@ -109,10 +109,10 @@ impl ConfigManager {
                 let marked = match rollback {
                     true => None,
                     false => {
-                        let parts = crate::zones::parts_in_set(root, files, id)
+                        let parts = settings::zones::parts_in_set(root, files, id)
                             .map_err(CommandError::Invalid)?;
-                        let marked =
-                            crate::zones::one_with_expiry(root, id, &parts).map_err(|error| {
+                        let marked = settings::zones::one_with_expiry(root, id, &parts).map_err(
+                            |error| {
                                 // Files whose every NS of the apex has an expiry time read, and
                                 // hold those times, so the turn off meets the rule of the times
                                 // that it would leave.
@@ -139,7 +139,8 @@ impl ConfigManager {
                                          ;expires= mark first"
                                     ),
                                 ))
-                            })?;
+                            },
+                        )?;
                         Some(marked)
                     }
                 };
@@ -165,7 +166,7 @@ impl ConfigManager {
     ) -> Option<bool> {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Some(entry) = parent.manifest.iter().find(|entry| entry.path == meta) else {
             return Some(false);
         };
@@ -186,7 +187,7 @@ impl ConfigManager {
             })
             .ok()?;
         let text = std::str::from_utf8(&bytes).ok()?;
-        let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+        let raw: settings::raw::Zone = toml::from_str(text).ok()?;
         Some(raw.record_expiry == Some(true))
     }
 
@@ -197,7 +198,7 @@ impl ConfigManager {
     pub(super) fn judge_expiry_turns(
         &self,
         turns: Turns,
-        (snapshot, marks): (&crate::Snapshot, &crate::generation::Marks),
+        (snapshot, marks): (&settings::Snapshot, &crate::generation::Marks),
         revision: u64,
         (now, clock): (i64, Option<tadoru_core::Clock>),
     ) -> Result<Vec<Expiring>, CommandError> {
@@ -353,7 +354,7 @@ fn refusal(root: &Path, id: &zone::ZoneId, rule: Rule, problem: String) -> Comma
 fn meta_of(root: &Path, id: &zone::ZoneId) -> PathBuf {
     root.join(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::META)
+        .join(settings::zones::META)
 }
 
 /// "an expiry time", or the count of them.

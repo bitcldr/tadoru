@@ -2,7 +2,7 @@
 //! appends.
 //!
 //! A checkpoint writes the zone at its head as `records.zone` in a generation, and the generation
-//! holds one master file to [`crate::MAX_ZONE_FILE_BYTES`] and the whole configuration to
+//! holds one master file to [`settings::MAX_ZONE_FILE_BYTES`] and the whole configuration to
 //! [`crate::command::MAX_TOTAL_BYTES`]. A change of records makes no generation, so nothing else holds it
 //! to either. [`zone::Zone::text_bound`] bounds the export of a zone. A checkpoint writes the
 //! export, or a kept text that fits the room that the other zones leave. So a change that leaves
@@ -25,7 +25,7 @@ pub(in crate::command) struct Caps {
 impl Default for Caps {
     fn default() -> Self {
         Self {
-            file: crate::MAX_ZONE_FILE_BYTES,
+            file: settings::MAX_ZONE_FILE_BYTES,
             set: crate::command::MAX_TOTAL_BYTES,
         }
     }
@@ -86,7 +86,7 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn of(record: &'a ConfigGeneration, published: &'a crate::live::Snapshot) -> Self {
+    fn of(record: &'a ConfigGeneration, published: &'a settings::live::Snapshot) -> Self {
         let files: HashMap<&Path, &FileEntry> = record
             .manifest
             .iter()
@@ -117,7 +117,7 @@ impl<'a> Index<'a> {
 
     /// The size of the `records.zone` of `zone`, or 0 where the revision holds none.
     fn file(&self, zone: &zone::ZoneId) -> u64 {
-        self.entry(zone, crate::zones::RECORDS)
+        self.entry(zone, settings::zones::RECORDS)
             .map_or(0, |entry| entry.bytes)
     }
 
@@ -125,8 +125,8 @@ impl<'a> Index<'a> {
         let digest = |name: &str| self.entry(zone, name).map_or([0; 32], |entry| entry.digest);
         BoundKey {
             place,
-            records: digest(crate::zones::RECORDS),
-            meta: digest(crate::zones::META),
+            records: digest(settings::zones::RECORDS),
+            meta: digest(settings::zones::META),
         }
     }
 
@@ -506,7 +506,7 @@ impl crate::command::Locked<'_> {
         id: &zone::ZoneId,
         (before, after): (&zone::Zone, &zone::Zone),
         change: &zone::Change,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
     ) -> Result<(Carried, Option<NoRoom>), UpdateFailed> {
         let record = self.record_of(published.revision)?;
         let index = Index::of(&record, published);
@@ -592,7 +592,7 @@ impl crate::command::Locked<'_> {
     pub(in crate::command) fn checkpoint_room(
         &self,
         id: &zone::ZoneId,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
     ) -> Result<u64, UpdateFailed> {
         let record = self.record_of(published.revision)?;
         let index = Index::of(&record, published);
@@ -625,7 +625,7 @@ impl crate::command::Locked<'_> {
         keep: bool,
         (files, marks): (&FileSet, &crate::generation::Marks),
         (snapshot, replay): (
-            &crate::live::Snapshot,
+            &settings::live::Snapshot,
             &crate::command::journal::updates::GenerationReplay,
         ),
         (parent, unchanged): Running<'_>,
@@ -638,7 +638,7 @@ impl crate::command::Locked<'_> {
         let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let file = |zone: &zone::ZoneId| {
             files
-                .get(&path_of(zone, crate::zones::RECORDS))
+                .get(&path_of(zone, settings::zones::RECORDS))
                 .map_or(0, |(bytes, _)| length(bytes))
         };
         let recorded = parent.map(|parent| {
@@ -656,7 +656,7 @@ impl crate::command::Locked<'_> {
         let digest = |zone: &zone::ZoneId, name: &str| {
             let path = path_of(zone, name);
             if unchanged(zone)
-                && name != crate::zones::META
+                && name != settings::zones::META
                 && let Some(digest) = recorded
                     .as_ref()
                     .and_then(|recorded| recorded.get(path.as_path()))
@@ -668,7 +668,7 @@ impl crate::command::Locked<'_> {
         // Whether the generation reads the records of `zone` as `parent` does: unchanged, and with
         // the same `zone.toml`, whose `record_expiry` decides how a mark reads.
         let same_reading = |zone: &zone::ZoneId| {
-            let meta = path_of(zone, crate::zones::META);
+            let meta = path_of(zone, settings::zones::META);
             unchanged(zone)
                 && recorded
                     .as_ref()
@@ -810,8 +810,8 @@ impl crate::command::Locked<'_> {
                         Some(history) => {
                             let key = BoundKey {
                                 place: Some((place, history)),
-                                records: digest(&zone, crate::zones::RECORDS),
-                                meta: digest(&zone, crate::zones::META),
+                                records: digest(&zone, settings::zones::RECORDS),
+                                meta: digest(&zone, settings::zones::META),
                             };
                             self.text_bound_of(&zone, zone_served, key, keep)
                         }
@@ -886,7 +886,7 @@ impl crate::command::Locked<'_> {
         check: Check<'_>,
         set: (&FileSet, &crate::generation::Marks),
         served: (
-            &crate::live::Snapshot,
+            &settings::live::Snapshot,
             &crate::command::journal::updates::GenerationReplay,
         ),
         running: Running<'_>,
@@ -935,7 +935,7 @@ impl crate::command::Locked<'_> {
             return Ok(());
         }
         Err(crate::command::CommandError::Invalid(
-            crate::ConfigError::invalid(
+            settings::ConfigError::invalid(
                 &self.roots.config.path,
                 "configuration",
                 room_problem(&count, caps, "Make the configuration smaller."),

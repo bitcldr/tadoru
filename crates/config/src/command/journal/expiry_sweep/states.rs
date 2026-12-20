@@ -11,7 +11,7 @@ impl ZonesHandle<'_> {
     /// that does not read names no listed zone, as for the health report.
     pub fn expiry_states(
         self,
-        snapshot: &crate::live::Snapshot,
+        snapshot: &settings::live::Snapshot,
     ) -> Vec<(zone::ZoneId, PassedOver)> {
         let read = self
             .manager

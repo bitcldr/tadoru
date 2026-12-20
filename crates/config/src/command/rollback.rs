@@ -41,7 +41,7 @@ use dns_proto::Serial;
 use super::ConfigManager;
 use super::witness::{Unmovable, unmoved_why};
 use crate::generation::{ConfigGeneration, FileSet};
-use crate::zones::Rewritten;
+use settings::zones::Rewritten;
 
 /// What a rollback logs of the serial of one zone, once its generation is active.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,8 +137,8 @@ impl ConfigManager {
             .unwrap_or(std::time::UNIX_EPOCH);
         let ids: BTreeSet<zone::ZoneId> = files
             .keys()
-            .filter_map(|path| match crate::zones::placement_of(path) {
-                Ok(crate::zones::Placement::Part(id, _)) => Some(id),
+            .filter_map(|path| match settings::zones::placement_of(path) {
+                Ok(settings::zones::Placement::Part(id, _)) => Some(id),
                 _ => None,
             })
             .collect();
@@ -151,10 +151,10 @@ impl ConfigManager {
         let mut running_apexes: Option<Vec<(zone::ZoneId, dns_proto::Name<'static>)>> = None;
         for id in ids {
             // A zone that does not read, and a stub, are the check of the set's to refuse.
-            let Ok(parts) = crate::zones::parts_in_set(root, &files, &id) else {
+            let Ok(parts) = settings::zones::parts_in_set(root, &files, &id) else {
                 continue;
             };
-            let Ok(target) = crate::zones::one(root, &id, &parts) else {
+            let Ok(target) = settings::zones::one(root, &id, &parts) else {
                 continue;
             };
             // A secondary with no copy holds no serial to put back.
@@ -186,7 +186,7 @@ impl ConfigManager {
                     let same = || {
                         at_apex
                             .records_at(restored)
-                            .is_some_and(|zone| crate::zones::same_records(&target, zone))
+                            .is_some_and(|zone| settings::zones::same_records(&target, zone))
                     };
                     let next = |last: Serial| next_inside(scheme.next(last, at), last, row);
                     let decided =
@@ -227,7 +227,7 @@ impl ConfigManager {
                     let same = || {
                         served
                             .records()
-                            .is_some_and(|zone| crate::zones::same_records(&target, zone))
+                            .is_some_and(|zone| settings::zones::same_records(&target, zone))
                     };
                     let decided = step(restored, &serials, same, |last| scheme.next(last, at));
                     (serials, decided)
@@ -291,9 +291,9 @@ impl ConfigManager {
     fn running_zone(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<zone::Zone> {
         let root = &self.roots.config.path;
         let files = self.zone_files_in(record, id).ok()?;
-        let parts = crate::zones::parts_in_set(root, &files, id).ok()?;
+        let parts = settings::zones::parts_in_set(root, &files, id).ok()?;
         parts.meta.as_ref()?;
-        crate::zones::one(root, id, &parts).ok()
+        settings::zones::one(root, id, &parts).ok()
     }
 
     /// The apex in the `zone.toml` of zone `id` in the running revision that `record` holds, read
@@ -302,14 +302,14 @@ impl ConfigManager {
     fn running_apex(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<Apex> {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let entry = record.manifest.iter().find(|entry| entry.path == meta)?;
         let directory = self.generations.directory(record.revision);
         let read = super::read_recorded(&directory, entry)
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| toml::from_str::<crate::raw::Zone>(&text).ok())
-            .and_then(|raw| crate::zones::validate_meta(&raw, &meta).ok());
+            .and_then(|text| toml::from_str::<settings::raw::Zone>(&text).ok())
+            .and_then(|raw| settings::zones::validate_meta(&raw, &meta).ok());
         Some(read.map_or(Apex::Unread, |meta| Apex::Read(meta.apex().clone())))
     }
 
@@ -322,9 +322,10 @@ impl ConfigManager {
         record
             .manifest
             .iter()
-            .filter_map(|entry| match crate::zones::placement_of(&entry.path) {
-                Ok(crate::zones::Placement::Part(id, _))
-                    if entry.path.file_name() == Some(std::ffi::OsStr::new(crate::zones::META)) =>
+            .filter_map(|entry| match settings::zones::placement_of(&entry.path) {
+                Ok(settings::zones::Placement::Part(id, _))
+                    if entry.path.file_name()
+                        == Some(std::ffi::OsStr::new(settings::zones::META)) =>
                 {
                     Some(id)
                 }
@@ -504,7 +505,7 @@ enum Apex {
 fn records_of(id: &zone::ZoneId) -> std::path::PathBuf {
     Path::new(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::RECORDS)
+        .join(settings::zones::RECORDS)
 }
 
 #[cfg(test)]
@@ -534,7 +535,7 @@ impl Bounds {
     fn take(&mut self, path: &Path, text: &str, files: &FileSet) -> Result<(), Unmovable> {
         let length = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
         let old = files.get(path).map_or(0, |(bytes, _)| length(bytes.len()));
-        let (file, set) = (crate::max_bytes_of(path), super::MAX_TOTAL_BYTES);
+        let (file, set) = (settings::max_bytes_of(path), super::MAX_TOTAL_BYTES);
         #[cfg(test)]
         let (file, set) = LOWERED.with(std::cell::Cell::get).unwrap_or((file, set));
         let total = self
@@ -679,12 +680,12 @@ fn next_inside(next: Serial, last: Serial, row: Option<(Serial, Serial)>) -> Ser
 /// read. `root` is only what a refusal names. A generation of the history, with the routes of its
 /// forwarders left to the check of its set: no route changes a serial scheme.
 fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
-    let (bytes, _) = files.get(Path::new(crate::server::FILE))?;
-    let raw: crate::raw::Server = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
-    crate::server::Server::validate_deferred(
+    let (bytes, _) = files.get(Path::new(settings::server::FILE))?;
+    let raw: settings::raw::Server = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    settings::server::Server::validate_deferred(
         raw,
-        &root.join(crate::server::FILE),
-        crate::cross_file::Judged::History,
+        &root.join(settings::server::FILE),
+        settings::cross_file::Judged::History,
     )
     .ok()
     .map(|server| server.zone_defaults().serial())
@@ -698,23 +699,23 @@ fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
 pub(super) fn moved_text(
     root: &Path,
     id: &zone::ZoneId,
-    parts: &crate::zones::Parts<'_>,
+    parts: &settings::zones::Parts<'_>,
     serial: Serial,
 ) -> Option<Rewritten> {
-    let (read, document) = crate::zones::document_of(root, id, parts).ok()?;
+    let (read, document) = settings::zones::document_of(root, id, parts).ok()?;
     match super::zone_files::thaw::serial_moved(&read, &document, serial) {
         Ok(text) => text.map(Rewritten::Kept),
         Err(zone::Rewrite::Canonical) => {
             let mut whole = parts.clone();
             whole.records = Some(read.export().into());
-            let (exported, document) = crate::zones::document_of(root, id, &whole).ok()?;
-            if !crate::zones::same_records(&exported, &read) {
+            let (exported, document) = settings::zones::document_of(root, id, &whole).ok()?;
+            if !settings::zones::same_records(&exported, &read) {
                 return None;
             }
             let text =
                 super::zone_files::thaw::serial_moved(&exported, &document, serial).ok()??;
             whole.records = Some(text.as_str().into());
-            crate::zones::one(root, id, &whole)
+            settings::zones::one(root, id, &whole)
                 .ok()
                 .filter(|zone| zone.soa().serial == serial)?;
             Some(Rewritten::Whole(text))
@@ -734,7 +735,7 @@ mod tests {
     use super::super::tests::{id, manager};
     use super::super::{Command, Payload};
     use super::{SerialNote, Step, next_inside, step, step_with_row};
-    use crate::live::Live;
+    use settings::live::Live;
 
     /// The records of `static-test` at serial `serial`, with `extra` lines after them.
     fn records_at(serial: u32, extra: &str) -> String {
@@ -982,7 +983,7 @@ mod tests {
         let mut snapshot = (*live.snapshot()).clone();
         snapshot.revision = at_520;
         snapshot.zones =
-            Arc::new(crate::zones::check(&manager.roots.config.path, unserved.zones).unwrap());
+            Arc::new(settings::zones::check(&manager.roots.config.path, unserved.zones).unwrap());
         live.publish(snapshot);
         assert_eq!(rolled_back(&manager, made), records_at(521, OLD));
     }
@@ -1254,7 +1255,7 @@ mod tests {
         };
         submit(&manager, "at-500", at_500, 220);
         let unserved = manager.snapshot_of(at_520).unwrap();
-        let zones = crate::zones::check(&manager.roots.config.path, unserved.zones).unwrap();
+        let zones = settings::zones::check(&manager.roots.config.path, unserved.zones).unwrap();
         let stop = (zone::ZoneId::new("static-test").unwrap(), "stopped".into());
         let mut snapshot = (*live.snapshot()).clone();
         snapshot.revision = at_520;
@@ -1336,8 +1337,8 @@ mod tests {
     /// The serial of `example-test` in `files`.
     fn example_serial(manager: &super::ConfigManager, files: &crate::generation::FileSet) -> u32 {
         let root = &manager.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, files, &example()).unwrap();
-        let zone = crate::zones::one(root, &example(), &parts).unwrap();
+        let parts = settings::zones::parts_in_set(root, files, &example()).unwrap();
+        let zone = settings::zones::one(root, &example(), &parts).unwrap();
         zone.soa().serial.value()
     }
 

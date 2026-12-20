@@ -7,8 +7,8 @@ use std::path::Path;
 
 use super::CommandError;
 use crate::command::StoppedHandle;
-use crate::error::ConfigError;
 use crate::generation::FileSet;
+use settings::error::ConfigError;
 
 /// What a restore does to a stub zone of the running revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +160,7 @@ impl StoppedHandle<'_> {
             Some(record) => record
                 .manifest
                 .iter()
-                .filter(|entry| entry.path.ends_with(crate::zones::META))
+                .filter(|entry| entry.path.ends_with(settings::zones::META))
                 .filter_map(|entry| super::hand_edit::zone_of(&entry.path))
                 .collect(),
             None => zones_in(&directory).map_err(CommandError::Invalid)?,
@@ -191,7 +191,7 @@ impl StoppedHandle<'_> {
             let there = of_zone(after, &id);
             let meta = Path::new(crate::ZONES_DIR)
                 .join(id.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             let at = if !there.contains_key(&meta) {
                 StubAtRestore::Dropped
             } else if running.as_ref() == Some(&there) {

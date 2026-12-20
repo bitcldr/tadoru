@@ -14,8 +14,8 @@ use super::stub_trace::{made_again, stub_with_journal};
 use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
 use crate::command::journal::updates::ReadFor;
-use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet};
+use settings::error::ConfigError;
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
@@ -75,7 +75,7 @@ impl ConfigManager {
         for id in ids {
             let meta = Path::new(crate::ZONES_DIR)
                 .join(id.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             if let Some(parent) = &parent
                 && !parent.manifest.iter().any(|entry| entry.path == meta)
             {
@@ -225,7 +225,7 @@ impl ConfigManager {
         for id in ids {
             let meta = Path::new(crate::ZONES_DIR)
                 .join(id.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             if let Some(parent) = &parent
                 && !parent.manifest.iter().any(|entry| entry.path == meta)
             {
@@ -304,7 +304,7 @@ impl ConfigManager {
         }
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let deleted = deleted_whole(payload, &meta);
         // The two looks at the payload cost nothing, so they come before the read of the files.
         if !deleted && !settings_alone(payload, id) {
@@ -378,7 +378,7 @@ impl ConfigManager {
     pub(super) fn kind_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> Running {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         match self.file_of(parent.revision, &meta) {
             Ok(Some(bytes)) => kind_of_meta(&bytes),
             Ok(None) => Running::Primary,
@@ -392,7 +392,7 @@ impl ConfigManager {
     fn secondary_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
             return false;
         };
@@ -400,7 +400,7 @@ impl ConfigManager {
             .ok()
             .and_then(|text| text.parse::<toml::Table>().ok())
             .is_some_and(|table| {
-                table.get("kind").and_then(toml::Value::as_str) == Some(crate::zones::SECONDARY)
+                table.get("kind").and_then(toml::Value::as_str) == Some(settings::zones::SECONDARY)
             })
     }
 
@@ -410,7 +410,7 @@ impl ConfigManager {
     fn local_root_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
             return false;
         };
@@ -439,16 +439,16 @@ impl ConfigManager {
     fn runs_as_catalog(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
         let root = &self.roots.config.path;
         self.zone_files_in(parent, id).is_ok_and(|held| {
-            crate::zones::parts_in_set(root, &held, id)
-                .is_ok_and(|parts| crate::zones::reads_as_catalog(root, id, &parts))
+            settings::zones::parts_in_set(root, &held, id)
+                .is_ok_and(|parts| settings::zones::reads_as_catalog(root, id, &parts))
         })
     }
 
     /// Whether the files `files` hold zone `id` as a stub zone, read with every check of a stub.
     pub(super) fn reads_as_stub(&self, files: &FileSet, id: &zone::ZoneId) -> bool {
         let root = &self.roots.config.path;
-        crate::zones::parts_in_set(root, files, id)
-            .is_ok_and(|parts| crate::zones::reads_as_stub(root, id, &parts))
+        settings::zones::parts_in_set(root, files, id)
+            .is_ok_and(|parts| settings::zones::reads_as_stub(root, id, &parts))
     }
 
     /// Refuse the command that makes zone `new` where a frozen zone of the running generation
@@ -465,7 +465,7 @@ impl ConfigManager {
         let frozen = parent
             .manifest
             .iter()
-            .filter(|entry| entry.path.ends_with(crate::zones::META))
+            .filter(|entry| entry.path.ends_with(settings::zones::META))
             .filter_map(|entry| zone_of(&entry.path))
             .filter(|id| Some(id) != leaves);
         for id in frozen {
@@ -551,7 +551,7 @@ impl ConfigManager {
         for name in directory.names().map_err(looked)? {
             let name = name.map_err(looked)?;
             let path = inside.join(&name);
-            let Ok(bytes) = directory.read_file(&name, crate::max_bytes_of(&path)) else {
+            let Ok(bytes) = directory.read_file(&name, settings::max_bytes_of(&path)) else {
                 return Ok(false);
             };
             if !record.matches(&path, Some(&bytes)) {
@@ -692,12 +692,12 @@ impl ConfigManager {
         // can be a frozen zone moved there, and only that refuses the rollback.
         let made: std::collections::BTreeSet<zone::ZoneId> = files
             .keys()
-            .filter(|path| path.ends_with(crate::zones::META))
+            .filter(|path| path.ends_with(settings::zones::META))
             .filter_map(|path| zone_of(path))
             .filter(|id| {
                 let meta = Path::new(crate::ZONES_DIR)
                     .join(id.as_str())
-                    .join(crate::zones::META);
+                    .join(settings::zones::META);
                 !parent.manifest.iter().any(|entry| entry.path == meta)
             })
             .collect();
@@ -738,7 +738,7 @@ impl ConfigManager {
                 Running::Stub => {
                     let meta = Path::new(crate::ZONES_DIR)
                         .join(id.as_str())
-                        .join(crate::zones::META);
+                        .join(settings::zones::META);
                     if !files.contains_key(&meta) {
                         continue;
                     }
@@ -886,7 +886,7 @@ impl crate::command::Locked<'_> {
             if self.runs_as_catalog(parent, &id) {
                 let meta = Path::new(crate::ZONES_DIR)
                     .join(id.as_str())
-                    .join(crate::zones::META);
+                    .join(settings::zones::META);
                 match self.journal_trace(&id) {
                     Some(trace) if files.contains_key(&meta) => {
                         let words = super::secondaries::catalog_with_journal(&id, &trace);
@@ -943,7 +943,7 @@ impl crate::command::Locked<'_> {
     ) -> Result<(), CommandError> {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         if !parent.manifest.iter().any(|entry| entry.path == meta) {
             return Ok(());
         }
@@ -953,8 +953,8 @@ impl crate::command::Locked<'_> {
         }
         let root = &self.roots.config.path;
         let read = |set: &FileSet| {
-            crate::zones::parts_in_set(root, set, id)
-                .and_then(|parts| crate::zones::one(root, id, &parts))
+            settings::zones::parts_in_set(root, set, id)
+                .and_then(|parts| settings::zones::one(root, id, &parts))
                 .map_err(|error| error.to_string())
         };
         // A zone of the running generation that does not read says nothing of what the edit
@@ -1285,7 +1285,7 @@ fn says_local_root(meta: &[u8]) -> bool {
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
         .is_some_and(|table| {
-            table.get("kind").and_then(toml::Value::as_str) == Some(crate::zones::LOCAL_ROOT)
+            table.get("kind").and_then(toml::Value::as_str) == Some(settings::zones::LOCAL_ROOT)
         })
 }
 
@@ -1294,7 +1294,7 @@ fn says_local_root(meta: &[u8]) -> bool {
 fn keeps_local_root(files: &FileSet, id: &zone::ZoneId) -> bool {
     let meta = Path::new(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::META);
+        .join(settings::zones::META);
     files
         .get(&meta)
         .is_none_or(|(bytes, _)| says_local_root(bytes))
@@ -1338,7 +1338,7 @@ pub(super) fn kind_of_meta(meta: &[u8]) -> Running {
 pub(super) fn kind_in_directory(generation: &Path, id: &zone::ZoneId) -> Option<Running> {
     let meta = Path::new(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::META);
+        .join(settings::zones::META);
     let unread =
         |refused: crate::walk::Refused| Running::Unread(refused.into_config("zones").to_string());
     let held = crate::walk::Directory::root(generation)
@@ -1351,8 +1351,8 @@ pub(super) fn kind_in_directory(generation: &Path, id: &zone::ZoneId) -> Option<
     };
     Some(
         match zone.read_file(
-            std::ffi::OsStr::new(crate::zones::META),
-            crate::max_bytes_of(&meta),
+            std::ffi::OsStr::new(settings::zones::META),
+            settings::max_bytes_of(&meta),
         ) {
             Ok(bytes) => kind_of_meta(&bytes),
             Err(crate::walk::Refused::Missing(_)) => {
@@ -1368,7 +1368,7 @@ pub(super) fn kind_in_directory(generation: &Path, id: &zone::ZoneId) -> Option<
 fn settings_alone(payload: &Payload, id: &zone::ZoneId) -> bool {
     let meta = Path::new(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::META);
+        .join(settings::zones::META);
     let mut changes = Vec::new();
     edits_of(payload, &mut changes);
     let mut seen = false;

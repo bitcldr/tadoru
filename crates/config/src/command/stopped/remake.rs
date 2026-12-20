@@ -202,7 +202,7 @@ pub(in crate::command) struct Read {
     pub(in crate::command) unfinished: Vec<state::Recorded>,
     /// The running revision with its zones at their files and unchecked, which
     /// [`ConfigManager::check_after`] builds the set of the next start from.
-    pub(in crate::command) unserved: crate::Unserved,
+    pub(in crate::command) unserved: settings::Unserved,
 }
 
 /// The header that the reading of the start takes of `bytes`, the journal of zone `id`: a whole
@@ -386,7 +386,7 @@ impl ConfigManager {
         &self,
         id: &zone::ZoneId,
         revision: u64,
-        unserved: crate::Unserved,
+        unserved: settings::Unserved,
         served: zone::Zone,
     ) -> Result<Read, JournalCommandError> {
         let record = self.recorded_generation(revision)?.ok_or_else(|| {
@@ -598,7 +598,7 @@ impl ConfigManager {
             .with_zones(replays)
             .and_then(zone::UncheckedZones::check)
             .map_err(|error| refused(format!("break a rule of a set of zones: {error}")))?;
-        crate::cross_file::check_zones(
+        settings::cross_file::check_zones(
             &self.roots.config.path,
             Some(&read.unserved.node),
             &read.unserved.server,

@@ -205,7 +205,7 @@ mod bounds {
         if let (Some(bound), _) = LOWERED.with(std::cell::Cell::get) {
             return bound;
         }
-        crate::max_bytes_of(path)
+        settings::max_bytes_of(path)
     }
 
     /// The bound of the set.
@@ -245,14 +245,14 @@ impl GenerationGate {
 
 /// The refusal of a generation for the serial of zone `id`, naming its `records.zone`.
 fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: String) -> CommandError {
-    CommandError::Invalid(crate::ConfigError::invalid(
+    CommandError::Invalid(settings::ConfigError::invalid(
         &manager
             .roots
             .config
             .path
             .join(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::RECORDS),
+            .join(settings::zones::RECORDS),
         "serial",
         problem,
     ))
@@ -274,7 +274,7 @@ impl crate::command::Locked<'_> {
     pub(in crate::command) fn judge_generation(
         &self,
         payload: &Payload,
-        (snapshot, replay): (&mut crate::live::Snapshot, &GenerationReplay),
+        (snapshot, replay): (&mut settings::live::Snapshot, &GenerationReplay),
         (files, unchanged): (&mut FileSet, &dyn Fn(&zone::ZoneId) -> bool),
         put_back: &[(zone::ZoneId, String)],
         now: i64,
@@ -641,7 +641,7 @@ impl crate::command::Locked<'_> {
         }
         if !moved_zones.is_empty() {
             let zones = snapshot.zones.with_zones(moved_zones).map_err(|error| {
-                CommandError::Invalid(crate::ConfigError::invalid(
+                CommandError::Invalid(settings::ConfigError::invalid(
                     &self.roots.config.path.join(crate::ZONES_DIR),
                     "zones",
                     format!("the zones with their serials moved break a rule of a set: {error}"),
@@ -681,15 +681,16 @@ impl ConfigManager {
         };
         let before = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let replaced = <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(bytes));
-        let parts = crate::zones::parts_in_set(root, files, id).map_err(CommandError::Invalid)?;
+        let parts =
+            settings::zones::parts_in_set(root, files, id).map_err(CommandError::Invalid)?;
         let (text, whole) = match class {
             Class::PutBack => match super::super::rollback::moved_text(root, id, &parts, to) {
-                Some(crate::zones::Rewritten::Kept(text)) => (text, false),
-                Some(crate::zones::Rewritten::Whole(text)) => (text, true),
+                Some(settings::zones::Rewritten::Kept(text)) => (text, false),
+                Some(settings::zones::Rewritten::Whole(text)) => (text, true),
                 None => return Ok(Text::Unmoved(in_place())),
             },
             Class::Edit | Class::JournalBound | Class::Bystander => {
-                let (read, document) = crate::zones::document_quietly(root, id, &parts)
+                let (read, document) = settings::zones::document_quietly(root, id, &parts)
                     .map_err(CommandError::Invalid)?;
                 match super::super::zone_files::thaw::serial_moved(&read, &document, to) {
                     Ok(Some(text)) => (text, false),
@@ -711,7 +712,8 @@ impl ConfigManager {
         }
         let mut moved = parts.clone();
         moved.records = Some(std::borrow::Cow::Owned(text.clone()));
-        let moved = crate::zones::one_quietly(root, id, &moved).map_err(CommandError::Invalid)?;
+        let moved =
+            settings::zones::one_quietly(root, id, &moved).map_err(CommandError::Invalid)?;
         // The text reads as the zone with its serial moved alone, or nothing moves.
         if moved.soa().serial != to || moved.holds().count() != zone.holds().count() {
             return Ok(Text::Unmoved(in_place()));
@@ -849,7 +851,7 @@ pub(in crate::command) fn unmoved_why(why: Unmovable, to: Serial) -> String {
 fn records_path(id: &zone::ZoneId) -> std::path::PathBuf {
     std::path::Path::new(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::RECORDS)
+        .join(settings::zones::RECORDS)
 }
 
 /// The problem of a change whose zone `zone` the bound stops against `row`: the serial to write

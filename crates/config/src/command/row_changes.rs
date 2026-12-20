@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::{Command, CommandError, ConfigManager, Payload, read_recorded, touched_paths};
-use crate::changes::{Changes, Side, changes_between};
 use crate::generation::{FileEntry, FileSet, digest_of};
+use settings::changes::{Changes, Side, changes_between};
 
 impl ConfigManager {
     /// What the set `files` of `command`, made from revision `current`, changes, for the row of
@@ -183,12 +183,12 @@ impl ConfigManager {
 /// The text of `changes` that a row keeps: its TOML form, or the form with the files alone where
 /// that is past [`state::MAX_CHANGES_BYTES`]. Where long paths keep even that past it, the last
 /// files go, one at a time, counted in `more`, so the row always fits and names the first files.
-fn row_text(changes: Changes) -> Result<String, crate::error::ConfigError> {
+fn row_text(changes: Changes) -> Result<String, settings::error::ConfigError> {
     row_text_within(changes, state::MAX_CHANGES_BYTES)
 }
 
 /// [`row_text`] within `room` bytes.
-fn row_text_within(changes: Changes, room: usize) -> Result<String, crate::error::ConfigError> {
+fn row_text_within(changes: Changes, room: usize) -> Result<String, settings::error::ConfigError> {
     let text = changes.to_text()?;
     if text.len() <= room {
         return Ok(text);
@@ -225,7 +225,7 @@ fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
         Payload::Rollback { .. } => None,
         Payload::Checkpoint { zone, .. } => Some(BTreeSet::from([Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::RECORDS)])),
+            .join(settings::zones::RECORDS)])),
         payload => {
             let mut paths = BTreeSet::new();
             touched_paths(payload, &mut paths);
@@ -246,7 +246,7 @@ mod tests {
     use super::super::tests::{against, command, id, manager, replace, roots_of};
     use super::super::{CRASH_BEFORE, CrashBefore, Payload};
     use super::*;
-    use crate::changes::{Change, FileChange};
+    use settings::changes::{Change, FileChange};
 
     /// What the row of command `name` changed, or `None` where it says nothing.
     fn changed(manager: &ConfigManager, name: &str) -> Option<Changes> {

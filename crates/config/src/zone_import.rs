@@ -10,7 +10,7 @@ use crate::command::Payload;
 use crate::generation::Digests;
 
 /// The most text of an imported file: the bound of one master file.
-pub const MAX_IMPORT_BYTES: u64 = crate::MAX_ZONE_FILE_BYTES;
+pub const MAX_IMPORT_BYTES: u64 = settings::MAX_ZONE_FILE_BYTES;
 
 /// Why the text of an imported file is no zone.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -42,7 +42,7 @@ pub fn checked(
     // The check of a new text comes before the reader, which takes a backslash before a CRLF line
     // end of an earlier line with a warning and refuses one before an LF of a later line, so the
     // first such line is the one named.
-    let read = zone::Zone::check_new_text(id, crate::zones::RECORDS, text)
+    let read = zone::Zone::check_new_text(id, settings::zones::RECORDS, text)
         .and_then(|()| zone::Zone::read_unwarned(id.clone(), apex, text).map(drop));
     match read {
         Ok(()) => Ok(()),
@@ -83,12 +83,12 @@ pub fn meta_text(name: &str, serial: Option<zone::SerialScheme>) -> String {
     let mut text = format!(
         "name = {}\nkind = \"{}\"\n",
         toml::Value::String(name.to_owned()),
-        crate::zones::KIND
+        settings::zones::KIND
     );
     if let Some(scheme) = serial {
         text.push_str(&format!(
             "serial = \"{}\"\n",
-            crate::zone_defaults::serial_word(scheme)
+            settings::zone_defaults::serial_word(scheme)
         ));
     }
     text
@@ -116,11 +116,11 @@ pub fn payload(
     held: &Digests,
 ) -> Option<Payload> {
     let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
-    let records_path = directory.join(crate::zones::RECORDS);
+    let records_path = directory.join(settings::zones::RECORDS);
     match import {
         Import::Make { name, serial } => Some(Payload::Batch(vec![
             Payload::CreateFile {
-                path: directory.join(crate::zones::META),
+                path: directory.join(settings::zones::META),
                 content: meta_text(name, *serial),
             },
             Payload::CreateFile {
@@ -133,8 +133,8 @@ pub fn payload(
                 .keys()
                 .filter(|path| {
                     matches!(
-                        crate::zones::placement_of(path),
-                        Ok(crate::zones::Placement::Part(owner, crate::zones::Part::Included(_)))
+                        settings::zones::placement_of(path),
+                        Ok(settings::zones::Placement::Part(owner, settings::zones::Part::Included(_)))
                             if &owner == id
                     )
                 })
@@ -246,7 +246,7 @@ mod tests {
                 text,
                 format!("name = \"home.arpa\"\nkind = \"primary\"\n{line}")
             );
-            crate::check_file(meta, &text).unwrap();
+            settings::check_file(meta, &text).unwrap();
         }
         assert_eq!(
             meta_text("home.arpa", None),

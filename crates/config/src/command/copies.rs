@@ -49,9 +49,9 @@ use crate::command::journal::updates::held_set::SetRefused;
 use crate::command::witness::copies::CopyJudged;
 use crate::command::witness::lists::PublishedAs;
 use crate::command::{ConfigManager, Locked, ZonesHandle};
-use crate::error::ConfigError;
-use crate::live::Snapshot;
-use crate::zones::ZonemdPolicy;
+use settings::error::ConfigError;
+use settings::live::Snapshot;
+use settings::zones::ZonemdPolicy;
 
 mod asked;
 mod check;
@@ -171,7 +171,7 @@ pub enum CopyGone {
 
 /// A key of `primary_key` in the words of a refusal: its name without the last dot, or "none".
 fn shown(key: Option<&Name<'static>>) -> String {
-    key.map_or_else(|| String::from("none"), crate::transfer::shown_key)
+    key.map_or_else(|| String::from("none"), settings::transfer::shown_key)
 }
 
 /// Why a copy did not load. A refusal at steps 1 to 3 writes nothing. A failure at steps 4 to 6
@@ -303,7 +303,7 @@ pub struct HeldCopy {
     key: Option<Box<Name<'static>>>,
 }
 
-pub use crate::local_root_state::StartCheck;
+pub use settings::local_root_state::StartCheck;
 
 impl HeldCopy {
     pub fn copy(&self) -> &Arc<Copy> {
@@ -721,10 +721,10 @@ impl ConfigManager {
         &self,
         published: &Snapshot,
         id: &ZoneId,
-    ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
+    ) -> Result<Option<settings::zones::SecondaryZone>, LoadRefused> {
         let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Some(bytes) = self
             .file_of(published.revision, &meta)
             .map_err(LoadRefused::Revision)?
@@ -735,12 +735,12 @@ impl ConfigManager {
         // A member takes its primaries, its bounds and its `notify_from` from its secondary
         // catalog zone where it writes none, so the catalog's `zone.toml` of the same revision
         // reads beside it. A revision that holds no such file refuses the member at `member_of`.
-        let catalog = toml::from_str::<crate::raw::Zone>(&text)
+        let catalog = toml::from_str::<settings::raw::Zone>(&text)
             .ok()
             .and_then(|raw| raw.member_of)
             .and_then(|of| ZoneId::new(&of).ok())
             .filter(|of| of != id);
-        let part = |meta| crate::zones::Parts {
+        let part = |meta| settings::zones::Parts {
             meta: Some(meta),
             records: None,
             included: BTreeMap::new(),
@@ -749,7 +749,7 @@ impl ConfigManager {
         if let Some(catalog) = catalog {
             let meta = std::path::Path::new(crate::ZONES_DIR)
                 .join(catalog.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             if let Some(bytes) = self
                 .file_of(published.revision, &meta)
                 .map_err(LoadRefused::Revision)?
@@ -759,7 +759,7 @@ impl ConfigManager {
             }
         }
         parts.insert(id.clone(), part(text));
-        let found = crate::zones::secondaries_in(
+        let found = settings::zones::secondaries_in(
             &self.roots.config.path,
             &parts,
             published.server.zone_defaults(),
@@ -784,7 +784,7 @@ impl Locked<'_> {
         id: &ZoneId,
         apex: &Name<'static>,
         from: SocketAddr,
-    ) -> Result<crate::zones::SecondaryZone, LoadRefused> {
+    ) -> Result<settings::zones::SecondaryZone, LoadRefused> {
         let found = match published.secondaries.contains(id) {
             true => self.secondary_of(published, id)?,
             false => None,
@@ -1044,7 +1044,7 @@ fn set_refused(refused: SetRefused) -> LoadRefused {
 /// E, the expire of the SOA of `zone` after the clamps of the bounds of `secondary`, in seconds:
 /// the largest EXPIRE that this server tells its own secondaries.
 pub(in crate::command) fn expire_of(
-    secondary: &crate::zones::SecondaryZone,
+    secondary: &settings::zones::SecondaryZone,
     zone: &zone::Zone,
 ) -> u32 {
     let expire = CopyTimers::of(zone.soa(), secondary.bounds())
@@ -1066,7 +1066,7 @@ impl ZonesHandle<'_> {
     pub fn secondaries(
         self,
         published: &Snapshot,
-    ) -> Result<Vec<crate::zones::SecondaryZone>, LoadRefused> {
+    ) -> Result<Vec<settings::zones::SecondaryZone>, LoadRefused> {
         let mut ids: Vec<&ZoneId> = published.secondaries.iter().collect();
         ids.sort_unstable();
         let mut found = Vec::with_capacity(ids.len());
@@ -1089,7 +1089,7 @@ impl ZonesHandle<'_> {
         self,
         published: &Snapshot,
         id: &ZoneId,
-    ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
+    ) -> Result<Option<settings::zones::SecondaryZone>, LoadRefused> {
         if !published.secondaries.contains(id) {
             return Ok(None);
         }

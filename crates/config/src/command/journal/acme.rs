@@ -17,8 +17,8 @@ use super::updates::{UpdateDone, UpdateFailed};
 use crate::command::ConfigManager;
 use crate::command::ZonesHandle;
 use crate::command::{Command, Payload};
-use crate::cross_file::DNS01_LIFETIME;
-use crate::live::Snapshot;
+use settings::cross_file::DNS01_LIFETIME;
+use settings::live::Snapshot;
 
 /// The record of one DNS-01 challenge to add or to remove. The fields are private, and
 /// [`AcmeRecord::add`] and [`AcmeRecord::remove`] are the only ways to make one.
@@ -46,7 +46,7 @@ pub enum AcmeRecordError {
     #[error("{name:?} {cause}")]
     Unplaced {
         name: String,
-        cause: crate::cross_file::Dns01Unplaced,
+        cause: settings::cross_file::Dns01Unplaced,
     },
 }
 
@@ -245,7 +245,7 @@ fn dns01_name(snapshot: &Snapshot, name: &str) -> Result<(), AcmeRecordError> {
     let acme = snapshot
         .node
         .acme()
-        .filter(|acme| matches!(acme.challenge(), crate::AcmeChallenge::Dns01 { .. }));
+        .filter(|acme| matches!(acme.challenge(), settings::AcmeChallenge::Dns01 { .. }));
     match acme {
         Some(acme) if acme.names().iter().any(|named| named == name) => Ok(()),
         Some(_) => Err(AcmeRecordError::NotAName {
@@ -268,20 +268,20 @@ fn checked_value(value: &str) -> Result<(), AcmeRecordError> {
     }
 }
 
-/// The place of the record of `name` in `snapshot`, as [`crate::cross_file::dns01_place`] gives
+/// The place of the record of `name` in `snapshot`, as [`settings::cross_file::dns01_place`] gives
 /// it for the add of the applier, where the zone of that place keeps a journal. A secondary and a
 /// catalog zone keep none, so neither takes a record of a challenge.
 fn placed<'s>(
     snapshot: &'s Snapshot,
     name: &str,
-) -> Result<(&'s zone::Zone, Name<'static>), crate::cross_file::Dns01Unplaced> {
-    let (zone, owner) = crate::cross_file::dns01_place(
+) -> Result<(&'s zone::Zone, Name<'static>), settings::cross_file::Dns01Unplaced> {
+    let (zone, owner) = settings::cross_file::dns01_place(
         &snapshot.server,
         &snapshot.zones,
         name,
-        crate::cross_file::Routes::NotAsked,
+        settings::cross_file::Routes::NotAsked,
     )?;
-    crate::cross_file::NoJournal::of(snapshot).takes(zone, owner)
+    settings::cross_file::NoJournal::of(snapshot).takes(zone, owner)
 }
 
 /// Why the applier refuses `record` for good against the zone served, `before`, under its lock, or
@@ -525,14 +525,16 @@ mod tests {
 
     /// A manager that serves `example.test` with no update policy, and orders a certificate of
     /// `example.test` with dns-01.
-    pub(super) fn serving() -> (tempfile::TempDir, ConfigManager, Arc<crate::live::Live>) {
+    pub(super) fn serving() -> (tempfile::TempDir, ConfigManager, Arc<settings::live::Live>) {
         serving_with(ZONE_RECORDS)
     }
 
     /// The same, with `records` as the records of the zone.
-    fn serving_with(records: &str) -> (tempfile::TempDir, ConfigManager, Arc<crate::live::Live>) {
+    fn serving_with(
+        records: &str,
+    ) -> (tempfile::TempDir, ConfigManager, Arc<settings::live::Live>) {
         let (dir, manager) = manager();
-        let live = Arc::new(crate::live::Live::starting());
+        let live = Arc::new(settings::live::Live::starting());
         let manager = manager.with_live(Arc::clone(&live));
         change(
             &manager,
@@ -549,7 +551,7 @@ mod tests {
             &manager,
             "acme-node",
             Payload::ReplaceFile {
-                path: std::path::PathBuf::from(crate::node::FILE),
+                path: std::path::PathBuf::from(settings::node::FILE),
                 content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                           acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
                     .into(),
@@ -582,7 +584,7 @@ mod tests {
     }
 
     /// The TXT set at the owner of the challenge in the zone served.
-    pub(super) fn txt(live: &crate::live::Live) -> Vec<Record<'static>> {
+    pub(super) fn txt(live: &settings::live::Live) -> Vec<Record<'static>> {
         let snapshot = live.load();
         let zone = snapshot
             .zones
@@ -609,14 +611,14 @@ mod tests {
     }
 
     /// Add the record of `example.test` with `value`, and give the id of the add.
-    fn added(manager: &ConfigManager, live: &crate::live::Live, value: &str) -> CommandId {
+    fn added(manager: &ConfigManager, live: &settings::live::Live, value: &str) -> CommandId {
         added_at(manager, live, value, 200)
     }
 
     /// [`added`] at the time `now`.
     fn added_at(
         manager: &ConfigManager,
-        live: &crate::live::Live,
+        live: &settings::live::Live,
         value: &str,
         now: i64,
     ) -> CommandId {
@@ -700,7 +702,7 @@ mod tests {
             &manager,
             "two-names",
             Payload::ReplaceFile {
-                path: std::path::PathBuf::from(crate::node::FILE),
+                path: std::path::PathBuf::from(settings::node::FILE),
                 content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                           acme_challenge = \"dns-01\"\n\
                           acme_names = [\"example.test\", \"nowhere.invalid\"]\n"
@@ -713,7 +715,7 @@ mod tests {
                 &unplaced,
                 AcmeRecordError::Unplaced {
                     name,
-                    cause: crate::cross_file::Dns01Unplaced::OwnerUnanswered { .. },
+                    cause: settings::cross_file::Dns01Unplaced::OwnerUnanswered { .. },
                 } if name == "nowhere.invalid"
             ),
             "{unplaced:?}"
@@ -727,7 +729,7 @@ mod tests {
             &manager,
             "no-acme",
             Payload::ReplaceFile {
-                path: std::path::PathBuf::from(crate::node::FILE),
+                path: std::path::PathBuf::from(settings::node::FILE),
                 content: String::new(),
             },
         );
@@ -786,7 +788,7 @@ mod tests {
         assert!(manager.control.held_adds().unwrap().is_empty());
         let places = |id: &CommandId| manager.control.places_of(id).unwrap().len();
         assert_eq!((places(&add), places(&removing)), (1, 1));
-        let serial = |live: &crate::live::Live| {
+        let serial = |live: &settings::live::Live| {
             let snapshot = live.load();
             let zone = snapshot
                 .zones
@@ -813,7 +815,7 @@ mod tests {
             &manager,
             "other-names",
             Payload::ReplaceFile {
-                path: std::path::PathBuf::from(crate::node::FILE),
+                path: std::path::PathBuf::from(settings::node::FILE),
                 content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                           acme_challenge = \"dns-01\"\nacme_names = [\"ns.example.test\"]\n"
                     .into(),
@@ -1058,7 +1060,7 @@ mod tests {
             &manager,
             "other-names",
             Payload::ReplaceFile {
-                path: std::path::PathBuf::from(crate::node::FILE),
+                path: std::path::PathBuf::from(settings::node::FILE),
                 content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                           acme_challenge = \"dns-01\"\nacme_names = [\"ns.example.test\"]\n"
                     .into(),

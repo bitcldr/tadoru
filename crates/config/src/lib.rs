@@ -163,8 +163,6 @@ pub use settings::{
     setting_value_of,
 };
 pub use state::Owner;
-// The kind of a file and the bound of a list, which the generations and the applier ask.
-pub(crate) use settings::{is_list_file, kind_of_file};
 // The folder of the zones under a root, which the applier names by this path.
 pub(crate) use tadoru_core::zone_folder::DIR as ZONES_DIR;
 

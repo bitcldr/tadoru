@@ -18,8 +18,8 @@ use super::stub_trace::Trace;
 use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
 use crate::command::journal::book::ZoneBook;
-use crate::edit::{set_in_text, unset_in_text};
-use crate::error::{ConfigError, Rule};
+use settings::edit::{set_in_text, unset_in_text};
+use settings::error::{ConfigError, Rule};
 
 /// A change of the kind of zone `zone`, or of the source of a stub, as `POST
 /// /api/zones/{id}/convert` asks for it.
@@ -97,19 +97,19 @@ pub fn convert_source(
     to_stub: bool,
 ) -> Result<Source, NoPair> {
     let kind = match meta.get("kind") {
-        None => crate::zones::KIND,
+        None => settings::zones::KIND,
         Some(toml::Value::String(kind)) => kind.as_str(),
         Some(_) => return Err(NoPair(format!("zone {id} names its kind with no text"))),
     };
     let source = match kind {
-        crate::zones::KIND => Source::Primary,
-        crate::zones::STUB if meta.contains_key("primaries") => Source::LearnedStub,
-        crate::zones::STUB => Source::StaticStub,
-        crate::zones::SECONDARY => Source::Secondary,
+        settings::zones::KIND => Source::Primary,
+        settings::zones::STUB if meta.contains_key("primaries") => Source::LearnedStub,
+        settings::zones::STUB => Source::StaticStub,
+        settings::zones::SECONDARY => Source::Secondary,
         other => {
             let which = match other {
-                crate::zones::CATALOG => String::from("a catalog zone"),
-                crate::zones::LOCAL_ROOT => String::from("the local root"),
+                settings::zones::CATALOG => String::from("a catalog zone"),
+                settings::zones::LOCAL_ROOT => String::from("the local root"),
                 other => format!("a zone of the kind {other:?}"),
             };
             return Err(NoPair(format!(
@@ -158,9 +158,9 @@ impl ConvertZone {
     /// applier makes from the copy, which no payload carries.
     pub(super) fn written(&self) -> Vec<PathBuf> {
         let directory = Path::new(crate::ZONES_DIR).join(self.arrives_at().as_str());
-        let mut written = vec![directory.join(crate::zones::META)];
+        let mut written = vec![directory.join(settings::zones::META)];
         if self.records.is_some() || matches!(self.target, Target::Primary { .. }) {
-            written.push(directory.join(crate::zones::RECORDS));
+            written.push(directory.join(settings::zones::RECORDS));
         }
         written
     }
@@ -254,7 +254,7 @@ impl ConfigManager {
     ) -> Result<(Payload, ConvertLists), CommandError> {
         let id = &convert.zone;
         let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
-        let meta = directory.join(crate::zones::META);
+        let meta = directory.join(settings::zones::META);
         let not_there = || {
             CommandError::Missing(ConfigError::invalid(
                 &self.roots.config.path.join(&directory),
@@ -434,9 +434,9 @@ impl ConfigManager {
             .into_iter()
             .map(|path| Payload::DeleteFile { path })
             .collect();
-        members.push(write(arrives.join(crate::zones::META), new_meta));
+        members.push(write(arrives.join(settings::zones::META), new_meta));
         if let Some(records) = records {
-            members.push(write(arrives.join(crate::zones::RECORDS), records));
+            members.push(write(arrives.join(settings::zones::RECORDS), records));
         }
         Ok((Payload::Batch(members), lists))
     }
@@ -514,7 +514,7 @@ impl ConfigManager {
         };
         let records = Path::new(crate::ZONES_DIR)
             .join(at.as_str())
-            .join(crate::zones::RECORDS);
+            .join(settings::zones::RECORDS);
         let zone = held.copy().zone().without_apex_zonemd().map_err(|error| {
             CommandError::Invalid(ConfigError::invalid(
                 &self.roots.config.path.join(&records),
@@ -627,7 +627,7 @@ fn converted_text(
     target: &Target,
 ) -> Result<(String, ConvertLists), CommandError> {
     let goes_over = |key: &str| goes_over(from, target, key);
-    let document = crate::toml_text::spanned(text)
+    let document = settings::toml_text::spanned(text)
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
     let mut keys: Vec<(usize, &str, bool)> = Vec::new();
     for (key, item) in document.as_table().iter() {
@@ -674,9 +674,9 @@ fn converted_text(
     };
     let kind = kind_word(target);
     let was = match from {
-        Source::Primary => crate::zones::KIND,
-        Source::StaticStub | Source::LearnedStub => crate::zones::STUB,
-        Source::Secondary => crate::zones::SECONDARY,
+        Source::Primary => settings::zones::KIND,
+        Source::StaticStub | Source::LearnedStub => settings::zones::STUB,
+        Source::Secondary => settings::zones::SECONDARY,
     };
     if was != kind {
         set("kind", toml::Value::String(kind.to_string()))?;
@@ -710,9 +710,9 @@ fn converted_text(
 /// The word of `kind` in the `zone.toml` of a zone of the kind `target`.
 fn kind_word(target: &Target) -> &'static str {
     match target {
-        Target::Primary { .. } => crate::zones::KIND,
-        Target::StaticStub | Target::LearnedStub { .. } => crate::zones::STUB,
-        Target::Secondary { .. } => crate::zones::SECONDARY,
+        Target::Primary { .. } => settings::zones::KIND,
+        Target::StaticStub | Target::LearnedStub { .. } => settings::zones::STUB,
+        Target::Secondary { .. } => settings::zones::SECONDARY,
     }
 }
 
@@ -832,7 +832,7 @@ enum Line {
 /// a comment both belong to the item. Every other line stays byte for byte, and what is left reads
 /// back to the same keys, other than `key`. A text that does not hold `key` comes back as it is.
 pub(super) fn remove_item(file: &Path, text: &str, key: &str) -> Result<String, CommandError> {
-    let document = crate::toml_text::spanned(text)
+    let document = settings::toml_text::spanned(text)
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
     let root = document.as_table();
     if !root.contains_key(key) {

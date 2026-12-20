@@ -344,7 +344,7 @@ fn set_stop_gauge(zones: &zone::Zones) {
     for (word, count) in STOP_WORDS.into_iter().zip(counts) {
         metrics::gauge!(
             crate::telemetry::WITNESS_STOPS,
-            crate::telemetry::REASON => word
+            settings::telemetry::REASON => word
         )
         .set(f64::from(count));
     }

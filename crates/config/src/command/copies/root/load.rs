@@ -342,7 +342,7 @@ impl Locked<'_> {
     /// Put `held` in the book with the next generation, set the cell of the records that each
     /// set leaves free, publish the state of the book for `published`, and give the copy that the
     /// book holds.
-    fn keep_root(&self, held: HeldRoot, published: &crate::live::Snapshot) -> HeldRoot {
+    fn keep_root(&self, held: HeldRoot, published: &settings::live::Snapshot) -> HeldRoot {
         let (held, state) = {
             let mut book = self.zone_book().root();
             book.generation = book.generation.next();
@@ -366,7 +366,7 @@ impl Locked<'_> {
     fn root_room(
         &self,
         applying: &crate::command::applying::Applying<'_>,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
         records: usize,
     ) -> Result<(), LoadRefused> {
         published

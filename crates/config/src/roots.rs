@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// What `bootstrap.toml` can say.
 ///
@@ -32,7 +32,7 @@ pub struct Bootstrap {
 
 impl Bootstrap {
     /// The name this file always has, inside the config root.
-    pub const FILE: &'static str = crate::skipped::BOOTSTRAP;
+    pub const FILE: &'static str = settings::skipped::BOOTSTRAP;
 
     /// Read it, or return the empty one when it is not there.
     ///

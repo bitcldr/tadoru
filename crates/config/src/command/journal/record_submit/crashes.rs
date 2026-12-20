@@ -21,7 +21,7 @@ use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, journal, other_command, restarted_recovered, serving,
 };
 use crate::command::journal::updates::{Head, ZoneState};
-use crate::live::Live;
+use settings::live::Live;
 
 fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()

@@ -421,7 +421,7 @@ pub(crate) fn summarize(payload: &Payload) -> String {
             path,
             setting,
             value,
-        } => crate::edit::taken_out_summary(path, setting, value)
+        } => settings::edit::taken_out_summary(path, setting, value)
             .unwrap_or_else(|| format!("set {setting} to {value} in {}", path.display())),
         Payload::Unset { path, setting } => {
             format!("put {setting} back to its default in {}", path.display())
@@ -462,7 +462,7 @@ pub(crate) fn summarize(payload: &Payload) -> String {
                         path,
                         setting,
                         value,
-                    } => crate::edit::taken_out_places(path, setting, value),
+                    } => settings::edit::taken_out_places(path, setting, value),
                     _ => None,
                 })
                 .collect();

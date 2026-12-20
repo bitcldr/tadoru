@@ -11,7 +11,7 @@
 //! audit log worth reading: "who changed the forwarders and when" has one answer
 //! because there is one way for it to have happened.
 
-use crate::read::read_open;
+use settings::read::read_open;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -23,12 +23,12 @@ use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
-use crate::edit::Edit;
 use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Ownership, Scope};
-use crate::live::{Live, Snapshot};
 use crate::projected::{Projection, Record};
 use crate::roots::Roots;
-use crate::{error::ConfigError, kind_of_file, max_bytes_of};
+use settings::edit::Edit;
+use settings::live::{Live, Snapshot};
+use settings::{error::ConfigError, kind_of_file, max_bytes_of};
 
 /// One change, as it was asked for.
 #[derive(Debug, Clone)]
@@ -153,7 +153,7 @@ pub enum CommandOutcome {
     /// went wrong: the file has not changed since it was applied.
     Unchanged(CommandId),
     /// Refused now, with the text of the refusal and the summary that a log line shows.
-    Refused(CommandId, String, crate::error::Logged),
+    Refused(CommandId, String, settings::error::Logged),
     /// Refused before, and the ledger answers with that refusal again rather than judge it: the
     /// newest attempt of the id was refused, and the caller asked for no new attempt or its bound
     /// is reached.
@@ -177,27 +177,27 @@ pub enum CheckedChange {
     /// that a later save made. `None` where either does not read.
     Unchanged {
         revision: u64,
-        settings: Option<Box<(crate::Node, crate::Server)>>,
+        settings: Option<Box<(settings::Node, settings::Server)>>,
         /// The warnings of the revision that runs, read under the same lock
         /// ([`Live::warnings`]).
-        warnings: Vec<crate::revision_warnings::RevisionWarning>,
+        warnings: Vec<settings::revision_warnings::RevisionWarning>,
     },
     /// The change passed every check of a save that binds nothing, against the running revision
     /// `revision`, which is `None` where none runs. `node` and `server` are the `node.toml` and
     /// the `server.toml` that it would run, as the same check judged them.
     Passed {
         revision: Option<u64>,
-        node: Box<crate::Node>,
-        server: Box<crate::Server>,
+        node: Box<settings::Node>,
+        server: Box<settings::Server>,
         /// What the change gives that only an admin may give, judged against `revision` under the
-        /// same lock ([`crate::grants`]). The caller refuses a role that does not give it.
-        grants: crate::grants::Grants,
+        /// same lock ([`settings::grants`]). The caller refuses a role that does not give it.
+        grants: settings::grants::Grants,
         /// The keys of the old `zone.toml` that a convert carries and drops, for a convert.
         convert: Option<convert::ConvertLists>,
         /// The warnings of the configuration that the change makes, as an answer lists them:
         /// judged against `revision` as the revision before, with the key set of the end of the
         /// check, built after the lock of the check drops.
-        warnings: Vec<crate::revision_warnings::RevisionWarning>,
+        warnings: Vec<settings::revision_warnings::RevisionWarning>,
     },
 }
 
@@ -210,7 +210,7 @@ pub enum CheckedChange {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Granting {
     pub revision: Option<u64>,
-    pub grants: crate::grants::Grants,
+    pub grants: settings::grants::Grants,
 }
 
 /// What [`ConfigManager::check`] answers: the outcome, and whether the save could answer otherwise.
@@ -333,25 +333,25 @@ impl CommandError {
     /// This error as a log line shows it: the summary of a refusal of a file, and the code's own
     /// words for the rest, never a value that a file or a request held.
     #[must_use]
-    pub fn logged(&self) -> crate::error::Logged {
+    pub fn logged(&self) -> settings::error::Logged {
         match self {
             Self::Invalid(error)
             | Self::Frozen(error)
             | Self::ZoneState(error)
             | Self::Exists(error)
             | Self::Missing(error) => error.logged(),
-            Self::Stale { .. } => crate::error::Logged::new(
+            Self::Stale { .. } => settings::error::Logged::new(
                 "the change was made against a revision that is no longer the current one",
             ),
             Self::AlreadyFailed { id, .. } => {
-                crate::error::Logged::new(format!("command {id} was already refused"))
+                settings::error::Logged::new(format!("command {id} was already refused"))
             }
             Self::Moved { .. }
             | Self::AlreadyApplied(_)
             | Self::Unfinished { .. }
             | Self::NotARevision { .. }
             | Self::Storage(_)
-            | Self::Stopping => crate::error::Logged::new(self.to_string()),
+            | Self::Stopping => settings::error::Logged::new(self.to_string()),
         }
     }
 }
@@ -847,12 +847,12 @@ impl ConfigManager {
     /// config root instead would run the server on a copy that a half-finished
     /// projection or an unimported edit can differ from.
     ///
-    /// The zones are at their files and unchecked ([`crate::Unserved`]): neither the rules of
+    /// The zones are at their files and unchecked ([`settings::Unserved`]): neither the rules of
     /// their records nor the checks of the zones across the files have run on them. The start
     /// runs those on the zones it serves ([`ZonesHandle::replay_and_publish`]).
-    pub fn snapshot_of(&self, revision: u64) -> Result<crate::Unserved, CommandError> {
+    pub fn snapshot_of(&self, revision: u64) -> Result<settings::Unserved, CommandError> {
         let files = self.files_of(revision)?;
-        let running = crate::cross_file::Judged::Running;
+        let running = settings::cross_file::Judged::Running;
         validate(&files, &self.roots, revision, running, &self.rows())
     }
 
@@ -994,22 +994,22 @@ impl ConfigManager {
 
     /// The `node.toml` and the `server.toml` of `revision`, each read alone as its manifest records
     /// it, for what of them waits for a restart. `None` where either does not read or validate.
-    fn settings_of(&self, revision: u64) -> Option<(crate::Node, crate::Server)> {
+    fn settings_of(&self, revision: u64) -> Option<(settings::Node, settings::Server)> {
         let text = |file: &str| {
             let bytes = self.file_of(revision, Path::new(file)).ok().flatten()?;
             String::from_utf8(bytes).ok()
         };
-        let node_file = self.roots.config.path.join(crate::node::FILE);
-        let server_file = self.roots.config.path.join(crate::server::FILE);
-        let node: crate::raw::Node = toml::from_str(&text(crate::node::FILE)?).ok()?;
-        let node = crate::Node::validate(node, &node_file).ok()?;
-        let server: crate::raw::Server = toml::from_str(&text(crate::server::FILE)?).ok()?;
+        let node_file = self.roots.config.path.join(settings::node::FILE);
+        let server_file = self.roots.config.path.join(settings::server::FILE);
+        let node: settings::raw::Node = toml::from_str(&text(settings::node::FILE)?).ok()?;
+        let node = settings::Node::validate(node, &node_file).ok()?;
+        let server: settings::raw::Server = toml::from_str(&text(settings::server::FILE)?).ok()?;
         // A reader of a value of a generation, as the anchors of the one that runs: it serves
         // nothing, so it warns of nothing.
-        let server = crate::Server::validate_deferred(
+        let server = settings::Server::validate_deferred(
             server,
             &server_file,
-            crate::cross_file::Judged::History,
+            settings::cross_file::Judged::History,
         )
         .ok()?;
         Some((node, server))
@@ -1082,7 +1082,7 @@ impl ConfigManager {
     /// walk skips left out.
     ///
     /// The files are the ones in `zones/<id>/`, which is where a zone's `zone.toml`, its
-    /// `records.zone` and every file it includes sit (`crate::zones::placement_of`). Each is read
+    /// `records.zone` and every file it includes sit (`settings::zones::placement_of`). Each is read
     /// as the manifest records it ([`read_recorded`]), and a file in that directory that the
     /// manifest does not name is refused, as [`ConfigManager::file_of`] refuses one. An empty set
     /// is a zone the revision does not hold. For a caller that needs one zone of a generation
@@ -1841,7 +1841,7 @@ impl ConfigManager {
             .filter(|running| Some(running.revision) == current);
         drop(applying);
         let keys = self.live.as_ref().and_then(|live| live.tsig_keys());
-        let warnings = crate::revision_warnings::answer_of(
+        let warnings = settings::revision_warnings::answer_of(
             before.as_deref(),
             &judged.snapshot,
             keys.as_deref(),
@@ -1858,14 +1858,14 @@ impl ConfigManager {
 
     /// The warnings of the revision that runs, as an answer lists them ([`Live::warnings`]). None
     /// where nothing runs here.
-    fn running_warnings(&self) -> Vec<crate::revision_warnings::RevisionWarning> {
+    fn running_warnings(&self) -> Vec<settings::revision_warnings::RevisionWarning> {
         self.live
             .as_ref()
             .map(|live| live.warnings())
             .unwrap_or_default()
     }
 
-    /// What `command` gives that only an admin may give ([`crate::grants`]), judged under the lock
+    /// What `command` gives that only an admin may give ([`settings::grants`]), judged under the lock
     /// of the applier against the revision that runs, and that revision, so the save of the change
     /// is pinned to it.
     ///
@@ -1893,7 +1893,7 @@ impl ConfigManager {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
             revision: current,
-            grants: crate::grants::Grants::default(),
+            grants: settings::grants::Grants::default(),
         };
         if self.control.answer_of(&command.id, again)?.is_some() {
             return Ok(nothing);
@@ -1955,11 +1955,11 @@ impl ConfigManager {
     fn grants_between(
         &self,
         current: Option<u64>,
-        blocking: &crate::Blocking,
-        node: &crate::Node,
-    ) -> crate::grants::Grants {
+        blocking: &settings::Blocking,
+        node: &settings::Node,
+    ) -> settings::grants::Grants {
         let running = self.running_snapshot(current);
-        crate::grants::needed(
+        settings::grants::needed(
             running.as_ref().map(|sides| (&sides.blocking, &sides.node)),
             (blocking, node),
         )
@@ -2406,7 +2406,7 @@ impl crate::command::Locked<'_> {
                     .map(|moved| {
                         Path::new(crate::ZONES_DIR)
                             .join(&moved.zone)
-                            .join(crate::zones::RECORDS)
+                            .join(settings::zones::RECORDS)
                     })
                     .collect();
                 self.changes_for(command, current, &next.files, &moved)
@@ -2489,7 +2489,7 @@ impl crate::command::Locked<'_> {
         for zone in &expiring {
             zone.log();
         }
-        salted.iter().for_each(crate::zones::SaltedMember::log);
+        salted.iter().for_each(settings::zones::SaltedMember::log);
         Ok(Flipped {
             generation,
             snapshot,
@@ -2532,7 +2532,7 @@ impl ConfigManager {
                     Err(_) => None,
                 };
                 match file {
-                    Some(file) => crate::error::ConfigError {
+                    Some(file) => settings::error::ConfigError {
                         file,
                         setting: invalid.setting.clone(),
                         line: invalid.line,
@@ -2561,7 +2561,7 @@ impl ConfigManager {
     /// and `configuration`.
     fn hook_refusal(&self, problem: &MachineRefusal) -> CommandError {
         let (file, setting) = match problem.setting() {
-            Some(setting) => (self.roots.config.path.join(crate::node::FILE), setting),
+            Some(setting) => (self.roots.config.path.join(settings::node::FILE), setting),
             None => (self.roots.config.path.clone(), "configuration"),
         };
         CommandError::Invalid(ConfigError::invalid(&file, setting, problem.to_string()))
@@ -2722,7 +2722,7 @@ impl ConfigManager {
     /// files of each zone that can warn are read from the parent.
     fn unmoved_serials(
         &self,
-        checked: &crate::Unserved,
+        checked: &settings::Unserved,
         parent: Option<&ConfigGeneration>,
         unchanged: &dyn Fn(&zone::ZoneId) -> bool,
     ) -> Vec<(zone::ZoneId, Serial, Serial)> {
@@ -2741,16 +2741,16 @@ impl ConfigManager {
             let Ok(files) = self.zone_files_in(parent, id) else {
                 continue;
             };
-            let Some(before) = crate::zones::parts_in_set(root, &files, id)
+            let Some(before) = settings::zones::parts_in_set(root, &files, id)
                 .ok()
                 .filter(|parts| parts.meta.is_some())
-                .and_then(|parts| crate::zones::one(root, id, &parts).ok())
+                .and_then(|parts| settings::zones::one(root, id, &parts).ok())
                 .filter(|before| before.held_soa().is_some())
             else {
                 continue;
             };
             let (old, new) = (before.soa().serial, zone.soa().serial);
-            if !new.is_ahead_of(old) && !crate::zones::same_records(zone, &before) {
+            if !new.is_ahead_of(old) && !settings::zones::same_records(zone, &before) {
                 unmoved.push((id.clone(), old, new));
             }
         }
@@ -2782,7 +2782,7 @@ impl ConfigManager {
             return Ok(false);
         };
         let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
-        let meta = directory.join(crate::zones::META);
+        let meta = directory.join(settings::zones::META);
         let in_records = |path: &Path| path.starts_with(&directory) && path != meta;
         // Maps, so the compare does not lean on the order of the manifest.
         let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
@@ -2812,7 +2812,7 @@ impl ConfigManager {
         }
         let apex_of = |bytes: &[u8]| {
             let text = std::str::from_utf8(bytes).ok()?;
-            let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+            let raw: settings::raw::Zone = toml::from_str(text).ok()?;
             dns_proto::Name::from_text(raw.name.as_deref()?)
         };
         // The parent's apex comes from its generation, because the config root can already hold
@@ -2941,7 +2941,7 @@ impl ConfigManager {
             verify_against(&generation, &files, &self.generations.directory(to))?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
-            if let Some(refused) = crate::blocking::rollback_refusal(&files, to) {
+            if let Some(refused) = settings::blocking::rollback_refusal(&files, to) {
                 return Err(CommandError::Invalid(refused));
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
@@ -2984,7 +2984,7 @@ impl ConfigManager {
         let base_node = match current {
             Some(_) => BaseNode::Running(
                 files
-                    .get(Path::new(crate::node::FILE))
+                    .get(Path::new(settings::node::FILE))
                     .map(|(contents, _)| contents.clone()),
             ),
             None => BaseNode::NoRevision,
@@ -3013,15 +3013,15 @@ impl ConfigManager {
         &self,
         base: &BaseNode,
         files: &FileSet,
-    ) -> Option<crate::cross_file::RunningPlace> {
-        use crate::cross_file::RunningPlace;
+    ) -> Option<settings::cross_file::RunningPlace> {
+        use settings::cross_file::RunningPlace;
         let ran = match base {
             BaseNode::NotBuilt => return None,
             BaseNode::NoRevision => return Some(RunningPlace::NoRevision),
             BaseNode::Running(ran) => ran.as_deref(),
         };
         let next = files
-            .get(Path::new(crate::node::FILE))
+            .get(Path::new(settings::node::FILE))
             .map(|(contents, _)| contents.as_slice());
         if ran == next {
             return None;
@@ -3042,8 +3042,8 @@ impl ConfigManager {
             return place(text);
         }
         let text = std::str::from_utf8(text).ok()?;
-        let raw: crate::raw::Node = toml::from_str(text).ok()?;
-        crate::node::requested_place(&raw, Path::new(crate::node::FILE)).ok()
+        let raw: settings::raw::Node = toml::from_str(text).ok()?;
+        settings::node::requested_place(&raw, Path::new(settings::node::FILE)).ok()
     }
 
     /// Refuse a generation that is not what was recorded for it.
@@ -3092,17 +3092,17 @@ impl ConfigManager {
             return tadoru_core::NegativeAnchors::default();
         };
         let generation = self.generations.directory(revision);
-        let path = generation.join(crate::server::FILE);
-        let file = std::path::Path::new(crate::server::FILE);
+        let path = generation.join(settings::server::FILE);
+        let file = std::path::Path::new(settings::server::FILE);
         crate::walk::read_below(&generation, file, max_bytes_of(file))
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| toml::from_str::<crate::raw::Server>(&text).ok())
+            .and_then(|text| toml::from_str::<settings::raw::Server>(&text).ok())
             .and_then(|raw| {
-                crate::server::Server::validate_deferred(
+                settings::server::Server::validate_deferred(
                     raw,
                     &path,
-                    crate::cross_file::Judged::History,
+                    settings::cross_file::Judged::History,
                 )
                 .ok()
             })
@@ -3240,11 +3240,11 @@ pub fn snapshot_in(
     directory: &std::path::Path,
     roots: &Roots,
     revision: u64,
-    rows: crate::zones::Rows<'_>,
-) -> Result<crate::Unserved, CommandError> {
+    rows: settings::zones::Rows<'_>,
+) -> Result<settings::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
     // As the generation that runs, which the start after the restore reads it as.
-    let running = crate::cross_file::Judged::Running;
+    let running = settings::cross_file::Judged::Running;
     validate(&files, roots, revision, running, rows)
 }
 
@@ -3484,7 +3484,7 @@ fn collect_into(
                 // file, so the rule over a file set never saw it. Without this an empty
                 // `zones/home-arpa/junk/` committed and the next start refused to read the config
                 // root. Found by review.
-                crate::zones::directory_allowed(&relative)?;
+                settings::zones::directory_allowed(&relative)?;
                 let below = directory.open(&name).map_err(refused)?;
                 collect_into(
                     root,
@@ -3585,7 +3585,7 @@ fn collect_into(
 /// file that the manifest of the generation records.
 ///
 /// Opened without following a link and without blocking, judged by the descriptor, and read to at
-/// most the bound of its kind and one byte more ([`crate::read::read_regular`]), then held to its
+/// most the bound of its kind and one byte more ([`settings::read::read_regular`]), then held to its
 /// recorded digest. The caller writes these bytes and reads the file no second time. Every refusal
 /// means the file is damaged: a link, a pipe or anything else that is no regular file, a file past
 /// its bound, a read that fails, or other bytes than were recorded. The caller then writes nothing.
@@ -3759,7 +3759,7 @@ fn scope_of(relative: &std::path::Path) -> Scope {
 fn reads_empty_when_absent(relative: &std::path::Path) -> bool {
     matches!(
         relative.to_str(),
-        Some(crate::blocking::FILE | crate::clients::FILE)
+        Some(settings::blocking::FILE | settings::clients::FILE)
     )
 }
 
@@ -3854,7 +3854,7 @@ struct Judged {
     /// What the serve gate of the generation judged.
     gate: witness::GenerationGate,
     /// Each member that the build of a catalog zone gave a salt, logged once the generation is active.
-    salted: Vec<crate::zones::SaltedMember>,
+    salted: Vec<settings::zones::SaltedMember>,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
@@ -3872,20 +3872,20 @@ struct Judged {
 /// generation that validated can be published" true by construction rather than
 /// by a second parse that could disagree with this one.
 ///
-/// `judged` is [`crate::cross_file::Judged::Running`] for the generation that runs, read again
+/// `judged` is [`settings::cross_file::Judged::Running`] for the generation that runs, read again
 /// from its directory, and for the one that a restore makes active, and `New` for every generation
 /// that a change or a rollback makes.
 fn validate(
     files: &FileSet,
     roots: &Roots,
     revision: u64,
-    judged: crate::cross_file::Judged,
-    rows: crate::zones::Rows<'_>,
-) -> Result<crate::Unserved, CommandError> {
+    judged: settings::cross_file::Judged,
+    rows: settings::zones::Rows<'_>,
+) -> Result<settings::Unserved, CommandError> {
     // The files the server cannot start without. Deleting one passed every
     // other check and left a configuration the next start refused to load,
     // because validation looked only at what was there. Found by review.
-    for required in [crate::node::FILE, crate::server::FILE] {
+    for required in [settings::node::FILE, settings::server::FILE] {
         if !files.contains_key(&PathBuf::from(required)) {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &roots.config.path.join(required),
@@ -3915,10 +3915,10 @@ fn validate(
     let mut server = None;
     // Absent is not an error. A generation written before this build has no `blocking.toml`,
     // and it has to start: no sources and no entries block nothing.
-    let mut blocking = crate::Blocking::default();
+    let mut blocking = settings::Blocking::default();
     // The same for `clients.toml`, and also for a generation that never had one: naming no
     // client means every query is the default client.
-    let mut clients = crate::clients::Checked::default();
+    let mut clients = settings::clients::Checked::default();
     // The files of each zone, gathered as the loop meets them and built after it. A zone is
     // the pair, so neither half can be checked where it is found.
     let mut zone_parts = std::collections::BTreeMap::new();
@@ -3929,18 +3929,18 @@ fn validate(
         // is in it, and a zone file that is not text is refused below with the files that must
         // parse. This came before the line under it because a path that is not text used to skip
         // the whole rule, which review found.
-        let placed = crate::zones::placement_of(path)?;
-        let is_zone_file = matches!(placed, crate::zones::Placement::Part(..));
+        let placed = settings::zones::placement_of(path)?;
+        let is_zone_file = matches!(placed, settings::zones::Placement::Part(..));
         let Some(name) = path.to_str() else { continue };
         let text = match std::str::from_utf8(contents) {
             Ok(text) => text,
             // Not text, so not a file anybody reads. Only the files that must be read are
             // refused for it; anything else is not this crate's to judge.
             Err(_)
-                if name == crate::node::FILE
-                    || name == crate::server::FILE
-                    || name == crate::blocking::FILE
-                    || name == crate::clients::FILE
+                if name == settings::node::FILE
+                    || name == settings::server::FILE
+                    || name == settings::blocking::FILE
+                    || name == settings::clients::FILE
                     || is_zone_file =>
             {
                 return Err(CommandError::Invalid(ConfigError::invalid(
@@ -3953,24 +3953,24 @@ fn validate(
         };
 
         let full = roots.config.path.join(path);
-        if name == crate::node::FILE {
-            let raw: crate::raw::Node = toml::from_str(text)
+        if name == settings::node::FILE {
+            let raw: settings::raw::Node = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            node = Some(crate::node::Node::validate(raw, &full)?);
-        } else if name == crate::server::FILE {
-            let raw: crate::raw::Server = toml::from_str(text)
+            node = Some(settings::node::Node::validate(raw, &full)?);
+        } else if name == settings::server::FILE {
+            let raw: settings::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            server = Some(crate::server::Server::validate_unrouted(raw, &full)?);
-        } else if name == crate::blocking::FILE {
-            let raw: crate::raw::Blocking = toml::from_str(text)
+            server = Some(settings::server::Server::validate_unrouted(raw, &full)?);
+        } else if name == settings::blocking::FILE {
+            let raw: settings::raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            blocking = crate::Blocking::validate(raw, &full)?;
-        } else if name == crate::clients::FILE {
-            let raw: crate::raw::Clients = toml::from_str(text)
+            blocking = settings::Blocking::validate(raw, &full)?;
+        } else if name == settings::clients::FILE {
+            let raw: settings::raw::Clients = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            clients = crate::clients::validate(raw, &full)?;
+            clients = settings::clients::validate(raw, &full)?;
         } else {
-            crate::zones::put(&placed, text, &mut zone_parts);
+            settings::zones::put(&placed, text, &mut zone_parts);
         }
     }
 
@@ -3985,11 +3985,11 @@ fn validate(
             "was in the file set and did not reach the reader",
         ))
     };
-    let node = node.ok_or_else(|| missing_file(crate::node::FILE))?;
+    let node = node.ok_or_else(|| missing_file(settings::node::FILE))?;
     // The forwarders of `server.toml` on the routes of `node.toml`, the first check across the
     // files, because the `Server` holds the routes of its forwarders.
-    let server = crate::cross_file::routed(
-        server.ok_or_else(|| missing_file(crate::server::FILE))?,
+    let server = settings::cross_file::routed(
+        server.ok_or_else(|| missing_file(settings::server::FILE))?,
         node.routes(),
         judged,
     )?;
@@ -4000,32 +4000,36 @@ fn validate(
     // read first. The four special names are in it whatever that setting says. The rules of the
     // names run here, and those of the records on the set that the caller serves.
     let (stubs, stub_rules) =
-        crate::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
-    let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
-    let encrypted_secondaries = std::sync::Arc::new(crate::zones::encrypted_secondaries_in(
+        settings::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
+    let secondaries = std::sync::Arc::new(settings::zones::secondary_ids(&zone_parts));
+    let encrypted_secondaries = std::sync::Arc::new(settings::zones::encrypted_secondaries_in(
         &roots.config.path,
         &zone_parts,
     )?);
-    let secondary_catalogs = crate::zones::secondary_catalogs_in(&roots.config.path, &zone_parts)?;
+    let secondary_catalogs =
+        settings::zones::secondary_catalogs_in(&roots.config.path, &zone_parts)?;
     let local_root = copies::root::root_part(&zone_parts);
-    let catalogs =
-        std::sync::Arc::new(crate::zones::catalog_ids(&zone_parts).into_iter().collect());
-    let built = crate::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
+    let catalogs = std::sync::Arc::new(
+        settings::zones::catalog_ids(&zone_parts)
+            .into_iter()
+            .collect(),
+    );
+    let built = settings::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
     let root = &roots.config.path;
     let (zones, salted) =
-        crate::zones::assemble_salted(root, zone_parts, server.local_zones(), &built)?;
+        settings::zones::assemble_salted(root, zone_parts, server.local_zones(), &built)?;
     let local_root = copies::root::root_of(root, local_root.as_ref(), server.zone_defaults())?;
     // The stub zones against each other and against `server.toml` here, and against the zones
     // where the zones are checked, as they are served, with the journals replayed, as the
     // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
     // the zones at their files refuse a checkpoint of the state that serves.
     let stubs = zone::Stubs::without_zones(stubs)
-        .map_err(|error| crate::zones::stub_set_refused(&roots.config.path, &error))?;
-    crate::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
+        .map_err(|error| settings::zones::stub_set_refused(&roots.config.path, &error))?;
+    settings::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     // The digest of each list file, from the set itself, so a change of the file alone is a change
     // of the snapshot.
-    blocking.record_list_digests(files, &roots.config.path.join(crate::blocking::FILE))?;
-    let mut config = crate::Unserved {
+    blocking.record_list_digests(files, &roots.config.path.join(settings::blocking::FILE))?;
+    let mut config = settings::Unserved {
         revision,
         node,
         server,
@@ -4051,7 +4055,7 @@ fn validate(
     // The groups alone. The checks of the zones run on the zones as they are served, with the
     // journals replayed. That is in the check of a generation, in the recovery and at the start.
     // The files alone refuse a `[[forward]]` at a cut that an update added.
-    crate::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
+    settings::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
 
     // The pattern rules, compiled, after the names in them are known to be real. This is the
     // last step of `validate` that can refuse a revision, and it is the only one that builds
@@ -4060,7 +4064,7 @@ fn validate(
     // The rules of the records of the zones run after it, in the caller, on the set it serves. So
     // a revision that breaks both is refused for its patterns.
     config.patterns =
-        crate::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
+        settings::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(config)
 }
 
@@ -4070,14 +4074,14 @@ fn validate(
 /// command line and the API, send batches of files alone. A batch that holds a payload of the
 /// server, such as a rollback or an update of a zone, warns of no serial: the warning is about
 /// what a person wrote, and the server moves the serials of its own changes.
-/// The settings of a revision that [`crate::grants`] reads.
+/// The settings of a revision that [`settings::grants`] reads.
 struct RunningSides {
-    blocking: crate::Blocking,
-    node: crate::Node,
+    blocking: settings::Blocking,
+    node: settings::Node,
 }
 
 /// Whether `payload` can give what only an admin may give: a rollback, or a change that names
-/// `blocking.toml` or `node.toml` ([`crate::grants`]).
+/// `blocking.toml` or `node.toml` ([`settings::grants`]).
 fn may_grant(payload: &Payload) -> bool {
     if matches!(payload, Payload::Rollback { .. }) {
         return true;
@@ -4085,7 +4089,7 @@ fn may_grant(payload: &Payload) -> bool {
     let mut paths = Vec::new();
     touched_paths(payload, &mut paths);
     paths.iter().any(|path| {
-        path == Path::new(crate::blocking::FILE) || path == Path::new(crate::node::FILE)
+        path == Path::new(settings::blocking::FILE) || path == Path::new(settings::node::FILE)
     })
 }
 
@@ -4249,12 +4253,12 @@ pub(crate) fn skipped_name_refusal(
 /// of the config root, a file of a zone, or a path that the zones directory does not permit. Such a
 /// file takes no bytes that need not be text, whether a source names it or not.
 pub(crate) fn read_as_text(path: &Path) -> bool {
-    crate::ConfigFile::ALL
+    settings::ConfigFile::ALL
         .iter()
         .any(|file| Path::new(file.name()) == path)
         || matches!(
-            crate::zones::placement_of(path),
-            Ok(crate::zones::Placement::Part(..)) | Err(_)
+            settings::zones::placement_of(path),
+            Ok(settings::zones::Placement::Part(..)) | Err(_)
         )
 }
 
@@ -4591,7 +4595,7 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
             )));
         }
     };
-    crate::edit::edit_text(file, text, &edit).map_err(CommandError::Invalid)
+    settings::edit::edit_text(file, text, &edit).map_err(CommandError::Invalid)
 }
 
 /// What a repeat of the command of `recorded` answers.
@@ -5857,7 +5861,7 @@ impl crate::command::Locked<'_> {
         // defines, and activating it moves the pointer to a revision the next start
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
-        let new = crate::cross_file::Judged::New;
+        let new = settings::cross_file::Judged::New;
         let checked = validate(&files, &self.roots, generation.revision, new, &self.rows())?;
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
@@ -5991,7 +5995,7 @@ pub(crate) fn bound_by_writes(
         .filter_map(|(zone, replaced)| {
             let path = Path::new(crate::ZONES_DIR)
                 .join(zone)
-                .join(crate::zones::RECORDS);
+                .join(settings::zones::RECORDS);
             let written = generation
                 .manifest
                 .iter()
@@ -6044,7 +6048,7 @@ impl ConfigManager {
                 let again = moved.iter().any(|move_| move_.zone == ancestor.zone);
                 let path = Path::new(crate::ZONES_DIR)
                     .join(&ancestor.zone)
-                    .join(crate::zones::RECORDS);
+                    .join(settings::zones::RECORDS);
                 let Some(staged) = parent
                     .manifest
                     .iter()
@@ -6302,7 +6306,7 @@ pub struct Projected {
     pub rescued: Vec<(PathBuf, PathBuf)>,
     /// Files of the generation that are not what its manifest records, with the summary of why,
     /// which nothing was written for ([`read_recorded`]). The summary is what a log line shows.
-    pub damaged: Vec<(PathBuf, crate::error::Logged)>,
+    pub damaged: Vec<(PathBuf, settings::error::Logged)>,
     /// Files of a frozen zone that differ from the generation, which wait for its thaw, whoever
     /// wrote them. Nothing was written, removed or kept for them, and the record of each is as it
     /// was.

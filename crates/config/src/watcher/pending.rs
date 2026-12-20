@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// The file name in the state root.
 pub const FILE: &str = state::backup::PENDING_LISTS;

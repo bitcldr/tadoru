@@ -713,7 +713,7 @@ impl ConfigManager {
         let Some(published) = self.live.as_ref().map(|live| live.snapshot()) else {
             return answered(RecordChangeAnswer::again("no configuration is published"));
         };
-        if published.revision == crate::live::Live::NOTHING_PUBLISHED {
+        if published.revision == settings::live::Live::NOTHING_PUBLISHED {
             return answered(RecordChangeAnswer::again(
                 "no configuration is published yet",
             ));
@@ -1487,7 +1487,7 @@ pub(in crate::command) fn version_octets(version: &str) -> Option<[u8; 16]> {
 /// because config bounds it, so it is a `500`.
 fn edit_settings(
     zone: &zone::Zone,
-    server: &crate::server::Server,
+    server: &settings::server::Server,
 ) -> Result<(zone::SerialScheme, zone::AddLifetimes), RecordChangeAnswer> {
     let defaults = server.zone_defaults();
     let overrides = zone.overrides();

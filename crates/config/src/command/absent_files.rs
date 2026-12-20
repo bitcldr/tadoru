@@ -8,13 +8,13 @@ use dns_proto::Serial;
 use super::tests::{against, command, id, manager, replace, roots_of};
 use super::*;
 
-const NAMES: [&str; 2] = [crate::blocking::FILE, crate::clients::FILE];
+const NAMES: [&str; 2] = [settings::blocking::FILE, settings::clients::FILE];
 
 /// A `Set` of each file that writes a value the file can hold, and the text that it leaves in the
 /// empty file.
 fn set_of(name: &str) -> (Payload, &'static str) {
     match name {
-        crate::blocking::FILE => (
+        settings::blocking::FILE => (
             Payload::Set {
                 path: PathBuf::from(name),
                 setting: "refresh_hours".into(),
@@ -105,8 +105,8 @@ fn a_set_or_a_replace_of_an_absent_blocking_or_clients_file_creates_it() {
 #[test]
 fn an_unset_of_an_absent_file_is_no_change() {
     for (name, setting) in [
-        (crate::blocking::FILE, "refresh_hours"),
-        (crate::clients::FILE, "client"),
+        (settings::blocking::FILE, "refresh_hours"),
+        (settings::clients::FILE, "client"),
     ] {
         let (_dir, manager, before) = without(name);
         let unset = Payload::Unset {
@@ -128,9 +128,9 @@ fn an_unset_of_an_absent_file_is_no_change() {
 #[test]
 fn a_set_that_leaves_an_absent_file_empty_is_no_change() {
     for (name, setting) in [
-        (crate::blocking::FILE, "block"),
-        (crate::clients::FILE, "client"),
-        (crate::clients::FILE, "group"),
+        (settings::blocking::FILE, "block"),
+        (settings::clients::FILE, "client"),
+        (settings::clients::FILE, "group"),
     ] {
         let (_dir, manager, before) = without(name);
         let set = Payload::Set {
@@ -200,7 +200,7 @@ fn refused_present_and_absent(name: &str) {
 /// are two states of the set on purpose.
 #[test]
 fn an_empty_replace_of_an_absent_file_adds_an_empty_file() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     let (_dir, manager, before) = without(name);
     let applied = manager
         .submit_if_changed(command("empty", replace(name, "")), 200)
@@ -220,7 +220,7 @@ fn an_empty_replace_of_an_absent_file_adds_an_empty_file() {
 /// revision is spent. The control is the first test, with the two names spelt as they are.
 #[test]
 fn an_absent_zone_or_other_path_is_still_refused() {
-    let (_dir, manager, before) = without(crate::blocking::FILE);
+    let (_dir, manager, before) = without(settings::blocking::FILE);
     let paths = [
         "zones/home/zone.toml",
         "notes.toml",
@@ -261,7 +261,7 @@ fn an_absent_zone_or_other_path_is_still_refused() {
 #[test]
 fn a_path_that_is_not_text_is_still_refused() {
     use std::os::unix::ffi::OsStrExt as _;
-    let (_dir, manager, before) = without(crate::blocking::FILE);
+    let (_dir, manager, before) = without(settings::blocking::FILE);
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"blocking\xff.toml"));
     let refused = manager.submit(
         command(
@@ -283,7 +283,7 @@ fn a_path_that_is_not_text_is_still_refused() {
 /// `CreateFile` and `DeleteFile` keep their rules.
 #[test]
 fn create_and_delete_keep_their_rules() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     let (_dir, manager, _) = without(name);
     let delete = Payload::DeleteFile {
         path: PathBuf::from(name),
@@ -308,7 +308,7 @@ fn create_and_delete_keep_their_rules() {
 /// A change of an absent file that the checks refuse creates nothing.
 #[test]
 fn an_invalid_change_of_an_absent_file_creates_nothing() {
-    let name = crate::blocking::FILE;
+    let name = settings::blocking::FILE;
     let (_dir, manager, before) = without(name);
     let refused = [
         Payload::Set {
@@ -346,8 +346,8 @@ fn a_batch_creates_both_absent_files_or_neither() {
     let generations = manager.generations.revisions().len();
 
     let broken = Payload::Batch(vec![
-        set_of(crate::clients::FILE).0,
-        replace(crate::blocking::FILE, "refresh_hours = \n"),
+        set_of(settings::clients::FILE).0,
+        replace(settings::blocking::FILE, "refresh_hours = \n"),
     ]);
     let refused = manager.submit(command("broken", broken), 200);
     assert!(
@@ -374,11 +374,11 @@ fn a_batch_creates_both_absent_files_or_neither() {
 /// is refused before the rule could add it.
 #[test]
 fn a_thaw_does_not_reach_an_absent_blocking_file() {
-    let (_dir, manager, before) = without(crate::blocking::FILE);
+    let (_dir, manager, before) = without(settings::blocking::FILE);
     let mut files = manager.files_of(before).unwrap();
     let thaw = Payload::Thaw {
         zone: zone::ZoneId::new("home-arpa").unwrap(),
-        files: vec![replace(crate::blocking::FILE, "refresh_hours = 12\n")],
+        files: vec![replace(settings::blocking::FILE, "refresh_hours = 12\n")],
         thaw: crate::generation::ThawRecord {
             zone: "home-arpa".into(),
             sequence: 1,
@@ -394,14 +394,14 @@ fn a_thaw_does_not_reach_an_absent_blocking_file() {
         matches!(refused, Err(CommandError::Invalid(_))),
         "{refused:?}"
     );
-    assert!(!files.contains_key(Path::new(crate::blocking::FILE)));
+    assert!(!files.contains_key(Path::new(settings::blocking::FILE)));
 }
 
 /// A dry run of a change of an absent file passes, and keeps nothing: no row, no generation, no
 /// file. The save after it, against the revision it read, applies.
 #[test]
 fn a_dry_run_of_an_absent_file_passes_and_keeps_nothing() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     let (_dir, manager, before) = without(name);
     let mut change = command("dry", set_of(name).0);
     change.revision = Some(against(&manager, before));
@@ -424,7 +424,7 @@ fn a_dry_run_of_an_absent_file_passes_and_keeps_nothing() {
 /// applier and not the choice of a handler, which the route tasks test.
 #[test]
 fn the_write_path_applies_two_writers_of_an_absent_file_in_order() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     for round in 0..16 {
         let (_dir, manager, before) = without(name);
         let barrier = std::sync::Barrier::new(2);
@@ -458,7 +458,7 @@ fn the_write_path_applies_two_writers_of_an_absent_file_in_order() {
     }
 
     // Two `Set`s of different keys: both keys are in the file, whichever applied first.
-    let name = crate::blocking::FILE;
+    let name = settings::blocking::FILE;
     let (_dir, manager, _) = without(name);
     let set = |setting: &str, value: &str| Payload::Set {
         path: PathBuf::from(name),
@@ -487,7 +487,7 @@ fn the_write_path_applies_two_writers_of_an_absent_file_in_order() {
 /// the revision that now holds the file.
 #[test]
 fn two_writers_with_one_revision_see_one_stale() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     let (_dir, manager, before) = without(name);
     let against = |at: &str, text: &str| {
         let mut change = command(at, replace(name, text));
@@ -508,7 +508,7 @@ fn two_writers_with_one_revision_see_one_stale() {
 /// and a `Set` then creates it again.
 #[test]
 fn a_rollback_takes_a_created_file_away_and_a_set_brings_it_back() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     let (_dir, manager, before) = without(name);
     let (set, written) = set_of(name);
     manager.submit(command("set", set.clone()), 200).unwrap();
@@ -532,7 +532,7 @@ fn a_rollback_takes_a_created_file_away_and_a_set_brings_it_back() {
 /// write of this server and not as a deletion, and the root then holds it.
 #[test]
 fn a_created_file_whose_projection_did_not_land_is_written_at_the_next_pass() {
-    let name = crate::clients::FILE;
+    let name = settings::clients::FILE;
     for crash in [true, false] {
         let (dir, manager, before) = without(name);
         let (set, written) = set_of(name);
@@ -570,7 +570,7 @@ fn a_created_file_whose_projection_did_not_land_is_written_at_the_next_pass() {
 /// `already_running` answers as the whole set does for a change of an absent file.
 #[test]
 fn already_running_agrees_with_the_whole_set_for_an_absent_file() {
-    let name = crate::blocking::FILE;
+    let name = settings::blocking::FILE;
     let (_dir, manager, before) = without(name);
     let payloads = [
         set_of(name).0,

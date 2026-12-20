@@ -44,7 +44,7 @@ fn adopted() -> (tempfile::TempDir, ConfigManager) {
 fn adopted_with(text: &str) -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     manager.places_for_tests(asked);
-    std::fs::write(manager.roots.config.path.join(crate::node::FILE), text).unwrap();
+    std::fs::write(manager.roots.config.path.join(settings::node::FILE), text).unwrap();
     assert_eq!(manager.adopt(100).unwrap(), Some(1));
     (dir, manager)
 }
@@ -75,7 +75,7 @@ fn running(manager: &ConfigManager) -> Option<u64> {
 }
 
 fn root_node(manager: &ConfigManager) -> Vec<u8> {
-    std::fs::read(manager.roots.config.path.join(crate::node::FILE)).unwrap()
+    std::fs::read(manager.roots.config.path.join(settings::node::FILE)).unwrap()
 }
 
 /// A save that sets the room under 128 MiB is refused through `judge`, in memory and on the disk.

@@ -177,7 +177,7 @@ impl ConfigManager {
         let record = self.recorded_generation(revision).ok()??;
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         if !record.manifest.iter().any(|entry| entry.path == meta) {
             return Some(RunningKind::Absent);
         }
@@ -208,7 +208,7 @@ impl ConfigManager {
 /// fails safe.
 pub fn frozen_past_restore(
     state_root: &Path,
-    restored: &crate::Unserved,
+    restored: &settings::Unserved,
     preflight: &WitnessPreflight,
     manager: Option<&ConfigManager>,
 ) -> Vec<FrozenPastRestore> {

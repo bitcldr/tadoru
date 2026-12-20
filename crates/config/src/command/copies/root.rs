@@ -29,10 +29,10 @@ use zone::copy::RootRecords;
 
 use super::{AskHolds, CopyGone, LoadRefused};
 use crate::command::Locked;
-use crate::error::ConfigError;
-use crate::live::Snapshot;
-use crate::zone_defaults::ZoneDefaults;
-use crate::zones::{LocalRootZone, Parts, RootSources};
+use settings::error::ConfigError;
+use settings::live::Snapshot;
+use settings::zone_defaults::ZoneDefaults;
+use settings::zones::{LocalRootZone, Parts, RootSources};
 
 mod load;
 mod start;
@@ -40,7 +40,7 @@ mod start;
 pub use load::{RootCheck, RootLoad, RootLoaded};
 pub use start::RootAside;
 
-pub use crate::local_root_state::{HeldRoot, LocalRootState, RootGeneration, RootUse};
+pub use settings::local_root_state::{HeldRoot, LocalRootState, RootGeneration, RootUse};
 
 /// What a revision says of its local root: the id, the token, whether it is on, its sources and
 /// its use. A revision whose note differs from the one before moves the generation. The clamps of
@@ -230,7 +230,7 @@ impl Locked<'_> {
 pub(crate) fn root_part<'a>(
     parts: &BTreeMap<ZoneId, Parts<'a>>,
 ) -> Option<BTreeMap<ZoneId, Parts<'a>>> {
-    let id = crate::zones::local_root_ids(parts).into_iter().next()?;
+    let id = settings::zones::local_root_ids(parts).into_iter().next()?;
     let part = parts.get(&id)?.clone();
     Some(BTreeMap::from([(id, part)]))
 }
@@ -247,7 +247,7 @@ pub(crate) fn root_of(
     defaults: &ZoneDefaults,
 ) -> Result<Option<LocalRootZone>, ConfigError> {
     match part {
-        Some(part) => crate::zones::local_root_in(root, part, defaults),
+        Some(part) => settings::zones::local_root_in(root, part, defaults),
         None => Ok(None),
     }
 }

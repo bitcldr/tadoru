@@ -24,7 +24,7 @@ fn refusing_manager() -> (tempfile::TempDir, ConfigManager, Arc<AtomicBool>) {
         false => Ok(()),
     };
     let manager = manager
-        .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(move |_snapshot: &settings::Snapshot| {
             refused(
                 &saves,
                 crate::MachineRefusal::Bind(crate::command::SettingRefusal::new(
@@ -33,7 +33,7 @@ fn refusing_manager() -> (tempfile::TempDir, ConfigManager, Arc<AtomicBool>) {
                 )),
             )
         }))
-        .with_check(Box::new(move |_snapshot: &crate::Snapshot| {
+        .with_check(Box::new(move |_snapshot: &settings::Snapshot| {
             refused(
                 &checks,
                 crate::MachineRefusal::Certificate(crate::command::SettingRefusal::new(

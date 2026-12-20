@@ -16,7 +16,7 @@ use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Append, Bound, Head};
 use crate::command::{CommandError, CommandId, ConfigManager, UpdateFailed};
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// What a freeze did ([`ZonesHandle::freeze`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,7 +253,7 @@ impl crate::command::Locked<'_> {
         self.refuse_onto_journalless(zone)?;
         if let Some(live) = &self.live {
             let live = live.revision();
-            if live != crate::live::Live::NOTHING_PUBLISHED && live != revision {
+            if live != settings::live::Live::NOTHING_PUBLISHED && live != revision {
                 return Err(refused(
                     self,
                     zone,
@@ -601,7 +601,7 @@ impl ConfigManager {
     ) -> Result<zone::Zone, CommandError> {
         let files = self.current_files(Some(revision))?;
         let root = &self.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, &files, zone)?;
+        let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
             return Err(refused(
                 self,
@@ -609,7 +609,7 @@ impl ConfigManager {
                 &format!("revision {revision} holds no such zone"),
             ));
         }
-        let served = crate::zones::one(root, zone, &parts)?;
+        let served = settings::zones::one(root, zone, &parts)?;
         if !served.enabled() {
             return Err(refused(
                 self,
@@ -703,7 +703,7 @@ impl StoppedHandle<'_> {
         let holds = |zone: &zone::ZoneId| {
             let meta = std::path::Path::new(crate::ZONES_DIR)
                 .join(zone.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             record
                 .as_ref()
                 .is_some_and(|record| record.manifest.iter().any(|entry| entry.path == meta))
@@ -816,7 +816,7 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
             .path
             .join(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::META),
+            .join(settings::zones::META),
         "freeze",
         format!("zone {zone} takes no freeze: {problem}"),
     ))
@@ -959,7 +959,7 @@ impl<'m> Waiting<'m> {
         self.files.contains_key(
             &std::path::Path::new(crate::ZONES_DIR)
                 .join(zone.as_str())
-                .join(crate::zones::META),
+                .join(settings::zones::META),
         )
     }
 
@@ -1066,7 +1066,7 @@ impl<'m> Waiting<'m> {
             noted
                 .files
                 .insert(inside.to_path_buf(), crate::generation::digest_of(bytes));
-            if inside == std::path::Path::new(crate::zones::META) {
+            if inside == std::path::Path::new(settings::zones::META) {
                 noted.apex = apex_of(bytes);
             }
         }
@@ -1168,12 +1168,12 @@ impl<'m> Waiting<'m> {
                     };
                     frozen.files.insert(inside.to_path_buf(), *digest);
                 }
-                let meta = directory.join(crate::zones::META);
+                let meta = directory.join(settings::zones::META);
                 // Through held directories and bounded, so a pipe in the generation cannot hold
                 // the pass and a link there leads nowhere. Found by review of the walk through held
                 // directories.
                 frozen.apex =
-                    crate::walk::read_below(&self.directory, &meta, crate::max_bytes_of(&meta))
+                    crate::walk::read_below(&self.directory, &meta, settings::max_bytes_of(&meta))
                         .ok()
                         .filter(|bytes| {
                             self.files.get(&meta) == Some(&crate::generation::digest_of(bytes))
@@ -1204,7 +1204,7 @@ pub(crate) fn directory_there(
 /// The apex that the text of a `zone.toml` names, where it reads.
 fn apex_of(bytes: &[u8]) -> Option<dns_proto::Name<'static>> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+    let raw: settings::raw::Zone = toml::from_str(text).ok()?;
     dns_proto::Name::from_text(raw.name.as_deref()?)
 }
 

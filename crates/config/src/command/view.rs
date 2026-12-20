@@ -39,7 +39,7 @@ use crate::command::journal::updates::{AtFiles, Head, MarkedAtHead, ZoneState, m
 #[derive(Debug)]
 pub struct ZoneView {
     /// The snapshot that the states belong to.
-    pub snapshot: Arc<crate::live::Snapshot>,
+    pub snapshot: Arc<settings::live::Snapshot>,
     zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, ZonesUnread>,
     /// The zones that the record of a revision lists at their files, from a read that worked.
     /// Kept for the next view of the same revision, so an update reads no record again. A read
@@ -665,7 +665,7 @@ impl ConfigManager {
     /// at one place as base and head. Each zone is found by its key, never by a scan.
     fn statuses(
         &self,
-        snapshot: &crate::live::Snapshot,
+        snapshot: &settings::live::Snapshot,
         listed: &[(zone::ZoneId, Arc<str>)],
         at_head: &MarkedAtHead,
     ) -> BTreeMap<zone::ZoneId, ZoneStatus> {
@@ -707,7 +707,7 @@ impl ZoneView {
     /// view, no zone has a version. The next writer builds the view again.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn for_tests(
-        snapshot: Arc<crate::live::Snapshot>,
+        snapshot: Arc<settings::live::Snapshot>,
         zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, ZonesUnread>,
         inputs_of: Option<&ZoneView>,
     ) -> Self {

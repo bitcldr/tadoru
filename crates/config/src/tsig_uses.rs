@@ -13,8 +13,8 @@ use dns_proto::{LowercaseName, Name};
 use zone::{Origin, TransferRule, TransferRules, ZoneId};
 
 use crate::command::{CommandError, ConfigManager};
-use crate::error::ConfigError;
-use crate::raw;
+use settings::error::ConfigError;
+use settings::raw;
 
 /// One setting that names a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub enum KeyRole {
 impl KeyUse {
     /// What the setting does with the key, in `snapshot`, which says whether a rule of
     /// `[[update.forward]]` has `from`.
-    pub fn role(&self, snapshot: &crate::Snapshot) -> KeyRole {
+    pub fn role(&self, snapshot: &settings::Snapshot) -> KeyRole {
         if let Some(at) = self.forward_rule() {
             return KeyRole::Forward {
                 from: self.forward_from(at, snapshot),
@@ -73,7 +73,7 @@ impl KeyUse {
 
     /// Whether the rule `at` of `[[update.forward]]` of the zone of the setting has `from` in
     /// `snapshot`.
-    fn forward_from(&self, at: usize, snapshot: &crate::Snapshot) -> bool {
+    fn forward_from(&self, at: usize, snapshot: &settings::Snapshot) -> bool {
         let Some(id) = self.zone.as_ref() else {
             return false;
         };
@@ -112,7 +112,7 @@ const ZONE_RULES: &str = "transfer.allow";
 /// The setting of the rules of updates of a `zone.toml`.
 const UPDATE_RULES: &str = "update.allow";
 /// The setting of the rules of the forwarding of updates of the `zone.toml` of a secondary.
-const FORWARD_RULES: &str = crate::zones::update_forward::SETTING;
+const FORWARD_RULES: &str = settings::zones::update_forward::SETTING;
 /// The setting of the key of the NOTIFY of `server.toml`, and of a `zone.toml`.
 const SERVER_NOTIFY: &str = "zones.notify_key";
 const ZONE_NOTIFY: &str = "notify_key";
@@ -124,7 +124,7 @@ impl KeyUses {
     /// their ids, a zone turned off too. Inside a file come the rules of transfers in their order,
     /// then the rules of updates in theirs, then those of `[[update.forward]]`, then the key of the
     /// NOTIFY, then the key of the primaries.
-    pub fn of(snapshot: &crate::Snapshot) -> Self {
+    pub fn of(snapshot: &settings::Snapshot) -> Self {
         let mut uses = Self::default();
         let defaults = snapshot.server.zone_defaults();
         uses.add(None, SERVER_RULES, defaults.transfer());
@@ -154,7 +154,7 @@ impl KeyUses {
             let primaries = zone.overrides().primary_key_written();
             uses.add_notify(Some(zone.id()), ZONE_PRIMARIES, primaries);
             if let Some(catalog) = snapshot.secondary_catalogs.get(zone.id()) {
-                for place in crate::zones::profile_keys(catalog) {
+                for place in settings::zones::profile_keys(catalog) {
                     let key = place.key();
                     uses.add_place(Some(zone.id()), place.into_setting(), key);
                 }
@@ -169,7 +169,7 @@ impl KeyUses {
     /// file. A file that does not read is an error, so a caller never takes it for no use.
     pub fn of_generation(manager: &ConfigManager, revision: u64) -> Result<Self, CommandError> {
         let mut uses = Self::default();
-        let server = Path::new(crate::server::FILE);
+        let server = Path::new(settings::server::FILE);
         if let Some(bytes) = manager.file_of(revision, server)? {
             let table = table_of(server, &bytes)?;
             let zones = table.get("zones").and_then(toml::Value::as_table);
@@ -217,7 +217,7 @@ impl KeyUses {
 
     /// The places of `settings`, the table `place` (`member` or `group[i]`) of the `zone.toml` at
     /// `path` of the zone `id`, through the readers of the file, in the order of
-    /// [`crate::zones::profile_keys`]: its rules, then `notify_key`, then `primary_key`.
+    /// [`settings::zones::profile_keys`]: its rules, then `notify_key`, then `primary_key`.
     fn add_profile(
         &mut self,
         id: &ZoneId,
@@ -226,7 +226,8 @@ impl KeyUses {
         settings: &raw::MemberSettings,
     ) -> Result<(), ConfigError> {
         let rules = format!("{place}.{ZONE_RULES}");
-        if let Some(read) = crate::transfer::rules_of(path, &rules, settings.transfer.as_ref())? {
+        if let Some(read) = settings::transfer::rules_of(path, &rules, settings.transfer.as_ref())?
+        {
             self.add(Some(id), &rules, &read);
         }
         for (key, text) in [
@@ -235,7 +236,7 @@ impl KeyUses {
         ] {
             let setting = format!("{place}.{key}");
             if let Some(text) = text {
-                let name = crate::notify::key_of_text(path, &setting, text)?;
+                let name = settings::notify::key_of_text(path, &setting, text)?;
                 self.add_place(Some(id), setting, &name);
             }
         }
@@ -339,7 +340,7 @@ fn zone_of(path: &Path) -> Option<ZoneId> {
         return None;
     };
     let named = |part: std::path::Component<'_>, text: &str| part.as_os_str() == text;
-    if !named(dir, crate::ZONES_DIR) || !named(meta, crate::zones::META) {
+    if !named(dir, crate::ZONES_DIR) || !named(meta, settings::zones::META) {
         return None;
     }
     ZoneId::new(id.as_os_str().to_str()?).ok()
@@ -369,7 +370,7 @@ fn notify_key_in(
             "is not a string. Write the name of a TSIG key",
         )
     })?;
-    crate::notify::key_of_text(path, setting, text).map(Some)
+    settings::notify::key_of_text(path, setting, text).map(Some)
 }
 
 /// The checked rules of the `[transfer]` table `transfer` of the file at `path`, whose rules are
@@ -387,7 +388,7 @@ fn rules_in(
         .clone()
         .try_into()
         .map_err(|error: toml::de::Error| ConfigError::invalid(path, setting, error.to_string()))?;
-    crate::transfer::rules_of(path, setting, Some(&table))
+    settings::transfer::rules_of(path, setting, Some(&table))
 }
 
 /// The keys of each rule of the `[update]` table `update` of the `zone.toml` at `path`, in order,
@@ -414,7 +415,7 @@ fn update_keys_in(
             None => Vec::new(),
             Some(names) => {
                 let place = format!("{UPDATE_RULES}[{at}].key");
-                crate::transfer::keys_of_rule(path, &place, names)?
+                settings::transfer::keys_of_rule(path, &place, names)?
             }
         };
         keyed += usize::from(!keys.is_empty());
@@ -447,7 +448,7 @@ fn forward_rules_in(
         .map_err(|error: toml::de::Error| {
             ConfigError::invalid(path, FORWARD_RULES, error.to_string())
         })?;
-    crate::zones::update_forward::rules_of(path, Some(&table))
+    settings::zones::update_forward::rules_of(path, Some(&table))
 }
 
 /// [`forward_rules_in`] of a `zone.toml`, for a test of a table that does not read.

@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use crate::live::Snapshot;
+use settings::live::Snapshot;
 
 /// Why this machine refuses to serve a generation: the stage of its checks that refused, with the
 /// words that the operator reads.
@@ -146,7 +146,7 @@ where
     }
 }
 
-pub use crate::live::ZonesCommitted;
+pub use settings::live::ZonesCommitted;
 
 /// The queue of updates of the query path, as a freeze reads it: how many updates of a zone the
 /// query path let in that the command applier has not answered, and how long one of them waits at
@@ -221,13 +221,12 @@ mod tests {
         for (stage, words, setting) in stages() {
             let (_dir, manager) = manager();
             let manager =
-                manager.with_preflight(Box::new(move |snapshot: &crate::Snapshot| match snapshot
-                    .server
-                    .max_retries()
-                {
-                    7 => Err(stage(words.to_string())),
-                    _ => Ok(()),
-                }));
+                manager.with_preflight(Box::new(
+                    move |snapshot: &settings::Snapshot| match snapshot.server.max_retries() {
+                        7 => Err(stage(words.to_string())),
+                        _ => Ok(()),
+                    },
+                ));
             manager.adopt(100).unwrap();
             let error = manager
                 .submit(
@@ -260,7 +259,7 @@ mod tests {
     fn a_refusal_of_the_machine_names_the_setting_of_node_toml() {
         for (stage, words, setting) in stages() {
             let (_dir, manager) = manager();
-            let refuses = move |snapshot: &crate::Snapshot| match snapshot.server.max_retries() {
+            let refuses = move |snapshot: &settings::Snapshot| match snapshot.server.max_retries() {
                 7 => Err(stage(words.to_string())),
                 _ => Ok(()),
             };
@@ -270,7 +269,7 @@ mod tests {
             manager.adopt(100).unwrap();
             let root = manager.roots().config.path.clone();
             let (file, named) = match setting {
-                Some(setting) => (root.join(crate::node::FILE), setting),
+                Some(setting) => (root.join(settings::node::FILE), setting),
                 None => (root, "configuration"),
             };
             let change = command("refused", replace("server.toml", "max_retries = 7\n"));

@@ -555,7 +555,7 @@ pub(super) struct Landing<'a> {
     pub(super) change: &'a zone::Change,
     pub(super) zones: zone::Zones,
     pub(super) carried: crate::command::zone_files::room::Carried,
-    pub(super) live: &'a crate::live::Live,
+    pub(super) live: &'a settings::live::Live,
     /// What the serial witness writes for the change: the row, written after step 13 and before
     /// step 14.
     pub(super) written: crate::command::witness::Written,
@@ -989,7 +989,7 @@ mod fixture {
     pub(super) struct Pending {
         pub(super) _dir: tempfile::TempDir,
         pub(super) manager: ConfigManager,
-        pub(super) live: Arc<crate::live::Live>,
+        pub(super) live: Arc<settings::live::Live>,
         pub(super) taken: Taken,
         pub(super) sent: RecordSubmission,
         pub(super) command: CommandId,
@@ -1805,7 +1805,7 @@ mod landing {
         zone::ZoneId::new("example-test").unwrap()
     }
 
-    fn serves(live: &crate::live::Live, owner: &str) -> bool {
+    fn serves(live: &settings::live::Live, owner: &str) -> bool {
         let name = dns_proto::Name::from_text(owner).unwrap();
         live.load()
             .zones
@@ -2326,7 +2326,7 @@ mod landing {
             let first = stored(first);
             let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
             assert_eq!(body["serial"], serial, "{extra}");
-            let served = |live: &crate::live::Live| {
+            let served = |live: &settings::live::Live| {
                 let snapshot = live.snapshot();
                 snapshot
                     .zones
@@ -2456,7 +2456,7 @@ mod landing {
                     100,
                 );
             }
-            let served = |live: &crate::live::Live| {
+            let served = |live: &settings::live::Live| {
                 let snapshot = live.snapshot();
                 snapshot
                     .zones
@@ -2466,7 +2466,7 @@ mod landing {
                     .soa()
                     .serial
             };
-            let held_off = |live: &crate::live::Live| {
+            let held_off = |live: &settings::live::Live| {
                 let snapshot = live.snapshot();
                 let name = dns_proto::Name::from_text("h0.example.test.").unwrap();
                 snapshot

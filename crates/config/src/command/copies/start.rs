@@ -47,9 +47,9 @@ use super::{
 };
 use crate::command::witness::copies::{CopyJudged, CopyRow};
 use crate::command::{CommandError, Locked};
-use crate::live::Snapshot;
-use crate::zonemd_check::{Verification, judged, pair_of};
-use crate::zones::{SecondaryZone, ZonemdPolicy};
+use settings::live::Snapshot;
+use settings::zonemd_check::{Verification, judged, pair_of};
+use settings::zones::{SecondaryZone, ZonemdPolicy};
 
 mod workers;
 
@@ -677,7 +677,7 @@ pub(in crate::command) fn refusals_name_nothing(nothing: bool) {
 /// Why the set of a start refused copies: a rule of a set of zones, or a check across the files.
 enum Refusal {
     Zones(zone::ZoneError),
-    Files(crate::error::ConfigError),
+    Files(settings::error::ConfigError),
 }
 
 impl std::fmt::Display for Refusal {
@@ -771,7 +771,7 @@ fn taken_into(locked: &Locked<'_>, snapshot: &Snapshot, read: Vec<Read>) -> (Zon
             })
             .collect();
         let set = zones.with_shared_zones(shared).map_err(Refusal::Zones)?;
-        crate::cross_file::check_zones(
+        settings::cross_file::check_zones(
             &locked.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,

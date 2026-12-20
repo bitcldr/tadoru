@@ -623,7 +623,7 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
         .path
         .join(crate::generation::DIRECTORY)
         .join(edited.to_string());
-    std::fs::write(directory.join(crate::node::FILE), "# damaged\n").unwrap();
+    std::fs::write(directory.join(settings::node::FILE), "# damaged\n").unwrap();
     manager
         .submit(
             command(

@@ -35,7 +35,7 @@ impl Locked<'_> {
     /// The copies of the book that `unserved`, a revision whose set is checked, keeps, as the
     /// module documentation says. A copy whose secondary the revision no longer holds, or holds
     /// at another apex, is left out.
-    pub(in crate::command) fn kept_copies(&self, unserved: &crate::Unserved) -> KeptCopies {
+    pub(in crate::command) fn kept_copies(&self, unserved: &settings::Unserved) -> KeptCopies {
         let published = self.live.as_ref().map(|live| live.snapshot());
         let mut kept = KeptCopies::default();
         let mut ids: Vec<&ZoneId> = unserved.secondaries.iter().collect();

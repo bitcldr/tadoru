@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use dns_proto::Name;
 
 use super::super::{CommandError, ConfigManager};
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// The config roots whose next syncs a check refuses, each with the count left.
 static REFUSED: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());

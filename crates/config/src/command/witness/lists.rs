@@ -299,7 +299,9 @@ impl crate::command::Locked<'_> {
         let before = self.live.as_ref()?.snapshot();
         // Nothing serves before the first publish of a process, which is part of its start.
         let how = match how {
-            PublishedAs::Generation if before.revision == crate::live::Live::NOTHING_PUBLISHED => {
+            PublishedAs::Generation
+                if before.revision == settings::live::Live::NOTHING_PUBLISHED =>
+            {
                 PublishedAs::Start
             }
             how => how,

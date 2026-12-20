@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// Write `contents` to `path`, all of it or none of it, as [`file_io::atomic::write`] does.
 ///
