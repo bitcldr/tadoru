@@ -1,5 +1,5 @@
 //! Catalog zones among the zones that send. Each revision builds its catalog zone through
-//! `config::zones::assemble`, from the text of the `zone.toml` of the catalog and of its members,
+//! `settings::zones::assemble`, from the text of the `zone.toml` of the catalog and of its members,
 //! as the manager builds a revision. The serial witness of the tests holds the row that the serve
 //! gate writes for each build that serves, so the next build judges its records against it, and
 //! moves its serial only where they changed. As in the gate, a catalog zone that is off gets no
@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use config::zones::Catalogs;
+use settings::zones::Catalogs;
 use zone::{ContentDigest, RowState, Witnessed};
 
 use super::*;
@@ -83,12 +83,12 @@ impl Witness {
     fn serve(&mut self, files: &[File]) -> Arc<Zones> {
         let mut parts = BTreeMap::new();
         for (path, text) in files {
-            config::zones::collect(Path::new(path), text, &mut parts).expect("a file of a zone");
+            settings::zones::collect(Path::new(path), text, &mut parts).expect("a file of a zone");
         }
         let apex = Name::from_text("catalog.invalid.").unwrap();
         let row = self.row;
         let rows = move |asked: &Name<'_>| (*asked == apex).then_some(row).flatten();
-        let zones = config::zones::assemble(
+        let zones = settings::zones::assemble(
             Path::new(""),
             parts,
             zone::Served::Upstream,
@@ -117,13 +117,13 @@ impl Witness {
 
 /// The revision `revision` of the zones `zones`, with the ids of its catalog zones, under a
 /// `[zones]` that notifies nobody.
-fn revision(revision: u64, zones: Arc<Zones>) -> config::Snapshot {
+fn revision(revision: u64, zones: Arc<Zones>) -> settings::Snapshot {
     let catalogs = HashSet::from([ZoneId::new("catalog").unwrap()]);
-    config::Snapshot::new(
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
         Default::default(),
         BTreeMap::new(),
         zones,
@@ -148,7 +148,7 @@ async fn a_change_of_the_members_sends_a_round() {
     let mut witness = Witness::default();
     let first = witness.serve(&files(&list, &[member("alpha", 1, "")]));
     let at_start = serial_of(&first);
-    let live = Arc::new(config::Live::new(revision(1, first)));
+    let live = Arc::new(settings::Live::new(revision(1, first)));
     let _task = started(&live);
     pass(5).await;
     let apex = String::from("catalog.invalid.");
@@ -202,7 +202,7 @@ async fn a_revision_that_keeps_the_serial_sends_none() {
     let mut witness = Witness::default();
     let first = witness.serve(&files(&list, &[alpha(1)]));
     let at_start = serial_of(&first);
-    let live = Arc::new(config::Live::new(revision(1, first)));
+    let live = Arc::new(settings::Live::new(revision(1, first)));
     let _task = started(&live);
     pass(60).await;
     assert_eq!(secondary.got().len(), 1, "the start round of the catalog");
@@ -258,7 +258,7 @@ async fn a_catalog_that_is_off_sends_none() {
     let mut witness = Witness::default();
     let first = witness.serve(&files(&list, &[member("alpha", 1, "")]));
     let at_start = serial_of(&first);
-    let live = Arc::new(config::Live::new(revision(1, first)));
+    let live = Arc::new(settings::Live::new(revision(1, first)));
     let _task = started(&live);
     pass(60).await;
     assert_eq!(

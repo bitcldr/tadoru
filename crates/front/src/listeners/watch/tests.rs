@@ -61,7 +61,7 @@ fn on_hold(hook: impl FnMut(Hold) + 'static) -> OnHold {
 struct Serving {
     listeners: Arc<Listeners>,
     _stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     service: DnsService,
     plain: SocketAddr,
     tls: SocketAddr,
@@ -86,7 +86,7 @@ impl Serving {
         Self {
             listeners,
             _stopping: stopping,
-            live: Arc::new(config::Live::new(first)),
+            live: Arc::new(settings::Live::new(first)),
             service,
             plain,
             tls,
@@ -96,12 +96,12 @@ impl Serving {
     }
 
     /// The same files under revision `revision`.
-    fn revision(&self, revision: u64) -> config::Snapshot {
+    fn revision(&self, revision: u64) -> settings::Snapshot {
         serving_tls(revision, self.plain, &[self.tls], &self.chain, &self.key)
     }
 
     /// Put `snapshot` in force, the way the write path does: its commit under the publishing lock.
-    fn commit(&self, snapshot: config::Snapshot) {
+    fn commit(&self, snapshot: settings::Snapshot) {
         self.live.publish_after(snapshot, |snapshot| {
             self.listeners.commit(snapshot, &self.service)
         });
@@ -120,7 +120,7 @@ impl Serving {
 }
 
 /// The preflight of `snapshot`, as `Reload::bind_for` runs it: the read of the files, then the bind.
-fn preflight(listeners: &Listeners, snapshot: &config::Snapshot) {
+fn preflight(listeners: &Listeners, snapshot: &settings::Snapshot) {
     let built = listeners.certificate_for(snapshot).unwrap();
     listeners.bind_checked(snapshot, built).unwrap();
 }
@@ -603,7 +603,7 @@ mod pkcs12 {
         plain: SocketAddr,
         tls: SocketAddr,
         file: &Path,
-    ) -> config::Snapshot {
+    ) -> settings::Snapshot {
         snapshot(
             revision,
             &format!(
@@ -614,15 +614,15 @@ mod pkcs12 {
     }
 
     /// A snapshot of `node`, a part of `node.toml`, with one UDP worker and no metrics.
-    fn snapshot(revision: u64, node: &str) -> config::Snapshot {
-        let raw: config::raw::Node =
+    fn snapshot(revision: u64, node: &str) -> settings::Snapshot {
+        let raw: settings::raw::Node =
             toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{node}")).unwrap();
-        config::Snapshot::new(
+        settings::Snapshot::new(
             revision,
-            config::Node::validate(raw, Path::new("node.toml")).unwrap(),
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Node::validate(raw, Path::new("node.toml")).unwrap(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
         )
@@ -633,7 +633,7 @@ mod pkcs12 {
     struct Served12 {
         listeners: Arc<Listeners>,
         _stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
-        live: Arc<config::Live>,
+        live: Arc<settings::Live>,
         service: DnsService,
         book: Arc<SecretBook>,
         plain: SocketAddr,
@@ -650,7 +650,7 @@ mod pkcs12 {
         /// The listeners, committed with the revision that `first` makes of the plain address,
         /// the TLS address and the PKCS #12 file, which later revisions can name.
         fn start_from(
-            first: impl FnOnce(SocketAddr, SocketAddr, &Path) -> config::Snapshot,
+            first: impl FnOnce(SocketAddr, SocketAddr, &Path) -> settings::Snapshot,
         ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let file = placed(dir.path(), "cert.p12", &fixture("p256.p12"), 0o600);
@@ -670,7 +670,7 @@ mod pkcs12 {
             Self {
                 listeners,
                 _stopping: stopping,
-                live: Arc::new(config::Live::new(first)),
+                live: Arc::new(settings::Live::new(first)),
                 service,
                 book,
                 plain,
@@ -693,12 +693,12 @@ mod pkcs12 {
         }
 
         /// The revision that names the PKCS #12 file, numbered `revision`.
-        fn named(&self, revision: u64) -> config::Snapshot {
+        fn named(&self, revision: u64) -> settings::Snapshot {
             serving_pkcs12(revision, self.plain, self.tls, &self.file)
         }
 
         /// Put `snapshot` in force as the write path does: its commit under the publishing lock.
-        fn commit(&self, snapshot: config::Snapshot) {
+        fn commit(&self, snapshot: settings::Snapshot) {
             self.live.publish_after(snapshot, |snapshot| {
                 self.listeners.commit(snapshot, &self.service)
             });
@@ -1143,7 +1143,7 @@ mod pkcs12 {
     #[derive(Clone)]
     struct Parts {
         listeners: Arc<Listeners>,
-        live: Arc<config::Live>,
+        live: Arc<settings::Live>,
         service: DnsService,
         plain: SocketAddr,
         tls: SocketAddr,
@@ -1152,14 +1152,14 @@ mod pkcs12 {
 
     impl Parts {
         /// Preflight and commit `snapshot` as the write path does.
-        fn land(&self, snapshot: config::Snapshot) {
+        fn land(&self, snapshot: settings::Snapshot) {
             preflight(&self.listeners, &snapshot);
             self.live.publish_after(snapshot, |snapshot| {
                 self.listeners.commit(snapshot, &self.service)
             });
         }
 
-        fn named(&self, revision: u64) -> config::Snapshot {
+        fn named(&self, revision: u64) -> settings::Snapshot {
             serving_pkcs12(revision, self.plain, self.tls, &self.file)
         }
 
@@ -1213,7 +1213,7 @@ mod pkcs12 {
         listeners.commit(&first, &service);
         let parts = Parts {
             listeners: Arc::clone(&listeners),
-            live: Arc::new(config::Live::new(first)),
+            live: Arc::new(settings::Live::new(first)),
             service,
             plain,
             tls,

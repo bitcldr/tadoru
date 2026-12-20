@@ -10,9 +10,9 @@
 
 use std::sync::Arc;
 
-use config::Snapshot;
 use server::quic::Protocol;
 use server::tls::ClientOffer;
+use settings::Snapshot;
 
 use super::{Configurations, Served, Slots};
 

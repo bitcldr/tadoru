@@ -119,7 +119,7 @@ fn list(running: &Running, from: SocketAddr, serial: u32, label: &str) {
         expires,
         transfer: config::CopyTransfer::Whole,
         deadline: std::time::Instant::now() + Duration::from_secs(600),
-        zonemd: config::zones::ZonemdPolicy::Verify,
+        zonemd: settings::zones::ZonemdPolicy::Verify,
     };
     running
         .manager

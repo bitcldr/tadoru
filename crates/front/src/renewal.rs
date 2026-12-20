@@ -42,7 +42,7 @@ impl Renewal {
     ///
     /// The certificate of `pki/acme/` serves at once, at a start and at a revision back to the same
     /// ACME entries. Without this, every handshake fails until an order finishes.
-    pub fn after_commit(&self, listeners: &Listeners, node: &config::Node) {
+    pub fn after_commit(&self, listeners: &Listeners, node: &settings::Node) {
         if listeners.serve_stored(node, &self.store) {
             tracing::info!(target: TARGET, "the stored ACME certificate serves");
         }
@@ -61,7 +61,7 @@ impl Renewal {
             &pipeline::DnsService,
             crate::dns01_wait::Shared,
         ),
-        live: Arc<config::Live>,
+        live: Arc<settings::Live>,
         clock: Arc<tadoru_core::ClockGate>,
         (roots, way): (rustls::RootCertStore, acme::client::Way),
     ) {
@@ -104,7 +104,7 @@ impl Renewal {
 /// What the task orders: the ACME entries of the revision that runs, with the source generation of
 /// the listeners.
 struct RunningPlan {
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     listeners: Arc<Listeners>,
 }
 
@@ -153,13 +153,13 @@ impl acme::task::Report for Listeners {
 }
 
 /// The placement of the records of DNS-01 challenges, from the configuration that runs.
-fn place(live: Arc<config::Live>) -> Arc<Placing> {
+fn place(live: Arc<settings::Live>) -> Arc<Placing> {
     Arc::new(Placing(live))
 }
 
 /// Places the record of a DNS-01 challenge from the configuration that runs, as the add places it,
 /// with the CNAME that sent it there and the negative lifetime of its zone.
-struct Placing(Arc<config::Live>);
+struct Placing(Arc<settings::Live>);
 
 impl acme::run::Dns01Place for Placing {
     fn place(&self, name: &str, value: &str) -> Result<acme::run::Dns01Placement, Dns01PlaceError> {
@@ -225,7 +225,7 @@ fn negative_ttl(zone: &zone::Zone) -> Result<std::time::Duration, Dns01PlaceErro
 }
 
 /// The channel of DNS-01 records over `manager`, with the configuration of `live`.
-fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> Arc<Dns01Channel> {
+fn dns01(manager: Arc<ConfigManager>, live: Arc<settings::Live>) -> Arc<Dns01Channel> {
     Arc::new(Dns01Channel { manager, live })
 }
 
@@ -234,7 +234,7 @@ fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> Arc<Dns01Chann
 /// configuration that runs when the try comes.
 struct Dns01Channel {
     manager: Arc<ConfigManager>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 }
 
 impl acme::run::Dns01Submit for Dns01Channel {
@@ -267,7 +267,7 @@ impl acme::run::Dns01Submit for Dns01Channel {
 /// that may have applied is never refused by a name that moved since.
 fn submit(
     manager: &ConfigManager,
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     request: Dns01Request,
     now: i64,
 ) -> AcmeOutcome {
@@ -332,12 +332,12 @@ fn removal(
 }
 
 /// The order plan of the ACME entries of `node.toml`.
-fn plan(acme: &config::Acme) -> acme::order::Plan {
+fn plan(acme: &settings::Acme) -> acme::order::Plan {
     // The addresses that the wait leaves out are part of the plan, so an address added to
     // `acme_dns01_skip` after a failed wait orders again at once. The setting reads each address
     // in its canonical form, and the set is sorted, so the order of the list does not count.
     let mut dns01_skip = match acme.challenge() {
-        config::AcmeChallenge::Dns01 { skip } => skip.clone(),
+        settings::AcmeChallenge::Dns01 { skip } => skip.clone(),
         _ => Vec::new(),
     };
     dns01_skip.sort_unstable();
@@ -347,9 +347,9 @@ fn plan(acme: &config::Acme) -> acme::order::Plan {
         names: acme.names().to_vec(),
         contact: acme.contact().to_vec(),
         challenge: match acme.challenge() {
-            config::AcmeChallenge::Http01 { .. } => acme::order::ChallengeKind::Http01,
-            config::AcmeChallenge::TlsAlpn01 => acme::order::ChallengeKind::TlsAlpn01,
-            config::AcmeChallenge::Dns01 { .. } => acme::order::ChallengeKind::Dns01,
+            settings::AcmeChallenge::Http01 { .. } => acme::order::ChallengeKind::Http01,
+            settings::AcmeChallenge::TlsAlpn01 => acme::order::ChallengeKind::TlsAlpn01,
+            settings::AcmeChallenge::Dns01 { .. } => acme::order::ChallengeKind::Dns01,
         },
         replaces: None,
         dns01_skip,
@@ -362,7 +362,8 @@ fn plan(acme: &config::Acme) -> acme::order::Plan {
 mod tests {
     use super::*;
     use acme::run::{Dns01Place as _, Dns01Submit as _};
-    use config::{ChangeOrigin, Command, CommandId, Decided, Live, Payload, Roots, Source};
+    use config::{ChangeOrigin, Command, CommandId, Decided, Payload, Roots, Source};
+    use settings::Live;
 
     /// A value of a challenge, 43 base64url characters.
     const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
@@ -745,7 +746,7 @@ mod tests {
                  acme_dns01_skip = [{skip}]\n"
             );
             std::fs::write(&path, text).unwrap();
-            plan(config::Node::read(&path).unwrap().acme().unwrap())
+            plan(settings::Node::read(&path).unwrap().acme().unwrap())
         };
         let one = plan_of("\"192.0.2.1\"");
         assert_ne!(one, plan_of(""));

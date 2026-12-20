@@ -39,7 +39,7 @@ fn admin_state(dir: &Path, control: TsigControl) -> (api::ApiState, String) {
     };
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = Arc::new(
         config::ConfigManager::open(&roots)
             .unwrap()
@@ -131,7 +131,7 @@ struct Rig {
     /// The budgets of the bodies of the served state, which a held change keeps charged.
     bodies: Arc<api::guard::Budgets>,
     /// The revision in force of the API, which the task of this module reads after a remove.
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 }
 
 /// The API on a socket of its own, with `control` behind the routes of the TSIG keys.
@@ -139,7 +139,7 @@ struct Api {
     dir: tempfile::TempDir,
     socket: PathBuf,
     actor: String,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
     bodies: Arc<api::guard::Budgets>,
 }
@@ -813,7 +813,7 @@ fn the_stop_answers_what_waits_and_joins_a_held_change() {
             served.clone(),
         );
         let (asks, waiting) = mpsc::channel(4);
-        let live = Arc::new(config::Live::new(naming(1, "unnamed.example")));
+        let live = Arc::new(settings::Live::new(naming(1, "unnamed.example")));
         let forwarder = spawn(
             &tokio::runtime::Handle::current(),
             secrets,
@@ -1064,7 +1064,7 @@ fn a_made_secret_moves_into_the_answer_with_no_copy() {
 
 /// A snapshot of revision `revision` whose zone `home` names the key `key` in its one rule of
 /// transfers.
-fn naming(revision: u64, key: &str) -> config::Snapshot {
+fn naming(revision: u64, key: &str) -> settings::Snapshot {
     let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
                    @ IN NS ns.example.\n";
     let rule = zone::TransferRule::with_keys(Vec::new(), vec![Name::from_text(key).unwrap()]);
@@ -1076,12 +1076,12 @@ fn naming(revision: u64, key: &str) -> config::Snapshot {
     )
     .unwrap()
     .with_overrides(zone::Overrides::new(None, None, None).with_transfer(rules));
-    config::Snapshot::new(
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
     )
@@ -1186,7 +1186,7 @@ fn a_remove_reads_the_revision_however_its_route_ends() {
 
 /// A snapshot of revision `revision` whose `[zones]` and zone `home` name the key `key` for their
 /// NOTIFY, and no rule names it.
-fn notifying(revision: u64, key: &str) -> config::Snapshot {
+fn notifying(revision: u64, key: &str) -> settings::Snapshot {
     let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
                    @ IN NS ns.example.\n";
     let zone = zone::Zone::read(
@@ -1198,15 +1198,15 @@ fn notifying(revision: u64, key: &str) -> config::Snapshot {
     .with_overrides(
         zone::Overrides::new(None, None, None).with_notify_key(Some(Name::from_text(key).unwrap())),
     );
-    let raw: config::raw::Server =
+    let raw: settings::raw::Server =
         toml::from_str(&format!("[zones]\nnotify_key = {key:?}\n")).unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-    config::Snapshot::new(
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
+        settings::Node::default(),
         server,
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
     )
@@ -1277,7 +1277,7 @@ fn a_remove_of_a_key_that_no_rule_names_warns_nothing() {
 /// A snapshot of revision `revision` whose secondary `home` names the key `key` in a rule of
 /// `[[update.forward]]` of `key` alone and in one with `from`, whose secondary `relay` names it in a
 /// rule with `from` alone, and whose zone `xfer` names it in a rule of transfers.
-fn forwarding(revision: u64, key: &str) -> config::Snapshot {
+fn forwarding(revision: u64, key: &str) -> settings::Snapshot {
     let name = Name::from_text(key).unwrap();
     let with_from = || {
         zone::TransferRule::with_keys(
@@ -1315,12 +1315,12 @@ fn forwarding(revision: u64, key: &str) -> config::Snapshot {
     )
     .unwrap()
     .with_overrides(zone::Overrides::default().with_transfer(rules));
-    config::Snapshot::new(
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::new(zone::Zones::new(vec![home, relay, xfer], zone::Served::Upstream).unwrap()),
     )
@@ -1391,7 +1391,7 @@ fn the_stop_joins_the_read_of_a_held_remove() {
             served.clone(),
         );
         let (asks, waiting) = mpsc::channel(4);
-        let live = Arc::new(config::Live::new(naming(1, "unnamed.example")));
+        let live = Arc::new(settings::Live::new(naming(1, "unnamed.example")));
         let forwarder = spawn(
             &tokio::runtime::Handle::current(),
             secrets,
@@ -1454,7 +1454,7 @@ fn the_stop_joins_the_read_of_a_held_remove() {
 
 /// A snapshot of revision `revision` whose secondary `corp` names the key `key` for its primaries,
 /// and no rule and no NOTIFY name it.
-fn of_the_primaries(revision: u64, key: &str) -> config::Snapshot {
+fn of_the_primaries(revision: u64, key: &str) -> settings::Snapshot {
     let primaries = vec!["10.0.0.53:53".parse().unwrap()];
     let notifiers = zone::Notifiers::new(primaries, None)
         .unwrap()
@@ -1464,14 +1464,14 @@ fn of_the_primaries(revision: u64, key: &str) -> config::Snapshot {
         Name::from_text("corp.example").unwrap(),
     )
     .with_overrides(zone::Overrides::default().with_notifiers(Some(notifiers)));
-    let raw: config::raw::Server = toml::from_str("").unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-    config::Snapshot::new(
+    let raw: settings::raw::Server = toml::from_str("").unwrap();
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
+        settings::Node::default(),
         server,
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
     )
@@ -1519,16 +1519,16 @@ fn a_remove_of_the_key_of_the_primaries_warns_that_the_zone_stops() {
 
 /// A snapshot of revision `revision` whose secondary catalog zone `partner` names the key `key` in
 /// the profile `g`, for the primaries of its members, and in a rule of `[member]`.
-fn of_a_profile(revision: u64, key: &str) -> config::Snapshot {
+fn of_a_profile(revision: u64, key: &str) -> settings::Snapshot {
     let text = format!(
         "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
          primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n[member]\n\
          [[member.transfer.allow]]\nkey = [\"{key}\"]\n[[group]]\nname = \"g\"\n\
          primary_key = \"{key}\"\n"
     );
-    let raw: config::raw::Zone = toml::from_str(&text).unwrap();
-    let meta = config::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
-    let config::zones::ZoneKind::SecondaryCatalog(catalog) = meta.kind().clone() else {
+    let raw: settings::raw::Zone = toml::from_str(&text).unwrap();
+    let meta = settings::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
+    let settings::zones::ZoneKind::SecondaryCatalog(catalog) = meta.kind().clone() else {
         panic!("a secondary catalog zone");
     };
     let id = zone::ZoneId::new("partner").unwrap();
@@ -1540,14 +1540,14 @@ fn of_a_profile(revision: u64, key: &str) -> config::Snapshot {
     .with_overrides(
         zone::Overrides::default().with_notifiers(zone::Notifiers::new(primaries, None)),
     );
-    let raw: config::raw::Server = toml::from_str("").unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-    config::Snapshot::new(
+    let raw: settings::raw::Server = toml::from_str("").unwrap();
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
+        settings::Node::default(),
         server,
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
     )

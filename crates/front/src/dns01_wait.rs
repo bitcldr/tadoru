@@ -25,14 +25,14 @@ use resolver::upstream::{UpstreamAddress, UpstreamProtocol};
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The name servers of a zone, from the configuration that runs and through `service`.
-pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Arc<NameServers> {
+pub(crate) fn name_servers(service: DnsService, live: Arc<settings::Live>) -> Arc<NameServers> {
     Arc::new(NameServers { service, live })
 }
 
 /// The name servers of the zones of the configuration that runs, looked up through `service`.
 pub(crate) struct NameServers {
     service: DnsService,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 }
 
 impl Dns01NameServers for NameServers {
@@ -47,8 +47,8 @@ impl Dns01NameServers for NameServers {
         );
         Box::pin(async move {
             let snapshot = live.snapshot();
-            let skip: Vec<IpAddr> = match snapshot.node.acme().map(config::Acme::challenge) {
-                Some(config::AcmeChallenge::Dns01 { skip }) => skip.clone(),
+            let skip: Vec<IpAddr> = match snapshot.node.acme().map(settings::Acme::challenge) {
+                Some(settings::AcmeChallenge::Dns01 { skip }) => skip.clone(),
                 _ => Vec::new(),
             };
             servers_of(&service, &snapshot.zones, &zone, &skip).await
@@ -137,7 +137,7 @@ pub struct Shared {
 
 /// The probe of one address on `port`, 53 where the server runs, through a client with the
 /// outbound rules of the revision that runs when the probe goes, and with `shared`.
-pub(crate) fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
+pub(crate) fn probe(live: Arc<settings::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
     Arc::new(probe_with(
         move || {
             let snapshot = live.snapshot();
@@ -179,7 +179,7 @@ where
 /// clients of the resolver: the size that each query offers (`edns_upstream_payload`), the source
 /// ports it never uses, the addresses it sends from, the budget of sockets of the run, and the
 /// random case of each name where `server.toml` asks for it, with the marks of `shared`.
-fn client_of(server: &config::Server, node: &config::Node, shared: &Shared) -> UpstreamClient {
+fn client_of(server: &settings::Server, node: &settings::Node, shared: &Shared) -> UpstreamClient {
     let client = UpstreamClient::new()
         .with_payload_size(server.edns_upstream_payload())
         .with_excluded_ports(node.exclude_ports())
@@ -648,11 +648,11 @@ mod tests {
     }
 
     /// The node settings that `text` gives, read as a start reads `node.toml`.
-    fn node_of(text: &str) -> config::Node {
+    fn node_of(text: &str) -> settings::Node {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.toml");
         std::fs::write(&path, text).unwrap();
-        config::Node::read(&path).unwrap()
+        settings::Node::read(&path).unwrap()
     }
 
     /// An IPv4 address that a name server has as an IPv4 address mapped into IPv6 is that IPv4
@@ -672,8 +672,8 @@ mod tests {
                  acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n\
                  acme_dns01_skip = [\"{spelling}\"]\n"
             ));
-            let Some(config::AcmeChallenge::Dns01 { skip }) =
-                node.acme().map(config::Acme::challenge)
+            let Some(settings::AcmeChallenge::Dns01 { skip }) =
+                node.acme().map(settings::Acme::challenge)
             else {
                 panic!("no dns-01 in {spelling}");
             };
@@ -702,7 +702,7 @@ mod tests {
         }));
         let port = responder(Arc::clone(&answering)).await;
         let node = node_of("outbound_addresses = [\"127.0.0.2\"]\n");
-        let server = config::Server::default();
+        let server = settings::Server::default();
         let shared = Shared::default();
         let probe = probe_with(move || client_of(&server, &node, &shared), port);
         let wanted = Expect::Txt {
@@ -733,11 +733,11 @@ mod tests {
                 ..Answering::default()
             }));
             let port = responder(Arc::clone(&answering)).await;
-            let raw: config::raw::Server =
+            let raw: settings::raw::Server =
                 toml::from_str(&format!("edns_upstream_payload = {size}\n")).unwrap();
             let server =
-                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-            let node = config::Node::default();
+                settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            let node = settings::Node::default();
             let shared = Shared::default();
             let probe = probe_with(move || client_of(&server, &node, &shared), port);
             let wanted = Expect::Txt {
@@ -801,7 +801,7 @@ mod tests {
         }));
         let port = responder(Arc::clone(&answering)).await;
         let node = node_of("# nothing\n");
-        let server = config::Server::default();
+        let server = settings::Server::default();
         let shared = Shared {
             sockets: resolver::SocketBudget::new(0),
             ..Shared::default()

@@ -19,8 +19,9 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use blocklist::record::Unreached;
 use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate, record};
-use config::blocking::{Blocking, Origin, Source};
-use config::{Live, Roots};
+use config::Roots;
+use settings::Live;
+use settings::blocking::{Blocking, Origin, Source};
 use sha2::Digest as _;
 use tadoru_core::{Revision, UnixSeconds};
 
@@ -150,7 +151,7 @@ pub enum Outcome {
 /// rather than twelve times an hour.
 fn interval_for(
     source: &Source,
-    blocking: &config::blocking::Blocking,
+    blocking: &settings::blocking::Blocking,
     declared: Option<u32>,
 ) -> Duration {
     if let Some(every) = source.refresh() {
@@ -362,14 +363,14 @@ enum InCheckout {
 }
 
 /// The file at `path` of the checkout, opened with no link followed at any step and read to the
-/// bound of a file at that place (`config::max_bytes_of`), as the walk of the config root bounds it.
+/// bound of a file at that place (`settings::max_bytes_of`), as the walk of the config root bounds it.
 fn checkout_file(root: &Path, path: &Path) -> InCheckout {
     if let Err(error) = std::fs::symlink_metadata(root.join(path))
         && error.kind() == std::io::ErrorKind::NotFound
     {
         return InCheckout::Absent;
     }
-    match read_source(root, path, config::max_bytes_of(path)) {
+    match read_source(root, path, settings::max_bytes_of(path)) {
         Ok(bytes) => InCheckout::File {
             blake3: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
             sha256: sha2::Sha256::digest(&bytes).into(),
@@ -392,7 +393,7 @@ fn checkout_file(root: &Path, path: &Path) -> InCheckout {
 pub async fn load(
     manager: &Arc<config::ConfigManager>,
     revision: Revision,
-    blocking: &config::blocking::Blocking,
+    blocking: &settings::blocking::Blocking,
     held: &Arc<ArcSwap<Sources>>,
 ) -> ArrivedAt {
     let roots = manager.roots();
@@ -1892,7 +1893,7 @@ fn kept(
 /// under one revision while the next brings file B. Such a pass publishes
 /// nothing and writes no record, and the set of A serves until B is compiled: the digest is not in
 /// the fingerprint.
-fn names_as_read(snapshot: &config::Snapshot, source: &Source, limits: gate::Limits) -> bool {
+fn names_as_read(snapshot: &settings::Snapshot, source: &Source, limits: gate::Limits) -> bool {
     snapshot.blocking.sources().iter().any(|named| {
         named.id() == source.id()
             && named.inputs() == source.inputs()

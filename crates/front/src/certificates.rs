@@ -21,12 +21,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use cert_files::pkcs12::{LeftOut, MAX_FILE, Unopened};
-use config::TlsFiles;
 use rustix::fs::{Mode, OFlags};
 use rustls::SignatureAlgorithm;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::sign::CertifiedKey;
+use settings::TlsFiles;
 use sha2::{Digest, Sha256};
 use tadoru_core::{NodeSecret, Secret, SecretFault};
 
@@ -296,11 +296,11 @@ pub(crate) enum Source<'a> {
 
 impl<'a> Source<'a> {
     /// The source of files that `node` names, or `None` where it names ACME or no source.
-    pub(crate) fn of(node: &'a config::Node) -> Option<Self> {
+    pub(crate) fn of(node: &'a settings::Node) -> Option<Self> {
         match node.certificate_source()? {
-            config::CertificateSource::Files(files) => Some(Self::Pem(files)),
-            config::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12(file)),
-            config::CertificateSource::Acme(_) | config::CertificateSource::SelfSigned => None,
+            settings::CertificateSource::Files(files) => Some(Self::Pem(files)),
+            settings::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12(file)),
+            settings::CertificateSource::Acme(_) | settings::CertificateSource::SelfSigned => None,
         }
     }
 

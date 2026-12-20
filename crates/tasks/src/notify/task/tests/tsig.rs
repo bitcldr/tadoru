@@ -95,7 +95,7 @@ impl Signing {
                     serial: request.serial().map(Serial::value),
                     key: signed
                         .as_ref()
-                        .map(|signed| config::transfer::shown_key(signed.key().name())),
+                        .map(|signed| settings::transfer::shown_key(signed.key().name())),
                 });
                 let says = *saying.lock().unwrap();
                 let mut answer = reply(
@@ -142,19 +142,19 @@ fn keyed(zone: Zone, targets: &[SocketAddr], key: Option<&str>) -> Zone {
 }
 
 /// A `[zones]` whose `notify_key` is `key`.
-fn signing_server(key: &str) -> config::Server {
-    let raw: config::raw::Server =
+fn signing_server(key: &str) -> settings::Server {
+    let raw: settings::raw::Server =
         toml::from_str(&format!("[zones]\nnotify_key = {key:?}\n")).unwrap();
-    config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+    settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
 }
 
 /// The live set of `zones` and `server`, with the key set `keys` served where there is one.
 fn live_of(
-    server: config::Server,
+    server: settings::Server,
     zones: Vec<Zone>,
     keys: Option<&Arc<ArcSwap<TsigKeys>>>,
-) -> Arc<config::Live> {
-    let live = Arc::new(config::Live::new(snapshot(1, server, zones)));
+) -> Arc<settings::Live> {
+    let live = Arc::new(settings::Live::new(snapshot(1, server, zones)));
     if let Some(keys) = keys {
         live.serve_tsig_keys(Arc::clone(keys));
     }
@@ -182,7 +182,7 @@ async fn a_zone_signs_with_a_held_key_and_sends_nothing_without_it() {
         let mut secondary = Signing::new(&["notify.example"], Says::Signed).await;
         let to = [secondary.address];
         let zone = keyed(read("example", 1, ""), &to, Some("notify.example"));
-        let live = live_of(config::Server::default(), vec![zone], keys.as_ref());
+        let live = live_of(settings::Server::default(), vec![zone], keys.as_ref());
         let task = started(&live);
         pass(200).await;
         assert!(secondary.heard().is_empty(), "{keys:?}: nothing goes out");
@@ -215,7 +215,11 @@ async fn a_zone_signs_with_a_held_key_and_sends_nothing_without_it() {
                 )),
         );
     let keys = served(&["notify.example"]);
-    let live = live_of(config::Server::default(), vec![primary, copy], Some(&keys));
+    let live = live_of(
+        settings::Server::default(),
+        vec![primary, copy],
+        Some(&keys),
+    );
     let _task = started(&live);
     pass(5).await;
     let mut heard = secondary.heard();
@@ -287,7 +291,7 @@ async fn an_unsigned_reply_warns_once_for_each_state_of_the_peer() {
     let to = [secondary.address];
     let keys = served(&["notify.example"]);
     let zone = |serial| keyed(read("example", serial, ""), &to, Some("notify.example"));
-    let live = live_of(config::Server::default(), vec![zone(1)], Some(&keys));
+    let live = live_of(settings::Server::default(), vec![zone(1)], Some(&keys));
     let _task = started(&live);
     let line = "a peer answered without a valid signature";
     pass(200).await;
@@ -342,7 +346,7 @@ async fn a_round_of_a_missing_key_leaves_what_the_target_said() {
     let to = [secondary.address];
     let keys = served(&["notify.example"]);
     let zone = |serial| keyed(read("example", serial, ""), &to, Some("notify.example"));
-    let live = live_of(config::Server::default(), vec![zone(1)], Some(&keys));
+    let live = live_of(settings::Server::default(), vec![zone(1)], Some(&keys));
     let _task = started(&live);
     pass(5).await;
     assert_eq!(
@@ -380,7 +384,7 @@ async fn the_key_of_a_round_is_fixed_at_its_start() {
     let to = [secondary.address];
     let keys = served(&["notify.example"]);
     let live = live_of(
-        config::Server::default(),
+        settings::Server::default(),
         vec![keyed(read("example", 1, ""), &to, None)],
         Some(&keys),
     );
@@ -462,7 +466,7 @@ async fn a_round_keeps_its_key_and_the_next_one_takes_the_set_of_its_start() {
     let to = [secondary.address];
     let keys = served(&["a.example", "b.example"]);
     let live = live_of(
-        config::Server::default(),
+        settings::Server::default(),
         vec![keyed(read("example", 1, ""), &to, Some("a.example"))],
         Some(&keys),
     );
@@ -543,13 +547,13 @@ fn member_overrides(to: &[SocketAddr]) -> Vec<(String, Overrides)> {
     ];
     let mut parts = BTreeMap::new();
     for (path, text) in &files {
-        config::zones::collect(std::path::Path::new(path), text, &mut parts).unwrap();
+        settings::zones::collect(std::path::Path::new(path), text, &mut parts).unwrap();
     }
-    let zones = config::zones::assemble(
+    let zones = settings::zones::assemble(
         std::path::Path::new(""),
         parts,
         zone::Served::Upstream,
-        &config::zones::Catalogs::default(),
+        &settings::zones::Catalogs::default(),
     )
     .unwrap();
     ["a", "lost", "plain"]
@@ -582,7 +586,7 @@ async fn a_member_signs_its_notify_with_the_key_of_its_profile() {
             read(&id, u32::try_from(at).unwrap() + 1, "").with_overrides(overrides)
         })
         .collect();
-    let live = live_of(config::Server::default(), zones, Some(&keys));
+    let live = live_of(settings::Server::default(), zones, Some(&keys));
     let _task = started(&live);
     pass(200).await;
     let mut heard = secondary.heard();

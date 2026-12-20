@@ -16,6 +16,8 @@ tadoru-core.workspace = true
 dns-proto.workspace = true
 # The revision in force and its signals, which each task follows.
 config.workspace = true
+# What the configuration files say, their checks and the snapshot that this crate reads.
+settings.workspace = true
 # The file of what the stubs learned, which the refresh task writes, and the zone clock that the
 # zone clock task keeps.
 zone-store.workspace = true

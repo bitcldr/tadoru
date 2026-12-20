@@ -76,9 +76,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
-use config::zones::ZonemdPolicy;
-use config::{ConfigManager, CopyExpired, HeldCopy, STOP_EXPIRED, StartCheck};
+use config::{ConfigManager, CopyExpired, HeldCopy, STOP_EXPIRED};
 use dns_proto::{Name, Serial, Soa};
+use settings::local_root_state::StartCheck;
+use settings::zones::ZonemdPolicy;
 use tadoru_core::tsig::ReplyFault;
 use zone::ZoneId;
 use zone::copy::{
@@ -267,7 +268,7 @@ struct Definition {
 }
 
 impl Definition {
-    fn of(secondary: &config::zones::SecondaryZone) -> Self {
+    fn of(secondary: &settings::zones::SecondaryZone) -> Self {
         Self {
             apex: secondary.apex().clone(),
             primaries: secondary.primaries().iter().copied().collect(),
@@ -1119,7 +1120,7 @@ impl Followed {
 }
 
 /// The zone of `snapshot` at `id`, of the operator.
-fn zone_of<'s>(snapshot: &'s config::Snapshot, id: &ZoneId) -> Option<&'s zone::Zone> {
+fn zone_of<'s>(snapshot: &'s settings::Snapshot, id: &ZoneId) -> Option<&'s zone::Zone> {
     snapshot
         .zones
         .iter()
@@ -1129,7 +1130,7 @@ fn zone_of<'s>(snapshot: &'s config::Snapshot, id: &ZoneId) -> Option<&'s zone::
 /// What the task read for a revision: its secondaries, and the copy that the applier holds for
 /// each one that is on.
 struct Read {
-    secondaries: Vec<config::zones::SecondaryZone>,
+    secondaries: Vec<settings::zones::SecondaryZone>,
     book: BTreeMap<ZoneId, Option<Seen>>,
     /// The generation of each secondary, on or off: the revision since which the applier has held
     /// it as a secondary at its apex.
@@ -1142,7 +1143,7 @@ struct Read {
 
 /// Read the secondaries of `snapshot`, and for each, on or off, the copy that the applier holds
 /// and its generation.
-async fn read(shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) -> Result<Read, Why> {
+async fn read(shared: &Arc<Shared>, snapshot: Arc<settings::Snapshot>) -> Result<Read, Why> {
     on_manager(shared, move |manager, shared| {
         #[cfg(test)]
         if shared.hooks.before_read() {
@@ -1202,7 +1203,7 @@ enum Job {
     /// A try of the zone, for the incarnation that it started for.
     Tried(ZoneId, u64, Box<Tried>),
     /// The read of the secondaries of the revision of a snapshot, and the snapshot.
-    Read(Arc<config::Snapshot>, Result<Read, Why>),
+    Read(Arc<settings::Snapshot>, Result<Read, Why>),
     /// The expiry of the zone, started at the value of `zones_changed` that the turn read before
     /// its snapshot, and the answer of the applier, or `None` where the work gave none.
     Expired(ZoneId, u64, Option<CopyExpired>),
@@ -1304,7 +1305,7 @@ impl Task {
     /// applier holds no copy, one that a revision adds among them: any file at its id is left from
     /// before, as after a revision between the start and the first read. Each deletion holds the
     /// lock of the applier and spares a copy that it holds.
-    fn follow(&mut self, snapshot: &config::Snapshot, read: Read, now: SystemTime) {
+    fn follow(&mut self, snapshot: &settings::Snapshot, read: Read, now: SystemTime) {
         let at_start = self.revision.is_none();
         let configured: BTreeMap<ZoneId, (Definition, bool)> = read
             .secondaries
@@ -1444,7 +1445,7 @@ impl Task {
     /// serves a copy with no stop. Each zone that the task follows and that serves a copy takes
     /// that copy for its timers. A zone that serves none keeps the copy that the task saw last,
     /// from the commit of a try or the read at its end.
-    fn track(&mut self, snapshot: &config::Snapshot, version: u64) {
+    fn track(&mut self, snapshot: &settings::Snapshot, version: u64) {
         self.version = version;
         self.published = snapshot
             .secondaries
@@ -1479,7 +1480,7 @@ impl Task {
 
     /// Start the read of the secondaries of the revision of `snapshot` as a job, which holds its
     /// worker until the read ends. The turns go on meanwhile, with no try.
-    fn start_read(&mut self, shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) {
+    fn start_read(&mut self, shared: &Arc<Shared>, snapshot: Arc<settings::Snapshot>) {
         let revision = snapshot.revision;
         let shared = Arc::clone(shared);
         let handle = self.jobs.spawn(async move {
@@ -1492,7 +1493,7 @@ impl Task {
     /// Whether the read of a revision is due at `now` for `snapshot`: the task has not followed its
     /// revision, or the last read failed, and no read runs. A revision whose read failed waits for
     /// [`REMOVAL_RETRY`] from the failure.
-    fn read_due(&self, snapshot: &config::Snapshot, now: tokio::time::Instant) -> bool {
+    fn read_due(&self, snapshot: &settings::Snapshot, now: tokio::time::Instant) -> bool {
         (self.revision != Some(snapshot.revision) || self.unread)
             && !self.reading()
             && self.read_failed.is_none_or(|(revision, at)| {
@@ -1502,7 +1503,12 @@ impl Task {
 
     /// Take the end of the read of the revision of `snapshot` at `now`: follow the revision, or
     /// note that the read failed, so the task reads again.
-    fn took_read(&mut self, snapshot: &config::Snapshot, read: Result<Read, Why>, now: SystemTime) {
+    fn took_read(
+        &mut self,
+        snapshot: &settings::Snapshot,
+        read: Result<Read, Why>,
+        now: SystemTime,
+    ) {
         match read {
             Ok(read) => {
                 self.unread = false;
@@ -1580,7 +1586,7 @@ impl Task {
 
     /// Give the sync of the catalog zones the secondary catalog zones that the task just followed,
     /// with `published`, the zones that serve now.
-    fn catalogs_followed(&mut self, published: &config::Snapshot) {
+    fn catalogs_followed(&mut self, published: &settings::Snapshot) {
         if let (Some(ids), Some(syncs)) = (self.catalogs_read.take(), self.syncs.as_mut()) {
             syncs.follow(ids, published);
         }
@@ -2057,7 +2063,7 @@ impl Task {
     }
 
     /// The report of each zone that the task follows, with its state at `now` against `snapshot`.
-    fn report(&self, snapshot: &config::Snapshot, now: SystemTime) -> CopyTries {
+    fn report(&self, snapshot: &settings::Snapshot, now: SystemTime) -> CopyTries {
         let zones = self
             .followed
             .iter()
@@ -2181,7 +2187,7 @@ impl Task {
         &mut self,
         shared: &Arc<Shared>,
         joined: Result<(tokio::task::Id, Job), tokio::task::JoinError>,
-        root: Option<&Arc<config::LocalRootState>>,
+        root: Option<&Arc<settings::local_root_state::LocalRootState>>,
         now: SystemTime,
     ) -> bool {
         match joined {
@@ -2444,7 +2450,7 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
                 bad_signature_line(first, id, serial, peer, tried.key.as_ref(), fault);
             }
             Why::NoKey(ref key) => {
-                let key = config::transfer::shown_key(key);
+                let key = settings::transfer::shown_key(key);
                 tracing::debug!(target: TARGET, zone = %id, %apex, key, "checked nothing: the zone names a TSIG key that this server does not hold");
             }
             _ => {}
@@ -2496,7 +2502,7 @@ fn bad_signature_line(
     key: Option<&Name<'static>>,
     fault: &ReplyFault,
 ) {
-    let key = key.map(config::transfer::shown_key);
+    let key = key.map(settings::transfer::shown_key);
     let reason = fault.reason();
     let peer_time = match fault {
         ReplyFault::Refused { server_time, .. } => *server_time,
@@ -2551,11 +2557,11 @@ async fn woken(wake: Option<&mut pipeline::NotifyWake>) -> Result<(), pipeline::
 /// revisions drops them, and the tries in flight go with it. The asks still queued then drop with
 /// their replies, so each asker sees no answer. A drop of the [`Watching`] stops nothing.
 pub fn watch(
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     manager: &Arc<ConfigManager>,
     state_root: PathBuf,
     asks: Asks,
-    client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Watching {
     let shared = Arc::new(Shared {
         manager: Arc::downgrade(manager),
@@ -2610,20 +2616,20 @@ impl Watching {
 /// [`spawned`] with no handle of the task, for the tests that let it run to the end of the test.
 #[cfg(test)]
 fn run(
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     shared: Arc<Shared>,
     asks: Asks,
-    client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
     spawned(live, shared, asks, client_of).0
 }
 
 /// [`watch`] with what the tries share: the count of the tries that ended, and the task.
 fn spawned(
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     shared: Arc<Shared>,
     asks: Asks,
-    client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> (Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let ended = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&ended);

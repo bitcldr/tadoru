@@ -188,7 +188,7 @@ impl Listeners {
     /// The files are read outside the publishing lock, because the lock is for a pointer swap
     /// rather than for a disk. The store happens inside it, and only where the revision and the
     /// source that the paths came from still run.
-    pub(super) fn watch_certificate(&self, live: &config::Live, look: Look) -> Watched {
+    pub(super) fn watch_certificate(&self, live: &settings::Live, look: Look) -> Watched {
         match self.read_certificate(live, look) {
             Ok(Some(reading)) => self.store_certificate(live, reading),
             Ok(None) => Watched::Quiet,
@@ -206,7 +206,7 @@ impl Listeners {
     /// answers `Busy`, which leaves the watch due.
     pub(super) fn read_certificate(
         &self,
-        live: &config::Live,
+        live: &settings::Live,
         look: Look,
     ) -> Result<Option<Reading>, Busy> {
         let generation = self.source_generation();
@@ -257,7 +257,7 @@ impl Listeners {
     /// and the whole store runs under the read lock of the book of the secrets, after the
     /// publishing lock and the slots. So a read that took the old password
     /// writes nothing after a write of the secret, not even a refusal.
-    pub(super) fn store_certificate(&self, live: &config::Live, reading: Reading) -> Watched {
+    pub(super) fn store_certificate(&self, live: &settings::Live, reading: Reading) -> Watched {
         let Reading {
             revision,
             generation,
@@ -536,7 +536,7 @@ fn wider(look: Look, due: Option<Look>) -> Look {
 pub fn watch_certificates(
     runtime: &tokio::runtime::Handle,
     listeners: Arc<Listeners>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 ) -> JoinHandle<()> {
     runtime.spawn(async move {
         let start = Instant::now();

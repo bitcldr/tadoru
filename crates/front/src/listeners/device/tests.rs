@@ -12,8 +12,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use config::command::SettingRefusal;
-use config::{Node, Server, Snapshot};
 use pipeline::DnsService;
+use settings::{Node, Server, Snapshot};
 
 use super::*;
 use crate::listeners::testing::free_address;
@@ -42,15 +42,16 @@ const ACME: &str = "acme_names = [\"dns.example.test\"]\nacme_terms_agreed = tru
 
 /// A snapshot of `node.toml` text, read through the check of the file.
 fn snapshot(revision: u64, text: &str) -> Snapshot {
-    let raw: config::raw::Node = toml::from_str(&format!("metrics_listen = \"\"\n{text}")).unwrap();
+    let raw: settings::raw::Node =
+        toml::from_str(&format!("metrics_listen = \"\"\n{text}")).unwrap();
     let node =
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap_or_else(|e| panic!("{e}"));
     Snapshot::new(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         BTreeMap::new(),
         std::sync::Arc::default(),
     )

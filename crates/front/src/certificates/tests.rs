@@ -134,14 +134,14 @@ fn take_wiped() -> Vec<(usize, bool)> {
 }
 
 /// A checked node that names the two files, because only validation builds a `TlsFiles`.
-pub(crate) fn node_with(certificate: &Path, key: &Path) -> config::Node {
+pub(crate) fn node_with(certificate: &Path, key: &Path) -> settings::Node {
     let text = format!(
         "tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
         certificate.display().to_string(),
         key.display().to_string()
     );
-    let raw: config::raw::Node = toml::from_str(&text).unwrap();
-    config::Node::validate(raw, Path::new("node.toml")).unwrap()
+    let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+    settings::Node::validate(raw, Path::new("node.toml")).unwrap()
 }
 
 fn files(certificate: &Path, key: &Path) -> TlsFiles {

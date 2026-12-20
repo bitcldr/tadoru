@@ -101,7 +101,7 @@ struct Look {
 
 impl Look {
     /// The look of zone `id` in `published`.
-    fn of(published: &config::Snapshot, id: &ZoneId) -> Self {
+    fn of(published: &settings::Snapshot, id: &ZoneId) -> Self {
         let zone = super::zone_of(published, id);
         Self {
             on: zone.is_some_and(zone::Zone::enabled),
@@ -183,7 +183,7 @@ impl Syncs {
     /// revision of the task, with the zones of `published` as they serve now. Each id that the
     /// task did not know takes its look at once, before any try of it can start, so its first
     /// load is a trigger. The revision is a trigger.
-    pub(super) fn follow(&mut self, ids: BTreeSet<ZoneId>, published: &config::Snapshot) {
+    pub(super) fn follow(&mut self, ids: BTreeSet<ZoneId>, published: &settings::Snapshot) {
         for id in &ids {
             if !self.looks.contains_key(id) {
                 self.looks.insert(id.clone(), Look::of(published, id));
@@ -202,7 +202,7 @@ impl Syncs {
 
     /// Take the look of each catalog zone in `published`, at the top of a turn. A look that changed
     /// is a trigger.
-    pub(super) fn track(&mut self, published: &config::Snapshot, shared: &super::Shared) {
+    pub(super) fn track(&mut self, published: &settings::Snapshot, shared: &super::Shared) {
         #[cfg(not(test))]
         let _ = shared;
         for (id, look) in &mut self.looks {
@@ -584,7 +584,7 @@ impl Drop for Syncs {
 
 /// The member zones of the secondary catalog zones of `published`: each zone of the operator whose
 /// `member_of` names one, on or off.
-fn members_of(published: &config::Snapshot) -> usize {
+fn members_of(published: &settings::Snapshot) -> usize {
     published
         .zones
         .iter()

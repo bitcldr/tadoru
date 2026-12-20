@@ -29,14 +29,13 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use config::zones::{LocalRootZone, RootSources, ZonemdPolicy};
-use config::{
-    AskHolds, CheckRefused, CopyTransfer, HeldRoot, LoadRefused, RootCheck, RootLoad, RootLoaded,
-};
+use config::{AskHolds, CheckRefused, CopyTransfer, LoadRefused, RootCheck, RootLoad, RootLoaded};
 use dns_proto::transfer::{Difference, TransferError, Transferred};
 use dns_proto::{Name, Rcode, Serial};
 use resolver::zonemd::{ZonemdDistrust, ZonemdTrust, authenticate_apex};
 use resolver::{Anchors, CryptoBudget, CryptoLimits, RootIndex, Support, TransferAsk};
+use settings::local_root_state::HeldRoot;
+use settings::zones::{LocalRootZone, RootSources, ZonemdPolicy};
 use tadoru_core::ClockGate;
 use tokio::time::Instant;
 use zone::copy::{
@@ -148,7 +147,7 @@ pub(super) struct RootAsk {
     pub(super) id: ZoneId,
     /// The incarnation of the local root in the task, which the lock asks.
     pub(super) incarnation: u64,
-    /// The token of the local root in the revision in force ([`config::LocalRootState::since`]).
+    /// The token of the local root in the revision in force ([`settings::local_root_state::LocalRootState::since`]).
     pub(super) since: u64,
     pub(super) definition: RootDefinition,
     pub(super) way: Way,
@@ -748,10 +747,10 @@ fn proved(
     // digest ran, so no seconds count.
     let refused = |part: &str, reason: &'static str, detail: String, dnssec: bool, ends: bool| {
         metered(shared, || {
-            metrics::counter!(config::telemetry::ZONEMD_VERIFICATIONS, "outcome" => "refused")
+            metrics::counter!(settings::telemetry::ZONEMD_VERIFICATIONS, "outcome" => "refused")
                 .increment(1);
-            let refusals = config::telemetry::ZONEMD_REFUSALS;
-            metrics::counter!(refusals, config::telemetry::REASON => reason).increment(1);
+            let refusals = settings::telemetry::ZONEMD_REFUSALS;
+            metrics::counter!(refusals, settings::telemetry::REASON => reason).increment(1);
         });
         let why = Why::Other(format!("{part}: {reason}, {detail}"));
         let outcome = VerificationOutcome::Refused { reason };

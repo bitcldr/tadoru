@@ -284,6 +284,7 @@ dependencies = [
  "outbound",
  "rustix",
  "serde",
+ "settings",
  "sha2",
  "tadoru-core",
  "thiserror",

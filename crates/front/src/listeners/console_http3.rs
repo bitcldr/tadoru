@@ -133,7 +133,7 @@ impl Listeners {
 /// `http3_listen`. The TCP doors of the console name no UDP door on such a port, because a browser
 /// tries the port at every address of its name, in either family, and a DNS listener there takes
 /// the handshake with the same certificate.
-pub(super) fn dns_udp_ports(node: &config::Node) -> impl Iterator<Item = u16> + '_ {
+pub(super) fn dns_udp_ports(node: &settings::Node) -> impl Iterator<Item = u16> + '_ {
     node.listen()
         .iter()
         .chain(node.quic_listen())

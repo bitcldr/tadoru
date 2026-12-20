@@ -1011,7 +1011,7 @@ async fn the_task_follows_revisions_as_it_runs() {
         format!("@ IN ANAME host.example.test.\nhost 2 IN A {address}\nhost 2 IN AAAA ::1\n")
     };
     let service = serving(&lines("192.0.2.10"), 2);
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let before = Instant::now();
     watch(service.clone(), Arc::clone(&live), Arc::default());
     let owner = key("example.test");
@@ -1046,7 +1046,7 @@ host IN A 192.0.2.10
 host IN AAAA ::1
 ";
     let service = serving(first, 300);
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     watch(service.clone(), Arc::clone(&live), Arc::default());
     read_by(&service, key("example.test"), Ipv4Addr::new(192, 0, 2, 10)).await;
 
@@ -1055,12 +1055,12 @@ host IN AAAA ::1
 other IN A 192.0.2.20
 "
     );
-    let snapshot = config::Snapshot::new(
+    let snapshot = settings::Snapshot::new(
         1,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         zones_of(&second, 300),
     );

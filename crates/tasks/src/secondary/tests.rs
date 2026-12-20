@@ -8,8 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use config::{ConfigManager, Live, Payload};
+use config::{ConfigManager, Payload};
 use dns_proto::RecordType;
+use settings::Live;
 use zone::ZoneId;
 use zone::copy::{CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry};
 

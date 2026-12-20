@@ -37,7 +37,7 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
     };
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = Arc::new(
         config::ConfigManager::open(&roots)
             .unwrap()

@@ -1,6 +1,6 @@
 //! The ZONEMD verification of a copy in a try (RFC 8976), between its build and its load. The
 //! verification, its judge under the value of `zonemd`, its report and its metrics live in
-//! [`config::zonemd_check`], which the start shares; a try runs them on a blocking thread beside
+//! [`settings::zonemd_check`], which the start shares; a try runs them on a blocking thread beside
 //! the build. This module holds what a try alone says: the words of a refusal in `last_try`, and
 //! the word of the mark in the line of a load.
 
@@ -10,7 +10,7 @@ use dns_proto::Serial;
 use zone::copy::{CopyMark, CopyTransferKind};
 use zone::zonemd::HashAlgorithm;
 
-pub(super) use config::zonemd_check::{Judged, Verification, judged, pairs_of};
+pub(super) use settings::zonemd_check::{Judged, Verification, judged, pairs_of};
 
 /// A copy that its verification refused: its serial, the transfer that brought it, the word of
 /// its reason and the words of the server about it.

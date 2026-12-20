@@ -47,7 +47,7 @@ pub(super) struct Notify {
 }
 
 /// The most senders that a slot that waits keeps: as many as a zone has primaries.
-const SENDERS: usize = config::Server::MAX_DESTINATIONS;
+const SENDERS: usize = settings::Server::MAX_DESTINATIONS;
 
 /// One slot as the task judges it.
 #[derive(Debug, Clone, PartialEq, Eq)]

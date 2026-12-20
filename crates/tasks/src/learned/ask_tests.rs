@@ -208,7 +208,7 @@ fn end_all(task: &mut Task) {
 async fn an_ask_starts_a_refresh_before_its_timer() {
     let answering = primary(false).await;
     let dir = tempfile::tempdir().unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     live.publish(revision(
         1,
         &[("corp", "corp.example", &[answering.socket], true)],
@@ -271,7 +271,7 @@ async fn an_ask_starts_a_refresh_before_its_timer() {
 async fn an_ask_during_a_try_starts_nothing() {
     let (address, asked, release) = held_primary(false).await;
     let dir = tempfile::tempdir().unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     live.publish(revision(1, &[("corp", "corp.example", &[address], true)]));
     let (_held, _ended, sender, tries) =
         asking(pipeline::DnsService::new(), dir.path(), &live, |_| {
@@ -618,7 +618,7 @@ async fn the_floor_judges_by_the_instant_when_the_clock_jumps() {
 async fn a_primary_that_refuses_fails_with_its_words() {
     let (address, _, _) = held_primary(true).await;
     let dir = tempfile::tempdir().unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     live.publish(revision(1, &[("corp", "corp.example", &[address], true)]));
     let (_held, _ended, _sender, tries) =
         asking(pipeline::DnsService::new(), dir.path(), &live, |_| client());
@@ -639,7 +639,7 @@ async fn a_primary_that_refuses_fails_with_its_words() {
 async fn the_report_forgets_a_stub_that_leaves() {
     let answering = primary(false).await;
     let dir = tempfile::tempdir().unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     live.publish(revision(
         1,
         &[("corp", "corp.example", &[answering.socket], true)],

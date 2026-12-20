@@ -13,9 +13,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use config::{ConfigManager, CopyLoad, CopyLoaded, Live, Payload};
+use config::{ConfigManager, CopyLoad, CopyLoaded, Payload};
 use dns_proto::{Class, IpNet, Message, Name, Opcode, Question, Rcode, RecordType};
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Response};
+use settings::Live;
 use tadoru_core::{RateLimits, Revision, Transport};
 use zone::ZoneId;
 use zone::copy::{Copy, CopyMark};
@@ -126,7 +127,7 @@ fn load_of(dir: &tempfile::TempDir, expires: SystemTime) -> CopyLoad {
         expires,
         transfer: config::CopyTransfer::Whole,
         deadline: std::time::Instant::now() + Duration::from_secs(600),
-        zonemd: config::zones::ZonemdPolicy::Off,
+        zonemd: settings::zones::ZonemdPolicy::Off,
     }
 }
 

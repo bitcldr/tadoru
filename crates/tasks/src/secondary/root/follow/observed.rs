@@ -67,7 +67,7 @@ impl RootFollow {
                 let usable = self
                     .state
                     .as_ref()
-                    .filter(|state| state.usage() == config::RootUse::Usable)
+                    .filter(|state| state.usage() == settings::local_root_state::RootUse::Usable)
                     .map(|state| state.generation().value());
                 let report = self
                     .slot

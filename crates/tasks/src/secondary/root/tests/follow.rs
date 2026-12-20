@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use config::{ConfigManager, Live, Payload, RootUse};
+use config::{ConfigManager, Payload};
 use dns_proto::{RData, Record, RecordType};
 use resolver::local_root::{Origin, Revised, Stale, Unused, Validating};
 use resolver::{LocalRoot, SerialTime};
+use settings::{Live, local_root_state::RootUse};
 use tadoru_core::ClockGate;
 use zone::ZoneId;
 use zone::copy::{CopyState, CopyTries};

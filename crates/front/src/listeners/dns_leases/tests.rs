@@ -233,8 +233,8 @@ mod through_the_listeners {
 
     use std::time::Duration;
 
-    use config::{Node, Server, Snapshot};
     use pipeline::DnsService;
+    use settings::{Node, Server, Snapshot};
 
     use crate::certificates;
     use crate::listeners::testing::{free_address, placed_pair};
@@ -242,15 +242,15 @@ mod through_the_listeners {
 
     /// A snapshot with the lists of `lists`, in the text of `node.toml`.
     fn snapshot(revision: u64, lists: &str) -> Snapshot {
-        let raw: config::raw::Node =
+        let raw: settings::raw::Node =
             toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{lists}")).unwrap();
         let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         Snapshot::new(
             revision,
             node,
             Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
         )
