@@ -1,6 +1,7 @@
 //! The freeze of a zone through the applier, and how a frozen zone meets the other writers.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+use super::stub_patch::When;
 use super::*;
 
 /// A freeze reads the journal of its zone before it appends. Where that reading finds the
@@ -1782,4 +1783,228 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 400)
         .expect_err("a frozen zone takes no checkpoint by hand");
     assert!(error.to_string().contains("frozen"), "{error}");
+}
+
+/// `example-test` made at revision 1, with one update and then a freeze in its journal, and
+/// deleted by revision 2, which keeps the journal: the running revision does not hold the zone, and
+/// its journal ends in a freeze. With the serial of the freeze.
+#[cfg(debug_assertions)]
+fn deleted_over_a_frozen_journal() -> (tempfile::TempDir, ConfigManager, u32) {
+    let (dir, manager, _live) = serving();
+    update_n(&manager, 0, 200);
+    let serial = last_serial(&dir);
+    let gone = |name: &str| Payload::DeleteFile {
+        path: zone_file("example-test", name),
+    };
+    generation(
+        &manager,
+        "delete",
+        Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
+        210,
+    );
+    append_marks(
+        &dir,
+        &manager,
+        &[Transaction::freeze(
+            2,
+            Serial::new(serial),
+            1_791_374_400,
+            [6; 16],
+        )],
+    );
+    (dir, manager, serial)
+}
+
+/// The two writers that make `example-test` again: the rollback to revision 1, which held it, and
+/// a command that makes it, with the same files.
+fn makes_example() -> [(&'static str, Payload); 2] {
+    let file = |name: &str, content: &str| Payload::CreateFile {
+        path: zone_file("example-test", name),
+        content: content.into(),
+    };
+    [
+        ("back", Payload::Rollback { to: 1 }),
+        (
+            "make",
+            Payload::Batch(vec![
+                file("zone.toml", ZONE_META),
+                file("records.zone", ZONE_RECORDS),
+            ]),
+        ),
+    ]
+}
+
+/// Send `payload` as `name` with `manager`, which must land: the revision moves, the journal stays
+/// byte for byte, and the snapshot that the generation publishes holds `example-test` frozen at
+/// `serial`, as the applier does.
+#[cfg(debug_assertions)]
+fn lands_frozen(
+    dir: &tempfile::TempDir,
+    manager: &ConfigManager,
+    (name, payload): (&str, Payload),
+    serial: u32,
+    case: &str,
+) {
+    let before = manager.generations.current().unwrap();
+    let bytes = std::fs::read(journal(dir)).unwrap();
+    manager
+        .submit(crate::command::tests::command(name, payload), 300)
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+    assert_ne!(manager.generations.current().unwrap(), before, "{case}");
+    assert_eq!(std::fs::read(journal(dir)).unwrap(), bytes, "{case}");
+    assert_eq!(
+        journal_of(dir).last().map(|transaction| transaction.kind),
+        Some(Kind::Freeze),
+        "{case}"
+    );
+    // The snapshot of the generation itself, before any start could put a lost freeze back.
+    let live = manager.live.as_ref().unwrap();
+    serves_the_files_frozen(live, serial, case);
+    assert_eq!(
+        manager.frozen.lock().unwrap().get(&example_test()).copied(),
+        Some(freeze_at(serial)),
+        "{case}"
+    );
+}
+
+/// `live` serves `example-test` frozen at `serial`, with the records of its files at serial 1: the
+/// update of the journal after the revision that held the zone, `h0`, is not served, since that
+/// journal is of another revision.
+#[cfg(debug_assertions)]
+fn serves_the_files_frozen(live: &Live, serial: u32, case: &str) {
+    let served = example_served(live);
+    assert_eq!(served.frozen(), Some(freeze_at(serial)), "{case}");
+    assert_eq!(served.soa().serial, Serial::new(1), "{case}");
+    assert!(serves(live, "ns"), "{case}: the records of the files");
+    assert!(!serves(live, "h0"), "{case}: the update of the journal");
+}
+
+/// A rollback that makes a zone over a journal that ends in a freeze lands as a command that makes
+/// the zone does, in the process, before the replay of a new start and after it: the revision
+/// moves, the journal stays, and the zone is published frozen, so an update is refused as frozen.
+/// The zone serves the records of its files, not the update of the journal after the revision that
+/// held it, right after the command and after a fresh start. The projection leaves the files of the
+/// frozen zone alone. Before the replay, each writer is the
+/// first write of its process, where the freeze is read from the journal file. The control is the
+/// command that makes the zone. Break: the freeze of a zone that the rollback makes refused, which
+/// refuses the rollback before the replay and names a thaw that the zone cannot take.
+#[cfg(debug_assertions)]
+#[test]
+fn a_rollback_that_makes_a_zone_over_a_frozen_journal_lands_as_a_make() {
+    use crate::command::zone_files::freeze::Held;
+    for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
+        for writer in makes_example() {
+            let case = format!("{when:?} {}", writer.0);
+            let (dir, manager, serial) = deleted_over_a_frozen_journal();
+            let manager = match when {
+                When::InProcess => {
+                    lands_frozen(&dir, &manager, writer, serial, &case);
+                    manager
+                }
+                When::BeforeReplay => {
+                    drop(manager);
+                    let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
+                        let held = manager.files_held(&example_test());
+                        assert!(matches!(held, Held::Frozen(_)), "{case}: {held:?}");
+                        lands_frozen(&dir, manager, writer, serial, &case);
+                    });
+                    manager
+                }
+                When::AfterReplay => {
+                    drop(manager);
+                    let (manager, _live, _replayed) = restarted(&dir);
+                    lands_frozen(&dir, &manager, writer, serial, &case);
+                    manager
+                }
+            };
+            serves_the_files_frozen(manager.live.as_ref().unwrap(), serial, &case);
+            let refused = manager
+                .zones()
+                .submit_update(command("u-frozen", add("b", 8)), 400)
+                .unwrap_err();
+            assert!(
+                matches!(refused, UpdateFailed::Frozen { .. }),
+                "{case}: {refused}"
+            );
+            let root = dir.path().join("config/zones/example-test");
+            for name in ["zone.toml", "records.zone"] {
+                assert!(!root.join(name).exists(), "{case}: {name} waits");
+            }
+            // A fresh start serves the same.
+            drop(manager);
+            let (_manager, live, _replayed) = restarted(&dir);
+            serves_the_files_frozen(&live, serial, &format!("{case}, a fresh start"));
+        }
+    }
+}
+
+/// A rollback that changes the files of a frozen zone that runs, and one that drops it, are still
+/// refused as a frozen zone, with the words of a thaw, in the process, before the replay of a new
+/// start and after it. Breaks: the freeze of a rollback taken away for every zone, or for a zone
+/// that the rollback drops, which lands them.
+#[cfg(debug_assertions)]
+#[test]
+fn a_rollback_over_a_frozen_zone_that_runs_is_refused_in_each_timing() {
+    use crate::command::zone_files::freeze::Held;
+    let static_test = zone::ZoneId::new("static-test").unwrap();
+    let refused = |manager: &ConfigManager, made: u64, case: &str| {
+        for (name, to) in [("change", made), ("drop", made - 1)] {
+            let before = manager.generations.current().unwrap();
+            let error = manager
+                .submit(
+                    crate::command::tests::command(
+                        &format!("{name}-{case}"),
+                        Payload::Rollback { to },
+                    ),
+                    400,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, CommandError::Frozen(_)),
+                "{case} {name}: {error:?}"
+            );
+            assert!(
+                error.to_string().contains(
+                    "zone static-test is frozen, and this rollback changes its files: thaw it \
+                     first with tadoru zone thaw static-test"
+                ),
+                "{case} {name}: {error}"
+            );
+            assert_eq!(
+                manager.generations.current().unwrap(),
+                before,
+                "{case} {name}"
+            );
+        }
+    };
+    for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
+        let case = format!("{when:?}");
+        let (dir, manager, _live) = serving();
+        let made = static_zone(&manager);
+        manager
+            .zones()
+            .freeze(
+                &static_test,
+                crate::command::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        match when {
+            When::InProcess => refused(&manager, made, &case),
+            When::BeforeReplay => {
+                drop(manager);
+                restarted_with(&dir, |manager| {
+                    let held = manager.files_held(&static_test);
+                    assert!(matches!(held, Held::Frozen(_)), "{case}: {held:?}");
+                    refused(manager, made, &case);
+                });
+            }
+            When::AfterReplay => {
+                drop(manager);
+                let (manager, _live, _replayed) = restarted(&dir);
+                refused(&manager, made, &case);
+            }
+        }
+    }
 }

@@ -1089,6 +1089,7 @@ mod restores;
 // The rows that a test of a rollback sets go through a seam that builds with debug assertions.
 #[cfg(debug_assertions)]
 mod rollback_edges;
+mod rollback_makes;
 mod rollbacks;
 // The commands of the witness at the root use the fixtures of `commands` and a seam of the witness,
 // which build with debug assertions.

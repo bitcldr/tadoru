@@ -184,15 +184,17 @@ fn a_rollback_that_drops_or_keeps_a_stub_lands() {
     }
 }
 
-/// The way out of a rollback over a stub on a frozen journal, before the replay of a start and
-/// after it (it was a rollback that landed before): the rollback to the primary that froze is
-/// refused with no thaw, and the deletion of the stub lands. After the replay, the rollback then
-/// makes the primary again, published frozen, so an update is refused as frozen. Before the replay,
-/// a rollback that makes a zone over a frozen journal still meets the freeze, as it did before this
-/// rule, so the test sends it after the replay there. Break: the rule of a stub left out of the
-/// rollback, which lands the first rollback.
+/// The way out of a rollback over a stub on a frozen journal, in the process, before the replay of
+/// a start and after it (it was a rollback that landed before): the rollback to the primary that
+/// froze is refused with no thaw, and the deletion of the stub lands. The rollback then makes the
+/// primary again, and it is published frozen, so an update is refused as frozen. Before the replay
+/// of a new start, it is the first write of that process, which reads the freeze from the journal
+/// file, and it lands as a command that makes the zone does. Breaks: the rule of a stub left out of
+/// the rollback, which lands the first rollback; the freeze of a zone that the rollback makes
+/// refused, which refuses the rollback sent again before the replay.
 #[test]
 fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
+    use crate::command::zone_files::freeze::Held;
     let refused_then_dropped = |manager: &ConfigManager, when: When| {
         let refused = submitted(manager, "back-3", Payload::Rollback { to: 3 }, 300).unwrap_err();
         let CommandError::Invalid(refused) = &refused else {
@@ -203,28 +205,41 @@ fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
         assert!(!words.contains("thaw"), "{when:?}: {words}");
         submitted(manager, "drop", delete("zone.toml"), 310).unwrap();
     };
+    let back_again = |manager: &ConfigManager, when: When| {
+        submitted(manager, "back-again", Payload::Rollback { to: 3 }, 320)
+            .unwrap_or_else(|error| panic!("{when:?}: {error}"));
+    };
     for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
-        let (dir, manager, live) = frozen_stub();
-        let (manager, live) = match when {
+        let (dir, manager, _live) = frozen_stub();
+        match when {
             When::InProcess => {
                 refused_then_dropped(&manager, when);
-                (manager, live)
+                drop(manager);
             }
             When::BeforeReplay => {
                 drop(manager);
-                let (manager, live, _replayed) =
-                    restarted_with(&dir, |manager| refused_then_dropped(manager, when));
-                (manager, live)
+                restarted_with(&dir, |manager| refused_then_dropped(manager, when));
             }
             When::AfterReplay => {
                 drop(manager);
-                let (manager, live, _replayed) = restarted(&dir);
+                let (manager, _live, _replayed) = restarted(&dir);
                 refused_then_dropped(&manager, when);
-                (manager, live)
             }
+        }
+        // The deletion set the freezes that the process reads, so the rollback is sent again by a
+        // new process: before its replay, as its first write, or after it.
+        let (manager, live, _replayed) = match when {
+            When::AfterReplay => {
+                let started = restarted(&dir);
+                back_again(&started.0, when);
+                started
+            }
+            _ => restarted_with(&dir, |manager| {
+                let held = manager.files_held(&example_test());
+                assert!(matches!(held, Held::Frozen(_)), "{when:?}: {held:?}");
+                back_again(manager, when);
+            }),
         };
-        submitted(&manager, "back-again", Payload::Rollback { to: 3 }, 320)
-            .unwrap_or_else(|error| panic!("{when:?}: {error}"));
         let frozen = live
             .load()
             .zones
@@ -237,6 +252,136 @@ fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
             .submit_update(command("u2", add("b", 8)), 330)
             .unwrap_err();
         assert!(matches!(refused, UpdateFailed::Frozen { .. }), "{refused}");
+    }
+}
+
+/// What can stand at the place of a zone in the running generation directory that its record does
+/// not name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// A `zone.toml`, written there by hand.
+    Meta,
+    /// A link at the directory of the zone that points to nothing.
+    Link,
+    /// A link in place of the `zones` directory that points to nothing, so the look at the place
+    /// of the zone fails.
+    Parent,
+}
+
+/// Put `entry` at the place of `example-test` in the directory of `revision` under `dir`, and give
+/// what takes it away again.
+fn plant(dir: &tempfile::TempDir, revision: u64, entry: Entry) -> impl FnOnce() {
+    let zones = dir
+        .path()
+        .join(format!("state/generations/{revision}"))
+        .join(crate::zones::DIR);
+    let made_zones = std::fs::symlink_metadata(&zones).is_err();
+    let place = zones.join("example-test");
+    match entry {
+        Entry::Meta => {
+            std::fs::create_dir_all(&place).unwrap();
+            std::fs::write(place.join("zone.toml"), ZONE_META).unwrap();
+        }
+        Entry::Link => {
+            std::fs::create_dir_all(&zones).unwrap();
+            std::os::unix::fs::symlink("nowhere", &place).unwrap();
+        }
+        Entry::Parent => {
+            assert!(made_zones, "the revision holds no zone");
+            std::os::unix::fs::symlink("nowhere", &zones).unwrap();
+        }
+    }
+    move || {
+        match entry {
+            Entry::Meta => std::fs::remove_dir_all(&place).unwrap(),
+            Entry::Link => std::fs::remove_file(&place).unwrap(),
+            Entry::Parent => std::fs::remove_file(&zones).unwrap(),
+        }
+        if made_zones && entry != Entry::Parent {
+            std::fs::remove_dir(&zones).unwrap();
+        }
+    }
+}
+
+/// A rollback that makes a zone over a frozen journal, where the running generation directory
+/// holds something at the place of the zone that its record does not name, is refused: that zone
+/// can run. A `zone.toml` there is a zone that does not read, which can be a stub, so the trace of
+/// the journal refuses it with the words of a stub, in the process, before the replay of a start
+/// and after it. A link at the place of the zone that points to nothing is a zone that runs, and so
+/// is a link in place of `zones`, where the look fails. The freeze refuses both before the replay,
+/// where the journal says that the zone is frozen, with words that name the entry and no thaw.
+/// Either way the revision, the files and the journal stay. The start reads the generation
+/// directory, so the entry stands only around the rollback. Breaks: a zone that the rollback makes
+/// skipped before the rule of a stub; the directory left out of whether the rollback makes the
+/// zone, which looks at the `zone.toml` by its path through the link; a look that fails taken as
+/// no entry; the words of a thaw for such a zone.
+#[cfg(unix)]
+#[test]
+fn a_rollback_over_an_entry_of_the_running_directory_is_refused() {
+    use crate::command::zone_files::freeze::Held;
+    let cases = [
+        (Entry::Meta, When::InProcess),
+        (Entry::Meta, When::BeforeReplay),
+        (Entry::Meta, When::AfterReplay),
+        (Entry::Link, When::BeforeReplay),
+        (Entry::Parent, When::BeforeReplay),
+    ];
+    for (entry, when) in cases {
+        let case = format!("{entry:?} {when:?}");
+        let (dir, manager, _live) = frozen_stub();
+        submitted(&manager, "drop", delete("zone.toml"), 200).unwrap();
+        let revision = running(&manager);
+        let refused = |manager: &ConfigManager| {
+            let removed = plant(&dir, revision, entry);
+            if when == When::BeforeReplay {
+                let held = manager.files_held(&example_test());
+                assert!(matches!(held, Held::Frozen(_)), "{case}: {held:?}");
+            }
+            let before = kept(&dir, manager);
+            let answer = submitted(manager, "back-3", Payload::Rollback { to: 3 }, 300);
+            match entry {
+                Entry::Meta => {
+                    let Err(CommandError::Invalid(error)) = &answer else {
+                        panic!("{case}: {answer:?}");
+                    };
+                    let words = error.to_string();
+                    assert!(
+                        words.contains("this stub holds the journal of a primary zone")
+                            && words
+                                .contains("its zone.toml of the running revision does not read"),
+                        "{case}: {words}"
+                    );
+                }
+                Entry::Link | Entry::Parent => {
+                    let Err(CommandError::Frozen(error)) = &answer else {
+                        panic!("{case}: {answer:?}");
+                    };
+                    let words = error.to_string();
+                    assert!(
+                        words.contains(
+                            "zone example-test is frozen by its journal, and zones/example-test \
+                             of the directory of the running revision holds an entry that its \
+                             record does not name"
+                        ) && !words.contains("thaw"),
+                        "{case}: {words}"
+                    );
+                }
+            }
+            assert_eq!(kept(&dir, manager), before, "{case}");
+            removed();
+        };
+        match when {
+            When::InProcess => refused(&manager),
+            When::BeforeReplay => {
+                drop(manager);
+                restarted_with(&dir, refused);
+            }
+            When::AfterReplay => {
+                drop(manager);
+                let (manager, _live, _replayed) = restarted(&dir);
+                refused(&manager);
+            }
+        }
     }
 }
 

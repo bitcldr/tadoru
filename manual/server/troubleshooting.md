@@ -1380,6 +1380,12 @@ hand waits for the start to read the journal, as for any zone over a frozen jour
 journal ends in a freeze, a primary made again at the id is published frozen: write its files in the
 configuration root, and run `tadoru zone thaw <zone-id>`.
 
+Until the directory of that frozen primary, `zones/<zone-id>/`, is in the configuration root, every
+new zone directory waits, and a command that makes a zone is refused with `the directory of frozen
+zone ... is gone`, as [A zone that answers SERVFAIL, or takes no
+update](#a-zone-that-answers-servfail-or-takes-no-update) says. That check looks for the directory
+alone, so an empty directory ends the wait, and the thaw still needs the files.
+
 An edit of a stub's `zone.toml` or `records.zone` by hand is refused while the stub runs, before
 the start reads the journals and after. A stub with no journal under its id says `is a stub zone,
 and a stub takes no edit of its files by hand`, with the ways a stub changes: `PATCH
@@ -1399,6 +1405,14 @@ rollback makes the zone again,
 and a primary made over a journal that ends in a freeze is published frozen. Where the record of the
 running revision cannot be read, the words say `nothing proves that this rollback leaves it`, and
 the way out is the same. A rollback that removes the stub, or leaves it as it is, goes through.
+
+The rollback that makes the primary again goes through with the server stopped too. Where its
+journal ends in a freeze, its files do not come back to the configuration root: write them in
+`zones/<zone-id>/`, then run `tadoru zone thaw <zone-id>`. Until that directory is there, every new
+zone directory waits, as [A zone that answers SERVFAIL, or takes no
+update](#a-zone-that-answers-servfail-or-takes-no-update) says. Where the serial witness stops the
+zone at the start because its serial has no room left, the stop names the way out, and the files
+come back. Where the zone only waits for `--serial-bump`, it stays frozen, and its files still wait.
 
 `tadoru restore --yes` refuses a restore that changes such a stub, or makes it a primary, before it
 replaces anything: `zone <zone-id> is a stub zone that holds the journal of a primary zone`, with

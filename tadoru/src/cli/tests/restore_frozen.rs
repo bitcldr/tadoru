@@ -1191,3 +1191,46 @@ fn a_frozen_journal_under_a_restored_stub_stays() {
         );
     }
 }
+
+/// `tadoru config rollback` with the server stopped makes a zone again over a journal that ends in
+/// a freeze, as a command that makes the zone does: the running revision holds no such zone, so no
+/// thaw takes it, and the rollback lands. The next start publishes the zone frozen, and the
+/// journal stays. Break: the freeze of a zone that the rollback makes refused, which names a thaw
+/// of a zone that does not run.
+#[cfg(debug_assertions)]
+#[test]
+fn an_offline_rollback_makes_a_zone_again_over_its_frozen_journal() {
+    let (dir, roots) = adopted();
+    let file = zone_file(&dir, "home.zone", ZONE);
+    import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+    super::witness_commands::a_start(&roots);
+    freeze_zone(&roots, "home-arpa").unwrap();
+    // No command deletes a frozen zone, so the rollback that deletes it skips the checks on a
+    // thread of its own.
+    std::thread::spawn({
+        let roots = roots.clone();
+        move || {
+            config::uncheck_hand_edits_for_tests();
+            crate::cli::config_command::rolled_back_offline(&roots, 1).unwrap();
+        }
+    })
+    .join()
+    .unwrap();
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    let bytes = std::fs::read(&journal).unwrap();
+    let said = crate::cli::config_command::rolled_back_offline(&roots, 2)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(said.contains("holds what revision 2 held"), "{said}");
+    let (_manager, live) = started(&roots);
+    let served = live
+        .load()
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "home-arpa")
+        .map(|zone| (zone.frozen(), zone.stopped().map(str::to_owned)));
+    assert!(
+        matches!(served, Some((Some(_), None))),
+        "published frozen: {served:?}"
+    );
+    assert_eq!(std::fs::read(&journal).unwrap(), bytes);
+}

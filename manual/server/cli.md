@@ -381,9 +381,19 @@ primary, is refused. This holds whether or not that journal ends in a freeze. Th
 stub holds the journal of a primary zone, and this rollback changes it`. A rollback that removes the
 stub, or leaves it as it is, goes through. Delete the stub with `tadoru zone delete` while the
 server runs. Or, with the server stopped, roll back first to a revision that does not hold the stub.
-Then roll back: the rollback makes the zone again. Before the start has read the journals, a
-rollback that makes a zone over a journal that ends in a freeze is refused as for a frozen zone. So
-wait for the start, then roll back.
+Then roll back: the rollback makes the zone again.
+
+A rollback that makes a primary zone again over a journal that ends in a freeze goes through, with
+the server running or stopped, as a command that makes a zone does. The primary is published
+frozen. Its files do not come back to the configuration root, so write them in `zones/<zone-id>/`,
+then run `tadoru zone thaw <zone-id>`. Until that directory is there, every new zone directory
+waits, and a command that makes a zone is refused, as [A zone that answers SERVFAIL, or takes no
+update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) says. That check looks
+for the directory alone, so an empty `zones/<zone-id>/` ends the wait, and the thaw still needs the
+files. The serial witness can hold such a zone back at the start. Where it waits for `tadoru zone
+thaw <zone-id> --serial-bump`, the zone stays frozen, and its files still wait. Where its serial has
+no room left, the zone is stopped with the way out, and its files come back to the configuration
+root.
 
 While the server runs, each run of `rollback` sends one random `Idempotency-Key` of its own, and no
 message shows it. The command sends the same rollback again, with the same key, where the answer is

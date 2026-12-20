@@ -43,7 +43,9 @@ impl ConfigManager {
     /// Before the first replay of a process, a journal that does not say whether its zone is frozen
     /// refuses a command that keeps the zone. A rollback is refused where it changes a file of a
     /// frozen zone, and where the record of the running revision cannot be read or names another
-    /// revision, so that nothing proves that it leaves the files of a frozen zone.
+    /// revision, so that nothing proves that it leaves the files of a frozen zone. A rollback that
+    /// makes a zone over a journal that ends in a freeze passes too, where neither the record of
+    /// the running revision nor its directory holds the zone ([`ConfigManager::check_rollback`]).
     ///
     /// A stub zone that runs takes the rule of a stub first ([`ConfigManager::stub_rule`]): its
     /// deletion passes, and a change of its settings alone passes where no journal left a trace
@@ -578,6 +580,14 @@ impl ConfigManager {
     /// A stub of the running generation comes first: a rollback that drops it passes, and
     /// one that changes it, or turns it into a primary, is refused where a journal left a trace
     /// under its id. With no `parent`, a stub of the running directory with a trace refuses it.
+    ///
+    /// A zone that the rollback makes, which neither the record of `parent` nor its directory
+    /// holds, is made over its journal as a command that makes a zone is: a journal that ends in a
+    /// freeze passes, before the replay of a start too, and the replay of the generation publishes
+    /// the zone frozen. Its directory is looked at through held directories, so any entry there,
+    /// a link that points nowhere too, counts as a zone that runs. A doubt of its freeze state, and
+    /// before the replay of a process that holds the serial witness a journal that does not end in
+    /// a freeze, still refuse it.
     fn check_rollback(
         &self,
         parent: Option<&ConfigGeneration>,
@@ -680,7 +690,7 @@ impl ConfigManager {
         // A zone that the rollback makes again comes from a revision that ran, so it is no zone
         // moved. Only a directory of it in the configuration root that this server did not write
         // can be a frozen zone moved there, and only that refuses the rollback.
-        let made: Vec<zone::ZoneId> = files
+        let made: std::collections::BTreeSet<zone::ZoneId> = files
             .keys()
             .filter(|path| path.ends_with(crate::zones::META))
             .filter_map(|path| zone_of(path))
@@ -691,9 +701,9 @@ impl ConfigManager {
                 !parent.manifest.iter().any(|entry| entry.path == meta)
             })
             .collect();
-        for new in made {
-            if !self.owned_or_absent(&new)? {
-                self.check_no_vanished(parent, &new, None)?;
+        for new in &made {
+            if !self.owned_or_absent(new)? {
+                self.check_no_vanished(parent, new, None)?;
             }
         }
         let mut ids: Vec<zone::ZoneId> = Vec::new();
@@ -720,10 +730,8 @@ impl ConfigManager {
             }
         }
         for id in ids {
-            // A stub of the running generation: a rollback that drops it passes
-            // and keeps its journal, as its deletion does, and any other change of it meets the
-            // traces of a journal first, so no freeze of a stub names a thaw, which takes no stub.
-            match self.kind_in(parent, &id) {
+            let kind = self.kind_in(parent, &id);
+            match &kind {
                 // A stub of the running generation: a rollback that drops it passes and keeps its
                 // journal, as its deletion does, and any other change of it meets the traces of a
                 // journal first, so no freeze of a stub names a thaw, which takes no stub.
@@ -754,7 +762,34 @@ impl ConfigManager {
                 }
                 Running::Primary => {}
             }
+            // The rollback makes this zone where neither the record of the running revision nor
+            // its directory holds it: the directory is looked at with no link followed, so a link
+            // at the place of the zone, one that points nowhere too, is a zone that runs. A look
+            // that fails counts as one too. A zone that the record names has its directory there,
+            // so the look at the record is a second guard of the same fact, and it picks the words
+            // of the refusal below.
+            let unrecorded = made.contains(&id) && matches!(kind, Running::Primary);
+            let makes = unrecorded && !self.in_running_directory(parent, &id);
             match self.files_held(&id) {
+                // A zone that the rollback makes meets its journal as a command that makes a zone
+                // does: the replay of the generation publishes it frozen. The next zone is checked
+                // all the same.
+                Held::Frozen(_) if makes => {}
+                // No thaw takes a zone that the record does not hold, so the words name the entry
+                // and the start, after which the freeze is read from what the replay published.
+                Held::Frozen(_) if unrecorded => {
+                    return Err(frozen(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} is frozen by its journal, and zones/{id} of the directory \
+                             of the running revision holds an entry that its record does not \
+                             name, or cannot be looked at, so nothing says whether this rollback \
+                             makes the zone or changes it. Start the server, which reads the \
+                             journals, and roll back again"
+                        ),
+                    ));
+                }
                 Held::Frozen(_) => {
                     return Err(frozen(
                         self,
@@ -783,6 +818,15 @@ impl ConfigManager {
             }
         }
         Ok(())
+    }
+
+    /// Whether the directory of the running generation `parent` holds anything at the place of
+    /// zone `id`, a link or a file too, looked at through held directories with no link followed.
+    /// A look that fails says yes, so a zone that cannot be looked at counts as one that runs.
+    fn in_running_directory(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
+        let place = Path::new(crate::zones::DIR).join(id.as_str());
+        crate::walk::there_below(&self.generations.directory(parent.revision), &place)
+            .unwrap_or(true)
     }
 }
 

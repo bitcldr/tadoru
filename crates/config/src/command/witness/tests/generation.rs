@@ -1624,7 +1624,9 @@ fn a_row_behind_the_frozen_head_passes_the_bound_from_it() {
 
 /// A rollback that brings back a zone over a kept journal frozen at H, where the apex served H +
 /// 2^31 - 1, is the way out of a bad revision: it lands, and the zone stops with the way out of the
-/// bound from H.
+/// bound from H. A stopped zone is not frozen, so the projection writes its files into the
+/// configuration root, and the journal keeps its freeze. Break: a stopped zone kept among the
+/// freezes of the applier, which leaves its files out of the root.
 #[test]
 fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
     const H: u32 = 5;
@@ -1656,6 +1658,10 @@ fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
             .unwrap();
         held.rows.insert(far.apex.clone(), far);
     }
+    let journal = state_root(&dir)
+        .join("zones/new-test")
+        .join(zone_store::journal::FILE);
+    let bytes = std::fs::read(&journal).unwrap();
     generation(&manager, "back", Payload::Rollback { to: made }, NOW + 30);
     let stop = stop_in(&live, "new-test").unwrap();
     assert!(
@@ -1663,4 +1669,16 @@ fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
             .is_some_and(|reason| reason.contains("frozen at serial 5")),
         "{stop:?}"
     );
+    let id = zone::ZoneId::new("new-test").unwrap();
+    assert!(!manager.frozen.lock().unwrap().contains_key(&id));
+    let running = manager.generations.current().unwrap().unwrap();
+    for name in ["zone.toml", "records.zone"] {
+        let path = std::path::Path::new("zones/new-test").join(name);
+        assert_eq!(
+            std::fs::read(dir.path().join("config").join(&path)).ok(),
+            std::fs::read(manager.generations.directory(running).join(&path)).ok(),
+            "{name}"
+        );
+    }
+    assert_eq!(std::fs::read(&journal).unwrap(), bytes);
 }
