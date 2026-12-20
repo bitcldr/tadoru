@@ -303,62 +303,7 @@ pub struct HeldCopy {
     key: Option<Box<Name<'static>>>,
 }
 
-/// What a start found of the copy of a secondary that it read from the disk and took: the value of
-/// `zonemd` under which it judged the copy, its ZONEMD verification where that value is not `off`,
-/// whether the verification doubts a copy that no build verified, and whether the mark on the disk
-/// is the one that the verification gives. The refresh task of the secondaries reads it at its first
-/// revision alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartCheck {
-    policy: ZonemdPolicy,
-    reported: Option<zone::copy::CopyVerification>,
-    doubted: bool,
-    marked: bool,
-}
-
-impl StartCheck {
-    /// The check of a start that judged a copy under `policy`, with the report of its verification
-    /// where one ran, whether it `doubted` the copy, and whether the copy is `marked` as that
-    /// verification marks it.
-    pub(in crate::command) fn new(
-        policy: ZonemdPolicy,
-        reported: Option<zone::copy::CopyVerification>,
-        doubted: bool,
-        marked: bool,
-    ) -> Self {
-        Self {
-            policy,
-            reported,
-            doubted,
-            marked,
-        }
-    }
-
-    /// The value of `zonemd` in force at the start, under which it judged the copy.
-    pub fn policy(&self) -> ZonemdPolicy {
-        self.policy
-    }
-
-    /// The ZONEMD verification of the copy at the start, and `None` under `off`.
-    pub fn reported(&self) -> Option<&zone::copy::CopyVerification> {
-        self.reported.as_ref()
-    }
-
-    /// Whether the start doubts the copy: it has no mark of a verification that passed, and its
-    /// verification fails under the value of the start. The copy serves, and a try starts at once.
-    pub fn doubted(&self) -> bool {
-        self.doubted
-    }
-
-    /// The value of `zonemd` under which the copy holds its mark, where the mark on the disk is the
-    /// one that the verification of the start gives under [`Self::policy`]: a copy marked
-    /// `verified` that verified with the same pair, or marked `absent` or `unsupported` that the
-    /// start found so under `verify`, or marked `off` under `off`. `None` for any other copy, such
-    /// as one with no mark or with a mark of another value, which a full try marks again.
-    pub fn marked(&self) -> Option<ZonemdPolicy> {
-        (self.marked && !self.doubted).then_some(self.policy)
-    }
-}
+pub use crate::local_root_state::StartCheck;
 
 impl HeldCopy {
     pub fn copy(&self) -> &Arc<Copy> {

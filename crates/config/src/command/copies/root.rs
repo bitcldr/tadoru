@@ -22,14 +22,12 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use dns_proto::Serial;
-use zone::copy::{CopyDeadline, CopyStamp, RootRecords};
-use zone::{ContentDigest, ZoneId};
+use zone::ZoneId;
+use zone::copy::RootRecords;
 
-use super::{AskHolds, CopyGone, LoadRefused, StartCheck};
+use super::{AskHolds, CopyGone, LoadRefused};
 use crate::command::Locked;
 use crate::error::ConfigError;
 use crate::live::Snapshot;
@@ -42,165 +40,7 @@ mod start;
 pub use load::{RootCheck, RootLoad, RootLoaded};
 pub use start::RootAside;
 
-/// The count of the local root, the generation of the module documentation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct RootGeneration(u64);
-
-impl RootGeneration {
-    /// The count, which the slot of the resolver keeps as its generation.
-    pub fn value(self) -> u64 {
-        self.0
-    }
-
-    fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
-}
-
-/// Whether the walk can use the local root of a revision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RootUse {
-    /// The revision holds no local root, or turns it off.
-    Off,
-    /// The server forwards, so no question walks from the root.
-    Forwarding,
-    /// The server does not validate, so the walk does not read the copy, whose proofs it needs.
-    NotValidating,
-    /// The walk can use the copy.
-    Usable,
-}
-
-impl RootUse {
-    /// The use of `zone` under `server`, the `server.toml` of the same revision.
-    pub fn of(zone: &LocalRootZone, server: &crate::server::Server) -> Self {
-        if !zone.enabled() {
-            return Self::Off;
-        }
-        if matches!(server.resolving(), crate::server::Resolving::Forward(_)) {
-            return Self::Forwarding;
-        }
-        if !server.dnssec_validation() {
-            return Self::NotValidating;
-        }
-        Self::Usable
-    }
-}
-
-impl std::fmt::Display for RootUse {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str(match self {
-            Self::Off => "it is turned off",
-            Self::Forwarding => "the server forwards, so no question walks from the root",
-            Self::NotValidating => "the server does not validate, so the walk reads no copy",
-            Self::Usable => "the walk can use it",
-        })
-    }
-}
-
-/// The copy of the root that the applier holds, with the cell of its deadline, which the slot of
-/// the resolver reads, its stamp, what the start found of it, and the generation of the load or
-/// the start that put it in the book.
-#[derive(Debug, Clone)]
-pub struct HeldRoot {
-    records: Arc<RootRecords>,
-    /// The witness digest of the records, which the load computed.
-    digest: ContentDigest,
-    deadline: CopyDeadline,
-    stamp: CopyStamp,
-    start: Option<StartCheck>,
-    generation: RootGeneration,
-}
-
-impl HeldRoot {
-    pub fn records(&self) -> &Arc<RootRecords> {
-        &self.records
-    }
-
-    /// The witness digest of the records.
-    pub fn digest(&self) -> ContentDigest {
-        self.digest
-    }
-
-    /// The cell of the deadline of the copy. A check moves it, and the slot reads it.
-    pub fn deadline(&self) -> &CopyDeadline {
-        &self.deadline
-    }
-
-    /// The source, the transfer and the last check of the copy.
-    pub fn stamp(&self) -> &CopyStamp {
-        &self.stamp
-    }
-
-    /// What the start found of the copy, and `None` for a copy that a load put in the book.
-    pub fn start(&self) -> Option<&StartCheck> {
-        self.start.as_ref()
-    }
-
-    /// The generation of the load or the start that put the copy in the book.
-    pub fn generation(&self) -> RootGeneration {
-        self.generation
-    }
-
-    pub fn serial(&self) -> Serial {
-        self.records.serial()
-    }
-}
-
-/// What [`crate::live::Live::local_root`] gives: the local root of one revision, its use, its
-/// token, the generation and the copy of the book, as one value, so a reader never sees the copy of
-/// one generation with the use of another.
-#[derive(Debug, Clone)]
-pub struct LocalRootState {
-    revision: u64,
-    zone: Option<LocalRootZone>,
-    since: u64,
-    usage: RootUse,
-    generation: RootGeneration,
-    copy: Option<HeldRoot>,
-}
-
-impl LocalRootState {
-    /// The state before any revision: no local root, and generation 0.
-    pub(crate) fn starting() -> Self {
-        Self {
-            revision: crate::live::Live::NOTHING_PUBLISHED,
-            zone: None,
-            since: 0,
-            usage: RootUse::Off,
-            generation: RootGeneration::default(),
-            copy: None,
-        }
-    }
-
-    /// The revision whose local root this is. It can be behind the snapshot of `Live` for a moment,
-    /// never ahead of it.
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    /// The local root of the revision, or `None` where it holds none.
-    pub fn zone(&self) -> Option<&LocalRootZone> {
-        self.zone.as_ref()
-    }
-
-    /// The token that a try of the local root carries: the revision since which it is at its id.
-    pub fn since(&self) -> u64 {
-        self.since
-    }
-
-    pub fn usage(&self) -> RootUse {
-        self.usage
-    }
-
-    pub fn generation(&self) -> RootGeneration {
-        self.generation
-    }
-
-    /// The copy of the book, which a zone that is off or idle keeps too.
-    pub fn copy(&self) -> Option<&HeldRoot> {
-        self.copy.as_ref()
-    }
-}
+pub use crate::local_root_state::{HeldRoot, LocalRootState, RootGeneration, RootUse};
 
 /// What a revision says of its local root: the id, the token, whether it is on, its sources and
 /// its use. A revision whose note differs from the one before moves the generation. The clamps of
@@ -248,7 +88,7 @@ impl RootBook {
     pub(in crate::command) fn footprint(&self) -> usize {
         self.copy
             .as_ref()
-            .map_or(0, |held| held.records.footprint())
+            .map_or(0, |held| held.records().footprint())
     }
 
     /// Note the local root of `snapshot`, a revision just published: the generation moves where
@@ -262,7 +102,7 @@ impl RootBook {
         let kept = self.copy.as_ref().is_some_and(|held| {
             noted
                 .as_ref()
-                .is_some_and(|noted| &noted.id == held.records.id())
+                .is_some_and(|noted| &noted.id == held.records().id())
         });
         let dropped = self.copy.is_some() && !kept;
         if dropped {
@@ -275,17 +115,16 @@ impl RootBook {
 
     /// The state of the book for `snapshot`, the revision that it noted last.
     fn state(&self, snapshot: &Snapshot) -> LocalRootState {
-        LocalRootState {
-            revision: snapshot.revision,
-            zone: snapshot.local_root.clone(),
-            since: self.noted.as_ref().map_or(0, |noted| noted.since),
-            usage: self
-                .noted
+        LocalRootState::new(
+            snapshot.revision,
+            snapshot.local_root.clone(),
+            self.noted.as_ref().map_or(0, |noted| noted.since),
+            self.noted
                 .as_ref()
                 .map_or(RootUse::Off, |noted| noted.usage),
-            generation: self.generation,
-            copy: self.copy.clone(),
-        }
+            self.generation,
+            self.copy.clone(),
+        )
     }
 }
 
@@ -381,7 +220,7 @@ impl Locked<'_> {
             .root()
             .copy
             .as_ref()
-            .is_some_and(|held| held.records.id() == id)
+            .is_some_and(|held| held.records().id() == id)
     }
 }
 

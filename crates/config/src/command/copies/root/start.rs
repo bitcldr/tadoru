@@ -137,14 +137,13 @@ impl Locked<'_> {
             false,
             header.mark().is_some() && judged.judged.ok() == header.mark(),
         );
-        Ok(Some(HeldRoot {
-            records: Arc::new(stored.into_copy()),
+        Ok(Some(HeldRoot::new(
+            Arc::new(stored.into_copy()),
             digest,
-            deadline: CopyDeadline::new(deadline),
+            CopyDeadline::new(deadline),
             stamp,
-            start: Some(start),
-            generation: RootGeneration::default(),
-        }))
+            Some(start),
+        )))
     }
 
     /// Hold `copy`, the copy that the start took or none, in the book with the next generation,
@@ -156,12 +155,12 @@ impl Locked<'_> {
             let mut book = self.zone_book().root();
             book.generation = book.generation.next();
             let generation = book.generation;
-            book.copy = copy.map(|held| HeldRoot { generation, ..held });
+            book.copy = copy.map(|held| held.with_generation(generation));
             if let Some(published) = &published {
                 book.noted = Noted::of(published, book.noted.as_ref());
                 book.revision = Some(published.revision);
             }
-            let records = book.copy.as_ref().map(|held| Arc::clone(&held.records));
+            let records = book.copy.as_ref().map(|held| Arc::clone(held.records()));
             (
                 records,
                 published.as_ref().map(|published| book.state(published)),
@@ -246,10 +245,10 @@ impl ZonesHandle<'_> {
         let state = {
             let mut book = locked.zone_book().root();
             let matches = book.copy.as_ref().is_some_and(|held| {
-                held.records.id() == id
+                held.records().id() == id
                     && held.serial() == serial
-                    && held.generation == generation
-                    && held.start.is_some()
+                    && held.generation() == generation
+                    && held.start().is_some()
             });
             if !matches {
                 return Ok(RootAside::NotHeld);

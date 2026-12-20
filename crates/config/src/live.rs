@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::blocking::Blocking;
 use crate::clients::Checked;
-use crate::command::copies::root::LocalRootState;
+use crate::local_root_state::LocalRootState;
 use crate::node::Node;
 use crate::server::Server;
 
@@ -887,6 +887,24 @@ impl Live {
         self.publishing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// What makes the zones of an RFC 2136 update the ones being served, before they are published.
+///
+/// An update changes the zones and nothing else, and it makes no revision. So this reloads the zones
+/// alone. A freeze, a thaw and the commands of the witness publish their zones through it too.
+pub trait ZonesCommitted: Send + Sync {
+    /// Serve `zones`.
+    fn commit_zones(&self, zones: &Arc<zone::Zones>);
+}
+
+impl<F> ZonesCommitted for F
+where
+    F: Fn(&Arc<zone::Zones>) + Send + Sync,
+{
+    fn commit_zones(&self, zones: &Arc<zone::Zones>) {
+        self(zones);
     }
 }
 

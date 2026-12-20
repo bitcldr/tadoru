@@ -11,7 +11,6 @@
 //! lock go, so the updates that it waits for can take the lock and apply. Each of its methods only
 //! reads or marks the queue, and none may wait for the applier.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::live::Snapshot;
@@ -147,23 +146,7 @@ where
     }
 }
 
-/// What makes the zones of an RFC 2136 update the ones being served, before they are published.
-///
-/// An update changes the zones and nothing else, and it makes no revision. So this reloads the zones
-/// alone. A freeze, a thaw and the commands of the witness publish their zones through it too.
-pub trait ZonesCommitted: Send + Sync {
-    /// Serve `zones`.
-    fn commit_zones(&self, zones: &Arc<zone::Zones>);
-}
-
-impl<F> ZonesCommitted for F
-where
-    F: Fn(&Arc<zone::Zones>) + Send + Sync,
-{
-    fn commit_zones(&self, zones: &Arc<zone::Zones>) {
-        self(zones);
-    }
-}
+pub use crate::live::ZonesCommitted;
 
 /// The queue of updates of the query path, as a freeze reads it: how many updates of a zone the
 /// query path let in that the command applier has not answered, and how long one of them waits at

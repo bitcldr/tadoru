@@ -101,9 +101,7 @@ pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_with
 pub(crate) use consumer_member::secondary_catalogs_in;
 use consumer_member::{ConsumerMember, Consumers};
 pub(crate) use encrypted_primaries::encrypted_secondaries_in;
-pub use encrypted_primaries::{
-    EncryptedPrimaries, EncryptedSecondaries, PrimaryChannel, in_force_shows_client_identity,
-};
+pub use encrypted_primaries::{EncryptedPrimaries, EncryptedSecondaries, PrimaryChannel};
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };
@@ -115,7 +113,9 @@ pub(crate) use secondary_catalog::{profile_keys, secondary_catalogs_in_set};
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
 
-pub use crate::zone_root::{check_one, parts_in_root, parts_under, read};
+pub use crate::zone_root::{
+    check_one, in_force_shows_client_identity, parts_in_root, parts_under, read,
+};
 
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";

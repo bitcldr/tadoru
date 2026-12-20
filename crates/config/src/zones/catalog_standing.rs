@@ -94,7 +94,7 @@ pub fn catalog_standing_in(
 /// the set. A file of a zone that is not text is refused, as the write path refuses it.
 pub fn catalog_standing_in_set(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
     forwards: &tadoru_core::Forwards,
     zones: &zone::Zones,
 ) -> Result<CatalogStanding, ConfigError> {

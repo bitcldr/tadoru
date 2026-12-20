@@ -155,7 +155,8 @@ impl KeyUses {
             uses.add_notify(Some(zone.id()), ZONE_PRIMARIES, primaries);
             if let Some(catalog) = snapshot.secondary_catalogs.get(zone.id()) {
                 for place in crate::zones::profile_keys(catalog) {
-                    uses.add_place(Some(zone.id()), place.setting, place.key);
+                    let key = place.key();
+                    uses.add_place(Some(zone.id()), place.into_setting(), key);
                 }
             }
         }

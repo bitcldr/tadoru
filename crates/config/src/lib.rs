@@ -36,6 +36,7 @@ pub mod generation;
 pub mod grants;
 pub mod list_import;
 pub mod live;
+pub mod local_root_state;
 pub mod logging;
 pub mod node;
 pub mod notify;

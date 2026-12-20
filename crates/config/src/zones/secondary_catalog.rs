@@ -531,6 +531,19 @@ pub(crate) struct ProfileKey<'a> {
     pub(crate) key: &'a Name<'static>,
 }
 
+impl<'a> ProfileKey<'a> {
+    /// The setting as its file spells it, taken out of the place, so that its one caller keeps the
+    /// string without a copy.
+    pub(crate) fn into_setting(self) -> String {
+        self.setting
+    }
+
+    /// The key that the setting names.
+    pub(crate) fn key(&self) -> &'a Name<'static> {
+        self.key
+    }
+}
+
 /// Every place of `[member]` and of each `[[group]]` of `catalog` that names a TSIG key, in the
 /// order of the file: in each table, the keys of its rules in their order, then `notify_key`, then
 /// `primary_key`. A profile that makes no member counts: it names the key where it is written.
@@ -607,7 +620,7 @@ pub(super) fn refuse_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<()
 /// syncs the record of a revision keeps. A file of a zone that is not text is refused, as the write path refuses it.
 pub(crate) fn secondary_catalogs_in_set(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
 ) -> Result<Vec<ZoneId>, ConfigError> {
     Ok(secondary_catalog_ids(&super::metas_of_set(root, files)?))
 }
