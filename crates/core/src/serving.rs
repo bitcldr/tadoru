@@ -1,7 +1,7 @@
 //! What the process serves that only a restart moves.
 //!
 //! The process knows what it serves, and `config` knows what a revision asks for. So the binary
-//! writes this, and `config::Node::waits_for_restart` compares a revision with it.
+//! writes this, and `settings::Node::waits_for_restart` compares a revision with it.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

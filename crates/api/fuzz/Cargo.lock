@@ -440,11 +440,9 @@ dependencies = [
  "state",
  "tadoru-core",
  "thiserror",
- "tokio",
  "toml",
  "toml_edit",
  "tracing",
- "utoipa",
  "zone",
  "zone-store",
 ]

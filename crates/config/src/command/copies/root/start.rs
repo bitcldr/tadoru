@@ -25,11 +25,12 @@ use zone::zonemd::ZonemdOutcome;
 use zone::{ZoneId, Zones};
 use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
-use super::super::{StartCheck, seconds_until};
-use super::{HeldRoot, Noted, RootGeneration};
+use super::super::seconds_until;
+use super::Noted;
 use crate::command::witness::copies::CopyJudged;
 use crate::command::{CommandError, Locked, ZonesHandle};
 use settings::live::Snapshot;
+use settings::local_root_state::{HeldRoot, RootGeneration, StartCheck};
 use settings::zonemd_check::{Verification, judged};
 use settings::zones::ZonemdPolicy;
 

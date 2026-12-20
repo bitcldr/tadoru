@@ -847,7 +847,7 @@ fn grouped_over(
 
 /// The pattern rules of one group, compiled from rules this test wrote.
 ///
-/// Both halves from one list, the way `config::patterns` builds them: one program out of every
+/// Both halves from one list, the way `settings::patterns` builds them: one program out of every
 /// rule, and each half then takes the rules that carry the action it is for.
 fn patterns_of(
     rules: &[blocklist::RegexRule],

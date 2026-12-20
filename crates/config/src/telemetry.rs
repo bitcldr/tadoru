@@ -7,12 +7,14 @@
 /// Each list of differences that started empty at a publish that landed, by `reason`: `start`,
 /// `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest`.
 pub const DIFFERENCES_EMPTIED: &str = "dns_zone_differences_emptied_total";
-/// Each move of the serial of a zone past the serial that its apex served, by [`REASON`]:
-/// `behind`, `same-serial-other-records`, `undefined` or `digest-version`.
+/// Each move of the serial of a zone past the serial that its apex served, by
+/// [`settings::telemetry::REASON`]: `behind`, `same-serial-other-records`, `undefined` or
+/// `digest-version`.
 pub const SERIAL_MOVES: &str = "dns_zone_serial_moves_total";
-/// The zones of an operator that the serial witness stops now, by [`REASON`], the first word of
-/// the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`,
-/// `freeze-uncertain` or `witness`. Each publish of a new view of the zones sets all five.
+/// The zones of an operator that the serial witness stops now, by
+/// [`settings::telemetry::REASON`], the first word of the reason of the stop: `witness-bound`,
+/// `witness-fenced`, `witness-history-lost`, `freeze-uncertain` or `witness`. Each publish of a new
+/// view of the zones sets all five.
 pub const WITNESS_STOPS: &str = "dns_zone_witness_stops";
 /// The records that the expiry sweep removed, by zone id. The scheduler of the binary counts each
 /// removal.
@@ -21,12 +23,6 @@ pub const RECORDS_EXPIRED: &str = "dns_records_expired_total";
 /// now, and 0 for a reason that it had. A reason is a word of `blocked` in `expiry` of a zone. The
 /// scheduler of the binary sets it at each report.
 pub const EXPIRY_BLOCKED: &str = "dns_record_expiry_blocked";
-// The label `reason` and the names of the ZONEMD metrics live in `settings`, with the check that
-// records them. They keep their old path here until the callers take the new one.
-pub use settings::telemetry::{
-    REASON, ZONEMD_REFUSALS, ZONEMD_SECONDS, ZONEMD_SECONDS_BUCKETS, ZONEMD_VERIFICATIONS,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,39 +1,24 @@
-//! The configuration manager: where configuration lives, what it says, and the one write path
-//! that changes it.
+//! The configuration manager: where configuration lives, and the one write path that changes it.
 //!
 //! This crate holds:
 //!
-//! - the two storage roots, the file set, and the reading and checking of each file;
+//! - the two storage roots, the file set, and the readers of the config root;
 //! - the generations, `projected.toml`, the lists that the watcher owes, and the watcher;
-//! - the snapshot that the server runs, which is `live::Snapshot`;
 //! - the command applier, which writes the config root and, until the writers move into
 //!   `zone-store`, also the journal of each zone and the serial witness.
 //!
 //! It knows nothing about DNS: the types it produces are handed to whoever needs them.
 //!
-//! Some of what it once held lives in other crates now. `zone-store` holds the files of the zones
-//! in the state root: the journals, the learned stubs and the zone clock. `file-io` holds the
+//! Some of what it once held lives in other crates now. `settings` holds what each file says, the
+//! checks of a file and of a set, the defaults, the edit of one setting and the snapshot that the
+//! server runs: this crate reads each file and hands it to those rules. `zone-store` holds the
+//! files of the zones in the state root: the journals, the learned stubs and the zone clock. `file-io` holds the
 //! write that no reader sees half of. `cert-files` reads the trust store and a PKCS #12 file.
 //! `tasks` holds the tasks that run beside the server, such as the updates, the prune of records
 //! and the cut of the write-ahead log of the account store. `tadoru-core` holds shared types such as the
 //! revision and the words of an ACME record. `zone-store` never depends on this crate.
 
 pub(crate) mod atomic;
-// The rules of the files and the snapshot live in `settings`. Each module and item keeps its old path
-// here until the callers take the new one.
-pub use settings::{
-    blocking, catalog, certificate, changes, check, clients, cross_file, defaults, edit, error,
-    file_set, grants, list_import, live, local_root_state, logging, node, notify, patterns, raw,
-    read, revision_warnings, rules, serial_number, server, skipped, toml_text, transfer,
-    zone_defaults, zone_reach, zonemd_check,
-};
-/// The zones of `settings` at their old path, with the readers of the config root.
-pub mod zones {
-    pub use crate::zone_root::{
-        check_one, in_force_shows_client_identity, parts_in_root, parts_under, read,
-    };
-    pub use settings::zones::*;
-}
 pub mod command;
 pub mod gate;
 pub mod generation;
@@ -61,10 +46,12 @@ use std::path::Path;
 // `zone_store::` where it is used.
 use zone_store::{CONFIG_FILE_MODE, DIRECTORY_MODE};
 
-// The hooks of `settings` build in a test of this crate only with debug assertions, as a dependency
-// is built with no `cfg(test)`.
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use blocking::without_list_path_refusals;
+// What each file says, which `load` reads and checks.
+use settings::{
+    Blocking, ConfigError, ConfigFile, Node, Server, blocking, clients, cross_file, node, patterns,
+    server, zones,
+};
+
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::admit_any_count_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -118,13 +105,11 @@ pub use command::ChannelTurn;
 pub use command::copies::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
 // The load, the check and the state of the copy of a local root, which the task of a local root
 // and the slot of the resolver read.
-pub use command::copies::root::{
-    HeldRoot, LocalRootState, RootAside, RootCheck, RootGeneration, RootLoad, RootLoaded, RootUse,
-};
+pub use command::copies::root::{RootAside, RootCheck, RootLoad, RootLoaded};
 // The load of the copy of a secondary zone, which the task of a secondary calls.
 pub use command::copies::{
     CheckDone, CheckRefused, Committed, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer,
-    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
+    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND,
 };
 pub use command::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,
@@ -134,34 +119,13 @@ pub use command::{
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use cross_file::take_onion_as_an_older_build_for_tests;
-pub use cross_file::{KeptOnion, entry_usable};
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub use node::without_whole_family_refusal;
+pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
+pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
-pub use blocking::Blocking;
-pub use certificate::{Acme, AcmeChallenge, AcmeSettings, CertificateSource, ChallengeKind};
-pub use defaults::ConfigFile;
-pub use edit::{PROTECTED, TAKEN_OUT, replaced_whole};
-pub use error::{ConfigError, Rule};
-pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
-pub use live::{Live, Snapshot, Unserved};
-pub use logging::{LogFormat, LogLevel};
-pub use node::{Node, TlsFiles, Workers};
-pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
-pub use tadoru_core::Clients;
 pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type.
-pub use server::{Ipv6, Minimization, RatePrefix, Resolving, Server, Sha1};
-pub use settings::{
-    MAX_FILE_BYTES, MAX_LIST_FILE_BYTES, MAX_ZONE_FILE_BYTES, check_file, check_file_of_history,
-    check_file_of_running, check_file_routed, check_list_paths, check_set, check_set_of_history,
-    check_set_of_running, checked_files, checks_file, max_bytes_of, routes_of_node, setting_of,
-    setting_value_of,
-};
 pub use state::Owner;
 // The folder of the zones under a root, which the applier names by this path.
 pub(crate) use tadoru_core::zone_folder::DIR as ZONES_DIR;
@@ -428,6 +392,8 @@ fn narrow_mode(_path: &Path, _allowed: u32) -> Result<(), ConfigError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use settings::{check_file, check_file_of_history, check_set, check_set_of_history};
+    use settings::{setting_of, setting_value_of};
     use std::path::PathBuf;
 
     fn roots_in(base: &Path) -> Roots {
@@ -628,7 +594,7 @@ mod tests {
                 .zones
                 .covering(&dns_proto::Name::from_text(apex).unwrap())
                 .expect("the zone");
-            let targets = notify::targets_of(held, config.server.zone_defaults());
+            let targets = settings::notify::targets_of(held, config.server.zone_defaults());
             assert_eq!(targets.targets(), wanted.as_slice(), "{apex}");
         }
     }

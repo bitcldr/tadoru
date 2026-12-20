@@ -51,6 +51,7 @@ use crate::command::witness::lists::PublishedAs;
 use crate::command::{ConfigManager, Locked, ZonesHandle};
 use settings::error::ConfigError;
 use settings::live::Snapshot;
+use settings::local_root_state::{RootUse, StartCheck};
 use settings::zones::ZonemdPolicy;
 
 mod asked;
@@ -166,7 +167,7 @@ pub enum CopyGone {
     LocalRoot(ZoneId),
     /// The local root of the revision is idle: the walk cannot use a copy now.
     #[error("local root {id} takes no copy now: {usage}")]
-    Idle { id: ZoneId, usage: root::RootUse },
+    Idle { id: ZoneId, usage: RootUse },
 }
 
 /// A key of `primary_key` in the words of a refusal: its name without the last dot, or "none".
@@ -302,8 +303,6 @@ pub struct HeldCopy {
     /// `None` for a copy that came unsigned. Boxed, so a copy of no key stays small.
     key: Option<Box<Name<'static>>>,
 }
-
-pub use settings::local_root_state::StartCheck;
 
 impl HeldCopy {
     pub fn copy(&self) -> &Arc<Copy> {

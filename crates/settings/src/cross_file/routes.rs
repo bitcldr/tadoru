@@ -314,7 +314,7 @@ fn under_onion(name: &PeerName) -> bool {
 /// A build from before the refusal of a listed forwarder under `onion` in a new generation took
 /// one. A test can judge as such a build on its own thread, so it can make the running generation
 /// that such a build left: a test of this crate or of the binary with
-/// `config::take_onion_as_an_older_build_for_tests`. Only in a test build with debug
+/// `settings::take_onion_as_an_older_build_for_tests`. Only in a test build with debug
 /// assertions, as `admit_any_count_for_tests`: the release binary holds no way past the refusal.
 pub(crate) mod older_build {
     /// Whether this thread judges as a build from before the refusal of a listed `onion` forwarder.

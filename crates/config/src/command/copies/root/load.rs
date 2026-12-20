@@ -12,9 +12,10 @@ use zone_store::secondary_copies::{Checked, Staged};
 #[cfg(test)]
 use super::super::hooks;
 use super::super::{AskHolds, CheckRefused, Committed, CopyTransfer, Ended, LoadRefused};
-use super::{HeldRoot, Took, late, refusal};
+use super::{Took, late, refusal};
 use crate::command::witness::copies::{CopyAt, CopyJudged};
 use crate::command::{ConfigManager, Locked, ZonesHandle};
+use settings::local_root_state::HeldRoot;
 
 /// A copy of the root that the try of a local root loads ([`ZonesHandle::load_root`]).
 pub struct RootLoad {

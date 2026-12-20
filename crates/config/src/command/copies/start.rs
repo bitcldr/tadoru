@@ -42,12 +42,13 @@ use zone::{ZoneId, Zones};
 use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
 use super::{
-    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
-    expire_of, seconds_until, served_zone,
+    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, expire_of,
+    seconds_until, served_zone,
 };
 use crate::command::witness::copies::{CopyJudged, CopyRow};
 use crate::command::{CommandError, Locked};
 use settings::live::Snapshot;
+use settings::local_root_state::StartCheck;
 use settings::zonemd_check::{Verification, judged, pair_of};
 use settings::zones::{SecondaryZone, ZonemdPolicy};
 
@@ -67,7 +68,7 @@ mod fates_tests;
 pub(in crate::command) struct StartCopies {
     kept: Vec<(ZoneId, HeldCopy)>,
     /// The copy of the local root that the start took, which never makes the start publish.
-    root: Option<super::root::HeldRoot>,
+    root: Option<settings::local_root_state::HeldRoot>,
 }
 
 impl StartCopies {

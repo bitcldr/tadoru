@@ -147,10 +147,10 @@ pub struct ThawRecord {
     pub zone: String,
     pub sequence: u64,
     /// The serial of the freeze.
-    #[serde(with = "crate::serial_number")]
+    #[serde(with = "settings::serial_number")]
     pub serial_before: Serial,
     /// The serial of the edited file.
-    #[serde(with = "crate::serial_number")]
+    #[serde(with = "settings::serial_number")]
     pub serial_after: Serial,
     /// Seconds since 1970 in UTC.
     pub time: u64,
@@ -178,10 +178,10 @@ pub struct MoveRecord {
     /// The id of the zone, as its directory is named.
     pub zone: String,
     /// The serial of the text that the move replaced.
-    #[serde(with = "crate::serial_number")]
+    #[serde(with = "settings::serial_number")]
     pub serial_before: Serial,
     /// The serial that the generation serves.
-    #[serde(with = "crate::serial_number")]
+    #[serde(with = "settings::serial_number")]
     pub serial_after: Serial,
     /// The SHA-256 digest of the text of `records.zone` that the move replaced, read at its length
     /// ([`exactly`]).

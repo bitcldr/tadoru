@@ -146,8 +146,6 @@ where
     }
 }
 
-pub use settings::live::ZonesCommitted;
-
 /// The queue of updates of the query path, as a freeze reads it: how many updates of a zone the
 /// query path let in that the command applier has not answered, and how long one of them waits at
 /// most, which is the deadline of its query.

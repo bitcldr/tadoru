@@ -1707,7 +1707,6 @@ finding	g	crates/config/src/generation.rs	-	impl Drop under test outside a modul
 finding	g	crates/config/src/generation.rs	-	impl ListingHook under test outside a module hooks
 finding	g	crates/config/src/generation.rs	-	struct ListingHook under test outside a module hooks
 finding	g	crates/config/src/generation.rs	-	type PointerHook under test outside a module hooks
-finding	g	crates/config/src/lib.rs	-	use blocking under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
@@ -1717,8 +1716,6 @@ finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, fea
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/lib.rs	-	use cross_file under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/lib.rs	-	use node under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/roots.rs	-	fn file_with_an_acl under any(target_os = "macos", all(test, unix)) outside a module hooks
 finding	g	crates/config/src/roots.rs	-	fn moved_file under any(target_os = "macos", all(test, unix)) outside a module hooks
 finding	g	crates/config/src/roots.rs	-	fn refuse_an_acl_with under any(target_os = "macos", all(test, unix)) outside a module hooks
@@ -2064,7 +2061,6 @@ gated	crates/config/src/generation.rs	generation::Drop	impl	test
 gated	crates/config/src/generation.rs	generation::ListingHook	impl	test
 gated	crates/config/src/generation.rs	generation::ListingHook	struct	test
 gated	crates/config/src/generation.rs	generation::PointerHook	type	test
-gated	crates/config/src/lib.rs	blocking	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
@@ -2074,8 +2070,6 @@ gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/lib.rs	cross_file	use	all(debug_assertions, any(test, feature = "test-support"))
-gated	crates/config/src/lib.rs	node	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/roots.rs	roots::Identity	impl	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::Identity	struct	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::file_with_an_acl	fn	any(target_os = "macos", all(test, unix))

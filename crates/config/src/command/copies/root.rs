@@ -31,6 +31,7 @@ use super::{AskHolds, CopyGone, LoadRefused};
 use crate::command::Locked;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
+use settings::local_root_state::{HeldRoot, LocalRootState, RootGeneration, RootUse};
 use settings::zone_defaults::ZoneDefaults;
 use settings::zones::{LocalRootZone, Parts, RootSources};
 
@@ -39,8 +40,6 @@ mod start;
 
 pub use load::{RootCheck, RootLoad, RootLoaded};
 pub use start::RootAside;
-
-pub use settings::local_root_state::{HeldRoot, LocalRootState, RootGeneration, RootUse};
 
 /// What a revision says of its local root: the id, the token, whether it is on, its sources and
 /// its use. A revision whose note differs from the one before moves the generation. The clamps of

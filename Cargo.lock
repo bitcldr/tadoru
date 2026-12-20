@@ -697,12 +697,10 @@ dependencies = [
  "tadoru-core",
  "tempfile",
  "thiserror",
- "tokio",
  "toml",
  "toml_edit",
  "tracing",
  "tracing-subscriber",
- "utoipa",
  "zone",
  "zone-store",
 ]

@@ -4,21 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The configuration manager: the config root and its files, the generations and the watcher, and the command applier, which still writes the journal of each zone and the serial witness."
+description = "The configuration manager: the config root and its readers, the generations and the watcher, and the command applier, which still writes the journal of each zone and the serial witness. What each file says, its checks and the snapshot are in `settings`."
 
-# Rule: owns the config roots, the file set, and the parsing. It reads and
-# writes files and knows nothing about DNS.
+# Rule: owns the config roots and their readers, the generations, the watcher and the command
+# applier, which read and write the files. What each file says and its checks are in `settings`.
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 # A stored answer of a change of records reads only where it is one JSON object, so a damaged row
-# answers `row-unread` and never a body that is not JSON. The test that
-# holds `manual/server/configuration.md` to the settings these types carry serializes a default with it,
-# which is the way to enumerate the fields without a macro of our own.
+# answers `row-unread` and never a body that is not JSON.
 serde_json.workspace = true
-# For `ToSchema` on the raw file types, which the management API answers with. The
-# schema document is generated from the types the handlers use, so the alternative is a
-# second copy of every setting in the `api` crate (`crates/settings/src/raw.rs`).
-utoipa.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
@@ -28,7 +22,8 @@ tracing.workspace = true
 metrics.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
-# The fingerprint of a source's settings, which is the hash the artifact uses as well.
+# The digests that the command applier records: of the files of a zone at a point, and of the
+# transaction of a command of the journal.
 blake3.workspace = true
 # The random id of the journal of a zone, which a new journal of the zone must never share with
 # an old one.
@@ -56,13 +51,12 @@ zone.workspace = true
 dns-proto.workspace = true
 state.workspace = true
 notify.workspace = true
-# The published snapshot: one pointer the query path reads
-# without a lock, and a `watch` channel that says a new revision exists.
+# The view of the zones and the serials of the serial witness: one pointer that a reader takes
+# without a lock.
 arc-swap.workspace = true
-tokio = { workspace = true, features = ["sync"] }
-# The open `std` does not offer: `O_NOFOLLOW`, so reading a configuration file cannot follow a
-# link that arrived between the directory entry and the open. A safe wrapper, so
-# `unsafe_code = deny` stands.
+# The opens that `std` does not offer: `O_NOFOLLOW`, so the walk of the config root and the read of
+# a file of root cannot follow a link that arrived between the directory entry and the open, and
+# the uid of this process. A safe wrapper, so `unsafe_code = deny` stands.
 rustix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -104,7 +98,6 @@ rusqlite.workspace = true
 # The memory tests hold each child to one CPU, and size their tolerance by the page, in the
 # harness that they take from `zone`.
 rustix = { workspace = true, features = ["param", "thread"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
 # The test that holds a zone warning to the log captures the log.
 tracing-subscriber.workspace = true
 # The tests of the metrics of the serial witness read what a move and a stop record, as

@@ -121,7 +121,7 @@ pub enum Unjudged {
     NoRecord,
     /// The record is there and cannot be read or parsed.
     ///
-    /// The problem as a sentence rather than the [`ConfigError`] it came from,
+    /// The problem as a sentence rather than the [`settings::ConfigError`] it came from,
     /// so that [`Reconciled`] can be compared in a test. The error is logged
     /// where it is read, with the file and the line it has.
     RecordUnusable(String),
