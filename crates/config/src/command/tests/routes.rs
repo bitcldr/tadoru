@@ -127,6 +127,7 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
 /// the change that takes it out passes, and a rollback to the generation that held it is refused.
 /// Break: judge the running generation as a new one, drop the warning, or let a change keep the
 /// entry.
+#[cfg(debug_assertions)]
 #[test]
 fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     let dir = tempfile::tempdir().unwrap();
@@ -194,6 +195,7 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
 /// passes, as it does with no forwarder. Break: read the running `server.toml` with
 /// `Server::validate`, whose direct routes refuse the named entry, or judge it as new, which
 /// refuses the listed onion entry: each makes the entry that ended look new, and refused.
+#[cfg(debug_assertions)]
 #[test]
 fn the_running_anchors_keep_a_named_and_a_kept_entry() {
     let now: i64 = 1_790_877_600;
@@ -275,6 +277,7 @@ fn a_change_that_takes_the_socks5_route_from_a_named_entry_is_refused() {
 /// settings of that generation for what waits for a restart, and logs no warning: the warning is
 /// for a start, and a check under the lock of the applier serves nothing. Break: read the
 /// settings as the running generation.
+#[cfg(debug_assertions)]
 #[test]
 fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
     let dir = tempfile::tempdir().unwrap();

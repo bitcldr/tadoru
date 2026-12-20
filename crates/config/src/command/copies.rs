@@ -722,7 +722,7 @@ impl ConfigManager {
         published: &Snapshot,
         id: &ZoneId,
     ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         let Some(bytes) = self
@@ -747,7 +747,7 @@ impl ConfigManager {
         };
         let mut parts = BTreeMap::new();
         if let Some(catalog) = catalog {
-            let meta = std::path::Path::new(crate::zones::DIR)
+            let meta = std::path::Path::new(crate::ZONES_DIR)
                 .join(catalog.as_str())
                 .join(crate::zones::META);
             if let Some(bytes) = self

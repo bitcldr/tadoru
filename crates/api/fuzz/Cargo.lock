@@ -433,6 +433,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "settings",
  "sha2",
  "state",
  "tadoru-core",
@@ -1770,6 +1771,30 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "settings"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "blake3",
+ "blocklist",
+ "dns-proto",
+ "file-io",
+ "metrics",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tadoru-core",
+ "thiserror",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "utoipa",
+ "zone",
 ]
 
 [[package]]

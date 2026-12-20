@@ -332,7 +332,7 @@ impl StoppedHandle<'_> {
             .roots
             .state
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(format!("{FILE}.new"));
         if std::fs::symlink_metadata(&new).is_ok() {
@@ -848,7 +848,7 @@ impl crate::command::Locked<'_> {
             }
         };
 
-        let path = std::path::Path::new(crate::zones::DIR)
+        let path = std::path::Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::RECORDS);
         // The kept layout fits one master file and what the other zones with updates leave of
@@ -880,7 +880,7 @@ impl crate::command::Locked<'_> {
         // the next revision does not count it again. The text reads back as the zone at the head,
         // notes included, and the larger of the two bounds holds the zone that the next start
         // reads.
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::META);
         if let Some((meta, _)) = files.get(&meta) {
@@ -969,7 +969,7 @@ impl crate::command::Locked<'_> {
         let root = &self.roots.config.path;
         let served = crate::zones::one(root, zone, parts)?;
         let recorded = crate::command::journal::updates::ZoneRecord::in_generation(record, zone);
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let one = self
             .replay_one(&zones_dir, &served, recorded, revision, ReadFor::Generation)
             .map_err(|stop| {
@@ -1439,7 +1439,7 @@ impl ConfigManager {
         self.roots
             .state
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(FILE)
     }
@@ -1569,7 +1569,7 @@ impl ConfigManager {
     /// run under the lock of the applier, and every writer of a journal holds it and replaces a
     /// journal by rename, so a journal is not missing for a moment between the two reads.
     fn journal_absent(&self, zone: &zone::ZoneId) -> bool {
-        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
         matches!(
             zone_store::journal::held::reader(
                 &zones,
@@ -1765,7 +1765,7 @@ impl ConfigManager {
         let started = std::time::SystemTime::now();
         // Held, so a link, a named pipe or a socket at the place counts as unknown, and nothing
         // there makes the tick wait: the gauge goes on to the next zone.
-        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let opened = zone_store::journal::held::reader(
             &zones,
             zone,
@@ -2538,7 +2538,7 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::RECORDS),
         "checkpoint",

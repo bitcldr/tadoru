@@ -11,7 +11,7 @@ use tadoru_core::UnixSeconds;
 /// The kind of each frame of the journal of zone `id`, with its serials before and after, in order.
 pub(super) fn frames_of(dir: &tempfile::TempDir, id: &str) -> Vec<(zone::journal::Kind, u32, u32)> {
     let path = state_root(dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join(id)
         .join(zone_store::journal::FILE);
     zone::journal::outline(&std::fs::read(path).unwrap())

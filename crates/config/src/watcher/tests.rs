@@ -957,7 +957,7 @@ fn a_zone_added_over_a_frozen_journal_is_added() {
         .roots()
         .state
         .path
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("home-arpa")
         .join(zone_store::journal::FILE);
     assert!(journal.is_file(), "the old journal stays");

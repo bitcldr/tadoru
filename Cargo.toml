@@ -226,6 +226,7 @@ cache = { path = "crates/cache" }
 config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }
 resolver = { path = "crates/resolver" }
+settings = { path = "crates/settings" }
 state = { path = "crates/state" }
 sqlite-base = { path = "crates/sqlite-base" }
 query-log = { path = "crates/query-log" }

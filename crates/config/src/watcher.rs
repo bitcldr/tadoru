@@ -695,7 +695,7 @@ pub(crate) fn edit_waits(
         &lists,
         (&owed, &spent),
     )?;
-    let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+    let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
     Ok(Some(
         waiting.zones.contains_key(zone)
             || changes

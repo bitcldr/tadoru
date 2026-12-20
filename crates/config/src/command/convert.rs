@@ -157,7 +157,7 @@ impl ConvertZone {
     /// one. A primary always holds one: a primary made of a secondary takes the text that the
     /// applier makes from the copy, which no payload carries.
     pub(super) fn written(&self) -> Vec<PathBuf> {
-        let directory = Path::new(crate::zones::DIR).join(self.arrives_at().as_str());
+        let directory = Path::new(crate::ZONES_DIR).join(self.arrives_at().as_str());
         let mut written = vec![directory.join(crate::zones::META)];
         if self.records.is_some() || matches!(self.target, Target::Primary { .. }) {
             written.push(directory.join(crate::zones::RECORDS));
@@ -253,7 +253,7 @@ impl ConfigManager {
         book: &ZoneBook,
     ) -> Result<(Payload, ConvertLists), CommandError> {
         let id = &convert.zone;
-        let directory = Path::new(crate::zones::DIR).join(id.as_str());
+        let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
         let meta = directory.join(crate::zones::META);
         let not_there = || {
             CommandError::Missing(ConfigError::invalid(
@@ -401,7 +401,7 @@ impl ConfigManager {
         }
         // 4. A new id that a zone of the running revision holds.
         if let Some(to) = moved_to {
-            let there = Path::new(crate::zones::DIR).join(to.as_str());
+            let there = Path::new(crate::ZONES_DIR).join(to.as_str());
             if parent
                 .manifest
                 .iter()
@@ -420,7 +420,7 @@ impl ConfigManager {
         let file = self.roots.config.path.join(&meta);
         let (new_meta, lists) = converted_text(&file, text, &table, from, &convert.target)?;
         // 7. The files of the revision.
-        let arrives = Path::new(crate::zones::DIR).join(convert.arrives_at().as_str());
+        let arrives = Path::new(crate::ZONES_DIR).join(convert.arrives_at().as_str());
         let write = |path: PathBuf, content: String| match parent
             .manifest
             .iter()
@@ -464,7 +464,7 @@ impl ConfigManager {
                     .roots
                     .config
                     .path
-                    .join(crate::zones::DIR)
+                    .join(crate::ZONES_DIR)
                     .join(id.as_str()),
                 "zone",
                 format!(
@@ -512,7 +512,7 @@ impl ConfigManager {
             error.setting = None;
             return Err(CommandError::Invalid(error));
         };
-        let records = Path::new(crate::zones::DIR)
+        let records = Path::new(crate::ZONES_DIR)
             .join(at.as_str())
             .join(crate::zones::RECORDS);
         let zone = held.copy().zone().without_apex_zonemd().map_err(|error| {
@@ -540,7 +540,7 @@ impl ConfigManager {
                         .roots
                         .config
                         .path
-                        .join(crate::zones::DIR)
+                        .join(crate::ZONES_DIR)
                         .join(at.as_str()),
                     "id",
                     problem,

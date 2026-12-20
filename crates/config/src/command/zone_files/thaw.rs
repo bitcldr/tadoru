@@ -202,7 +202,7 @@ impl ConfigManager {
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let reading = self
             .replay_one(
                 &zones_dir,
@@ -302,7 +302,7 @@ impl ConfigManager {
         };
         let mut bumped_from = None;
         if let Some(bumped) = bump {
-            let path = Path::new(crate::zones::DIR)
+            let path = Path::new(crate::ZONES_DIR)
                 .join(zone.as_str())
                 .join(crate::zones::RECORDS);
             // The text that the bump replaces, bound to the generation of the thaw, so that its
@@ -426,13 +426,13 @@ impl ConfigManager {
             )
         };
         let zones =
-            crate::walk::directory_below(root, Path::new(crate::zones::DIR)).map_err(listed)?;
+            crate::walk::directory_below(root, Path::new(crate::ZONES_DIR)).map_err(listed)?;
         let mut moved: Vec<String> = Vec::new();
         for name in zones.names().map_err(listed)? {
             let Ok(id) = name.map_err(listed)?.into_string() else {
                 continue;
             };
-            let held = Path::new(crate::zones::DIR)
+            let held = Path::new(crate::ZONES_DIR)
                 .join(&id)
                 .join(crate::zones::META);
             if zone::ZoneId::new(&id).is_ok()
@@ -591,7 +591,7 @@ impl ConfigManager {
                     .roots
                     .config
                     .path
-                    .join(crate::zones::DIR)
+                    .join(crate::ZONES_DIR)
                     .join(zone.as_str())
                     .join(crate::zones::RECORDS);
                 let error = zone::ZoneError::Line {
@@ -625,7 +625,7 @@ impl ConfigManager {
         replaced: [u8; 32],
     ) -> Result<(), CommandError> {
         let root = &self.roots.config.path;
-        let path = Path::new(crate::zones::DIR)
+        let path = Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::RECORDS);
         // Read as the projection reads it, through held directories, with no link at any step and
@@ -782,7 +782,7 @@ impl ConfigManager {
         files: &crate::generation::FileSet,
     ) -> Result<Vec<Payload>, CommandError> {
         let root = &self.roots.config.path;
-        let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+        let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
         let mut on_disk: std::collections::BTreeMap<PathBuf, Vec<u8>> =
             std::collections::BTreeMap::new();
         crate::command::walk_set(root, |path, contents, _| {
@@ -954,7 +954,7 @@ impl ConfigManager {
                 "the generation marks no journal of the zone".to_string(),
             ));
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let (mut journal, reading) = zone_store::journal::Journal::open(&zones_dir, zone)
             .map_err(|error| error.to_string())?;
         if holds_thaw(&reading, marks, thaw) {
@@ -1476,7 +1476,7 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::META),
         "thaw",

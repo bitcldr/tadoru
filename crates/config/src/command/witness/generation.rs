@@ -95,7 +95,7 @@ fn class_for(payload: &Payload, class: Class, id: &zone::ZoneId) -> Class {
         payload => {
             let mut paths: Vec<std::path::PathBuf> = Vec::new();
             super::super::touched_paths(payload, &mut paths);
-            let directory = std::path::Path::new(crate::zones::DIR).join(id.as_str());
+            let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
             paths.iter().any(|path| path.starts_with(&directory))
         }
     };
@@ -250,7 +250,7 @@ fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: String) -> Comma
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::RECORDS),
         "serial",
@@ -642,7 +642,7 @@ impl crate::command::Locked<'_> {
         if !moved_zones.is_empty() {
             let zones = snapshot.zones.with_zones(moved_zones).map_err(|error| {
                 CommandError::Invalid(crate::ConfigError::invalid(
-                    &self.roots.config.path.join(crate::zones::DIR),
+                    &self.roots.config.path.join(crate::ZONES_DIR),
                     "zones",
                     format!("the zones with their serials moved break a rule of a set: {error}"),
                 ))
@@ -847,7 +847,7 @@ pub(in crate::command) fn unmoved_why(why: Unmovable, to: Serial) -> String {
 
 /// The path of the `records.zone` of zone `id` in a file set.
 fn records_path(id: &zone::ZoneId) -> std::path::PathBuf {
-    std::path::Path::new(crate::zones::DIR)
+    std::path::Path::new(crate::ZONES_DIR)
         .join(id.as_str())
         .join(crate::zones::RECORDS)
 }

@@ -212,7 +212,7 @@ impl ConfigManager {
     /// not read, is warned, and the next start or prune of the zone deletes the copy. Review found
     /// the copy of a zone that the start left at its files kept, and the errors not warned.
     fn remove_prune_copies(&self) {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let entries = match std::fs::read_dir(&zones_dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -768,7 +768,7 @@ impl ConfigManager {
             self.scan_judge(name, file, frames, running.as_ref(), waiting)
         };
         let mut scan = journaled_commands(
-            &self.roots.state.path.join(crate::zones::DIR),
+            &self.roots.state.path.join(crate::ZONES_DIR),
             wanted,
             &judge,
             &expected,
@@ -1638,7 +1638,7 @@ impl ConfigManager {
         let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
         let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
         let directory = self.generations.directory(revision);
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut out = Held::default();
         for id in held {
             // The files of this zone alone, as recorded: the whole running set held up to
@@ -1724,7 +1724,7 @@ impl ConfigManager {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("revision {revision} has no record"))?;
         let directory = self.generations.directory(revision);
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let files = self
             .zone_files_in(&record, id)
             .map_err(|error| error.to_string())?;
@@ -1802,7 +1802,7 @@ impl ConfigManager {
                 format!("revision {revision} has no record to replay its journals against"),
             ))
         })?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut replayed = Replayed::default();
         let mut zones_after = Vec::new();
         let mut heads = Vec::new();
@@ -2065,12 +2065,12 @@ impl crate::command::Locked<'_> {
         }
         let refused = |problem: String| {
             CommandError::Invalid(crate::ConfigError::invalid(
-                &self.roots.config.path.join(crate::zones::DIR),
+                &self.roots.config.path.join(crate::ZONES_DIR),
                 "zones",
                 problem,
             ))
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let held_stopped: Vec<ZoneId> = self.zone_book().stopped_ids();
         let mut zones = Vec::new();
         // Each zone that the reading stops for its journal, held stopped or not.
@@ -3219,7 +3219,7 @@ impl ConfigManager {
                 .highest_sequence(journal)
                 .map_err(|error| failed(&error))
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let path = zones_dir.join(id.as_str()).join(FILE);
         let exists = path
             .try_exists()
@@ -3483,7 +3483,7 @@ impl ConfigManager {
         id: &ZoneId,
         revision: u64,
     ) -> Result<OpenJournal, UpdateFailed> {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         // `bound` found no journal, but a name in place of it, such as a link to nothing, would
         // refuse the move into place after the row. Nothing is written for it.
         let path = zones_dir.join(id.as_str()).join(FILE);
@@ -3611,7 +3611,7 @@ impl ConfigManager {
         id: &ZoneId,
         revision: u64,
     ) -> Result<Option<[u8; 16]>, UpdateFailed> {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let path = zones_dir.join(id.as_str()).join(FILE);
         let ledger = |error: state::StoreError| UpdateFailed::from(CommandError::from(error));
         let aside = |at: Name| {
@@ -3740,7 +3740,7 @@ impl ConfigManager {
         {
             return Ok(());
         }
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let directory = zones_dir.join(id.as_str());
         let present = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok();
         // A name that is not a directory, a link to nothing included, in place of the directory

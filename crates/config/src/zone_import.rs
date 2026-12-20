@@ -115,7 +115,7 @@ pub fn payload(
     digest: &[u8; 32],
     held: &Digests,
 ) -> Option<Payload> {
-    let directory = Path::new(crate::zones::DIR).join(id.as_str());
+    let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
     let records_path = directory.join(crate::zones::RECORDS);
     match import {
         Import::Make { name, serial } => Some(Payload::Batch(vec![

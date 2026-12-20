@@ -17,7 +17,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # For `ToSchema` on the raw file types, which the management API answers with. The
 # schema document is generated from the types the handlers use, so the alternative is a
-# second copy of every setting in the `api` crate (`crates/config/src/raw.rs`).
+# second copy of every setting in the `api` crate (`crates/settings/src/raw.rs`).
 utoipa.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
@@ -34,6 +34,9 @@ blake3.workspace = true
 # an old one.
 rand.workspace = true
 tadoru-core.workspace = true
+# What the files say, and the snapshot. This crate reads the config root and hands each file to its
+# rules.
+settings.workspace = true
 # The write that no reader sees half of, the line where a TOML file stopped reading, a TOML date
 # as a moment, and the error of a file of the server.
 file-io.workspace = true
@@ -80,9 +83,12 @@ exacl.workspace = true
 # serial witness, which make a write of `state` fail through its own hooks, so this turns those
 # on too, and the hooks of the journal and of the zone clock, which `zone-store` holds. Off in every
 # build but the tests of `tadoru` and `api`.
-test-support = ["state/test-support", "zone-store/test-support"]
+test-support = ["settings/test-support", "state/test-support", "zone-store/test-support"]
 
 [dev-dependencies]
+# The hooks of the rules of the files that the tests of the applier set. Each needs debug
+# assertions too.
+settings = { workspace = true, features = ["test-support"] }
 # The tests that hold the answer that a start recovers to the answer of a landing start one change
 # under one command id in two copies of a root.
 state = { workspace = true, features = ["test-support"] }

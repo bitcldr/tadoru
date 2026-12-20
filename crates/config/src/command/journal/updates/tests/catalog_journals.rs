@@ -337,7 +337,7 @@ fn a_held_catalog_over_a_journal_stops_in_the_update() {
     let place = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("catalog-test");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join(FILE), b"a journal of a primary").unwrap();

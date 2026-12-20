@@ -97,7 +97,9 @@ pub(crate) fn row_at(
 pub(crate) const BUILT_IN: (u32, u32) = (3600, 900);
 
 /// Run `body` as a build from before the refusal of a listed `onion` forwarder, on this thread,
-/// through the public hook. The hook goes off again when `body` returns or unwinds.
+/// through the public hook. The hook goes off again when `body` returns or unwinds. The hook of
+/// `settings` builds here with debug assertions alone.
+#[cfg(debug_assertions)]
 pub(crate) fn as_older_build<T>(body: impl FnOnce() -> T) -> T {
     struct Off;
     impl Drop for Off {

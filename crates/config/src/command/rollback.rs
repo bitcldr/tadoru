@@ -300,7 +300,7 @@ impl ConfigManager {
     /// alone against the record, so a damaged `records.zone` still gives it. `None` where the
     /// revision does not hold the zone.
     fn running_apex(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<Apex> {
-        let meta = Path::new(crate::zones::DIR)
+        let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         let entry = record.manifest.iter().find(|entry| entry.path == meta)?;
@@ -502,7 +502,7 @@ enum Apex {
 
 /// The path of the `records.zone` of zone `id` in a file set.
 fn records_of(id: &zone::ZoneId) -> std::path::PathBuf {
-    Path::new(crate::zones::DIR)
+    Path::new(crate::ZONES_DIR)
         .join(id.as_str())
         .join(crate::zones::RECORDS)
 }

@@ -1093,13 +1093,13 @@ impl ConfigManager {
         id: &zone::ZoneId,
     ) -> Result<FileSet, CommandError> {
         let directory = self.generations.directory(record.revision);
-        let inside = Path::new(crate::zones::DIR).join(id.as_str());
+        let inside = Path::new(crate::ZONES_DIR).join(id.as_str());
         // The directory of the zone, each step opened relative to the one before it with no link
         // followed. A link in place of `zones` or of the zone's own directory would be followed by
         // reads by the path, and the walk of the whole set refuses one. Review found the reader
         // following it, and the plan pass the window between a look at each step and the reads by
         // path.
-        let zones_name = std::ffi::OsStr::new(crate::zones::DIR);
+        let zones_name = std::ffi::OsStr::new(crate::ZONES_DIR);
         let zone_name = std::ffi::OsStr::new(id.as_str());
         let opened = crate::walk::Directory::root(&directory).and_then(|top| {
             let zones = top.open(zones_name)?;
@@ -2404,7 +2404,7 @@ impl crate::command::Locked<'_> {
                     .moves
                     .iter()
                     .map(|moved| {
-                        Path::new(crate::zones::DIR)
+                        Path::new(crate::ZONES_DIR)
                             .join(&moved.zone)
                             .join(crate::zones::RECORDS)
                     })
@@ -2781,7 +2781,7 @@ impl ConfigManager {
         let Some(parent) = parent else {
             return Ok(false);
         };
-        let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+        let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
         let meta = directory.join(crate::zones::META);
         let in_records = |path: &Path| path.starts_with(&directory) && path != meta;
         // Maps, so the compare does not lean on the order of the manifest.
@@ -3306,7 +3306,7 @@ pub fn admit_restored(
                     Some(std::path::Component::Normal(top)),
                     Some(std::path::Component::Normal(zone)),
                     Some(_),
-                ) if top == crate::zones::DIR => zone.to_str().map(str::to_string),
+                ) if top == crate::ZONES_DIR => zone.to_str().map(str::to_string),
                 _ => None,
             }
         })
@@ -4503,7 +4503,7 @@ fn apply_payload(
             files: members,
             ..
         } => {
-            let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+            let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
             for member in members {
                 let path = match member {
                     Payload::ReplaceFile { path, .. }
@@ -4947,7 +4947,7 @@ impl ConfigManager {
                 .roots
                 .config
                 .path
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join(id.as_str()),
             "zone",
             reason,
@@ -5040,7 +5040,7 @@ impl ConfigManager {
                 zone: Some(zone), ..
             }) => zone == id.as_str(),
             _ => {
-                let zones = self.roots.state.path.join(crate::zones::DIR);
+                let zones = self.roots.state.path.join(crate::ZONES_DIR);
                 prune::journal_prune::read_header(&zones, id).is_some_and(|header| {
                     header.zone == *id && header.id == zone::journal::JournalId::new(journal)
                 })
@@ -5989,7 +5989,7 @@ pub(crate) fn bound_by_writes(
     thaws
         .chain(moves)
         .filter_map(|(zone, replaced)| {
-            let path = Path::new(crate::zones::DIR)
+            let path = Path::new(crate::ZONES_DIR)
                 .join(zone)
                 .join(crate::zones::RECORDS);
             let written = generation
@@ -6042,7 +6042,7 @@ impl ConfigManager {
             .iter()
             .filter(|ancestor| {
                 let again = moved.iter().any(|move_| move_.zone == ancestor.zone);
-                let path = Path::new(crate::zones::DIR)
+                let path = Path::new(crate::ZONES_DIR)
                     .join(&ancestor.zone)
                     .join(crate::zones::RECORDS);
                 let Some(staged) = parent
@@ -6442,7 +6442,7 @@ impl ConfigManager {
         if waiting.has_new() {
             waiting
                 .look_at_directories()
-                .map_err(|error| ConfigError::unreadable(&root.join(crate::zones::DIR), &error))?;
+                .map_err(|error| ConfigError::unreadable(&root.join(crate::ZONES_DIR), &error))?;
         }
         for (path, (contents, _)) in on_disk {
             if wanted.contains(&path) {
@@ -6673,7 +6673,7 @@ impl ConfigManager {
         if waiting.has_new() {
             waiting
                 .look_at_directories()
-                .map_err(|error| ConfigError::unreadable(&root.join(crate::zones::DIR), &error))?;
+                .map_err(|error| ConfigError::unreadable(&root.join(crate::ZONES_DIR), &error))?;
         }
         for (path, (contents, _)) in on_disk {
             if wanted.contains(&path) {

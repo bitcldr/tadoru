@@ -184,14 +184,14 @@ fn holds_new(live: &Live) -> bool {
 pub(in crate::command) fn journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     dir.path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test")
         .join(FILE)
 }
 
 #[cfg(debug_assertions)]
 fn transactions(dir: &tempfile::TempDir) -> Vec<(u64, u32, u32)> {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) =
         Journal::open_reading(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
     reading
@@ -493,7 +493,7 @@ fn last_serial(dir: &tempfile::TempDir) -> u32 {
 /// in the ledger of `manager`, as the command that appends a freeze records it.
 #[cfg(debug_assertions)]
 fn append_marks(dir: &tempfile::TempDir, manager: &ConfigManager, transactions: &[Transaction]) {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut opened, reading) = Journal::open(&zones, &example_test()).unwrap();
     for transaction in transactions {
         opened.append(transaction).unwrap();
@@ -825,7 +825,7 @@ pub(in crate::command) fn missing_in_place(
             Revision::new(revision),
         )
         .unwrap();
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager.control.record_in_place(header.id.octets()).unwrap();
     std::fs::remove_file(journal(dir)).unwrap();
     header.id
@@ -970,7 +970,7 @@ fn remade(
         ledger.record_in_place(header.id.octets()).unwrap();
     }
     write(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &header,
         &old,
     );
@@ -1029,7 +1029,7 @@ fn reading_of(manager: &ConfigManager) -> Result<OneReplay, Stop> {
         .unwrap()
         .clone();
     let record = manager.recorded_generation(revision).unwrap().unwrap();
-    let zones = manager.roots.state.path.join(crate::zones::DIR);
+    let zones = manager.roots.state.path.join(crate::ZONES_DIR);
     manager.replay_one(
         &zones,
         &served,
@@ -1136,7 +1136,7 @@ fn mended_four() -> (tempfile::TempDir, [u8; 16]) {
     generation(&manager, "note", note(), 250);
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
     drop(manager);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let mut frames: Vec<Transaction> = reading
         .transactions
@@ -1326,7 +1326,7 @@ fn address_record(last: u8) -> [u8; 14] {
 
 /// Flip an octet in the last transaction of the journal of `other.test`, so the start stops it.
 fn damage_other(dir: &tempfile::TempDir) {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let path = zones.join("other-test").join(FILE);
     let mut bytes = std::fs::read(&path).unwrap();
     let at = bytes.len() - 40;
@@ -1679,7 +1679,7 @@ fn hand_made_journal(dir: &tempfile::TempDir) {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
 }
 
 /// Abort each insert into `table` of the ledger of `manager`, as a fault of the ledger.
@@ -1747,7 +1747,7 @@ fn journal_naming(dir: &tempfile::TempDir, command: &str) -> JournalPlace {
         base_checksum: [0; 32],
         replacement: None,
     };
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let mut journal = Journal::create(&zones, &header).unwrap();
     journal
         .append(&Transaction {
@@ -1978,7 +1978,7 @@ impl Million {
     /// label names.
     #[cfg(debug_assertions)]
     fn journal_holds(&self, total: usize, after_base: usize) {
-        let zones = self.manager.roots.state.path.join(crate::zones::DIR);
+        let zones = self.manager.roots.state.path.join(crate::ZONES_DIR);
         let (_, reading) =
             Journal::open_reading(&zones, &Self::id()).expect("the journal of zone0");
         let record = self
@@ -2123,7 +2123,7 @@ fn waiting_at_five(dir: &tempfile::TempDir) -> ConfigManager {
             UnixSeconds::new(400),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
     file.append(&Transaction {
         kind: Kind::Change,

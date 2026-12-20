@@ -566,7 +566,7 @@ fn a_move_that_waits_for_a_secondary_passes_it_over() {
             .is_some_and(|held| !held.waits.contains_key(&id))
     );
     assert_eq!(manager.witness().run_serial_moves(NOW + 160), []);
-    let zone_state = state_root(&dir).join(crate::zones::DIR).join("copy-test");
+    let zone_state = state_root(&dir).join(crate::ZONES_DIR).join("copy-test");
     assert!(!zone_state.exists(), "{} appeared", zone_state.display());
     drop(manager);
     assert!(row(&rows_of(&dir), "copy.test").is_none());

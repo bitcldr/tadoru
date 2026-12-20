@@ -322,6 +322,7 @@ fn each_check_of_the_count_reads_it_through_the_hook() {
     let workspace = crate_dir.parent().unwrap().parent().unwrap();
     let mut sources = Vec::new();
     sources_under(&crate_dir.join("src"), &mut sources);
+    sources_under(&workspace.join("crates/settings/src"), &mut sources);
     sources_under(&workspace.join("tadoru/src"), &mut sources);
     let tests = test_files(&sources);
     for (file, test) in [
@@ -354,9 +355,9 @@ fn each_check_of_the_count_reads_it_through_the_hook() {
     assert_eq!(
         found.keys().map(String::as_str).collect::<Vec<_>>(),
         [
-            "crates/config/src/changes.rs",
             "crates/config/src/command.rs",
             "crates/config/src/command/hooks.rs",
+            "crates/settings/src/changes.rs",
         ],
         "a file outside the tests reads the count past the hook: {found:?}"
     );
@@ -365,7 +366,7 @@ fn each_check_of_the_count_reads_it_through_the_hook() {
         ["pub const MAX_FILES: usize = 2_000;"]
     );
     assert_eq!(
-        lines("crates/config/src/changes.rs"),
+        lines("crates/settings/src/changes.rs"),
         ["pub const MAX_FILES: usize = 64;"]
     );
     assert_eq!(

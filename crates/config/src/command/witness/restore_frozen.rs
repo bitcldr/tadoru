@@ -175,7 +175,7 @@ impl ConfigManager {
             return Some(RunningKind::Absent);
         };
         let record = self.recorded_generation(revision).ok()??;
-        let meta = Path::new(crate::zones::DIR)
+        let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         if !record.manifest.iter().any(|entry| entry.path == meta) {
@@ -215,7 +215,7 @@ pub fn frozen_past_restore(
     if !preflight.witnessed {
         return Vec::new();
     }
-    let zones_dir = state_root.join(crate::zones::DIR);
+    let zones_dir = state_root.join(crate::ZONES_DIR);
     let mut refused = Vec::new();
     for zone in restored
         .zones

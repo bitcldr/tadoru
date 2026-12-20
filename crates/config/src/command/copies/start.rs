@@ -717,7 +717,7 @@ impl Refusal {
                 })
             }
             Self::Files(error) => {
-                let zones = config_root.join(crate::zones::DIR);
+                let zones = config_root.join(crate::ZONES_DIR);
                 read.iter()
                     .position(|one| error.file.starts_with(zones.join(one.id.as_str())))
             }

@@ -1230,7 +1230,7 @@ fn the_sweep_passes_a_secondary_over() {
     let journal = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test");
     assert!(!journal.exists(), "{} appeared", journal.display());
     assert!(sweeps(&manager).is_empty());

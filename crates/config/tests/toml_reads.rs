@@ -360,6 +360,8 @@ fn no_toml_edit_document_is_parsed_outside_toml_text() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    // The rules of the files, which hold the strict read of `toml_text`.
+    rust_files(&root.join("../settings/src"), &mut files);
     // The command line of the binary, whose commands each have a file of their own below `cli/`.
     files.push(root.join("../../tadoru/src/cli.rs"));
     rust_files(&root.join("../../tadoru/src/cli"), &mut files);
@@ -430,7 +432,7 @@ fn the_code_goes_on_past_a_test_module_of_its_own_file() {
 #[test]
 fn the_scan_reaches_the_code_after_the_test_modules_of_their_own_files() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let edit = fs::read_to_string(root.join("src/edit.rs")).expect("edit.rs");
+    let edit = fs::read_to_string(root.join("../settings/src/edit.rs")).expect("edit.rs");
     assert!(
         code_of(&edit).contains("fn check_known("),
         "the scan ends before the toml_edit code of edit.rs"

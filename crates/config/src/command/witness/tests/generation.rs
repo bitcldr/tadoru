@@ -1447,7 +1447,7 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
 /// Write a journal of zone `id` under the state root of `dir` that ends in a freeze at `serial`,
 /// as a zone deleted while frozen leaves it, with its row of the ledger in place.
 pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32) {
-    let zones = state_root(dir).join(crate::zones::DIR).join(id);
+    let zones = state_root(dir).join(crate::ZONES_DIR).join(id);
     std::fs::create_dir_all(&zones).unwrap();
     let mut bytes = Vec::new();
     zone::journal::Header {

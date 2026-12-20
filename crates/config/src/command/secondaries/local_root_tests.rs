@@ -203,11 +203,7 @@ fn a_change_of_the_settings_of_a_local_root_lands() {
         manager.submit(command, at).map(|done| done.revision)
     };
     set("off", false, NOW + 10).expect("a change with no trace");
-    let place = dir
-        .path()
-        .join("state")
-        .join(crate::zones::DIR)
-        .join("root");
+    let place = dir.path().join("state").join(crate::ZONES_DIR).join("root");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(
         place.join(zone_store::journal::FILE),
@@ -360,7 +356,7 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
     let place = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test");
     let new = place.join("updates.jnl.new");
     std::fs::write(&new, b"a journal that a writer left").unwrap();
@@ -402,11 +398,7 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
 fn a_journal_that_does_not_read_holds_no_file_of_a_local_root() {
     let (dir, manager) = manager();
     write(&manager, "add-root", "root", LOCAL_ROOT).expect("one local root");
-    let place = dir
-        .path()
-        .join("state")
-        .join(crate::zones::DIR)
-        .join("root");
+    let place = dir.path().join("state").join(crate::ZONES_DIR).join("root");
     std::fs::create_dir_all(place.join(zone_store::journal::FILE)).unwrap();
     // The process before its first replay, as the pass of a start finds it.
     manager

@@ -363,7 +363,7 @@ fn a_start_deletes_the_copies_of_zones_that_left_and_the_temporary_files() {
     copy_left(&state_root, &left, &copy_of(3, ""), (NOW, true));
     assert!(checked_path(&state_root, &left).exists());
     let stray = state_root
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("copy-test")
         .join(".secondary.zone.1.2.tmp");
     std::fs::write(&stray, "cut short").unwrap();

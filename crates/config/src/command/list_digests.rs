@@ -265,6 +265,7 @@ fn one_file_read_twice_and_a_file_in_another_case() {
 /// `.local-list`. The check of that revision refuses it with the words of the manual. The way
 /// through then works: a change of `path` on top of it is taken, and the renamed file, written by
 /// hand, is the next revision, whose source has its digest.
+#[cfg(debug_assertions)]
 #[test]
 fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
     let (dir, manager) = manager();
@@ -314,6 +315,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
 
 /// A rollback to a revision of the build before, whose source names `.local-list`, is refused with
 /// words that say to choose another revision, not to rename a file that no revision holds.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
     let (_dir, manager) = manager();
@@ -349,6 +351,7 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
 /// A rollback to a revision whose source names its list file in another case, as a build before the
 /// refusal wrote it, says to choose another revision or to change `path` in a new one: the revision
 /// cannot change.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
     let (_dir, manager) = manager();

@@ -30,7 +30,7 @@ fn frozen_node() -> tempfile::TempDir {
 /// The journal of `lab.test` in `dir`.
 fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("lab-test")
         .join(zone_store::journal::FILE)
 }

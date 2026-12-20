@@ -105,7 +105,7 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == id.as_str());
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-        let bytes = read_synced(&self.roots.state.path.join(crate::zones::DIR), id);
+        let bytes = read_synced(&self.roots.state.path.join(crate::ZONES_DIR), id);
         let reading = match &bytes {
             Ok(Some(bytes)) => Some(zone::journal::outline(bytes)),
             _ => None,
@@ -233,7 +233,7 @@ fn read_synced(zones: &std::path::Path, id: &zone::ZoneId) -> Result<Option<Vec<
 /// Whether `record` holds zone `id`: its marks name the zone, it lists the zone as unmarked, or it
 /// holds a file of the directory of the zone.
 fn holds_zone(record: &crate::ConfigGeneration, id: &zone::ZoneId) -> bool {
-    let directory = std::path::Path::new(crate::zones::DIR).join(id.as_str());
+    let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
     record
         .journals
         .iter()

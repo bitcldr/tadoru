@@ -48,7 +48,7 @@ pub(super) fn edit_lab(manager: &ConfigManager, serial: u32, host: u8, now: i64)
 /// The serials before and after each transaction of the journal of `lab-test` in `dir`.
 #[cfg(debug_assertions)]
 pub(super) fn lab_transactions(dir: &tempfile::TempDir) -> Vec<(u32, u32)> {
-    let zones = state_root(dir).join(crate::zones::DIR);
+    let zones = state_root(dir).join(crate::ZONES_DIR);
     match zone_store::journal::Journal::open_reading(
         &zones,
         &zone::ZoneId::new("lab-test").unwrap(),

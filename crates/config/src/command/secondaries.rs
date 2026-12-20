@@ -128,7 +128,7 @@ impl ConfigManager {
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(None);
         };
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         let Some(bytes) = self.file_of(revision, &meta)? else {
@@ -187,7 +187,7 @@ impl ConfigManager {
                 .as_ref()
                 .is_some_and(|local| local.id() == id)
         });
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         let running = matches!(
@@ -213,7 +213,7 @@ impl ConfigManager {
         self.roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META)
     }

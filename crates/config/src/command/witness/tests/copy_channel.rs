@@ -222,6 +222,7 @@ fn a_publish_that_unwinds_in_its_commit_leaves_the_zone_denied() {
 /// A publish that unwinds after `Live` took its revision, here in the step after the store, has
 /// that revision in force: its note runs, so the zone that it makes plain again is settled, and a
 /// try that reads its book gets the turn of its cell. Break: an unwound publish never notes.
+#[cfg(debug_assertions)]
 #[test]
 fn a_publish_that_unwinds_after_its_store_settles_the_zone() {
     let (_dir, manager, live) = secondary();
@@ -231,8 +232,7 @@ fn a_publish_that_unwinds_after_its_store_settles_the_zone() {
         meta_of("tls://192.0.2.53", ""),
         NOW + 200,
     );
-    *live.after_store.0.lock().unwrap() =
-        Some(Box::new(|| panic!("a step after the store that panics")));
+    live.set_after_store_for_tests(Box::new(|| panic!("a step after the store that panics")));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         generation(&manager, "to-plain", meta_of("192.0.2.53", ""), NOW + 300);
     }));
@@ -247,12 +247,13 @@ fn a_publish_that_unwinds_after_its_store_settles_the_zone() {
 /// `copy.test` goes back, a try that read it before passes its gate again, and a fresh try gets the
 /// same turn. The same switch then moves the turn, as the notes still hold the plain revision.
 /// Break: a publish that unwound before its activation leaves the zone denied.
+#[cfg(debug_assertions)]
 #[test]
 fn a_publish_that_unwinds_before_its_activation_gives_the_turn_back() {
     let (_dir, manager, live) = secondary();
     let (turn, cell) = turn_of(&manager, &live);
     let before = live.revision();
-    *live.before_activate.0.lock().unwrap() = Some(Box::new(|| {
+    live.set_before_activate_for_tests(Box::new(|| {
         panic!("a step before the activation that panics")
     }));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -294,6 +295,7 @@ fn a_publish_that_unwinds_before_its_activation_gives_the_turn_back() {
 /// query path can still serve the first one: a fresh try is denied. A publish that works settles
 /// the zone, and a switch back to plain gives a fresh try the turn of its cell again. Break: the
 /// unwind before the activation settles a zone that an earlier unwind left unsettled.
+#[cfg(debug_assertions)]
 #[test]
 fn a_second_unwind_keeps_the_zone_that_the_first_left_unsettled() {
     let (dir, manager, _live) = secondary();
@@ -302,7 +304,7 @@ fn a_second_unwind_keeps_the_zone_that_the_first_left_unsettled() {
     let (turn, cell) = turn_of(&manager, &live);
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     unwound(&manager, "to-tls", "tls://192.0.2.53", "", NOW + 200);
-    *live.before_activate.0.lock().unwrap() = Some(Box::new(|| {
+    live.set_before_activate_for_tests(Box::new(|| {
         panic!("a step before the activation that panics")
     }));
     unwound(&manager, "to-tls-again", "tls://192.0.2.53", "", NOW + 300);
@@ -347,13 +349,13 @@ fn an_unwind_before_any_read_leaves_the_zone_unsettled() {
 /// A publish that unwinds after `Live` took its switch of `copy.test` to TLS has that revision in
 /// force. A plain try that read its turn before it fails its gate, and a fresh try that follows the
 /// plain revision is denied. Break: the unwind after the store puts the turns back.
+#[cfg(debug_assertions)]
 #[test]
 fn a_switch_that_unwinds_after_its_store_stops_the_plain_tries() {
     let (_dir, manager, live) = secondary();
     let followed = live.snapshot();
     let (turn, cell) = turn_of(&manager, &live);
-    *live.after_store.0.lock().unwrap() =
-        Some(Box::new(|| panic!("a step after the store that panics")));
+    live.set_after_store_for_tests(Box::new(|| panic!("a step after the store that panics")));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         generation(
             &manager,
@@ -380,14 +382,14 @@ fn a_switch_that_unwinds_after_its_store_stops_the_plain_tries() {
 /// zone as a publish that works does, so its book has a generation and a try can read it, and the
 /// readers of revisions wake. Breaks: the unwind after the store notes the channels alone; the wake
 /// comes after the step that unwinds.
+#[cfg(debug_assertions)]
 #[test]
 fn a_secondary_that_a_publish_adds_before_it_unwinds_can_refresh() {
     let (_dir, manager, live) = secondary();
     let _ = turn_of(&manager, &live);
     let mut revisions = live.changed();
     let _ = revisions.borrow_and_update();
-    *live.after_store.0.lock().unwrap() =
-        Some(Box::new(|| panic!("a step after the store that panics")));
+    live.set_after_store_for_tests(Box::new(|| panic!("a step after the store that panics")));
     let added = Payload::CreateFile {
         path: std::path::PathBuf::from("zones/new-test/zone.toml"),
         content: String::from(
@@ -410,6 +412,7 @@ fn a_secondary_that_a_publish_adds_before_it_unwinds_can_refresh() {
 }
 
 /// The book of the secondary `id` as a try of it reads it now: its turn and its cell.
+#[cfg(debug_assertions)]
 fn turn_of_zone(manager: &ConfigManager, live: &Live, id: &zone::ZoneId) -> (u64, ChannelTurn) {
     let book = manager
         .zones()
@@ -419,6 +422,7 @@ fn turn_of_zone(manager: &ConfigManager, live: &Live, id: &zone::ZoneId) -> (u64
 }
 
 /// The `zone.toml` of the secondary `other.test` with `primaries`.
+#[cfg(debug_assertions)]
 fn other_meta(primaries: &str) -> (std::path::PathBuf, String) {
     (
         std::path::PathBuf::from("zones/other-test/zone.toml"),
@@ -431,6 +435,7 @@ fn other_meta(primaries: &str) -> (std::path::PathBuf, String) {
 /// `copy.test` stays denied, and `other.test`, which only this publish marked, gets its turn back,
 /// so a plain try of it that read the turn before passes its gate, and a fresh try is not denied.
 /// Break: each move records whether any zone was unsettled, in place of its own zone.
+#[cfg(debug_assertions)]
 #[test]
 fn an_unwind_before_the_activation_settles_only_the_zones_that_it_marked() {
     let (dir, manager, _live) = secondary();
@@ -454,7 +459,7 @@ fn an_unwind_before_the_activation_settles_only_the_zones_that_it_marked() {
         other_turn,
         "the first unwind moved the sibling"
     );
-    *live.before_activate.0.lock().unwrap() = Some(Box::new(|| {
+    live.set_before_activate_for_tests(Box::new(|| {
         panic!("a step before the activation that panics")
     }));
     let (path, content) = other_meta("tls://192.0.2.54");

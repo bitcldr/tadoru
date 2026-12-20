@@ -882,7 +882,7 @@ fn the_bases_follow_two_cuts_and_a_journal_of_a_header() {
     cut(second, first, 2);
     cut(third, second, 4);
     // The current journal is in its file alone, a cut of the third at 5.
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     std::fs::remove_file(crate::command::journal::updates::tests::journal(&dir)).unwrap();
     let header = zone::journal::Header {
         zone: zone::ZoneId::new("example-test").unwrap(),
@@ -1008,7 +1008,7 @@ fn header_only(
     journal: [u8; 16],
     replacement: Option<zone::journal::Replacement>,
 ) {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     std::fs::remove_file(crate::command::journal::updates::tests::journal(dir)).unwrap();
     let header = zone::journal::Header {
         zone: zone::ZoneId::new(zone).unwrap(),
@@ -1055,7 +1055,7 @@ fn a_journal_that_cannot_be_looked_at_holds_the_change_back() {
     let directory = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test");
     let mode = |mode| {
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -1627,11 +1627,8 @@ fn a_listed_zone_and_a_lost_journal_are_stored() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    zone_store::journal::Journal::create(
-        &dir.path().join("state").join(crate::zones::DIR),
-        &header,
-    )
-    .unwrap();
+    zone_store::journal::Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header)
+        .unwrap();
     generation(
         &manager,
         "note",
@@ -1809,7 +1806,7 @@ fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
     );
     let answered = answer(&manager, &submission("example-test", "k1", None, "op"), 110);
     assert!(landed(&answered), "{answered:?}");
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let example = zone::ZoneId::new("example-test").unwrap();
     let (_, reading) = zone_store::journal::Journal::open(&zones, &example).unwrap();
     assert_eq!(
@@ -1848,7 +1845,7 @@ fn a_kept_command_of_the_key_stops_no_remake() {
             Revision::new(revision),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     drop(manager);
@@ -1897,7 +1894,7 @@ fn an_unreadable_zone_holds_back_every_record_change() {
         ),
     ]);
     generation(&manager, "other", other, 100);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     std::fs::create_dir_all(zones.join("other-test")).unwrap();
     manager
         .control
@@ -3493,7 +3490,7 @@ fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
         &applied.change,
     )
     .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut file, _) = zone_store::journal::Journal::open(&zones, &id).unwrap();
     file.append(&frame).unwrap();
     drop(file);
@@ -4096,7 +4093,7 @@ fn a_journal_at_the_highest_sequence_takes_no_change() {
             state::FreezeRead::Unread,
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     std::fs::remove_file(journal(&dir)).unwrap();
     let header = zone::journal::Header {
         zone: zone::ZoneId::new("example-test").unwrap(),

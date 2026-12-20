@@ -85,7 +85,7 @@ fn an_update_is_journaled_published_and_makes_no_revision() {
     assert_eq!(done, UpdateDone::Applied);
     assert!(holds_new(&live), "the live pointer holds the new record");
 
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) =
         Journal::open_reading(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
     assert_eq!(reading.transactions.len(), 1);
@@ -176,7 +176,7 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
         .expect_err("no such zone");
     assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
     assert!(!holds_new(&live));
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     assert!(
         !zones.join("example-test").join(FILE).exists(),
         "no journal was made"
@@ -288,7 +288,7 @@ fn a_refusal_of_the_journal_before_any_write_is_settled() {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
         for name in ["u1", "u2"] {
             let error = manager
                 .zones()
@@ -387,7 +387,7 @@ fn an_update_error_is_refused_or_failed_by_its_kind() {
 fn an_empty_journal_needs_no_first_revision() {
     let (dir, manager, _live) = serving();
     drop(manager);
-    let zones_dir = dir.path().join("state").join(crate::zones::DIR);
+    let zones_dir = dir.path().join("state").join(crate::ZONES_DIR);
     let header = Header {
         zone: example_test(),
         id: new_id(),
@@ -505,7 +505,7 @@ fn a_listed_zone_is_refused_whatever_its_journal_holds() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     generation(&manager, "note", note(), 150);
     generation(&manager, "back", Payload::Rollback { to: 1 }, 160);
     let running = manager.generations.current().unwrap().unwrap();
@@ -681,7 +681,7 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
                 Revision::new(revision),
             )
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
         manager.control.record_in_place(header.id.octets()).unwrap();
         drop(manager);

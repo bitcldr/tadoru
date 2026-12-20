@@ -70,12 +70,7 @@ fn a_check_across_the_files_names_a_copy_by_its_directory_alone() {
     .unwrap();
     let server = refused(&root.join(crate::server::FILE));
     assert_eq!(server.names(&copies, &base, root), None);
-    let own = refused(
-        &root
-            .join(crate::zones::DIR)
-            .join("config")
-            .join("zone.toml"),
-    );
+    let own = refused(&root.join(crate::ZONES_DIR).join("config").join("zone.toml"));
     assert_eq!(own.names(&copies, &base, root), Some(1));
 }
 

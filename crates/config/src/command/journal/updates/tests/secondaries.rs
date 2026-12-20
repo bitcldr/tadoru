@@ -401,7 +401,7 @@ fn unreadable_journal_under_other(dir: &tempfile::TempDir) {
     let place = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("other-test");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join(FILE), b"a journal of a primary").unwrap();
@@ -511,7 +511,7 @@ fn a_generation_marks_no_journal_under_a_secondary() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     submitted(&manager, "other", other_secondary(), 300).expect("an edit of another zone");
     assert!(unmarked(&manager), "{:?}", running_record(&manager));
     let over = |live: &Live| {

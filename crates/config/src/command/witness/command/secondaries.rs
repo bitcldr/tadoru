@@ -371,7 +371,7 @@ pub(in crate::command) fn secondaries_in_generation(
     generation: &Path,
 ) -> Option<Vec<(ZoneId, Name<'static>)>> {
     let top = crate::walk::Directory::root(generation).ok()?;
-    let zones = match top.open(std::ffi::OsStr::new(crate::zones::DIR)) {
+    let zones = match top.open(std::ffi::OsStr::new(crate::ZONES_DIR)) {
         Ok(zones) => zones,
         Err(crate::walk::Refused::Missing(_)) => return Some(Vec::new()),
         Err(_) => return None,
@@ -384,7 +384,7 @@ pub(in crate::command) fn secondaries_in_generation(
         else {
             continue;
         };
-        let meta = Path::new(crate::zones::DIR)
+        let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         let Some(bytes) = zones

@@ -413,7 +413,7 @@ pub fn marks(
             out.unmarked.push(zone.as_str().to_string());
             continue;
         }
-        let meta = Path::new(crate::zones::DIR)
+        let meta = Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::META);
         let held =

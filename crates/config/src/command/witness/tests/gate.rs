@@ -229,7 +229,7 @@ fn a_zone_that_another_stop_holds_is_not_judged() {
         drop(store);
         if damaged {
             let path = state_root(&dir)
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join("lab-test")
                 .join(zone_store::journal::FILE);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

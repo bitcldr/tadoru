@@ -1294,7 +1294,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
     std::fs::remove_file(
         dir.path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("other-test")
             .join(FILE),
     )
@@ -1351,7 +1351,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
 fn bound_refuses_a_file_that_differs_from_its_chain() {
     let replace = |dir: &tempfile::TempDir, header: &Header| {
         std::fs::remove_file(journal(dir)).unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, header).unwrap());
     };
     // Another journal of the zone in place of the remake.
@@ -1403,7 +1403,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     let (mut changed, _) = reading.transactions.remove(0);
     changed.time += 1;
     replace(&dir, &header);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut rewritten, _) = Journal::open(&zones, &example_test()).unwrap();
     rewritten.append(&changed).unwrap();
     drop(rewritten);

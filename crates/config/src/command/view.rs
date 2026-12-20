@@ -126,7 +126,7 @@ fn inputs_of(record: &crate::ConfigGeneration) -> BTreeMap<zone::ZoneId, Inputs>
         let (Some(first), Some(dir)) = (parts.next(), parts.next()) else {
             continue;
         };
-        if first.as_os_str() != crate::zones::DIR {
+        if first.as_os_str() != crate::ZONES_DIR {
             continue;
         }
         let Some(id) = dir

@@ -63,12 +63,12 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/acme/src/order.rs", 1135),
     ("crates/acme/src/run.rs", 1161),
     ("crates/acme/src/task.rs", 1325),
-    ("crates/config/src/blocking.rs", 1467),
-    ("crates/config/src/clients.rs", 1034),
-    ("crates/config/src/cross_file.rs", 2809),
-    ("crates/config/src/node.rs", 3400),
-    ("crates/config/src/server.rs", 2287),
-    ("crates/config/src/zones.rs", 3049),
+    ("crates/settings/src/blocking.rs", 1467),
+    ("crates/settings/src/clients.rs", 1034),
+    ("crates/settings/src/cross_file.rs", 2809),
+    ("crates/settings/src/node.rs", 3400),
+    ("crates/settings/src/server.rs", 2287),
+    ("crates/settings/src/zones.rs", 3049),
 ];
 
 /// The repository root, one folder above the crate `tadoru`.

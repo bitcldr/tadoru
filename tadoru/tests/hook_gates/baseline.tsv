@@ -558,12 +558,6 @@ finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(not
 finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(test): if VANISH_LISTING.with
 finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(test): if VANISH_STORE.with
 finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(test): let fails
-finding	b	crates/config/src/live.rs	-	a field under cfg(test): pub
-finding	b	crates/config/src/live.rs	-	a field under cfg(test): pub
-finding	b	crates/config/src/live.rs	new	a statement under cfg(test): after_store: AfterStore::default
-finding	b	crates/config/src/live.rs	new	a statement under cfg(test): before_activate: AfterStore::default
-finding	b	crates/config/src/live.rs	publish_after	a statement under cfg(test): if let Some
-finding	b	crates/config/src/live.rs	publish_after	a statement under cfg(test): if let Some
 finding	b	crates/config/src/walk.rs	reached	a statement under cfg(not(test)): let _
 finding	b	crates/config/src/walk.rs	reached	a statement under cfg(test): -
 finding	b	crates/config/src/walk.rs	sync_fails	a statement under cfg(not(test)): false
@@ -1159,6 +1153,12 @@ finding	b	crates/server/src/tickets.rs	now	a statement under cfg(test): let now
 finding	b	crates/server/src/tickets.rs	open_start	a statement under cfg(test): -
 finding	b	crates/server/src/tickets.rs	open_start	a statement under cfg(test): -
 finding	b	crates/server/src/tickets.rs	seal_start	a statement under cfg(test): if sealed.is_some
+finding	b	crates/settings/src/live.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): pub
+finding	b	crates/settings/src/live.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): pub
+finding	b	crates/settings/src/live.rs	new	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): after_store: AfterStore::default
+finding	b	crates/settings/src/live.rs	new	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): before_activate: AfterStore::default
+finding	b	crates/settings/src/live.rs	publish_after	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
+finding	b	crates/settings/src/live.rs	publish_after	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
 finding	b	crates/sqlite-base/src/open.rs	open_with	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): seen::record
 finding	b	crates/sqlite-base/src/open.rs	statx_identity	a statement under cfg(test): if let Some
 finding	b	crates/sqlite-base/src/part/file.rs	open_checked	a statement under cfg(test): tests::after_the_first_read
@@ -1469,7 +1469,6 @@ finding	c	crates/api/src/tsig_keys.rs	-	thread_local!
 finding	c	crates/api/src/zone_consumer.rs	-	thread_local!
 finding	c	crates/api/src/zone_records.rs	-	thread_local!
 finding	c	crates/api/src/zone_records/import.rs	-	thread_local!
-finding	c	crates/config/src/blocking.rs	-	thread_local!
 finding	c	crates/config/src/command.rs	-	thread_local!
 finding	c	crates/config/src/command.rs	-	thread_local!
 finding	c	crates/config/src/command.rs	-	thread_local!
@@ -1518,12 +1517,10 @@ finding	c	crates/config/src/command/zone_files/room.rs	-	thread_local!
 finding	c	crates/config/src/command/zone_files/thaw.rs	-	thread_local!
 finding	c	crates/config/src/command/zone_files/thaw.rs	-	thread_local!
 finding	c	crates/config/src/command/zone_files/thaw.rs	-	thread_local!
-finding	c	crates/config/src/cross_file/routes.rs	older_build	thread_local!
 finding	c	crates/config/src/gate.rs	-	thread_local!
 finding	c	crates/config/src/generation.rs	-	thread_local!
 finding	c	crates/config/src/generation.rs	-	thread_local!
 finding	c	crates/config/src/generation.rs	-	thread_local!
-finding	c	crates/config/src/node.rs	-	thread_local!
 finding	c	crates/config/src/walk.rs	-	thread_local!
 finding	c	crates/config/src/walk.rs	-	thread_local!
 finding	c	crates/config/src/watcher/pending.rs	-	thread_local!
@@ -1536,6 +1533,9 @@ finding	c	crates/query-log/src/lib.rs	-	thread_local!
 finding	c	crates/query-log/src/reads/body.rs	-	thread_local!
 finding	c	crates/resolver/src/dns_client/doh.rs	-	thread_local!
 finding	c	crates/resolver/src/dns_client/h3.rs	-	thread_local!
+finding	c	crates/settings/src/blocking.rs	-	thread_local!
+finding	c	crates/settings/src/cross_file/routes.rs	older_build	thread_local!
+finding	c	crates/settings/src/node.rs	-	thread_local!
 finding	c	crates/sqlite-base/src/open.rs	-	thread_local!
 finding	c	crates/sqlite-base/src/open.rs	seen	thread_local!
 finding	c	crates/sqlite-base/src/write.rs	-	thread_local!
@@ -1588,9 +1588,6 @@ finding	f	crates/query-log/src/part.rs	redactions_of	hooks::decoded(.. decoded.g
 finding	f	crates/query-log/src/reads/walk.rs	decode	hooks::decoded(.. self.reads.tree.path() ..)
 finding	f	crates/query-log/src/rollup/gone.rs	question_hours	hooks::fail_read(.. &tree.path().join(path) ..)
 finding	g	crates/config/src/atomic.rs	-	fn write_bytes under any(test, not(unix)) outside a module hooks
-finding	g	crates/config/src/blocking.rs	-	fn skipped_paths_taken under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/blocking.rs	-	fn skipped_paths_taken under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
-finding	g	crates/config/src/blocking.rs	-	fn without_list_path_refusals under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command.rs	-	enum CrashBefore under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command.rs	-	fn admit_any_count_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
 finding	g	crates/config/src/command.rs	-	fn admit_any_count_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1703,12 +1700,6 @@ finding	g	crates/config/src/command/zone_files/room.rs	-	fn set_text_bound_for_t
 finding	g	crates/config/src/command/zone_files/thaw.rs	-	fn fail_next_thaw_append_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
 finding	g	crates/config/src/command/zone_files/thaw.rs	-	fn fail_next_thaw_append_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command/zone_files/thaw.rs	-	fn replace_journal_for_a_test under test outside a module hooks
-finding	g	crates/config/src/cross_file.rs	-	use routes under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/cross_file/routes.rs	-	fn take_onion_as_an_older_build_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/config/src/cross_file/routes.rs	-	fn take_onion_as_an_older_build_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/cross_file/routes.rs	older_build	fn on under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/cross_file/routes.rs	older_build	fn on under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
-finding	g	crates/config/src/cross_file/routes.rs	older_build	fn set under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_for_tests under test outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under debug_assertions outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under not(debug_assertions) outside a module hooks
@@ -1716,7 +1707,7 @@ finding	g	crates/config/src/generation.rs	-	impl Drop under test outside a modul
 finding	g	crates/config/src/generation.rs	-	impl ListingHook under test outside a module hooks
 finding	g	crates/config/src/generation.rs	-	struct ListingHook under test outside a module hooks
 finding	g	crates/config/src/generation.rs	-	type PointerHook under test outside a module hooks
-finding	g	crates/config/src/lib.rs	-	use blocking under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/config/src/lib.rs	-	use blocking under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
@@ -1726,17 +1717,8 @@ finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, fea
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/lib.rs	-	use cross_file under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/config/src/lib.rs	-	use cross_file under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use node under all(debug_assertions, feature = "test-support") outside a module hooks
-finding	g	crates/config/src/live.rs	-	fn publish_held_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/config/src/live.rs	-	fn publish_held_for_tests under any(test, all(feature = "test-support", debug_assertions)) outside a module hooks
-finding	g	crates/config/src/live.rs	-	impl std under test outside a module hooks
-finding	g	crates/config/src/live.rs	-	struct AfterStore under test outside a module hooks
-finding	g	crates/config/src/node.rs	-	fn whole_family_unchecked under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/node.rs	-	fn whole_family_unchecked under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
-finding	g	crates/config/src/node.rs	-	fn with_telemetry under test outside a module hooks
-finding	g	crates/config/src/node.rs	-	fn without_whole_family_refusal under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/config/src/node.rs	-	fn without_whole_family_refusal under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/roots.rs	-	fn file_with_an_acl under any(target_os = "macos", all(test, unix)) outside a module hooks
 finding	g	crates/config/src/roots.rs	-	fn moved_file under any(target_os = "macos", all(test, unix)) outside a module hooks
 finding	g	crates/config/src/roots.rs	-	fn refuse_an_acl_with under any(target_os = "macos", all(test, unix)) outside a module hooks
@@ -1751,6 +1733,30 @@ finding	g	crates/config/src/walk.rs	-	fn hook under test outside a module hooks
 finding	g	crates/config/src/walk.rs	-	impl Drop under test outside a module hooks
 finding	g	crates/config/src/walk.rs	-	struct Hooked under test outside a module hooks
 finding	g	crates/config/src/walk.rs	-	type Hook under test outside a module hooks
+finding	g	crates/settings/src/blocking.rs	-	fn skipped_paths_taken under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/blocking.rs	-	fn skipped_paths_taken under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
+finding	g	crates/settings/src/blocking.rs	-	fn without_list_path_refusals under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/cross_file.rs	-	use routes under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/cross_file/routes.rs	-	fn take_onion_as_an_older_build_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
+finding	g	crates/settings/src/cross_file/routes.rs	-	fn take_onion_as_an_older_build_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/cross_file/routes.rs	older_build	fn on under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/cross_file/routes.rs	older_build	fn on under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
+finding	g	crates/settings/src/cross_file/routes.rs	older_build	fn set under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/lib.rs	-	use blocking under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/lib.rs	-	use cross_file under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/lib.rs	-	use node under all(debug_assertions, feature = "test-support") outside a module hooks
+finding	g	crates/settings/src/live.rs	-	fn publish_held_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
+finding	g	crates/settings/src/live.rs	-	fn publish_held_for_tests under any(test, all(feature = "test-support", debug_assertions)) outside a module hooks
+finding	g	crates/settings/src/live.rs	-	fn set_after_store_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
+finding	g	crates/settings/src/live.rs	-	fn set_after_store_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/live.rs	-	fn set_before_activate_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
+finding	g	crates/settings/src/live.rs	-	fn set_before_activate_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/live.rs	-	impl std under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/live.rs	-	struct AfterStore under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/node.rs	-	fn whole_family_unchecked under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/settings/src/node.rs	-	fn whole_family_unchecked under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
+finding	g	crates/settings/src/node.rs	-	fn without_whole_family_refusal under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
+finding	g	crates/settings/src/node.rs	-	fn without_whole_family_refusal under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 call	crates/config/src/command.rs	admit_files	max_files	-
 call	crates/config/src/command.rs	admit_restored	max_files	-
 call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	refused	any(test, all(debug_assertions, feature = "test-support"))
@@ -1939,9 +1945,6 @@ call	crates/zone-store/src/zone_clock/file.rs	write	crashed	all(any(test, all(de
 call	crates/zone-store/src/zone_clock/shared.rs	new	no_wait	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/zone_clock/shared.rs	resume	before_lock	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 gated	crates/config/src/atomic.rs	atomic::write_bytes	fn	any(test, not(unix))
-gated	crates/config/src/blocking.rs	blocking::skipped_paths_taken	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/blocking.rs	blocking::skipped_paths_taken	fn	not(any(test, all(debug_assertions, feature = "test-support")))
-gated	crates/config/src/blocking.rs	blocking::without_list_path_refusals	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/command.rs	command::CrashBefore	enum	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/command.rs	command::PlaceOfText	type	test
 gated	crates/config/src/command.rs	command::Step	type	test
@@ -2054,12 +2057,6 @@ gated	crates/config/src/command/zone_files/room.rs	command::zone_files::room::se
 gated	crates/config/src/command/zone_files/thaw.rs	command::zone_files::thaw::fail_next_thaw_append_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
 gated	crates/config/src/command/zone_files/thaw.rs	command::zone_files::thaw::fail_next_thaw_append_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/command/zone_files/thaw.rs	command::zone_files::thaw::replace_journal_for_a_test	fn	test
-gated	crates/config/src/cross_file.rs	cross_file::routes	use	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::on	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::on	fn	not(any(test, all(debug_assertions, feature = "test-support")))
-gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::set	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/cross_file/routes.rs	cross_file::routes::take_onion_as_an_older_build_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/config/src/cross_file/routes.rs	cross_file::routes::take_onion_as_an_older_build_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/gate.rs	gate::held_for_tests	fn	test
 gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	debug_assertions
 gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	not(debug_assertions)
@@ -2067,7 +2064,7 @@ gated	crates/config/src/generation.rs	generation::Drop	impl	test
 gated	crates/config/src/generation.rs	generation::ListingHook	impl	test
 gated	crates/config/src/generation.rs	generation::ListingHook	struct	test
 gated	crates/config/src/generation.rs	generation::PointerHook	type	test
-gated	crates/config/src/lib.rs	blocking	use	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/config/src/lib.rs	blocking	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
@@ -2077,17 +2074,8 @@ gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/lib.rs	cross_file	use	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/config/src/lib.rs	cross_file	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	node	use	all(debug_assertions, feature = "test-support")
-gated	crates/config/src/live.rs	live::AfterStore	struct	test
-gated	crates/config/src/live.rs	live::publish_held_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/config/src/live.rs	live::publish_held_for_tests	fn	any(test, all(feature = "test-support", debug_assertions))
-gated	crates/config/src/live.rs	live::std	impl	test
-gated	crates/config/src/node.rs	node::whole_family_unchecked	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/node.rs	node::whole_family_unchecked	fn	not(any(test, all(debug_assertions, feature = "test-support")))
-gated	crates/config/src/node.rs	node::with_telemetry	fn	test
-gated	crates/config/src/node.rs	node::without_whole_family_refusal	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/config/src/node.rs	node::without_whole_family_refusal	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/roots.rs	roots::Identity	impl	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::Identity	struct	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::file_with_an_acl	fn	any(target_os = "macos", all(test, unix))
@@ -2102,6 +2090,30 @@ gated	crates/config/src/walk.rs	walk::Hooked	struct	test
 gated	crates/config/src/walk.rs	walk::fail_next_sync	fn	test
 gated	crates/config/src/walk.rs	walk::fail_sync_after	fn	test
 gated	crates/config/src/walk.rs	walk::hook	fn	test
+gated	crates/settings/src/blocking.rs	blocking::skipped_paths_taken	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/blocking.rs	blocking::skipped_paths_taken	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+gated	crates/settings/src/blocking.rs	blocking::without_list_path_refusals	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/cross_file.rs	cross_file::routes	use	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/cross_file/routes.rs	cross_file::routes::older_build::on	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/cross_file/routes.rs	cross_file::routes::older_build::on	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+gated	crates/settings/src/cross_file/routes.rs	cross_file::routes::older_build::set	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/cross_file/routes.rs	cross_file::routes::take_onion_as_an_older_build_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
+gated	crates/settings/src/cross_file/routes.rs	cross_file::routes::take_onion_as_an_older_build_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/lib.rs	blocking	use	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/lib.rs	cross_file	use	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/lib.rs	node	use	all(debug_assertions, feature = "test-support")
+gated	crates/settings/src/live.rs	live::AfterStore	struct	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/live.rs	live::publish_held_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
+gated	crates/settings/src/live.rs	live::publish_held_for_tests	fn	any(test, all(feature = "test-support", debug_assertions))
+gated	crates/settings/src/live.rs	live::set_after_store_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
+gated	crates/settings/src/live.rs	live::set_after_store_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/live.rs	live::set_before_activate_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
+gated	crates/settings/src/live.rs	live::set_before_activate_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/live.rs	live::std	impl	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/node.rs	node::whole_family_unchecked	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/settings/src/node.rs	node::whole_family_unchecked	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+gated	crates/settings/src/node.rs	node::without_whole_family_refusal	fn	all(not(test), not(debug_assertions), feature = "test-support")
+gated	crates/settings/src/node.rs	node::without_whole_family_refusal	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/state/src/auth.rs	auth::older	mod	any(test, feature = "test-support")
 gated	crates/state/src/auth/hooks.rs	auth::hooks::STOP_BEFORE_CUT	const	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/state/src/auth/hooks.rs	auth::hooks::after_publish_read	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)

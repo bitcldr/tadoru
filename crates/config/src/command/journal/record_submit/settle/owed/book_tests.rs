@@ -170,7 +170,7 @@ fn a_try_of_a_zone_that_a_generation_deleted() {
             ._dir
             .path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("example-test")
             .join(zone_store::journal::FILE);
         assert!(journal.exists(), "{case}: the generation keeps the journal");

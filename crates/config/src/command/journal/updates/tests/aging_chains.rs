@@ -155,7 +155,7 @@ pub(super) fn renumbered(
 /// mark holds another checksum. Gives the id of the journal.
 #[cfg(debug_assertions)]
 pub(super) fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: bool) -> [u8; 16] {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
     std::fs::remove_file(journal(dir)).unwrap();
     let mut again = Journal::create(&zones, &reading.header).unwrap();
@@ -176,7 +176,7 @@ pub(super) fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: 
 /// The frames of the journal of `dir`.
 #[cfg(debug_assertions)]
 pub(super) fn frames_of(dir: &tempfile::TempDir) -> Vec<Transaction> {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     reading
         .transactions
@@ -276,7 +276,7 @@ fn a_start_gives_the_times_of_the_journal() {
 
 /// The id of the journal of `example.test` in place.
 fn journal_id(dir: &tempfile::TempDir) -> [u8; 16] {
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     Journal::open(&zones, &example_test())
         .unwrap()
         .1

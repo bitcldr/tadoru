@@ -339,7 +339,7 @@ fn zone_of(path: &Path) -> Option<ZoneId> {
         return None;
     };
     let named = |part: std::path::Component<'_>, text: &str| part.as_os_str() == text;
-    if !named(dir, crate::zones::DIR) || !named(meta, crate::zones::META) {
+    if !named(dir, crate::ZONES_DIR) || !named(meta, crate::zones::META) {
         return None;
     }
     ZoneId::new(id.as_os_str().to_str()?).ok()

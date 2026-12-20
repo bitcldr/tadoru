@@ -31,7 +31,12 @@ use super::structure::{
 };
 
 /// The crates whose hooks the rules (e) and (g) read. Each sits in modules `hooks`.
-pub const HOOK_CRATES: [&str; 3] = ["crates/config", "crates/state", "crates/zone-store"];
+pub const HOOK_CRATES: [&str; 4] = [
+    "crates/config",
+    "crates/settings",
+    "crates/state",
+    "crates/zone-store",
+];
 
 /// Items outside a module `hooks` under a gate that names `test` or `debug_assertions`, which are
 /// no hook: the file as its path ends, the name of the item, and why.

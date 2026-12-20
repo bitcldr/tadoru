@@ -125,7 +125,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
             Revision::new(revision),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     drop(manager);
@@ -271,7 +271,7 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)

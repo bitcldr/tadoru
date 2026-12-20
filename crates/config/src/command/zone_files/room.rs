@@ -111,7 +111,7 @@ impl<'a> Index<'a> {
     }
 
     fn entry(&self, zone: &zone::ZoneId, name: &str) -> Option<&FileEntry> {
-        let path: PathBuf = Path::new(crate::zones::DIR).join(zone.as_str()).join(name);
+        let path: PathBuf = Path::new(crate::ZONES_DIR).join(zone.as_str()).join(name);
         self.files.get(path.as_path()).copied()
     }
 
@@ -633,7 +633,7 @@ impl crate::command::Locked<'_> {
         use sha2::Digest as _;
         let caps = self.room_caps();
         let path_of = |zone: &zone::ZoneId, name: &str| {
-            Path::new(crate::zones::DIR).join(zone.as_str()).join(name)
+            Path::new(crate::ZONES_DIR).join(zone.as_str()).join(name)
         };
         let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let file = |zone: &zone::ZoneId| {

@@ -223,7 +223,7 @@ pub(super) fn fail_next_converted() {
 fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
     match payload {
         Payload::Rollback { .. } => None,
-        Payload::Checkpoint { zone, .. } => Some(BTreeSet::from([Path::new(crate::zones::DIR)
+        Payload::Checkpoint { zone, .. } => Some(BTreeSet::from([Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::RECORDS)])),
         payload => {

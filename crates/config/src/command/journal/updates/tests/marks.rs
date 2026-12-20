@@ -13,7 +13,7 @@ use super::*;
 fn a_journal_of_a_zone_with_no_anchor_is_recorded_in_place_before_its_append() {
     for case in ["appended", "refused", "another zone"] {
         let (dir, manager, _live) = serving();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let header = Header {
             zone: example_test(),
             id: new_id(),
@@ -95,7 +95,7 @@ fn a_generation_keeps_an_unsettled_head() {
 fn a_rollback_over_a_ledger_that_cannot_answer_lists_a_missing_journal() {
     let (dir, manager, _live) = serving();
     generation(&manager, "n1", note_at("one"), 150);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     std::fs::create_dir_all(zones.join("example-test")).unwrap();
     manager
         .control
@@ -542,7 +542,7 @@ fn an_empty_journal_is_not_marked_where_the_ledger_cannot_be_read() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .control
         .lock_for_tests()
@@ -598,7 +598,7 @@ fn a_generation_while_a_journal_is_lost_keeps_the_anchor() {
             .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
         let anchor = crate::generation::JournalMark {
             journal: reading.header.id.octets(),
@@ -649,7 +649,7 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
     for (case, kept) in cases {
         let (dir, manager, _live) = serving();
         let revision = manager.generations.current().unwrap().unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let header = Header {
             zone: example_test(),
             id: new_id(),
@@ -756,7 +756,7 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
 fn a_ledger_that_cannot_answer_lists_a_zone_with_a_missing_journal() {
     for directory in [true, false] {
         let (dir, manager, _live) = serving();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         if directory {
             std::fs::create_dir_all(zones.join("example-test")).unwrap();
         }
@@ -833,7 +833,7 @@ fn a_counting_mark_that_the_journal_does_not_hold_stops_the_zone() {
     let (mut changed, _) = reading.transactions.remove(0);
     changed.time += 1;
     std::fs::remove_file(&path).unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let mut rewritten = Journal::create(&zones, &header).unwrap();
     rewritten.append(&changed).unwrap();
     let (_manager, live, replayed) = restarted(&dir);
@@ -997,7 +997,7 @@ fn a_missing_marked_journal_that_is_not_lost_is_remade() {
             Revision::new(revision),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     generation(&manager, "note", note(), 250);
@@ -1015,7 +1015,7 @@ fn a_missing_marked_journal_that_is_not_lost_is_remade() {
         .unwrap();
     assert!(serves(&live, "a"));
     let (_, reading) = Journal::open(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &example_test(),
     )
     .unwrap();
@@ -1246,7 +1246,7 @@ fn a_witness_past_the_end_stops_a_journal_at_its_files() {
     crate::command::hand_edit::uncheck_hand_edits();
     let place_of = |dir: &tempfile::TempDir, sequence: u64| {
         let (_, reading) = Journal::open(
-            &dir.path().join("state").join(crate::zones::DIR),
+            &dir.path().join("state").join(crate::ZONES_DIR),
             &example_test(),
         )
         .unwrap();
@@ -1426,7 +1426,7 @@ fn damage_the_ledger_does_not_know_is_reported_as_damage() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
-    let zones_dir = dir.path().join("state").join(crate::zones::DIR);
+    let zones_dir = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut open, reading) = Journal::open_reading(&zones_dir, &example_test()).unwrap();
     let mut second = reading.transactions[0].0.clone();
     second.sequence = 2;
@@ -1460,7 +1460,7 @@ fn a_head_past_the_end_of_the_journal_stops_the_zone() {
         .unwrap();
     drop(manager);
     let (_, reading) = Journal::open(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &example_test(),
     )
     .unwrap();
@@ -1510,7 +1510,7 @@ fn a_missing_journal_written_after_its_marks_is_lost() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     generation(&manager, "note", note(), 150);
     let running = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(running).unwrap().unwrap();
@@ -1665,7 +1665,7 @@ fn a_missing_empty_journal_that_the_marks_name_is_remade() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     generation(&manager, "note", note(), 150);
     std::fs::remove_file(journal(&dir)).unwrap();
     manager
@@ -1673,7 +1673,7 @@ fn a_missing_empty_journal_that_the_marks_name_is_remade() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let (_, reading) = Journal::open(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &example_test(),
     )
     .unwrap();
@@ -1744,7 +1744,7 @@ fn a_journal_that_lost_the_mark_of_its_revision_is_refused() {
         replacement: None,
     };
     Journal::create(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &header([1; 32]),
     )
     .unwrap();
@@ -1780,7 +1780,7 @@ fn a_short_header_in_an_unmarked_zone_holds_nothing() {
     journal_naming(&dir, "someone-else");
     let bytes = std::fs::read(journal(&dir)).unwrap();
     std::fs::write(journal(&dir), &bytes[..10]).unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let scan = journaled_commands(
         &zones,
         &wanted(&["u1"]),
@@ -1842,7 +1842,7 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
                 Revision::new(made_under),
             )
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let mut file = Journal::create(&zones, &header).unwrap();
         manager.control.record_in_place(journal_id).unwrap();
         file.append(&frame(1, "nobody")).unwrap();
@@ -1876,7 +1876,7 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
             UnixSeconds::new(400),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
     file.append(&frame(2, "u3")).unwrap();
     drop(file);
@@ -1894,7 +1894,7 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
 #[test]
 fn a_zone_that_stops_keeps_the_base_of_the_ledger() {
     let (dir, journal) = pruned_before_the_ledger();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
     // A change whose serial does not follow the zone, so its replay is refused.
     file.append(&Transaction {

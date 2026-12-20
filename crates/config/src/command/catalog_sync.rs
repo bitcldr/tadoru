@@ -770,7 +770,7 @@ impl Locked<'_> {
             ))
         })?;
         let recorded = |id: &ZoneId| -> Vec<PathBuf> {
-            let directory = Path::new(crate::zones::DIR).join(id.as_str());
+            let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
             parent
                 .manifest
                 .iter()
@@ -873,7 +873,7 @@ fn fresh_refusal(manager: &ConfigManager, id: &ZoneId, why: &str) -> CommandErro
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(id.as_str()),
         "zone",
         format!(
@@ -886,7 +886,7 @@ fn fresh_refusal(manager: &ConfigManager, id: &ZoneId, why: &str) -> CommandErro
 
 /// The path of the `zone.toml` of zone `id`.
 fn meta_of(id: &ZoneId) -> PathBuf {
-    Path::new(crate::zones::DIR)
+    Path::new(crate::ZONES_DIR)
         .join(id.as_str())
         .join(crate::zones::META)
 }

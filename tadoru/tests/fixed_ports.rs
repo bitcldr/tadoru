@@ -333,13 +333,13 @@ fn the_matcher_reads_binds_and_nothing_else() {
             "tadoru/tests/start.rs",
             "crates/front/src/listeners/tests/doors.rs",
             "crates/front/src/listeners/testing.rs",
-            "crates/config/tests/regressions.rs",
+            "crates/settings/tests/regressions.rs",
             "crates/api/src/tests.rs",
         ] {
             assert_eq!(faults(path, setting).len(), 1, "{path}: {setting}");
         }
         // The text of a file that is no test file is a parser sample, or a default.
-        assert!(faults("crates/config/src/defaults.rs", setting).is_empty());
+        assert!(faults("crates/settings/src/defaults.rs", setting).is_empty());
     }
     for clean in [
         r#"let socket = UdpSocket::bind("127.0.0.1:0").unwrap();"#,

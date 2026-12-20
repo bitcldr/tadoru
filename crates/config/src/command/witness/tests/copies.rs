@@ -313,7 +313,7 @@ pub(super) fn temporaries(manager: &ConfigManager) -> Vec<String> {
         .roots
         .state
         .path
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("copy-test");
     std::fs::read_dir(directory)
         .map(|entries| {

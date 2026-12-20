@@ -163,7 +163,7 @@ impl ConfigManager {
         id: &zone::ZoneId,
         keyed: bool,
     ) -> Option<bool> {
-        let meta = Path::new(crate::zones::DIR)
+        let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(crate::zones::META);
         let Some(entry) = parent.manifest.iter().find(|entry| entry.path == meta) else {
@@ -255,7 +255,7 @@ impl ConfigManager {
                 });
             }
         }
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         for TurnedOff { id, marked } in turns.off {
             let Some(head) = head_of(&id) else {
                 continue;
@@ -351,7 +351,7 @@ fn refusal(root: &Path, id: &zone::ZoneId, rule: Rule, problem: String) -> Comma
 
 /// The `zone.toml` of zone `id` in the config root `root`.
 fn meta_of(root: &Path, id: &zone::ZoneId) -> PathBuf {
-    root.join(crate::zones::DIR)
+    root.join(crate::ZONES_DIR)
         .join(id.as_str())
         .join(crate::zones::META)
 }

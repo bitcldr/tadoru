@@ -165,12 +165,12 @@ impl ConfigManager {
     ) -> Result<std::collections::BTreeMap<[u8; 16], zone::ZoneId>, crate::walk::Refused> {
         let mut headers = std::collections::BTreeMap::new();
         let top = crate::walk::Directory::root(&self.roots.state.path)?;
-        let zones = match top.open(std::ffi::OsStr::new(crate::zones::DIR)) {
+        let zones = match top.open(std::ffi::OsStr::new(crate::ZONES_DIR)) {
             Ok(zones) => zones,
             Err(crate::walk::Refused::Missing(_)) => return Ok(headers),
             Err(refused) => return Err(refused),
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         for name in zones.names()? {
             let name = name?;
             let Some(id) = name.to_str().and_then(|name| zone::ZoneId::new(name).ok()) else {

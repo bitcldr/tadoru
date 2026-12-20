@@ -263,7 +263,7 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
 /// Put a file in the place of the journal of zone `id` in the state root of `dir`: a trace of a
 /// journal under that id, whatever it holds.
 fn trace_under(dir: &tempfile::TempDir, id: &str) {
-    let place = dir.path().join("state").join(crate::zones::DIR).join(id);
+    let place = dir.path().join("state").join(crate::ZONES_DIR).join(id);
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(
         place.join(zone_store::journal::FILE),
@@ -298,7 +298,7 @@ fn a_catalog_at_an_id_with_a_journal_is_refused() {
     std::fs::remove_dir_all(
         dir.path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("catalog"),
     )
     .unwrap();
@@ -530,7 +530,7 @@ fn a_generation_stops_a_catalog_over_a_place_that_does_not_read() {
     let place = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("catalog")
         .join(zone_store::journal::FILE);
     std::fs::create_dir_all(&place).unwrap();

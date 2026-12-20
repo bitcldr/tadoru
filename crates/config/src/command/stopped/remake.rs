@@ -398,7 +398,7 @@ impl ConfigManager {
             .find(|marks| marks.zone == id.as_str())
             .cloned();
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         // Through held directories, so a named pipe at the place refuses the command at once.
         let bytes = zone_store::journal::held::read_in(&zones_dir, id)
             .map_err(|unread| JournalCommandError::of_place(id, &unread))?;
@@ -883,7 +883,7 @@ impl ConfigManager {
         last: u8,
     ) -> Result<[u8; 16], JournalCommandError> {
         let zone = &remake.zone;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let header = Header {
             zone: zone.clone(),
             id: zone_store::journal::new_id(),
@@ -928,7 +928,7 @@ impl ConfigManager {
         if last < 3 {
             return Ok(());
         }
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let directory = zones_dir.join(zone.as_str());
         let path = directory.join(FILE);
         if step_fails_for_a_test(3) {

@@ -289,7 +289,7 @@ impl ConfigManager {
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let reading = self
             .replay_one(
                 &zones_dir,
@@ -701,7 +701,7 @@ impl StoppedHandle<'_> {
             None => None,
         };
         let holds = |zone: &zone::ZoneId| {
-            let meta = std::path::Path::new(crate::zones::DIR)
+            let meta = std::path::Path::new(crate::ZONES_DIR)
                 .join(zone.as_str())
                 .join(crate::zones::META);
             record
@@ -814,7 +814,7 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(crate::zones::META),
         "freeze",
@@ -870,7 +870,7 @@ pub(crate) fn zone_of_path(path: &std::path::Path) -> Option<zone::ZoneId> {
             Some(std::path::Component::Normal(first)),
             Some(std::path::Component::Normal(id)),
             Some(_),
-        ) if first == crate::zones::DIR => zone::ZoneId::new(id.to_str()?).ok(),
+        ) if first == crate::ZONES_DIR => zone::ZoneId::new(id.to_str()?).ok(),
         _ => None,
     }
 }
@@ -957,7 +957,7 @@ impl<'m> Waiting<'m> {
     /// Whether zone `zone` is one that the revision holds.
     fn holds(&self, zone: &zone::ZoneId) -> bool {
         self.files.contains_key(
-            &std::path::Path::new(crate::zones::DIR)
+            &std::path::Path::new(crate::ZONES_DIR)
                 .join(zone.as_str())
                 .join(crate::zones::META),
         )
@@ -993,7 +993,7 @@ impl<'m> Waiting<'m> {
         let (Some(first), Some(second), None) = (steps.next(), steps.next(), steps.next()) else {
             return;
         };
-        if first.as_os_str() != std::ffi::OsStr::new(crate::zones::DIR) {
+        if first.as_os_str() != std::ffi::OsStr::new(crate::ZONES_DIR) {
             return;
         }
         if let Some(zone) = second
@@ -1057,7 +1057,7 @@ impl<'m> Waiting<'m> {
             if self.holds(&zone) {
                 continue;
             }
-            let directory = std::path::Path::new(crate::zones::DIR).join(zone.as_str());
+            let directory = std::path::Path::new(crate::ZONES_DIR).join(zone.as_str());
             let Ok(inside) = path.strip_prefix(&directory) else {
                 continue;
             };
@@ -1157,7 +1157,7 @@ impl<'m> Waiting<'m> {
                 if !self.held(&zone).waits() {
                     continue;
                 }
-                let directory = std::path::Path::new(crate::zones::DIR).join(zone.as_str());
+                let directory = std::path::Path::new(crate::ZONES_DIR).join(zone.as_str());
                 let mut frozen = Directory {
                     zone: Some(zone.clone()),
                     ..Directory::default()
@@ -1194,7 +1194,7 @@ pub(crate) fn directory_there(
     zone: &zone::ZoneId,
 ) -> std::io::Result<bool> {
     // Through held directories, so a link at `zones` is no look into another tree.
-    let relative = std::path::Path::new(crate::zones::DIR).join(zone.as_str());
+    let relative = std::path::Path::new(crate::ZONES_DIR).join(zone.as_str());
     crate::walk::there_below(root, &relative).map_err(|refused| match refused {
         crate::walk::Refused::Io(_, error) => error,
         other => std::io::Error::other(other.into_config("zones").to_string()),

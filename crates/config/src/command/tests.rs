@@ -2079,7 +2079,7 @@ fn a_generation_records_the_marks_of_each_journal() {
                 Revision::new(served),
             )
             .unwrap();
-        let zones_dir = state.join(crate::zones::DIR);
+        let zones_dir = state.join(crate::ZONES_DIR);
         let mut journal = Journal::create(&zones_dir, &header).unwrap();
         manager.control.record_in_place(header.id.octets()).unwrap();
         journal
@@ -2219,7 +2219,7 @@ fn a_generation_records_the_marks_of_each_journal() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     let mut broken = manager.recorded_generation(2).unwrap().unwrap();
     broken.revision = 9;
     manager
@@ -2245,7 +2245,7 @@ fn a_generation_records_the_marks_of_each_journal() {
     manager
         .submit(command("first", note("first")), 200)
         .unwrap();
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .submit(command("back", Payload::Rollback { to: 1 }), 300)
         .unwrap();

@@ -153,7 +153,7 @@ impl crate::command::Locked<'_> {
         // The zones whose `record_expiry` the command turns on or off, judged at their heads once
         // the journals replay below.
         let expiry_turns = self.expiry_turns(&command.payload, &checked, parent.as_ref(), files)?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
         // is lost under the parent is listed too. A restore submits `Payload::Adopt`

@@ -459,7 +459,7 @@ impl ConfigManager {
                 .roots
                 .state
                 .path
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join(id.as_str())
                 .join(zone_store::journal::FILE);
             // Only a file proven missing is no journal. Any other error of the disk can
@@ -473,7 +473,7 @@ impl ConfigManager {
                     ));
                 }
                 Ok(_) => match crate::command::prune::journal_prune::read_header(
-                    &self.roots.state.path.join(crate::zones::DIR),
+                    &self.roots.state.path.join(crate::ZONES_DIR),
                     id,
                 ) {
                     Some(header) if header.zone == *id => Some(header),

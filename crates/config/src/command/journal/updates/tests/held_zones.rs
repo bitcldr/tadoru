@@ -59,7 +59,7 @@ fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_r
     let other = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("other-test")
         .join(FILE);
     let whole = std::fs::read(&other).unwrap();
@@ -176,7 +176,7 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
     let directory = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("other-test");
     let mode = |mode| std::fs::Permissions::from_mode(mode);
     std::fs::set_permissions(&directory, mode(0o311)).unwrap();
@@ -591,7 +591,7 @@ fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
     let path = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("other-test")
         .join(FILE);
     let mut bytes = std::fs::read(&path).unwrap();
