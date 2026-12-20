@@ -20,6 +20,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "hook_gates/structure.rs"]
+mod structure;
+
 /// The features that open a hook.
 const FEATURES: [&str; 3] = ["test-support", "test-routes", "test-flight"];
 
@@ -669,4 +672,278 @@ fn a_real_gated_hook_is_still_found_beside_strings() {
         "const NOTE: &str = \"cfg(\";\n#[cfg(feature = \"test-support\")]\npub fn hook() {}\n";
     let found = predicates(source).expect("closed");
     assert_eq!(found, [(2, "feature = \"test-support\"".to_string())]);
+}
+
+/// A file is a test source by its place only under `tests/`, `benches/` or `examples/` right under
+/// the root of its crate, so a production file in a folder `tests` of `src` is read by the rules.
+/// Break: any path that holds `/tests/`.
+#[test]
+fn only_the_test_folders_of_a_crate_root_are_test_sources() {
+    assert!(structure::test_source(
+        "crates/state/tests/release_paths.rs"
+    ));
+    assert!(structure::test_source("tadoru/tests/hook_gates/rules.rs"));
+    assert!(structure::test_source("crates/query-log/benches/write.rs"));
+    assert!(structure::test_source("crates/zone/examples/read.rs"));
+    assert!(!structure::test_source(
+        "crates/config/src/command/tests/twin.rs"
+    ));
+    assert!(!structure::test_source(
+        "tadoru/src/cli/tests/restore_era.rs"
+    ));
+    assert!(!structure::test_source("crates/tests/src/lib.rs"));
+}
+
+/// The scan of one source: the items and their gates, a statement under a gate with the gates of
+/// its set on each of its attributes, the calls into the hooks through a nested module and
+/// through a name that a `use` binds, a cell, and the place of each.
+#[test]
+fn the_scan_reads_items_sites_cells_and_calls_with_their_places() {
+    let source = "#[cfg(any(test, all(debug_assertions, feature = \"x\")))]\nmod hooks {\n    \
+                  pub fn crash(_: u8) {}\n}\n\
+                  use hooks::stops;\n\
+                  fn a() {\n    #[cfg(test)]\n    #[allow(unused)]\n    let x = 1;\n    \
+                  hooks::stops::stop_at(&x);\n    stops::reached(1);\n    \
+                  thread_local! { static C: u8 = const { 0 }; }\n}\n";
+    let scanned = structure::scan(source);
+    let items: Vec<(&str, usize)> = scanned
+        .items
+        .iter()
+        .map(|item| (item.kind.as_str(), item.line))
+        .collect();
+    assert_eq!(items, [("mod", 2), ("fn", 3), ("use", 5), ("fn", 6)]);
+    let crash = &scanned.items[1];
+    assert!(crash.public && !crash.no_arguments);
+    assert!(scanned.items[3].no_arguments);
+    assert_eq!(scanned.items[2].header, "hooks::stops");
+    assert_eq!(
+        scanned.items[0].own[0].to_string(),
+        "any(test, all(debug_assertions, feature = \"x\"))"
+    );
+    let calls: Vec<(&str, usize, String)> = scanned
+        .calls
+        .iter()
+        .map(|call| {
+            (
+                call.name.as_str(),
+                call.line,
+                structure::place(&call.around),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("stop_at", 10, String::from("a")),
+            ("reached", 11, String::from("a"))
+        ]
+    );
+    assert_eq!(scanned.calls[0].arguments, [String::from("&x")]);
+    let sites: Vec<(usize, String, &str)> = scanned
+        .sites
+        .iter()
+        .map(|site| (site.line, site.gate.to_string(), site.kind))
+        .collect();
+    assert_eq!(sites, [(9, String::from("test"), "statement")]);
+    assert_eq!(structure::place(&scanned.sites[0].around), "a");
+    assert_eq!(scanned.sites[0].head, "let x");
+    let cells: Vec<usize> = scanned.cells.iter().map(|(line, _)| *line).collect();
+    assert_eq!(cells, [12]);
+    let silence = scanned
+        .attributes
+        .iter()
+        .find(|(attribute, _)| attribute.text == "allow(unused)")
+        .expect("the allow of the statement");
+    assert_eq!(silence.0.place, "a");
+    assert_eq!((silence.0.line, silence.0.inner), (8, false));
+    assert_eq!(
+        silence
+            .1
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [String::from("test")]
+    );
+}
+
+/// A predicate reads and prints back as it is written, and its value holds where `test` and
+/// `debug_assertions` are known: on in a test, on in a debug build with the feature, off in a
+/// release build.
+#[test]
+fn a_predicate_reads_prints_and_takes_its_value() {
+    let text = "any(test, all(debug_assertions, feature = \"x\"))";
+    let predicate = structure::Predicate::parse(text).expect("a predicate");
+    assert_eq!(predicate.to_string(), text);
+    assert_eq!(predicate.value(Some(true), None), Some(true));
+    assert_eq!(predicate.value(Some(false), Some(true)), None);
+    assert_eq!(predicate.value(Some(false), Some(false)), Some(false));
+    assert!(predicate.names_a_gate());
+    assert!(!structure::test_only(std::slice::from_ref(&predicate)));
+    assert!(!structure::in_release(std::slice::from_ref(&predicate)));
+    let not = structure::Predicate::parse("not(test)").expect("a predicate");
+    assert!(structure::in_release(&[not]));
+    assert!(structure::Predicate::parse("all(test").is_none());
+}
+
+/// The gate of a `mod` line reaches the file of the module, and through it each item there, so a
+/// file of tests is no production code and a file of hooks counts as one. The names of the modules
+/// above a file go with it.
+#[test]
+fn the_gate_of_a_mod_line_reaches_its_file() {
+    let root = std::env::temp_dir().join(format!("hook-gates-{}", std::process::id()));
+    let source = root.join("crates/x/src");
+    fs::create_dir_all(source.join("part")).expect("a directory");
+    fs::write(
+        source.join("lib.rs"),
+        "#[cfg(test)]\nmod hooks;\nmod part;\n#[cfg(test)]\nmod checks;\n",
+    )
+    .expect("lib.rs");
+    fs::write(source.join("hooks.rs"), "pub fn crash() {}\n").expect("hooks.rs");
+    fs::write(
+        source.join("checks.rs"),
+        "#![allow(dead_code)]\nfn unused() {}\n",
+    )
+    .expect("checks");
+    fs::write(
+        source.join("part.rs"),
+        "#[cfg(not(debug_assertions))]\nmod inner;\n",
+    )
+    .expect("part");
+    fs::write(source.join("part/inner.rs"), "fn a() {}\n").expect("inner");
+    let files = structure::tree(&root);
+    let gate = |name: &str| {
+        files
+            .iter()
+            .find(|file| file.shown.ends_with(name))
+            .map(|file| {
+                file.gates
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(gate("src/hooks.rs"), Some(vec![String::from("test")]));
+    assert_eq!(
+        gate("part/inner.rs"),
+        Some(vec![String::from("not(debug_assertions)")])
+    );
+    fs::remove_dir_all(&root).expect("the fixture goes");
+    let checks = files
+        .iter()
+        .find(|file| file.shown.ends_with("src/checks.rs"))
+        .expect("checks.rs");
+    assert_eq!(checks.modules, [String::from("checks")]);
+    assert_eq!(checks.krate(), "crates/x");
+    assert_eq!(checks.gates_of(&[], &[]), checks.gates);
+    let hooks = files
+        .iter()
+        .find(|file| file.shown.ends_with("src/hooks.rs"))
+        .expect("hooks.rs");
+    assert!(hooks.in_hooks(&[]) && !checks.in_hooks(&[]));
+    assert!(
+        !checks.test_tree,
+        "a file of src is no test source by its place"
+    );
+}
+
+/// A `cfg_attr` reads as its gate and the attributes that it puts on, and a silence is an `allow`
+/// or an `expect` of `dead_code` or of an `unused` lint, named as a whole lint.
+#[test]
+fn an_attribute_reads_its_cfg_attr_and_its_silence() {
+    let attribute = structure::Attribute {
+        text: String::from("cfg_attr(not(any(test, debug_assertions)), allow(dead_code))"),
+        line: 1,
+        inner: false,
+        place: String::from("-"),
+    };
+    let (gate, rest) = attribute.cfg_attr().expect("a cfg_attr");
+    assert_eq!(gate.to_string(), "not(any(test, debug_assertions))");
+    assert!(structure::silences(&rest));
+    assert!(structure::silences("expect(dead_code, reason = \"x\")"));
+    assert!(structure::silences("allow(unused_imports)"));
+    assert!(!structure::silences("allow(clippy::unwrap_used)"));
+    assert!(!structure::silences("allow(dead_codes)"));
+    assert!(!structure::silences("disallow(dead_code)"));
+}
+
+/// The tree of a `use` reads as flat paths, and each path through a local module `hooks` binds a
+/// name: of a part, or of the module where the path ends at it. A call through either name is a
+/// call into the hooks; a `use` that only a test builds, the definition of a function of that
+/// name, and a path or a `.` before it give none. Break: the tree of a `use` read as one path,
+/// which misses the grouped forms.
+#[test]
+fn a_use_binds_the_names_of_the_hooks_through_its_whole_tree() {
+    assert_eq!(
+        structure::use_paths("super::{Message, hooks::stops}"),
+        ["super::Message", "super::hooks::stops"]
+    );
+    assert_eq!(
+        structure::use_paths("a::{self, b::{c, d as e}}"),
+        ["a", "a::b::c", "a::b::d as e"]
+    );
+    let bound = |text: &str| structure::use_bindings(text);
+    assert_eq!(
+        bound("super::{Message, hooks::stops}"),
+        [(String::from("stops"), false)]
+    );
+    assert_eq!(bound("super::hooks as h"), [(String::from("h"), true)]);
+    assert_eq!(
+        bound("read::{WINDOW_BYTES, hooks as read_hooks}"),
+        [(String::from("read_hooks"), true)]
+    );
+    assert_eq!(bound("super::hooks"), [(String::from("hooks"), true)]);
+    assert!(bound("rusqlite::hooks::{AuthAction, Authorization}").is_empty());
+    assert!(bound("hooks::*").is_empty());
+    assert!(bound("super::test_hooks::open").is_empty());
+    let source = "use super::{Message, hooks::grouped};\nuse super::hooks as h;\n\
+                  fn a() {\n    grouped::at(1);\n    h::stops::reached(2);\n    \
+                  other::grouped::at(3);\n    x.grouped(4);\n}\n\
+                  fn grouped(_: u8) {}\n#[cfg(test)]\nuse hooks::only_tests;\n\
+                  fn b() {\n    only_tests(5);\n}\n";
+    let calls: Vec<(String, usize)> = structure::scan(source)
+        .calls
+        .iter()
+        .map(|call| (call.name.clone(), call.line))
+        .collect();
+    assert_eq!(
+        calls,
+        [(String::from("at"), 4), (String::from("reached"), 5)]
+    );
+}
+
+/// A hook taken as a value, and a call with a turbofish, are read as uses of the hooks: the value
+/// with no arguments, the call with its arguments. A type, a constant, a macro and the paths of a
+/// `use` are none. Breaks: a turbofish read as the end of the path; the values left out.
+#[test]
+fn a_hook_taken_as_a_value_or_called_through_a_turbofish_is_read() {
+    let source = "use hooks::stops::reached;\nfn b() {\n    spawn(hooks::max_files);\n    \
+                  items.for_each(hooks::stops::reached);\n    let f = hooks::x;\n    \
+                  hooks::free_room::free_of::<P>(path.clone());\n    \
+                  let side = hooks::stops::Side::Before;\n    hooks::say!(1);\n}\n";
+    let calls: Vec<(String, usize, bool, Vec<String>)> = structure::scan(source)
+        .calls
+        .iter()
+        .map(|call| {
+            (
+                call.name.clone(),
+                call.line,
+                call.taken,
+                call.arguments.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (String::from("max_files"), 3, true, Vec::new()),
+            (String::from("reached"), 4, true, Vec::new()),
+            (String::from("x"), 5, true, Vec::new()),
+            (
+                String::from("free_of"),
+                6,
+                false,
+                vec![String::from("path.clone()")]
+            ),
+        ]
+    );
 }
