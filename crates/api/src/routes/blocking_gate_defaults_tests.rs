@@ -58,7 +58,7 @@ fn each_key_of_the_read_and_gate_defaults_are_required() {
     assert_eq!(required(&document, "Blocking"), properties);
     assert!(properties.contains(&String::from("gate_defaults")));
     // The keys of the file, each one, and nothing that the file lacks but `gate_defaults`.
-    let file = serde_json::to_value(config::raw::Blocking::schema()).unwrap();
+    let file = serde_json::to_value(settings::raw::Blocking::schema()).unwrap();
     let mut wanted = keys(&file["properties"]);
     wanted.push(String::from("gate_defaults"));
     wanted.sort_unstable();
@@ -271,7 +271,7 @@ async fn the_text_of_the_file_has_no_gate_defaults() {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(answer.body, FILE);
     assert!(!answer.body.contains("gate_defaults"));
-    toml::from_str::<config::raw::Blocking>(&answer.body).unwrap();
+    toml::from_str::<settings::raw::Blocking>(&answer.body).unwrap();
 }
 
 /// A read sent back with `gate_defaults` and a member named twice, or two names of one setting, is

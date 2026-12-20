@@ -121,7 +121,7 @@ pub struct ZoneRow {
     /// its own, and for a secondary zone that holds no copy yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        with = "config::serial_number::option"
+        with = "settings::serial_number::option"
     )]
     #[schema(nullable = false, value_type = Option<u32>)]
     pub serial: Option<Serial>,
@@ -170,7 +170,7 @@ pub struct ZoneRow {
     /// any id, counts from it.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        with = "config::serial_number::option"
+        with = "settings::serial_number::option"
     )]
     #[schema(nullable = false, value_type = Option<u32>)]
     pub served_serial: Option<Serial>,
@@ -179,7 +179,7 @@ pub struct ZoneRow {
     /// with it alone, so absent for a secondary zone that holds no copy yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        with = "config::serial_number::option"
+        with = "settings::serial_number::option"
     )]
     #[schema(nullable = false, value_type = Option<u32>)]
     pub first_serial: Option<Serial>,
@@ -298,7 +298,7 @@ pub struct ZoneRow {
 impl ZoneRow {
     /// The row of the local root `zone`, with none of the fields of its copy or its use. A local
     /// root that `zone.toml` turns off says so in `serving`.
-    pub(crate) fn local_root(zone: &config::zones::LocalRootZone) -> Self {
+    pub(crate) fn local_root(zone: &settings::zones::LocalRootZone) -> Self {
         Self {
             id: zone.id().as_str().to_owned(),
             name: String::from("."),
@@ -1146,10 +1146,10 @@ fn replication_row(overrides: &zone::Overrides) -> ReplicationRow {
             .map(|list| list.targets().iter().map(ToString::to_string).collect()),
         notify_key: overrides
             .notify_key_written()
-            .map(config::transfer::shown_key),
+            .map(settings::transfer::shown_key),
         primary_key: overrides
             .primary_key_written()
-            .map(config::transfer::shown_key),
+            .map(settings::transfer::shown_key),
     }
 }
 
@@ -1166,7 +1166,7 @@ pub(crate) fn transfer_row(rules: &zone::TransferRules) -> TransferRow {
                 key: (!rule.keys().is_empty()).then(|| {
                     rule.keys()
                         .iter()
-                        .map(|key| config::transfer::shown_key(key))
+                        .map(|key| settings::transfer::shown_key(key))
                         .collect()
                 }),
                 encrypted: rule.encrypted(),
@@ -1310,7 +1310,7 @@ fn stub_row(
 /// The 404 of a route that serves zones with records alone, for zone `id` that `snapshot` does not
 /// hold as such a zone. A stub zone, which the list holds, is named as one, so a client does not
 /// read it as a zone that is gone.
-pub(crate) fn no_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Problem {
+pub(crate) fn no_zone(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Problem {
     match snapshot.stubs.iter().any(|stub| stub.id() == id) {
         true => Problem::not_found(format!(
             "{id} is a stub zone, which holds no records, and this route serves zones with records \

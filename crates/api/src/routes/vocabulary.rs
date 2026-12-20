@@ -240,11 +240,11 @@ pub enum GroupSources {
     Named,
 }
 
-impl From<&config::clients::Selection> for GroupSources {
-    fn from(selection: &config::clients::Selection) -> Self {
+impl From<&settings::clients::Selection> for GroupSources {
+    fn from(selection: &settings::clients::Selection) -> Self {
         match selection {
-            config::clients::Selection::AllEnabled => Self::All,
-            config::clients::Selection::Only(_) => Self::Named,
+            settings::clients::Selection::AllEnabled => Self::All,
+            settings::clients::Selection::Only(_) => Self::Named,
         }
     }
 }
@@ -683,9 +683,9 @@ mod tests {
         }
         assert_eq!(listed("AccountRole"), roles.map(|(_, w)| w));
 
-        let named = config::clients::Selection::Only(Vec::new());
+        let named = settings::clients::Selection::Only(Vec::new());
         let selections = [
-            (config::clients::Selection::AllEnabled, "all"),
+            (settings::clients::Selection::AllEnabled, "all"),
             (named, "named"),
         ];
         for (selection, literal) in &selections {

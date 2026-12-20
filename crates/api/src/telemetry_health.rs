@@ -797,7 +797,7 @@ fn seconds(age: std::time::Duration) -> u64 {
 impl TelemetryHealth {
     /// The field for `node` of the running revision, the reports of its store and the health of
     /// its flow where one runs, read in one step ([`query_log::LogStore::reports`]).
-    pub(crate) fn of(node: &config::Node, reports: &Reports, health: Option<&Health>) -> Self {
+    pub(crate) fn of(node: &settings::Node, reports: &Reports, health: Option<&Health>) -> Self {
         Self {
             requested: RequestedPlace {
                 storage: node.telemetry_storage().into(),

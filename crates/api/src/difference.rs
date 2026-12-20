@@ -17,9 +17,9 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use config::changes::{Change, reads_settings, setting_values};
 use config::{CommandError, generation::Digests};
 use serde::{Deserialize, Serialize};
+use settings::changes::{Change, reads_settings, setting_values};
 use tadoru_core::Revision;
 
 use crate::problem::Problem;
@@ -446,7 +446,7 @@ fn page<T: AsRef<[u8]>>(
         Ok(None) => Err(Unread {
             revision,
             path: path.to_path_buf(),
-            error: CommandError::Invalid(config::ConfigError::invalid(
+            error: CommandError::Invalid(settings::ConfigError::invalid(
                 path,
                 "generation",
                 "is in what this revision was recorded as holding and is not there",
@@ -503,7 +503,7 @@ fn page<T: AsRef<[u8]>>(
         serde_json::to_writer(&mut *body, &file).map_err(|error| Unread {
             revision: pair.target,
             path: (*path).clone(),
-            error: CommandError::Invalid(config::ConfigError::invalid(
+            error: CommandError::Invalid(settings::ConfigError::invalid(
                 path,
                 "generation",
                 format!("could not be written as JSON: {error}"),

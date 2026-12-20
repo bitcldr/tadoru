@@ -6,8 +6,9 @@
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use config::{CommandError, ConfigError};
+use config::CommandError;
 use serde::Serialize;
+use settings::ConfigError;
 use tadoru_core::Revision;
 
 /// One failure, as RFC 9457 describes it.
@@ -223,28 +224,28 @@ impl Problem {
                 "invalid-configuration",
                 "The configuration would not be valid",
             ),
-            Some(rule @ config::Rule::ExpiryPastOn) => (
+            Some(rule @ settings::Rule::ExpiryPastOn) => (
                 rule.token(),
                 "The zone holds an expiry time that has passed",
             ),
-            Some(rule @ config::Rule::ExpiryHeld) => {
+            Some(rule @ settings::Rule::ExpiryHeld) => {
                 (rule.token(), "The zone still holds an expiry time")
             }
-            Some(rule @ config::Rule::ApexNsExpiry) => (
+            Some(rule @ settings::Rule::ApexNsExpiry) => (
                 rule.token(),
                 "The apex keeps one NS record with no expiry time",
             ),
-            Some(rule @ config::Rule::SameKind) => {
+            Some(rule @ settings::Rule::SameKind) => {
                 (rule.token(), "The zone is of that kind already")
             }
-            Some(rule @ config::Rule::ZoneJournal) => {
+            Some(rule @ settings::Rule::ZoneJournal) => {
                 (rule.token(), "A journal is in the way of the convert")
             }
-            Some(rule @ config::Rule::ZoneKind) => {
+            Some(rule @ settings::Rule::ZoneKind) => {
                 status = StatusCode::CONFLICT;
                 (rule.token(), crate::zone_kind::TITLE)
             }
-            Some(rule @ config::Rule::ZoneUnloaded) => {
+            Some(rule @ settings::Rule::ZoneUnloaded) => {
                 status = StatusCode::CONFLICT;
                 (rule.token(), UNLOADED_TITLE)
             }
@@ -698,7 +699,7 @@ mod tests {
     /// Break: either rule left at 422.
     #[test]
     fn the_rules_of_the_applier_are_409_with_their_types() {
-        let refused = |rule: config::Rule, setting: Option<&str>| {
+        let refused = |rule: settings::Rule, setting: Option<&str>| {
             let mut error = ConfigError::invalid(
                 std::path::Path::new("zones/home-arpa/zone.toml"),
                 "kind",
@@ -708,16 +709,16 @@ mod tests {
             error.setting = setting.map(str::to_owned);
             Problem::from(&CommandError::Invalid(error))
         };
-        let kind = refused(config::Rule::ZoneKind, Some("kind"));
+        let kind = refused(settings::Rule::ZoneKind, Some("kind"));
         assert_eq!(kind.status, 409);
         assert_eq!(kind.kind, "/problems/zone-kind");
         assert_eq!(kind.setting.as_deref(), Some("kind"));
         assert_eq!(kind.file.as_deref(), Some("zones/home-arpa/zone.toml"));
-        let unloaded = refused(config::Rule::ZoneUnloaded, None);
+        let unloaded = refused(settings::Rule::ZoneUnloaded, None);
         assert_eq!(unloaded.status, 409);
         assert_eq!(unloaded.kind, "/problems/zone-unloaded");
         assert_eq!(unloaded.setting, None);
-        assert_eq!(refused(config::Rule::SameKind, Some("kind")).status, 422);
+        assert_eq!(refused(settings::Rule::SameKind, Some("kind")).status, 422);
     }
 
     /// A change of a file under a name that the walk of the config root skips is a 422 of an

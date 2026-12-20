@@ -362,7 +362,7 @@ pub(crate) fn unpublished() -> axum::response::Response {
 /// revision. The first serial of a primary is the step of its scheme from 0 at `now`.
 fn new_zone(
     asked: &NewZone,
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     now: std::time::SystemTime,
 ) -> Result<config::Payload, Problem> {
     let unusable = |detail: String| {
@@ -406,7 +406,7 @@ fn new_zone(
     match bound_of(made) {
         Some(Bound::Addresses(count)) => {
             return Err(named_by_key(
-                &config::zone_defaults::NewZoneError::TooManyAddresses { count },
+                &settings::zone_defaults::NewZoneError::TooManyAddresses { count },
             ));
         }
         Some(bound) => {
@@ -480,15 +480,15 @@ fn new_zone(
                 .map_err(|error| named_by_key(&error))?;
             vec![
                 file(
-                    config::zones::META,
+                    settings::zones::META,
                     meta_text(&asked.name, "primary", asked.serial),
                 ),
-                file(config::zones::RECORDS, records),
+                file(settings::zones::RECORDS, records),
             ]
         }
         // The applier checks each primary as `zone.toml` takes it, with the whole configuration.
         Made::Learned(primaries) => vec![file(
-            config::zones::META,
+            settings::zones::META,
             format!(
                 "{}primaries = {}\n",
                 meta_text(&asked.name, "stub", None),
@@ -502,22 +502,22 @@ fn new_zone(
                     .map_err(|words| named(&format!("servers[{at}].name"), unusable(words)))?;
             }
             vec![
-                file(config::zones::META, meta_text(&asked.name, "stub", None)),
+                file(settings::zones::META, meta_text(&asked.name, "stub", None)),
                 file(
-                    config::zones::RECORDS,
+                    settings::zones::RECORDS,
                     static_records(snapshot, &apex, servers).map_err(unusable)?,
                 ),
             ]
         }
         // The applier checks the name of a catalog zone and builds its records.
         Made::Catalog => vec![file(
-            config::zones::META,
+            settings::zones::META,
             meta_text(&asked.name, "catalog", None),
         )],
         // The applier checks each source as `zone.toml` takes it, a second local root, and
         // whether this build serves the kind.
         Made::LocalRoot(primaries) => vec![file(
-            config::zones::META,
+            settings::zones::META,
             match primaries {
                 Some(primaries) => format!(
                     "{}primaries = {}\n",
@@ -530,7 +530,7 @@ fn new_zone(
         // The applier checks each primary as `zone.toml` takes it, and whether this build serves
         // the kind.
         Made::Secondary(primaries) => vec![file(
-            config::zones::META,
+            settings::zones::META,
             format!(
                 "{}primaries = {}\n{}",
                 meta_text(&asked.name, "secondary", None),
@@ -547,10 +547,10 @@ fn new_zone(
             member_names,
             max_members,
         } => vec![file(
-            config::zones::META,
+            settings::zones::META,
             format!(
                 "{}primaries = {}\nmember_names = {}\n{}{}",
-                meta_text(&asked.name, config::zones::SECONDARY_CATALOG, None),
+                meta_text(&asked.name, settings::zones::SECONDARY_CATALOG, None),
                 toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter())),
                 toml_edit::Value::from(toml_edit::Array::from_iter(member_names.iter())),
                 max_members.map_or_else(String::new, |max| format!("max_members = {max}\n")),
@@ -567,8 +567,8 @@ fn new_zone(
 /// The refusal of the defaults for `error`, with the key of the body that it is about in
 /// `setting`. Only `POST /api/zones` names it: the import and the convert of a zone share
 /// [`new_zone_refused`], and their bodies have other keys.
-fn named_by_key(error: &config::zone_defaults::NewZoneError) -> Problem {
-    use config::zone_defaults::NewZoneError as Error;
+fn named_by_key(error: &settings::zone_defaults::NewZoneError) -> Problem {
+    use settings::zone_defaults::NewZoneError as Error;
     let key = match error {
         Error::TooManyAddresses { .. }
         | Error::NoAddress { .. }
@@ -591,18 +591,18 @@ fn named_by_key(error: &config::zone_defaults::NewZoneError) -> Problem {
 fn zonemd_of(
     made: Made<'_>,
     word: Option<&str>,
-) -> Result<Option<config::zones::ZonemdPolicy>, String> {
+) -> Result<Option<settings::zones::ZonemdPolicy>, String> {
     let Some(word) = word else {
         return Ok(None);
     };
     let kind = match made {
         Made::Secondary(_) | Made::SecondaryCatalog { .. } => {
-            return config::zones::ZonemdPolicy::parse(word)
+            return settings::zones::ZonemdPolicy::parse(word)
                 .map(Some)
                 .ok_or_else(|| {
                     format!(
                         "zonemd is {word:?}, and the values are {}",
-                        config::zones::ZonemdPolicy::WORDS.join(", ")
+                        settings::zones::ZonemdPolicy::WORDS.join(", ")
                     )
                 });
         }
@@ -624,7 +624,7 @@ fn zonemd_of(
 /// The `records.zone` of a static stub of `apex` with `servers`, from the defaults of `snapshot`:
 /// the NS set of the apex, and the addresses of each server. Or why a server is no name.
 pub(crate) fn static_records(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     apex: &dns_proto::Name<'_>,
     servers: &[NewStubServer],
 ) -> Result<String, String> {
@@ -929,14 +929,14 @@ pub(crate) struct KindRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Bound {
     /// This many addresses of the name server of a primary, past
-    /// [`config::zone_defaults::MAX_ADDRESSES`].
+    /// [`settings::zone_defaults::MAX_ADDRESSES`].
     Addresses(usize),
     /// This many primaries of a stub, or of a secondary zone where `secondary` is set, past
-    /// [`config::Server::MAX_DESTINATIONS`].
+    /// [`settings::Server::MAX_DESTINATIONS`].
     Primaries { count: usize, secondary: bool },
     /// This many servers of a stub, past [`zone::MAX_STUB_SERVERS`].
     Servers(usize),
-    /// This many sources of a local root, past [`config::zones::MAX_SOURCES`].
+    /// This many sources of a local root, past [`settings::zones::MAX_SOURCES`].
     Sources(usize),
     /// The server `name` of a stub with `count` addresses, past [`zone::MAX_STUB_ADDRESSES`].
     ServerAddresses { name: String, count: usize },
@@ -956,7 +956,8 @@ impl Bound {
     pub(crate) fn words(&self) -> String {
         match self {
             Self::Addresses(count) => {
-                config::zone_defaults::NewZoneError::TooManyAddresses { count: *count }.to_string()
+                settings::zone_defaults::NewZoneError::TooManyAddresses { count: *count }
+                    .to_string()
             }
             Self::Primaries { count, secondary } => format!(
                 "it names {count} primaries, and a {} holds {}",
@@ -964,7 +965,7 @@ impl Bound {
                     true => "secondary zone",
                     false => "stub",
                 },
-                config::Server::MAX_DESTINATIONS
+                settings::Server::MAX_DESTINATIONS
             ),
             Self::Servers(count) => format!(
                 "it names {count} servers, and a stub holds {}",
@@ -972,7 +973,7 @@ impl Bound {
             ),
             Self::Sources(count) => format!(
                 "it names {count} primaries, and a local root holds {}",
-                config::zones::MAX_SOURCES
+                settings::zones::MAX_SOURCES
             ),
             Self::ServerAddresses { name, count } => format!(
                 "the server {name:?} has {count} addresses, and a server of a stub has {}",
@@ -986,24 +987,24 @@ impl Bound {
 /// lists, the text of the defaults included.
 pub(crate) fn bound_of(made: Made<'_>) -> Option<Bound> {
     match made {
-        Made::Primary { addresses } if addresses.len() > config::zone_defaults::MAX_ADDRESSES => {
+        Made::Primary { addresses } if addresses.len() > settings::zone_defaults::MAX_ADDRESSES => {
             Some(Bound::Addresses(addresses.len()))
         }
-        Made::Learned(primaries) if primaries.len() > config::Server::MAX_DESTINATIONS => {
+        Made::Learned(primaries) if primaries.len() > settings::Server::MAX_DESTINATIONS => {
             Some(Bound::Primaries {
                 count: primaries.len(),
                 secondary: false,
             })
         }
         Made::Secondary(primaries) | Made::SecondaryCatalog { primaries, .. }
-            if primaries.len() > config::Server::MAX_DESTINATIONS =>
+            if primaries.len() > settings::Server::MAX_DESTINATIONS =>
         {
             Some(Bound::Primaries {
                 count: primaries.len(),
                 secondary: true,
             })
         }
-        Made::LocalRoot(Some(primaries)) if primaries.len() > config::zones::MAX_SOURCES => {
+        Made::LocalRoot(Some(primaries)) if primaries.len() > settings::zones::MAX_SOURCES => {
             Some(Bound::Sources(primaries.len()))
         }
         Made::Static(servers) if servers.len() > zone::MAX_STUB_SERVERS => {
@@ -1036,7 +1037,7 @@ fn meta_text(name: &str, kind: &str, serial: Option<SerialScheme>) -> String {
     if let Some(scheme) = serial {
         text.push_str(&format!(
             "serial = \"{}\"\n",
-            config::zone_defaults::serial_word(scheme.into())
+            settings::zone_defaults::serial_word(scheme.into())
         ));
     }
     text
@@ -1138,7 +1139,7 @@ pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
         field(
             &mut text,
             "serial",
-            config::zone_defaults::serial_word(scheme.into()),
+            settings::zone_defaults::serial_word(scheme.into()),
         );
     }
     if let Some(word) = asked.zonemd.as_deref() {
@@ -1179,7 +1180,7 @@ pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
 }
 
 /// The answer to a refusal of the defaults.
-pub(crate) fn new_zone_refused(error: &config::zone_defaults::NewZoneError) -> Problem {
+pub(crate) fn new_zone_refused(error: &settings::zone_defaults::NewZoneError) -> Problem {
     Problem::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         "new-zone",
@@ -1401,19 +1402,19 @@ pub async fn delete(
 
 /// Whether `snapshot` holds `id` as a zone of an operator, a stub zone or the local root: an id
 /// that a new zone cannot take.
-pub(crate) fn held_id(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn held_id(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
     operator_zone(snapshot, id)
         || stub_zone(snapshot, id)
         || crate::zone_local_root::is_local_root(snapshot, id)
 }
 
 /// Whether `snapshot` holds `id` as a stub zone.
-pub(crate) fn stub_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn stub_zone(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot.stubs.iter().any(|stub| stub.id() == id)
 }
 
 /// Whether `snapshot` holds `id` as a zone of an operator.
-pub(crate) fn operator_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn operator_zone(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot
         .zones
         .iter()
@@ -1577,7 +1578,7 @@ pub(crate) fn meta_path(id: &zone::ZoneId) -> String {
         "{}/{}/{}",
         zone_store::zones::DIR,
         id.as_str(),
-        config::zones::META
+        settings::zones::META
     )
 }
 
@@ -1586,7 +1587,7 @@ pub(crate) fn meta_path(id: &zone::ZoneId) -> String {
 /// of an operator, no stub zone and no local root. `PATCH` and its check both judge it here, so the
 /// two answer one rule.
 pub(crate) fn refused_in_view(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     id: &zone::ZoneId,
     payload: &config::Payload,
 ) -> Option<Problem> {
@@ -1606,7 +1607,7 @@ pub(crate) fn refused_in_view(
 /// `member` and `group`, are refused on the local root in every form, `null` and `[]` too. Every
 /// variant is named, so a new one says here whether it can reach a key.
 fn keep_owned_keys(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     id: &zone::ZoneId,
     payload: &config::Payload,
 ) -> Result<(), Problem> {

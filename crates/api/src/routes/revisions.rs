@@ -63,7 +63,7 @@ pub struct RevisionRow {
     /// warning.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub changed: Option<config::changes::Changes>,
+    pub changed: Option<settings::changes::Changes>,
 }
 
 /// What `GET /api/revisions` asks for: one page of the history.
@@ -233,9 +233,9 @@ pub(super) async fn revisions(
 
 /// What the row of a command says that it changed. A text that does not read gives none, with a
 /// warning, so one row does not fail the page.
-fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
+fn changed_of(row: &state::Recorded) -> Option<settings::changes::Changes> {
     let text = row.changes.as_deref()?;
-    match config::changes::Changes::from_text(text) {
+    match settings::changes::Changes::from_text(text) {
         Ok(changes) => Some(changes),
         Err(error) => {
             tracing::warn!(

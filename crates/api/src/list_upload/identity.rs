@@ -90,7 +90,7 @@ pub fn identity_of(asked: &Asked, text: &ListText) -> config::Payload {
     }];
     if let Some(action) = asked.action {
         parts.push(config::Payload::Set {
-            path: PathBuf::from(config::blocking::FILE),
+            path: PathBuf::from(settings::blocking::FILE),
             setting: String::from("action"),
             value: format!("\"{}\"", action.word()),
         });

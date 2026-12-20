@@ -78,7 +78,7 @@ pub struct CheckedChange {
     /// change that passed, the list is of the configuration that it makes, against the revision
     /// that runs. For an `unchanged` change, and where `command` is present, it is the list of the
     /// revision that runs. Empty where none holds.
-    pub warnings: Vec<config::revision_warnings::RevisionWarning>,
+    pub warnings: Vec<settings::revision_warnings::RevisionWarning>,
 }
 
 /// The places that one check holds until it ends: one of the checks, and one among the changes

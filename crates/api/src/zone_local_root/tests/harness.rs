@@ -126,7 +126,7 @@ pub(crate) fn rooted_with(role: Role, meta: Option<&str>, server: &str) -> Roote
         )
         .unwrap();
     drop(writer);
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = open().with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();

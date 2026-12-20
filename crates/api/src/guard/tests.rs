@@ -7,7 +7,7 @@ fn trusts_reads_the_list_of_the_node() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("node.toml");
     std::fs::write(&path, "api_trust = [\"192.0.2.0/24\"]\n").unwrap();
-    let node = config::Node::read(&path).unwrap();
+    let node = settings::Node::read(&path).unwrap();
     assert!(super::trusts(&node, "::ffff:192.0.2.9".parse().unwrap()));
     assert!(!super::trusts(&node, "198.51.100.1".parse().unwrap()));
 }
@@ -24,7 +24,7 @@ fn a_denied_peer_is_no_proxy() {
         "api_trust = [\"192.0.2.0/24\", \"!192.0.2.8/30\", \"192.0.2.10\", \"fd00::/64\"]\n",
     )
     .unwrap();
-    let node = config::Node::read(&path).unwrap();
+    let node = settings::Node::read(&path).unwrap();
     for (peer, trusted) in [
         ("192.0.2.1", true),
         ("::ffff:192.0.2.1", true),

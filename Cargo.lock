@@ -167,6 +167,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "settings",
  "socket2",
  "state",
  "tadoru-core",

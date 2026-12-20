@@ -48,13 +48,13 @@ impl CatalogEnds {
 }
 
 /// Whether `snapshot` holds `id` as a secondary catalog zone.
-pub(crate) fn is_secondary_catalog(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn is_secondary_catalog(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot.secondary_catalogs.contains_key(id)
 }
 
 /// The ids of the zones of `snapshot` that the secondary catalog zone `id` made: each zone whose
 /// `member_of` names it, sorted. The key that names a produced catalog zone plays no part.
-pub(crate) fn made_by(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Vec<zone::ZoneId> {
+pub(crate) fn made_by(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Vec<zone::ZoneId> {
     let mut ids: Vec<zone::ZoneId> = snapshot
         .zones
         .iter()
@@ -74,7 +74,7 @@ pub(crate) fn made_by(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Vec<zon
 /// of a secondary catalog zone, whatever the state of its catalog: the next sync would make it
 /// again.
 pub(crate) fn member_refusal(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     id: &zone::ZoneId,
 ) -> Option<crate::problem::Problem> {
     let catalog = snapshot
@@ -278,7 +278,7 @@ pub struct MemberSettingsRow {
 }
 
 impl MemberSettingsRow {
-    fn of(settings: &config::zones::MemberSettings) -> Self {
+    fn of(settings: &settings::zones::MemberSettings) -> Self {
         let strings = |nets: &[dns_proto::IpNet]| nets.iter().map(ToString::to_string).collect();
         let [min_refresh, max_refresh, min_retry, max_retry] = settings.bounds();
         Self {
@@ -291,8 +291,8 @@ impl MemberSettingsRow {
                 .map(|list| list.targets().iter().map(ToString::to_string).collect()),
             transfer: settings.transfer().map(ProfileTransferRow::of),
             notify_from: settings.notify_from().map(strings),
-            primary_key: settings.primary_key().map(config::transfer::shown_key),
-            notify_key: settings.notify_key().map(config::transfer::shown_key),
+            primary_key: settings.primary_key().map(settings::transfer::shown_key),
+            notify_key: settings.notify_key().map(settings::transfer::shown_key),
             min_refresh,
             max_refresh,
             min_retry,
@@ -461,7 +461,7 @@ impl LastSyncRow {
 /// The object `catalog` of the secondary catalog zone `id` of `snapshot`, with the report of
 /// `refresh`. `None` where `id` is no secondary catalog zone.
 pub(crate) fn consumer_row(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     id: &zone::ZoneId,
     refresh: Option<&crate::CopyRefresh>,
 ) -> Option<ConsumerRow> {
@@ -675,7 +675,7 @@ impl CatalogHealthState {
 /// report, from `refresh`, asks for a look, in the order of the ids. No text of the report goes
 /// in it: the reason of a broken catalog can hold names that its producer wrote.
 pub(crate) fn health_of(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     refresh: Option<&crate::CopyRefresh>,
 ) -> Vec<CatalogHealth> {
     let Some(reports) = refresh.and_then(crate::CopyRefresh::catalog_reports) else {

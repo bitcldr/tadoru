@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use blocklist::SourceId;
-use config::blocking::{Blocking, Origin};
+use settings::blocking::{Blocking, Origin};
 
 use super::*;
 
@@ -191,7 +191,7 @@ fn a_url_source_of_the_id_is_refused_before_a_shared_file() {
 fn the_place_is_a_list_file() {
     let place = place_of(&id("a"));
     assert_eq!(place, PathBuf::from("blocklists/a.txt"));
-    assert_eq!(config::max_bytes_of(&place), 16 * 1024 * 1024);
+    assert_eq!(settings::max_bytes_of(&place), 16 * 1024 * 1024);
 }
 
 /// The words of a source that reads a URL hold its scheme and its host alone: no port, path, query

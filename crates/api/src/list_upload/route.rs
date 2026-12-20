@@ -36,7 +36,7 @@ pub const PATH: &str = "/api/blocking/sources/{id}/list";
 /// The largest body of an upload: the bound of a list file under `blocklists/`.
 /// Its row in the guard bounds it, so a body one byte longer is a `413` before the handler.
 #[allow(clippy::cast_possible_truncation)]
-pub const UPLOAD_BODY: usize = config::MAX_LIST_FILE_BYTES as usize;
+pub const UPLOAD_BODY: usize = settings::MAX_LIST_FILE_BYTES as usize;
 
 /// What the rules of the list do, as the query names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
@@ -478,7 +478,7 @@ fn budget(_source: &SourceId) -> std::time::Duration {
 /// the new file looks at each step of each `path` source under the config root. `Ok(Err)` is the
 /// refusal of the new file, which a key records.
 async fn plan(
-    snapshot: Arc<config::Snapshot>,
+    snapshot: Arc<settings::Snapshot>,
     asked: Asked,
     root: std::path::PathBuf,
     deadline: tokio::time::Instant,

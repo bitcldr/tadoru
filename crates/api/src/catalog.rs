@@ -1,6 +1,6 @@
 //! `GET /api/blocking/catalog`: the known blocklists that the console offers in "Add a known list".
 //!
-//! The table is built into the server, in [`config::catalog::BLOCKLISTS`], so the route fetches
+//! The table is built into the server, in [`settings::catalog::BLOCKLISTS`], so the route fetches
 //! nothing and reads no file. The one thing it reads at the request is the running snapshot, to
 //! name the source of the running revision that reads each address.
 
@@ -8,8 +8,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
-use config::catalog::{BLOCKLISTS, KnownList, Topic};
 use serde::Serialize;
+use settings::catalog::{BLOCKLISTS, KnownList, Topic};
 
 use crate::routes::SourceAction;
 use crate::{ApiState, auth};
@@ -122,11 +122,11 @@ fn same_address(a: &str, b: &str) -> bool {
 }
 
 /// The entry of one known list, with the source of `sources` that reads its address.
-fn entry_of(list: &KnownList, sources: &[config::blocking::Source]) -> CatalogEntry {
+fn entry_of(list: &KnownList, sources: &[settings::blocking::Source]) -> CatalogEntry {
     let source = sources
         .iter()
         .find(|source| {
-            matches!(source.origin(), config::blocking::Origin::Url(url) if same_address(url, list.url()))
+            matches!(source.origin(), settings::blocking::Origin::Url(url) if same_address(url, list.url()))
         })
         .map(|source| String::from(source.id().as_str()));
     CatalogEntry {

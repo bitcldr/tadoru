@@ -2,7 +2,7 @@
 //! entries of `blocking.toml`. [`export`] holds `GET /api/blocking/export`.
 //!
 //! The import does the work of `tadoru blocklist import` with the code that the command line uses,
-//! `config::list_import`, against the `blocking.toml` of the revision that runs. It makes one
+//! `settings::list_import`, against the `blocking.toml` of the revision that runs. It makes one
 //! `ReplaceFile` of `blocking.toml` against that revision, through the steps of the upload of a list
 //! (`crate::list_upload::write`), so a change in between is a `409` and a keyed repeat gets its
 //! first answer.
@@ -15,8 +15,8 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use config::list_import::{self, Refused, Untaken, Which, Written};
 use serde::Serialize;
+use settings::list_import::{self, Refused, Untaken, Which, Written};
 use tadoru_core::Revision;
 
 use crate::list_upload::landing::{self, Act, Landed};
@@ -204,7 +204,7 @@ pub async fn import_entries(
     let summary = format!(
         "import into {} of {}",
         asked.into.place(),
-        config::blocking::FILE
+        settings::blocking::FILE
     );
     #[cfg(test)]
     hooks::reach(hooks::Point::Snapshot, &body).await;
@@ -263,7 +263,7 @@ pub async fn import_entries(
         (_, _) => written.content,
     };
     let payload = config::Payload::ReplaceFile {
-        path: PathBuf::from(config::blocking::FILE),
+        path: PathBuf::from(settings::blocking::FILE),
         content,
     };
     match write::submit(&request, payload, charge).await {
@@ -318,7 +318,7 @@ async fn digest_of(
 /// batch with the list file. So a key used on two routes is two commands, and a key sent again with
 /// another file or another `into` is another command. Nothing applies this payload.
 fn identity_of(into: ImportInto, digest: &[u8; 32]) -> config::Payload {
-    let file = PathBuf::from(config::blocking::FILE);
+    let file = PathBuf::from(settings::blocking::FILE);
     config::Payload::Batch(vec![
         config::Payload::ReplaceFile {
             path: file.clone(),
@@ -396,7 +396,7 @@ async fn plan(
                 format!(
                     "{} of revision {base}, which runs, could not be read, and nothing was \
                      imported. The log of the server says why",
-                    config::blocking::FILE
+                    settings::blocking::FILE
                 ),
             ))
         }
@@ -411,7 +411,7 @@ async fn plan(
 /// `blocking.toml` of revision `base`, from its generation. A generation without the file holds
 /// the empty file, as the applier reads it.
 fn running_text(manager: &config::ConfigManager, base: u64) -> Result<String, Unplanned> {
-    match manager.file_of(base, Path::new(config::blocking::FILE)) {
+    match manager.file_of(base, Path::new(settings::blocking::FILE)) {
         Ok(Some(bytes)) => String::from_utf8(bytes)
             .map_err(|_| Unplanned::Broken(String::from("the file is not UTF-8"))),
         Ok(None) => Ok(String::new()),
@@ -475,7 +475,7 @@ fn untakeable(untaken: &Untaken, said: String) -> Problem {
         ),
         Untaken::NoAddress { line } => Problem {
             line: Some(*line),
-            file: Some(String::from(config::blocking::FILE)),
+            file: Some(String::from(settings::blocking::FILE)),
             ..Problem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid-import",
@@ -484,7 +484,7 @@ fn untakeable(untaken: &Untaken, said: String) -> Problem {
             )
         },
         Untaken::Unreadable(_) => Problem {
-            file: Some(String::from(config::blocking::FILE)),
+            file: Some(String::from(settings::blocking::FILE)),
             ..Problem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid-import",

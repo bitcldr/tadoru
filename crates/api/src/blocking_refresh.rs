@@ -160,7 +160,7 @@ pub(crate) async fn refresh_all(
 /// not move.
 fn answered(
     sources: Vec<SourceRefresh>,
-    blocking: &config::blocking::Blocking,
+    blocking: &settings::blocking::Blocking,
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
     next: &blocklist_sources::NextReads,

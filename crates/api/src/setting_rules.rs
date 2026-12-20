@@ -1,12 +1,12 @@
 //! The rules of each setting, written into the schema of the files.
 //!
-//! `config::rules` holds what `config` checks about each setting. This modifier writes it into the
+//! `settings::rules` holds what `config` checks about each setting. This modifier writes it into the
 //! document as keywords of JSON Schema 2020-12, so a form draws its limits, its closed choices and
 //! its defaults from the schema rather than from a table of its own. It changes the document, not
 //! the types, and the description of each setting stays its doc comment.
 
-use config::rules::{Applies, Limit, Rule};
 use serde_json::{Map, Value};
+use settings::rules::{Applies, Limit, Rule};
 
 mod blocking_read;
 pub(crate) use blocking_read::{BlockingRead, GATE_DEFAULTS, without_gate_defaults};
@@ -52,73 +52,77 @@ impl utoipa::Modify for SettingRules {
         };
         let server = defaults_of(
             "server.toml",
-            config::raw::Server::from(&config::Server::default()),
+            settings::raw::Server::from(&settings::Server::default()),
         );
         let node = defaults_of(
             "node.toml",
-            config::raw::Node::from(&config::Node::default()),
+            settings::raw::Node::from(&settings::Node::default()),
         );
         let blocking = defaults_of(
             "blocking.toml",
-            config::raw::Blocking::from(&config::Blocking::default()),
+            settings::raw::Blocking::from(&settings::Blocking::default()),
         );
         let zones = server.get("zones").cloned().unwrap_or_default();
-        let zone_rules = config::zone_defaults::RULES;
+        let zone_rules = settings::zone_defaults::RULES;
         let patch_zone_rules = patch_zone_rules();
         let patch_node_rules = patch_node_rules();
-        let client = config::raw::Client::RULES;
-        let group = config::raw::Group::RULES;
+        let client = settings::raw::Client::RULES;
+        let group = settings::raw::Group::RULES;
         let tables: [(&str, &[&[Rule]], Defaults); 18] = [
-            ("Server", &[config::Server::RULES], Defaults::Code(server)),
+            ("Server", &[settings::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
-            ("Forward", &[config::raw::Forward::RULES], Defaults::Rules),
+            ("Forward", &[settings::raw::Forward::RULES], Defaults::Rules),
             (
                 "NegativeTrustAnchor",
-                &[config::raw::NegativeTrustAnchor::RULES],
+                &[settings::raw::NegativeTrustAnchor::RULES],
                 Defaults::Rules,
             ),
-            ("Node", &[config::Node::RULES], Defaults::Code(node)),
+            ("Node", &[settings::Node::RULES], Defaults::Code(node)),
             (
                 "ServerPatch",
-                &[config::Server::RULES, &patch_zone_rules],
+                &[settings::Server::RULES, &patch_zone_rules],
                 Defaults::None,
             ),
             (
                 "ZoneTransfer",
-                &[config::raw::ZoneTransfer::RULES],
+                &[settings::raw::ZoneTransfer::RULES],
                 Defaults::Rules,
             ),
             (
                 "TransferAllow",
-                &[config::raw::TransferAllow::RULES],
+                &[settings::raw::TransferAllow::RULES],
                 Defaults::Rules,
             ),
             ("NodePatch", &[&patch_node_rules], Defaults::None),
-            ("BlockingPatch", &[config::Blocking::RULES], Defaults::None),
+            (
+                "BlockingPatch",
+                &[settings::Blocking::RULES],
+                Defaults::None,
+            ),
             (
                 "Blocking",
-                &[config::Blocking::RULES],
+                &[settings::Blocking::RULES],
                 Defaults::Code(blocking),
             ),
             (
                 "BlockingSource",
-                &[config::raw::Source::RULES],
+                &[settings::raw::Source::RULES],
                 Defaults::Rules,
             ),
             (
                 "BlockingEntry",
-                &[config::raw::Entry::RULES],
+                &[settings::raw::Entry::RULES],
                 Defaults::Rules,
             ),
             (
                 "BlockingRegex",
-                &[config::raw::Regex::RULES],
+                &[settings::raw::Regex::RULES],
                 Defaults::Rules,
             ),
-            ("Clients", &[config::clients::RULES], Defaults::None),
+            ("Clients", &[settings::clients::RULES], Defaults::None),
             ("ClientsClient", &[client], Defaults::Rules),
             ("ClientsGroup", &[group], Defaults::Rules),
-            ("ClientsPatch", &[config::clients::RULES], Defaults::None),
+            ("ClientsPatch", &[settings::clients::RULES], Defaults::None),
         ];
         for (name, rules, defaults) in tables {
             let filled = fill_component(components, name, rules, &defaults);
@@ -185,11 +189,11 @@ fn read_only(components: &mut utoipa::openapi::Components, name: &str) {
 /// The rules of the body of `PATCH /api/node`: those of `node.toml`, with the room of
 /// `telemetry_memory_mib` that a change takes, which is more than a stored file may hold.
 fn patch_node_rules() -> Vec<Rule> {
-    config::Node::RULES
+    settings::Node::RULES
         .iter()
         .map(
-            |rule| match rule.setting == config::Node::CHANGED_ROOM.setting {
-                true => config::Node::CHANGED_ROOM,
+            |rule| match rule.setting == settings::Node::CHANGED_ROOM.setting {
+                true => settings::Node::CHANGED_ROOM,
                 false => *rule,
             },
         )
@@ -200,14 +204,14 @@ fn patch_node_rules() -> Vec<Rule> {
 /// `zones.transfer`, goes by the list that it holds, `zones.transfer.allow`, with the rule of
 /// `allow` of the table, as the body names it.
 fn patch_zone_rules() -> Vec<Rule> {
-    let path = std::path::Path::new(config::server::FILE);
-    let mut rules: Vec<Rule> = config::zone_defaults::RULES
+    let path = std::path::Path::new(settings::server::FILE);
+    let mut rules: Vec<Rule> = settings::zone_defaults::RULES
         .iter()
-        .filter(|rule| config::rules::array_inside(path, rule.setting).is_none())
+        .filter(|rule| settings::rules::array_inside(path, rule.setting).is_none())
         .copied()
         .collect();
     rules.extend(
-        config::raw::ZoneTransfer::RULES
+        settings::raw::ZoneTransfer::RULES
             .iter()
             .filter(|rule| rule.setting == "allow")
             .map(|rule| Rule {
@@ -422,7 +426,7 @@ impl utoipa::PartialSchema for NodePatch {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::RefOr;
         use utoipa::openapi::schema::Schema;
-        let mut file = <config::raw::Node as utoipa::PartialSchema>::schema();
+        let mut file = <settings::raw::Node as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.description = Some(String::from(
                 "The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that \
@@ -441,7 +445,7 @@ impl utoipa::ToSchema for NodePatch {
             utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
         )>,
     ) {
-        <config::raw::Node as utoipa::ToSchema>::schemas(schemas);
+        <settings::raw::Node as utoipa::ToSchema>::schemas(schemas);
     }
 }
 
@@ -456,7 +460,7 @@ impl utoipa::PartialSchema for BlockingPatch {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::RefOr;
         use utoipa::openapi::schema::Schema;
-        let mut file = <config::raw::Blocking as utoipa::PartialSchema>::schema();
+        let mut file = <settings::raw::Blocking as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.description = Some(String::from(
                 "The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A \
@@ -486,7 +490,7 @@ impl utoipa::ToSchema for BlockingPatch {
             utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
         )>,
     ) {
-        <config::raw::Blocking as utoipa::ToSchema>::schemas(schemas);
+        <settings::raw::Blocking as utoipa::ToSchema>::schemas(schemas);
     }
 }
 
@@ -503,7 +507,7 @@ impl utoipa::PartialSchema for ClientsPatch {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::RefOr;
         use utoipa::openapi::schema::Schema;
-        let mut file = <config::raw::Clients as utoipa::PartialSchema>::schema();
+        let mut file = <settings::raw::Clients as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.description = Some(String::from(
                 "The body of `PATCH /api/clients`: the lists of `clients.toml` to change, as `file` \
@@ -527,7 +531,7 @@ impl utoipa::ToSchema for ClientsPatch {
             utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
         )>,
     ) {
-        <config::raw::Clients as utoipa::ToSchema>::schemas(schemas);
+        <settings::raw::Clients as utoipa::ToSchema>::schemas(schemas);
     }
 }
 

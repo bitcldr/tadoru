@@ -120,13 +120,13 @@ fn checked(slot: Option<Arc<UpdateSlot>>) -> Arc<Process> {
 }
 
 /// Publish a revision of `live` whose `node.toml` sets `update_check` to `on`.
-fn publish(live: &config::Live, on: bool) {
+fn publish(live: &settings::Live, on: bool) {
     let mut snapshot = (*live.snapshot()).clone();
-    let raw = config::raw::Node {
+    let raw = settings::raw::Node {
         update_check: Some(on),
-        ..config::raw::Node::default()
+        ..settings::raw::Node::default()
     };
-    snapshot.node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+    snapshot.node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     snapshot.revision += 1;
     live.publish(snapshot);
 }
@@ -241,7 +241,7 @@ fn the_examples_are_the_states() {
 async fn read_across(
     from: bool,
     point: Point,
-    commit: impl Fn(&config::Live, &UpdateSlot) + 'static,
+    commit: impl Fn(&settings::Live, &UpdateSlot) + 'static,
 ) -> (Value, Value) {
     let (_dir, mut state, _manager, token) = crate::testing::served_as(Role::Viewer);
     let slot = match from {
@@ -274,13 +274,13 @@ async fn read_across(
 
 /// The commit that turns the check off clears the slot, then moves the pointer, as
 /// `Reload::commit` runs under the publishing lock.
-fn turn_off(live: &config::Live, slot: &UpdateSlot) {
+fn turn_off(live: &settings::Live, slot: &UpdateSlot) {
     slot.stop();
     publish(live, false);
 }
 
 /// The commit that turns the check on starts the slot, then moves the pointer.
-fn turn_on(live: &config::Live, slot: &UpdateSlot) {
+fn turn_on(live: &settings::Live, slot: &UpdateSlot) {
     let _epoch = slot.start(Prereleases::Skip);
     publish(live, true);
 }

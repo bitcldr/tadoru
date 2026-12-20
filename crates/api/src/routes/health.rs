@@ -234,7 +234,7 @@ impl From<tadoru_core::ExposureReason> for ExposureReason {
 }
 
 /// The `exposure` list of the health answer, for the node of the revision that runs.
-fn exposure_health(node: &config::Node) -> Vec<ExposureHealth> {
+fn exposure_health(node: &settings::Node) -> Vec<ExposureHealth> {
     tadoru_core::exposure::exposures(node.listen(), node.recursion(), node.rate_bypass())
         .iter()
         .map(|found| ExposureHealth {
@@ -1322,7 +1322,7 @@ fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
 /// sentences that read as a contradiction. Found by review.
 fn blocking_health(
     blocking: &Blocking,
-    sources: &[config::blocking::Source],
+    sources: &[settings::blocking::Source],
     sees: Sees,
 ) -> BlockingHealth {
     let held = blocking.held.load();

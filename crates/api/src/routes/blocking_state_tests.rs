@@ -383,17 +383,17 @@ async fn the_reports_of_the_switch_do_not_depend_on_the_task_of_the_lists() {
 async fn each_pair_of_the_setting_and_the_switch_reports_what_is_in_force() {
     for enabled in [true, false] {
         let (_dir, state, _manager, _token) = crate::testing::served();
-        let file = config::blocking::Blocking::from_text(
+        let file = settings::blocking::Blocking::from_text(
             &format!("enabled = {enabled}\n"),
             std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
-        state.live.publish(config::Snapshot::new(
+        state.live.publish(settings::Snapshot::new(
             2,
-            config::Node::default(),
-            config::Server::default(),
+            settings::Node::default(),
+            settings::Server::default(),
             file,
-            config::clients::Checked::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         ));
@@ -447,17 +447,17 @@ async fn each_pair_of_the_setting_and_the_switch_reports_what_is_in_force() {
 #[tokio::test]
 async fn a_timed_disable_that_ended_while_the_setting_is_false_stays_off_in_force() {
     let (_dir, state, _manager, _token) = crate::testing::served();
-    let file = config::blocking::Blocking::from_text(
+    let file = settings::blocking::Blocking::from_text(
         "enabled = false\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
     )
     .expect("a checked file");
-    state.live.publish(config::Snapshot::new(
+    state.live.publish(settings::Snapshot::new(
         2,
-        config::Node::default(),
-        config::Server::default(),
+        settings::Node::default(),
+        settings::Server::default(),
         file,
-        config::clients::Checked::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     ));
