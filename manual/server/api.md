@@ -4752,6 +4752,10 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 The recent lines of the log, from the ring of the server: the newest lines, a page of the
 past with `before`, or a poll with `after`.
 
+`level`, `since`, `until`, `source` and `text` filter the lines, and the cursors page through
+the lines that match, each once. `text` searches the whole line as the log wrote it, which is
+what `line` shows: its time, its level and its target are part of it.
+
 The ring keeps the last 10,000 lines, or 4 MiB of them, from the start of the server, at the
 levels that the log writes. Two reads run at once for the whole server. A page stops at
 `limit` lines, or at the first line that takes its JSON to 1 MiB or past it, so it can hold that
@@ -4769,6 +4773,8 @@ so a call on the socket needs a token or a session.
 | query | `before` | string | no | A cursor of a page: the lines older than it, newest first. A page of the past. |
 | query | `after` | string | no | A cursor of a page: the lines newer than it, oldest first. A poll. |
 | query | `limit` | integer | no | The most lines of the page, 1 to 1000. 200 by default. |
+| query | `source` | string | no | Keeps the lines of one part of the server: those whose target is this, or a target under it at `::`, such as `tadoru` for `tadoru::listeners`. Case counts. An empty source keeps every line. |
+| query | `text` | string | no | Keeps the lines that hold this text. The text of a line is the whole line as the log wrote it and as `line` shows it, with its time, its level and its target, and in the JSON form of `log_format` with its escapes. The letters A to Z match in either case, and every other character only itself. An empty text keeps every line. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -4782,7 +4788,7 @@ so a call on the socket needs a token or a session.
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  "http://localhost/api/logs?level=warn&since=1762790000&limit=200"
+  "http://localhost/api/logs?level=warn&since=1762790000&limit=200&source=tadoru::listeners&text=refused"
 ```
 
 ## Schemas

@@ -11,7 +11,7 @@ use std::io;
 use serde::{Serialize, Serializer};
 use tadoru_core::UnixMillis;
 
-use super::{Anchor, Cursor, Entry, Level, Limit, Query, Seq, Snapshot};
+use super::{Anchor, Cursor, Entry, Level, Limit, Query, Seq, Snapshot, Source, Text};
 use crate::unsigned::unsigned_millis;
 
 /// The JSON of a page: it stops at the first line that takes it to this or past it.
@@ -42,6 +42,17 @@ pub struct LogsQuery {
     /// The most lines of the page, 1 to 1000. 200 by default.
     #[param(value_type = Option<u16>, minimum = 1, maximum = 1000, example = 200)]
     pub limit: Option<String>,
+    /// Keeps the lines of one part of the server: those whose target is this, or a target under it
+    /// at `::`, such as `tadoru` for `tadoru::listeners`. Case counts. An empty source keeps every
+    /// line.
+    #[param(example = "tadoru::listeners")]
+    pub source: Option<String>,
+    /// Keeps the lines that hold this text. The text of a line is the whole line as the log wrote
+    /// it and as `line` shows it, with its time, its level and its target, and in the JSON form of
+    /// `log_format` with its escapes. The letters A to Z match in either case, and every other
+    /// character only itself. An empty text keeps every line.
+    #[param(example = "refused")]
+    pub text: Option<String>,
 }
 
 /// The query of the ring that `asked` names, or why it does not read, whose words are the detail of
@@ -97,6 +108,8 @@ pub fn decode(asked: &LogsQuery) -> Result<Query, LogsQueryError> {
         until_ms: until.map(|seconds| unsigned_millis(seconds.saturating_mul(1000))),
         anchor,
         limit,
+        source: asked.source.as_deref().and_then(Source::new),
+        text: asked.text.as_deref().and_then(Text::new),
     })
 }
 

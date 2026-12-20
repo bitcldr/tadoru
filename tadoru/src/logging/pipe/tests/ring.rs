@@ -13,6 +13,8 @@ fn newest(reader: &Reader) -> Snapshot {
         until_ms: None,
         anchor: Anchor::Newest,
         limit: Limit::new(Limit::MAX).unwrap(),
+        source: None,
+        text: None,
     })
 }
 

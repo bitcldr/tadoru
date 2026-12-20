@@ -40,6 +40,8 @@ fn query(anchor: Anchor) -> Query {
         until_ms: None,
         anchor,
         limit: Limit::new(Limit::MAX).unwrap(),
+        source: None,
+        text: None,
     }
 }
 
@@ -489,6 +491,8 @@ fn reads_follow_the_model() {
                 until_ms: random.time().map(crate::unsigned::unsigned_millis),
                 anchor,
                 limit: Limit::new(u16::try_from(1 + random.below(20)).unwrap()).unwrap(),
+                source: None,
+                text: None,
             };
             let read = reader.read_within(&query, 2048);
             let (expected, more, gap, reset) = model(&held, &query, 2048);
@@ -598,4 +602,268 @@ fn a_mangled_cursor_never_panics() {
             assert_eq!(cursor.text(), text, "seed {seed}");
         }
     }
+}
+
+thread_local! {
+    /// The capacity of the scratch of the search of a text, at the lock and at the end of the last
+    /// read of this thread.
+    pub(super) static SCRATCH: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A line of exactly the octets of `text`, at `Info`, with the target `target`.
+fn said(text: &[u8], target: &str) -> NewLine {
+    NewLine {
+        at_ms: crate::unsigned::unsigned_millis(1),
+        level: Level::Info,
+        target: target.into(),
+        line: Arc::new(text.to_vec()),
+    }
+}
+
+/// The newest lines that match `source` and `text`, by the words a query gives.
+fn found(reader: &Reader, source: &str, text: &str) -> Vec<u64> {
+    seqs(&reader.read(&Query {
+        source: Source::new(source),
+        text: Text::new(text),
+        ..query(Anchor::Newest)
+    }))
+}
+
+/// A text matches the letters A to Z in either case, and every other character only itself; the
+/// line end is not part of the line. Breaks: a search with case, where `REFUSED` misses line 1; a
+/// fold of every letter, where `ärger` takes line 3; the line end searched, where `here\n` takes
+/// line 2.
+#[test]
+fn a_text_matches_a_to_z_in_either_case_alone() {
+    let (mut writer, reader) = ring(100);
+    for text in [
+        &b"listener REFUSED a peer\n"[..],
+        b"nothing here\n",
+        "\u{c4}rger\n".as_bytes(),
+        "\u{e4}rger\n".as_bytes(),
+    ] {
+        writer.push(said(text, "t"));
+    }
+    assert_eq!(found(&reader, "", "refused"), [1]);
+    assert_eq!(found(&reader, "", "REFUSED"), [1]);
+    assert_eq!(found(&reader, "", "Refused A Peer"), [1]);
+    assert_eq!(found(&reader, "", "\u{e4}rger"), [4]);
+    assert_eq!(found(&reader, "", "\u{c4}RGER"), [3]);
+    assert_eq!(found(&reader, "", "here\n"), Vec::<u64>::new());
+    assert_eq!(found(&reader, "", "nothing here"), [2]);
+}
+
+/// A source keeps its target and each target under it at `::`, with case. Breaks: a bare prefix,
+/// where `tadoru` takes `tadoru_core`; no rule of `::`, where `tadoru` misses
+/// `tadoru::listeners`; a search with no case, where `Tadoru` takes three lines.
+#[test]
+fn a_source_keeps_its_target_and_the_targets_under_it() {
+    let (mut writer, reader) = ring(100);
+    for target in ["tadoru", "tadoru::listeners", "tadoru_core", "api::logs"] {
+        writer.push(said(b"a line\n", target));
+    }
+    assert_eq!(found(&reader, "tadoru", ""), [2, 1]);
+    assert_eq!(found(&reader, "tadoru::listeners", ""), [2]);
+    assert_eq!(found(&reader, "tadoru_core", ""), [3]);
+    assert_eq!(found(&reader, "api", ""), [4]);
+    assert_eq!(found(&reader, "Tadoru", ""), Vec::<u64>::new());
+    assert_eq!(found(&reader, "tadoru::listen", ""), Vec::<u64>::new());
+    assert_eq!(found(&reader, "", ""), [4, 3, 2, 1]);
+}
+
+/// The source, the text and the level all hold together. Break: an `||` for one of them.
+#[test]
+fn both_filters_go_with_the_level() {
+    let (mut writer, reader) = ring(100);
+    for (level, target, text) in [
+        (Level::Warn, "tadoru::doors", "the door is refused\n"),
+        (Level::Info, "tadoru::doors", "the door is refused\n"),
+        (Level::Warn, "api", "the door is refused\n"),
+        (Level::Warn, "tadoru::doors", "the door serves\n"),
+        (Level::Error, "tadoru", "REFUSED at the start\n"),
+    ] {
+        let mut new = said(text.as_bytes(), target);
+        new.level = level;
+        writer.push(new);
+    }
+    let read = reader.read(&Query {
+        level: Level::Warn,
+        source: Source::new("tadoru"),
+        text: Text::new("refused"),
+        ..query(Anchor::Newest)
+    });
+    assert_eq!(seqs(&read), [5, 1]);
+}
+
+/// Pages walked under a filter, with `before` from the oldest line of each page and with `after`
+/// from `newer`, hold each matching line once, in order, also with a bound of octets that cuts the
+/// pages. Breaks: the source and the text left out of the match of a read before a cursor, where
+/// the second page holds lines that do not match; a search with case, where no page holds a line.
+#[test]
+fn pages_under_a_filter_hold_each_match_once() {
+    let (mut writer, reader) = ring(1000);
+    let mut matching = Vec::new();
+    for seq in 1..=300_u64 {
+        let (target, text) = match seq % 7 {
+            0 => ("tadoru::doors", "the door is Refused"),
+            3 => ("tadoru::doors", "the door serves"),
+            5 => ("api", "refused by the api"),
+            _ => ("tadoru", "something else"),
+        };
+        writer.push(said(format!("{text} {seq}\n").as_bytes(), target));
+        if seq % 7 == 0 {
+            matching.push(seq);
+        }
+    }
+    let filtered = |anchor, limit| Query {
+        source: Source::new("tadoru"),
+        text: Text::new("REFUSED"),
+        limit: Limit::new(limit).unwrap(),
+        ..query(anchor)
+    };
+    for bound in [Ring::SNAPSHOT_BYTES, 60] {
+        let mut walked = Vec::new();
+        let mut read = reader.read_within(&filtered(Anchor::Newest, 4), bound);
+        loop {
+            walked.extend(seqs(&read));
+            if !read.more() {
+                break;
+            }
+            let oldest = read.lines().last().unwrap().seq();
+            read = reader.read_within(&filtered(before(oldest.value()), 4), bound);
+        }
+        walked.reverse();
+        assert_eq!(walked, matching, "before, bound {bound}");
+
+        let mut polled = Vec::new();
+        let mut cursor = 0;
+        loop {
+            let read = reader.read_within(&filtered(after(cursor), 3), bound);
+            polled.extend(seqs(&read));
+            let newer = read.newer().unwrap().value();
+            if !read.more() {
+                assert_eq!(newer, 300, "the last poll names the newest line");
+                break;
+            }
+            cursor = newer;
+        }
+        assert_eq!(polled, matching, "after, bound {bound}");
+    }
+}
+
+/// A source that no line names gives an empty page that looked at each line, so the next poll
+/// starts past them. Break: `newer` as the last line that matched, which is none.
+#[test]
+fn a_source_that_no_line_names_reads_an_empty_page() {
+    let (mut writer, reader) = ring(100);
+    for _ in 0..10 {
+        writer.push(said(b"a line\n", "tadoru"));
+    }
+    for anchor in [Anchor::Newest, after(0)] {
+        let read = reader.read(&Query {
+            source: Source::new("nobody"),
+            ..query(anchor)
+        });
+        assert_eq!(seqs(&read), Vec::<u64>::new(), "{anchor:?}");
+        assert!(!read.more(), "{anchor:?}");
+        assert_eq!(read.newer(), Some(Seq::new(10)), "{anchor:?}");
+    }
+}
+
+/// A line that is not UTF-8 matches on each side of its bad octet and never across it, as the page
+/// shows that octet as U+FFFD. A line that the ring cut matches in the part that it kept, its mark
+/// included. Breaks: a lossy copy, where `c\u{fffd}d` matches; no search where the line is not
+/// UTF-8, where `abc` misses.
+#[test]
+fn a_bad_octet_and_a_cut_bound_the_match() {
+    let (mut writer, reader) = ring(100);
+    writer.push(said(b"abc\xffdef\n", "t"));
+    assert_eq!(found(&reader, "", "ABC"), [1]);
+    assert_eq!(found(&reader, "", "def"), [1]);
+    assert_eq!(found(&reader, "", "cd"), Vec::<u64>::new());
+    assert_eq!(found(&reader, "", "c\u{fffd}d"), Vec::<u64>::new());
+
+    let (mut writer, reader) = ring(100);
+    let mut long = b"needle at the start ".to_vec();
+    long.resize(70 << 10, b'x');
+    long.extend_from_slice(b" needle at the end\n");
+    writer.push(said(&long, "t"));
+    assert_eq!(found(&reader, "", "needle at the start"), [1]);
+    assert_eq!(found(&reader, "", "needle at the end"), Vec::<u64>::new());
+    assert_eq!(found(&reader, "", "[CUT AT 64 KIB]"), [1]);
+}
+
+/// The scratch of the search of a text has room for the longest line of the ring before the lock,
+/// so it never grows under the lock: a line of exactly the cut, shared, and a line past it, cut.
+/// Breaks: a scratch made empty, where its capacity grows; a scratch of the cut less one.
+#[test]
+fn the_scratch_never_grows_under_the_lock() {
+    let (mut writer, reader) = ring(100);
+    let cut = 64 << 10;
+    let mut whole = Vec::with_capacity(cut);
+    whole.resize(cut, b'y');
+    writer.push(NewLine {
+        line: Arc::new(whole),
+        ..said(b"", "t")
+    });
+    let mut longer = vec![b'y'; cut + 5];
+    longer.push(b'\n');
+    writer.push(said(&longer, "t"));
+    SCRATCH.set(None);
+    let read = reader.read(&Query {
+        text: Text::new("zz"),
+        ..query(Anchor::Newest)
+    });
+    assert!(seqs(&read).is_empty());
+    let (at_lock, at_end) = SCRATCH.get().unwrap();
+    assert_eq!((at_lock, at_end), (cut, cut));
+}
+
+/// The search follows a slow reference over 10,000 seeded lines and texts: each valid run of the
+/// line without its line end, searched by every window in ASCII with no case. The octets are
+/// letters in both cases, a letter outside ASCII in both cases, a bad octet and a line end.
+/// Break: a search with case.
+#[test]
+fn the_search_follows_a_slow_reference() {
+    const OCTETS: [&[u8]; 8] = [
+        b"a",
+        b"A",
+        b"b",
+        b"B",
+        "\u{c4}".as_bytes(),
+        "\u{e4}".as_bytes(),
+        b"\xff",
+        b"\n",
+    ];
+    const LETTERS: [&str; 6] = ["a", "A", "b", "B", "\u{c4}", "\u{e4}"];
+    let mut random = Seeded(0x5eed_1234_abcd_0001);
+    let mut scratch = Vec::with_capacity(64);
+    let mut hits = 0;
+    for case in 0..10_000 {
+        let mut line = Vec::new();
+        for _ in 0..random.below(12) {
+            line.extend_from_slice(OCTETS[usize::try_from(random.below(8)).unwrap()]);
+        }
+        let mut asked = String::new();
+        for _ in 0..=random.below(3) {
+            asked.push_str(LETTERS[usize::try_from(random.below(6)).unwrap()]);
+        }
+        let text = Text::new(&asked).unwrap();
+        let shown = line.strip_suffix(b"\n").unwrap_or(&line);
+        let reference = shown.utf8_chunks().any(|chunk| {
+            chunk
+                .valid()
+                .as_bytes()
+                .windows(asked.len())
+                .any(|window| window.eq_ignore_ascii_case(asked.as_bytes()))
+        });
+        hits += usize::from(reference);
+        assert_eq!(
+            text.found(&line, &mut scratch),
+            reference,
+            "case {case}: {line:?} {asked:?}"
+        );
+    }
+    assert!(hits > 1000, "the cases hold too few matches: {hits}");
 }

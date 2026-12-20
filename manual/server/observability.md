@@ -108,6 +108,10 @@ addresses of clients and the paths of files.
   ([Drop the lines about a failed resolution](#drop-the-lines-about-a-failed-resolution)).
 - `level`, `since` and `until` filter the lines. `before` reads a page of the past, and `after`
   reads the lines that came since the last poll.
+- `source` keeps the lines of one part of the server: the lines whose target is the source, or a
+  target under it at `::`. So `tadoru` keeps `tadoru::listeners`, and not `tadoru_core`.
+- `text` keeps the lines that hold the text. It searches the whole line as the log wrote it, with
+  its time, its level and its target. The letters A to Z match in either case.
 - `reset: true` says that the server started again since the cursor, and the page holds the
   newest lines. `gap` counts the lines that left the ring between the cursor and its oldest line.
 - Two reads run at once for the whole server. A third gets `429 logs-busy`, with

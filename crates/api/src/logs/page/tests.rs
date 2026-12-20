@@ -45,6 +45,8 @@ fn read(reader: &Reader, anchor: Anchor, limit: u16) -> Snapshot {
         until_ms: None,
         anchor,
         limit: Limit::new(limit).unwrap(),
+        source: None,
+        text: None,
     })
 }
 
@@ -286,6 +288,8 @@ fn a_reset_page_takes_the_newest_rules() {
             until_ms: None,
             anchor,
             limit: Limit::new(1000).unwrap(),
+            source: None,
+            text: None,
         });
         let paged = page_within(&snapshot, 5_000).unwrap();
         let page = json(&paged);
@@ -352,6 +356,8 @@ fn a_filtered_poll_gives_no_false_gap() {
             until_ms: None,
             anchor: Anchor::After(after),
             limit: Limit::new(200).unwrap(),
+            source: None,
+            text: None,
         });
         let page = json(&page(&snapshot).unwrap());
         assert!(seqs(&page).is_empty(), "round {round}");
@@ -449,9 +455,42 @@ fn model_cursor(text: &str) -> Option<Cursor> {
     Some(Cursor::new(Epoch::new(epoch), Seq::new(seq)))
 }
 
-/// `text` written plain, or each octet percent-encoded.
+/// The values of `source` and `text`: empty, mixed case, a letter outside ASCII, and signs.
+const WORDS: [&str; 6] = ["", "Refused", "tadoru::listeners", "\u{c4}b", "a b+c", "%"];
+
+/// A word of the model, as a source and as a text in lower case, written out by hand, or `None`
+/// for the empty word, which is no filter.
+fn model_word(text: &str) -> Option<(&'static str, &'static str)> {
+    match text {
+        "Refused" => Some(("Refused", "refused")),
+        "tadoru::listeners" => Some(("tadoru::listeners", "tadoru::listeners")),
+        "\u{c4}b" => Some(("\u{c4}b", "\u{c4}b")),
+        "a b+c" => Some(("a b+c", "a b+c")),
+        "%" => Some(("%", "%")),
+        _ => None,
+    }
+}
+
+/// The source of the model: its text as it is.
+fn model_source(text: &str) -> Source {
+    let source = Source::new(text).unwrap();
+    assert_eq!(source.as_str(), text);
+    source
+}
+
+/// The text of the model, given in lower case already.
+fn model_text(lower: &str) -> Text {
+    let text = Text::new(lower).unwrap();
+    assert_eq!(text.as_str(), lower);
+    text
+}
+
+/// `text` written plain, or each octet percent-encoded. A text with a space, `+`, `%` or an octet
+/// outside ASCII is always encoded, so its plain form is not read as something else.
 fn encoded(text: &str, random: &mut Seeded) -> String {
-    let plain = !text.bytes().any(|octet| octet == b'+' || octet == b' ');
+    let plain = text
+        .bytes()
+        .all(|octet| octet.is_ascii_graphic() && octet != b'+' && octet != b'%');
     if plain && random.below(2) == 0 {
         return text.to_string();
     }
@@ -469,7 +508,7 @@ fn encoded(text: &str, random: &mut Seeded) -> String {
 #[test]
 fn the_whole_decode_follows_its_model() {
     let keys = [
-        "level", "since", "until", "before", "after", "limit", "other",
+        "level", "since", "until", "before", "after", "limit", "source", "text", "other",
     ];
     let mut accepted = 0;
     let mut refused = 0;
@@ -481,6 +520,7 @@ fn the_whole_decode_follows_its_model() {
             let value = match key {
                 "level" => random.pick(&LEVELS),
                 "before" | "after" => random.pick(&CURSORS),
+                "source" | "text" => random.pick(&WORDS),
                 _ => random.pick(&NUMBERS),
             };
             pairs.push((key, value));
@@ -493,7 +533,7 @@ fn the_whole_decode_follows_its_model() {
             .parse()
             .unwrap();
         let extracted = Asked::<LogsQuery>::try_from_uri(&uri);
-        let duplicate = keys[..6]
+        let duplicate = keys[..8]
             .iter()
             .any(|key| pairs.iter().filter(|(asked, _)| asked == key).count() > 1);
         let Ok(Asked(asked)) = extracted else {
@@ -543,6 +583,12 @@ fn the_whole_decode_follows_its_model() {
                 until_ms: until.map(|seconds| unsigned_millis(seconds.saturating_mul(1000))),
                 anchor,
                 limit: Limit::new(u16::try_from(limit).unwrap()).unwrap(),
+                source: value("source")
+                    .and_then(model_word)
+                    .map(|word| model_source(word.0)),
+                text: value("text")
+                    .and_then(model_word)
+                    .map(|word| model_text(word.1)),
             })
         })();
         match (decode(&asked), model) {
@@ -625,6 +671,8 @@ fn each_refusal_of_the_decode_reads_as_its_detail() {
         before: Some(before.to_owned()),
         after: None,
         limit: None,
+        source: None,
+        text: None,
     };
     assert_eq!(
         decode(&asked("no cursor")),

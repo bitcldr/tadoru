@@ -36,7 +36,7 @@ pub use page::{
     CursorParameter, LogLevel, LogLine, LogPage, LogsQuery, LogsQueryError, Miscounted, PAGE_BYTES,
     Paged, TimeParameter, decode, page,
 };
-pub use read::{Anchor, Cursor, Limit, Query, Snapshot};
+pub use read::{Anchor, Cursor, Limit, Query, Snapshot, Source, Text};
 pub use route::Served;
 #[cfg(all(test, debug_assertions))]
 pub(crate) use watch::LEASED_DELIVERY;

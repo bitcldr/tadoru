@@ -195,6 +195,68 @@ async fn the_socket_proves_nobody_for_the_log() {
     assert_eq!(served.reads_made(), 0);
 }
 
+/// `source` and `text` reach the read through the route, percent-encoded too, with the level and
+/// the cursors: a page and the page before it hold the matches alone. An empty value of each is no
+/// filter, and a `text` given twice is the `400` of a parameter given twice. Breaks: `text` not
+/// read, where the page holds four lines; `source` read as the exact target, where
+/// `tadoru::doors::tls` is left out.
+#[tokio::test]
+async fn the_route_filters_by_source_and_text() {
+    let (_dir, state, token, mut writer, _served) = served(Role::Operator);
+    let router = crate::testing::router(state, Door::Api);
+    let watch = Watch::new();
+    for (target, level, text) in [
+        ("tadoru::doors", Level::Warn, "door 1 Refused a peer"),
+        ("tadoru::doors::tls", Level::Warn, "door 2 refused a peer"),
+        ("api", Level::Warn, "door 3 refused a peer"),
+        ("tadoru::doors", Level::Info, "door 4 refused a peer"),
+        ("tadoru::doors", Level::Warn, "door 5 serves"),
+    ] {
+        writer.push(NewLine {
+            at_ms: crate::unsigned::unsigned_millis(1_000),
+            level,
+            target: Box::from(target),
+            line: Arc::new(format!("{text}\n").into_bytes()),
+        });
+    }
+    let page = |path: String| {
+        let router = router.clone();
+        let request = asked(Method::GET, &path, Some(&token), Some(&watch));
+        async move {
+            let (status, _, body) = call(&router, request).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            json(&body)
+        }
+    };
+    let first =
+        page("/api/logs?level=warn&source=tadoru::doors&text=REFUSED%20a&limit=1".into()).await;
+    assert_eq!(texts(&first), ["door 2 refused a peer"]);
+    let older = first["older"].as_str().unwrap().to_owned();
+    let past = page(format!(
+        "/api/logs?level=warn&source=tadoru%3A%3Adoors&text=refused+a&limit=1&before={older}"
+    ))
+    .await;
+    assert_eq!(texts(&past), ["door 1 Refused a peer"]);
+    assert!(past.get("older").is_none(), "{past}");
+    let every = page("/api/logs?level=trace&source=&text=".into()).await;
+    assert_eq!(texts(&every).len(), 5);
+    let (status, _, body) = call(
+        &router,
+        asked(
+            Method::GET,
+            "/api/logs?text=a&text=b",
+            Some(&token),
+            Some(&watch),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.contains("a parameter is given twice, or is not text"),
+        "{body}"
+    );
+}
+
 /// A page by level and by time, the pages of `before`, a poll with `after`, a cursor of another
 /// run, and a cursor that left the ring, through the route. Breaks: the level read as the
 /// loudest; `since` read as milliseconds; a page built from the asked anchor.

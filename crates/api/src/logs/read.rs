@@ -1,8 +1,10 @@
-//! The read of the ring: the lines that match a level, a span of time and a cursor, newest first or
-//! oldest first, within a bound of lines and of octets.
+//! The read of the ring: the lines that match a level, a span of time, a source, a text and a
+//! cursor, newest first or oldest first, within a bound of lines and of octets.
 //!
 //! A read holds the lock of the ring while it scans the entries and copies the handles of those
-//! that match, and lets go before the caller writes any JSON. It allocates nothing under the lock.
+//! that match, and lets go before the caller writes any JSON. It allocates nothing under the lock:
+//! the search of a text lowers each line into a buffer that the read makes before the lock, of the
+//! largest line that the ring holds.
 //! A cursor is checked against the seqs that the ring holds before any arithmetic on it, so a
 //! cursor that a client made up, such as seq 0 or `u64::MAX`, reads as any other.
 
@@ -113,8 +115,74 @@ impl Limit {
     }
 }
 
+/// A text that a read keeps the lines of: the text that the query gave, with each letter of A to Z
+/// in lower case. Only [`Text::new`] makes one, so it is in lower case and never empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Text(Box<str>);
+
+impl Text {
+    /// The text of `asked`, or `None` for an empty text, which keeps every line.
+    #[must_use]
+    pub fn new(asked: &str) -> Option<Self> {
+        (!asked.is_empty()).then(|| Self(asked.to_ascii_lowercase().into_boxed_str()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `line`, with no line end, holds this text, with no case for the letters A to Z.
+    /// Every other octet matches only itself. The line goes into `scratch` in lower case first, so
+    /// a `scratch` with room for the line never grows. A line that is not UTF-8 is searched in each
+    /// of its valid runs, so a match never spans an octet that the page shows as U+FFFD. Each
+    /// search is the two-way search of the standard library, linear in the line and the text, and
+    /// a line shorter than the text is passed over before any copy.
+    pub(crate) fn found(&self, line: &[u8], scratch: &mut Vec<u8>) -> bool {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        if line.len() < self.0.len() {
+            return false;
+        }
+        scratch.clear();
+        scratch.extend(line.iter().map(u8::to_ascii_lowercase));
+        match std::str::from_utf8(scratch) {
+            Ok(text) => text.contains(&*self.0),
+            Err(_) => scratch
+                .utf8_chunks()
+                .any(|chunk| chunk.valid().contains(&*self.0)),
+        }
+    }
+}
+
+/// A part of the server that a read keeps the lines of: a target, which keeps the lines of that
+/// target and of each target under it at `::`. So `tadoru` keeps `tadoru` and `tadoru::listeners`,
+/// and not `tadoru_core`. Case counts, as a target has one spelling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source(Box<str>);
+
+impl Source {
+    /// The source of `asked`, or `None` for an empty one, which keeps every line.
+    #[must_use]
+    pub fn new(asked: &str) -> Option<Self> {
+        (!asked.is_empty()).then(|| Self(asked.into()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `target` is this source or a target under it.
+    #[must_use]
+    pub fn holds(&self, target: &str) -> bool {
+        target
+            .strip_prefix(&*self.0)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    }
+}
+
 /// What a read asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     /// The quietest level to give: `Warn` gives warnings and errors.
     pub level: Level,
@@ -128,6 +196,8 @@ pub struct Query {
     ///     until_ms: None,
     ///     anchor: Anchor::Newest,
     ///     limit: Limit::new(1).unwrap(),
+    ///     source: None,
+    ///     text: None,
     /// };
     /// ```
     ///
@@ -141,6 +211,8 @@ pub struct Query {
     ///     until_ms: None,
     ///     anchor: Anchor::Newest,
     ///     limit: Limit::new(1).unwrap(),
+    ///     source: None,
+    ///     text: None,
     /// };
     /// ```
     pub since_ms: Option<UnixMillis>,
@@ -148,10 +220,16 @@ pub struct Query {
     pub until_ms: Option<UnixMillis>,
     pub anchor: Anchor,
     pub limit: Limit,
+    /// The part of the server to give the lines of, or every part.
+    pub source: Option<Source>,
+    /// The text that each line to give holds, or none.
+    pub text: Option<Text>,
 }
 
 impl Query {
-    fn matches(&self, entry: &Entry) -> bool {
+    /// Whether `entry` matches, with `scratch` for the search of the text: the level, the time and
+    /// the source first, and the text, the dearest, last.
+    fn matches(&self, entry: &Entry, scratch: &mut Vec<u8>) -> bool {
         entry.level <= self.level
             && self
                 .since_ms
@@ -159,6 +237,14 @@ impl Query {
             && self
                 .until_ms
                 .is_none_or(|until| unsigned_millis(entry.at_ms) < until)
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.holds(&entry.target))
+            && self
+                .text
+                .as_ref()
+                .is_none_or(|text| text.found(entry.line(), scratch))
     }
 }
 
@@ -363,6 +449,14 @@ impl Reader {
         let limit = usize::from(query.limit.value());
         // Made before the lock, so the read allocates nothing under it.
         let mut lines = Vec::with_capacity(limit);
+        // The buffer of the search of a text: no line of the ring is longer than the cut, so it
+        // never grows under the lock.
+        let mut scratch = match query.text {
+            Some(_) => Vec::with_capacity(ring.bounds.cut),
+            None => Vec::new(),
+        };
+        #[cfg(test)]
+        let room = scratch.capacity();
         // Before the lock: the writer sets it after its last change under the lock.
         let stopped = ring.stopped.load(std::sync::atomic::Ordering::Acquire);
         let held = ring.lines.lock().unwrap_or_else(PoisonError::into_inner);
@@ -376,12 +470,14 @@ impl Reader {
         );
         let span = entries
             .range(range.start..range.end.max(range.start))
-            .filter(|entry| query.matches(entry));
+            .filter(|entry| query.matches(entry, &mut scratch));
         let more = match range.upward {
             true => copied(span, limit, bound, &mut lines),
             false => copied(span.rev(), limit, bound, &mut lines),
         };
         drop(held);
+        #[cfg(test)]
+        tests::SCRATCH.set(Some((room, scratch.capacity())));
         Snapshot {
             lines,
             more,
