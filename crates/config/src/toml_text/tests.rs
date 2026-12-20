@@ -52,10 +52,9 @@ fn a_dotted_key_over_a_broken_value_is_refused_by_the_strict_reader() {
 /// bytes as before the strict read: the escape `\e` and a time with no seconds. An `Unset` cuts
 /// the text, so it keeps an inline table over two lines with a trailing comma too.
 ///
-/// A `Set` writes the document out again, and `toml_edit` 0.23.10 writes that inline table as
-/// `{\n\n  a = 1}`: the same value, with the comma gone and a line end moved. It did so before the
-/// strict read as well, because the document is the same. The bytes are held here, so the move of
-/// `toml_edit` sees what it changes.
+/// A `Set` writes the document out again, and `toml_edit` 0.25 keeps that inline table as it was,
+/// trailing comma and line ends too (0.23.10 wrote it as `{\n\n  a = 1}`). The bytes are held
+/// here, so the move of `toml_edit` sees what it changes.
 #[test]
 fn a_text_of_toml_one_point_one_is_edited_to_the_same_bytes() {
     let rest = "escape = \"\\e[0m\"\nat = 07:32\n";
@@ -63,7 +62,7 @@ fn a_text_of_toml_one_point_one_is_edited_to_the_same_bytes() {
     let text = format!("max_retries = 3\n{inline}{rest}");
     assert_eq!(
         edit("server.toml", &text, "max_retries", Some("5")).unwrap(),
-        format!("max_retries = 5\nt = {{\n\n  a = 1}}\n{rest}")
+        format!("max_retries = 5\n{inline}{rest}")
     );
     let text = format!("max_retries = 3\n{rest}");
     assert_eq!(

@@ -1,7 +1,7 @@
 //! A text as a `toml_edit` document, read first by the reader of the `toml` crate, which reads
 //! every generation.
 //!
-//! `toml_edit` 0.23.10, the version that `Cargo.lock` pins, panics on some text that does not
+//! `toml_edit` 0.23.10, which `Cargo.lock` pinned before 0.25.22, panics on some text that does not
 //! read. Where it recovers from a broken value, it keeps a value with no place in the text, and a
 //! later dotted key of the same name meets `expect("all items have spans")` in its parser. Five
 //! bytes are enough: `==\n.=`. The fuzz target `setting_write` found it. A valid file reaches it
