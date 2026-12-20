@@ -84,6 +84,37 @@ fn an_encrypted_forwarder_with_no_root_is_a_refusal_of_the_trust_store() {
     }
 }
 
+/// An encrypted primary that names no pin, where the trust store gave no root, is a refusal of the
+/// trust store in the check half, which a dry run runs too. A zone with pins passes. Break: the
+/// check half drops the encrypted zones of the snapshot.
+#[test]
+fn an_unpinned_encrypted_primary_with_no_root_is_a_refusal_of_the_trust_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_runtime, mut reload) = reload_in(&dir);
+    reload.trust = trust_store::TrustStore::Empty {
+        unparsed: 0,
+        errors: Vec::new(),
+    };
+    let snapshot = |copies| {
+        let listen = listeners::testing::free_address();
+        snapshot_of(&format!("listen = [\"{listen}\"]\n"), "")
+            .with_encrypted_secondaries(std::sync::Arc::new(copies))
+    };
+    match reload.check_for(&snapshot(trust_store::tests::copies(&[("corp", "")]))) {
+        Err(config::MachineRefusal::TrustStore(words)) => assert!(
+            words.starts_with(
+                "zones/corp/zone.toml: primaries[0] is encrypted and names no pin, and the trust \
+                 store of this machine holds no certificate this build can use"
+            ),
+            "{words}"
+        ),
+        other => panic!("not a refusal of the trust store: {:?}", other.map(drop)),
+    }
+    let pinned = format!("primary_pins = [\"{}\"]\n", dns_proto::KeyPin::new([1; 32]));
+    let control = snapshot(trust_store::tests::copies(&[("corp", &pinned)]));
+    reload.check_for(&control).map(drop).unwrap();
+}
+
 /// A certificate file that is not there is a refusal of the certificate.
 #[test]
 fn a_missing_certificate_file_is_a_refusal_of_the_certificate() {

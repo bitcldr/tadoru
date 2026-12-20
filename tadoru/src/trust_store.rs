@@ -81,9 +81,15 @@ impl TrustStore {
     }
 
     /// Refuse a revision that names an encrypted forwarder, in `forwarders` or in the `to` of a
-    /// `[[forward]]`, where the store gave no root. Every handshake would fail, and the refusal at
-    /// the file says why rather than a log of failures.
-    pub(crate) fn refusal(&self, server: &config::Server) -> Result<(), String> {
+    /// `[[forward]]`, or a secondary of `copies` whose encrypted primaries name no pin, where the
+    /// store gave no root. Every handshake would fail, and the refusal at the file says why rather
+    /// than a log of failures. A primary by name and one by address both check the chain of its
+    /// certificate, and a zone with pins reads no root.
+    pub(crate) fn refusal(
+        &self,
+        server: &config::Server,
+        copies: &config::zones::EncryptedSecondaries,
+    ) -> Result<(), String> {
         let Self::Empty { unparsed, errors } = self else {
             return Ok(());
         };
@@ -106,15 +112,26 @@ impl TrustStore {
                         .map(|which| format!("forward[{at}].to[{which}]"))
                 })
         };
-        let Some(setting) = in_forwarders.or_else(in_forwards) else {
-            return Ok(());
+        let mut message = match in_forwarders.or_else(in_forwards) {
+            Some(setting) => format!(
+                "server.toml: {setting} is encrypted, and the trust store of this machine holds \
+                 no certificate this build can use, so no certificate of a forwarder can be checked. \
+                 Certificates that did not parse: {unparsed}. Install the CA bundle of the system, such as \
+                 the ca-certificates package, and restart the server"
+            ),
+            None => {
+                let Some((zone, at)) = copies.unpinned() else {
+                    return Ok(());
+                };
+                format!(
+                    "zones/{zone}/zone.toml: primaries[{at}] is encrypted and names no pin, and the \
+                     trust store of this machine holds no certificate this build can use, so no \
+                     certificate of a primary can be checked. Certificates that did not parse: \
+                     {unparsed}. Install the CA bundle of the system, such as the ca-certificates \
+                     package, and restart the server, or write primary_pins"
+                )
+            }
         };
-        let mut message = format!(
-            "server.toml: {setting} is encrypted, and the trust store of this machine holds \
-             no certificate this build can use, so no certificate of a forwarder can be checked. \
-             Certificates that did not parse: {unparsed}. Install the CA bundle of the system, such as \
-             the ca-certificates package, and restart the server"
-        );
         if !errors.is_empty() {
             message.push_str(&format!(". The store said: {}", errors.join("; ")));
         }
@@ -124,8 +141,18 @@ impl TrustStore {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A store of one root that this build reads, for the tests of a caller.
+    pub(crate) fn rooted() -> TrustStore {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(vec![String::from("root.test")])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        TrustStore::from(vec![certificate.der().clone()], Vec::new())
+    }
 
     fn server(text: &str) -> config::Server {
         let raw: config::raw::Server = toml::from_str(text).unwrap();
@@ -142,7 +169,7 @@ mod tests {
         );
         assert!(empty.clients().is_none());
         let encrypted = server("forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n");
-        let refusal = empty.refusal(&encrypted).unwrap_err();
+        let refusal = empty.refusal(&encrypted, &Default::default()).unwrap_err();
         assert!(refusal.contains("trust store"), "{refusal}");
         assert!(refusal.contains("did not parse: 1"), "{refusal}");
         assert!(refusal.contains("no such directory"), "{refusal}");
@@ -153,17 +180,17 @@ mod tests {
         );
 
         let plain = server("forwarders = [\"9.9.9.9\"]\n");
-        assert!(empty.refusal(&plain).is_ok());
+        assert!(empty.refusal(&plain, &Default::default()).is_ok());
 
         // An encrypted destination of a forward needs the store as much.
         let forward = server(
             "[[forward]]\nsuffix = \"corp.example\"\nto = [\"tls://dns.corp.example (192.0.2.53)\"]\n",
         );
-        let refusal = empty.refusal(&forward).unwrap_err();
+        let refusal = empty.refusal(&forward, &Default::default()).unwrap_err();
         assert!(refusal.contains("forward[0].to[0]"), "{refusal}");
         let plain_forward =
             server("[[forward]]\nsuffix = \"corp.example\"\nto = [\"192.0.2.53\"]\n");
-        assert!(empty.refusal(&plain_forward).is_ok());
+        assert!(empty.refusal(&plain_forward, &Default::default()).is_ok());
     }
 
     /// A store read from files, where one file is refused (here a directory named as the
@@ -199,13 +226,13 @@ mod tests {
         assert!(empty.clients().is_none());
         assert_eq!(empty.errors(), std::slice::from_ref(&refused));
         let encrypted = server("forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n");
-        let refusal = empty.refusal(&encrypted).unwrap_err();
+        let refusal = empty.refusal(&encrypted, &Default::default()).unwrap_err();
         assert!(
             refusal.ends_with(&format!("The store said: {refused}")),
             "{refusal}"
         );
         let plain = server("forwarders = [\"9.9.9.9\"]\n");
-        assert!(empty.refusal(&plain).is_ok());
+        assert!(empty.refusal(&plain, &Default::default()).is_ok());
 
         let key = rcgen::KeyPair::generate().unwrap();
         let certificate = rcgen::CertificateParams::new(vec![String::from("root.test")])
@@ -216,7 +243,7 @@ mod tests {
         let loaded = read();
         assert!(loaded.clients().is_some());
         assert_eq!(loaded.errors(), [refused]);
-        assert!(loaded.refusal(&encrypted).is_ok());
+        assert!(loaded.refusal(&encrypted, &Default::default()).is_ok());
     }
 
     /// A private key named by mistake, whose begin line holds its body, never reaches the words
@@ -238,7 +265,7 @@ mod tests {
                 .into_parts();
         let store = TrustStore::from(certificates, errors);
         let encrypted = server("forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n");
-        let refusal = store.refusal(&encrypted).unwrap_err();
+        let refusal = store.refusal(&encrypted, &Default::default()).unwrap_err();
         let warnings = store.errors().join("\n");
         assert_eq!(
             warnings,
@@ -268,6 +295,81 @@ mod tests {
         let loaded = TrustStore::from(vec![certificate.der().clone()], Vec::new());
         assert!(loaded.clients().is_some());
         let encrypted = server("forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n");
-        assert!(loaded.refusal(&encrypted).is_ok());
+        assert!(loaded.refusal(&encrypted, &Default::default()).is_ok());
+        assert!(
+            loaded
+                .refusal(&server(""), &copies(&[("corp", "")]))
+                .is_ok()
+        );
+    }
+
+    /// The encrypted secondaries `zones`, each `(id, lines)` with one primary over TLS by name.
+    pub(crate) fn copies(zones: &[(&str, &str)]) -> config::zones::EncryptedSecondaries {
+        zones
+            .iter()
+            .map(|(id, lines)| {
+                let text = format!(
+                    "name = \"{id}.example\"\nkind = \"secondary\"\n\
+                     primaries = [\"tls://ns1.corp.example (10.0.0.53)\"]\n{lines}"
+                );
+                (zone::ZoneId::new(id).unwrap(), encrypted_of(&text))
+            })
+            .collect()
+    }
+
+    /// The encrypted primaries of the secondary of `text`.
+    pub(crate) fn encrypted_of(text: &str) -> config::zones::EncryptedPrimaries {
+        let raw: config::raw::Zone = toml::from_str(text).unwrap();
+        let meta = config::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
+        let config::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
+            panic!("a secondary");
+        };
+        secondary.channel().encrypted().expect("encrypted").clone()
+    }
+
+    /// An empty store refuses a secondary whose encrypted primaries name no pin, by name and by
+    /// address alike, with the words and the place of the first entry. A zone with pins needs no
+    /// root, and the forwarder comes first. Breaks: the zones skipped; an entry by address skipped;
+    /// a zone with pins refused.
+    #[test]
+    fn an_empty_store_refuses_an_unpinned_encrypted_primary() {
+        let empty = TrustStore::from(Vec::new(), Vec::new());
+        let words = |zone: &str| {
+            format!(
+                "zones/{zone}/zone.toml: primaries[0] is encrypted and names no pin, and the trust \
+                 store of this machine holds no certificate this build can use, so no certificate \
+                 of a primary can be checked. Certificates that did not parse: 0. Install the CA \
+                 bundle of the system, such as the ca-certificates package, and restart the \
+                 server, or write primary_pins"
+            )
+        };
+        assert_eq!(
+            empty.refusal(&server(""), &copies(&[("corp", "")])),
+            Err(words("corp"))
+        );
+        let by_address: config::zones::EncryptedSecondaries = [(
+            zone::ZoneId::new("lab").unwrap(),
+            encrypted_of(
+                "name = \"lab.example\"\nkind = \"secondary\"\nprimaries = [\"tls://192.0.2.53\"]\n",
+            ),
+        )]
+        .into_iter()
+        .collect();
+        assert_eq!(empty.refusal(&server(""), &by_address), Err(words("lab")));
+        let pinned = format!("primary_pins = [\"{}\"]\n", dns_proto::KeyPin::new([1; 32]));
+        assert!(
+            empty
+                .refusal(&server(""), &copies(&[("corp", &pinned)]))
+                .is_ok()
+        );
+        assert!(empty.refusal(&server(""), &Default::default()).is_ok());
+        let forwarder = server("forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n");
+        let refusal = empty
+            .refusal(&forwarder, &copies(&[("corp", "")]))
+            .unwrap_err();
+        assert!(
+            refusal.starts_with("server.toml: forwarders[0]"),
+            "{refusal}"
+        );
     }
 }

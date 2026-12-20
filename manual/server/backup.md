@@ -149,7 +149,9 @@ so a backup beside a running server refuses where the file is missing. A backup 
 stopped needs no such lock.
 
 A backup also holds `pki/self-signed/lock` while it lists and reads the store of the certificate
-that the node makes, with the server running or stopped. A change of that certificate holds the
+that the node makes, with the server running or stopped. After it, it holds
+`pki/transfer-client/lock` the same way while it copies the store of the client identity of zone
+transfers, one store at a time. A change of that certificate holds the
 same lock. Such a change is a new certificate, or a renewal and the removal of the old one after
 it. So one waits for the other, and the archive holds the store as it was at one moment. Where a
 change holds the lock, the backup waits for it to end, and says so on a line of its own:
@@ -503,16 +505,18 @@ says so and carries that copy as it is. Where the store changes during each of f
 backup is refused and writes no archive, so run it again. This rests on the server alone writing
 `pki/acme/`.
 
-A server that holds a secret of its own, or that makes its own certificate, has two more places
+A server that holds a secret of its own, or that makes its own certificate, has more places
 that the backup seals:
 
 - `secrets/node/` holds the secrets of this node, such as the password of a PKCS #12 file.
 - `pki/self-signed/` holds the key and the certificate that the node makes for itself.
+- `pki/transfer-client/` holds the key and the certificate of the client identity of zone
+  transfers, which a primary that asks for mutual TLS allows by its pin.
 
-Once either exists, a backup without a passphrase is refused, as for `pki/acme/`. A restore puts
+Once any of them exists, a backup without a passphrase is refused, as for `pki/acme/`. A restore puts
 them back only with the passphrase, as files of mode 0600 in directories of mode 0700. Without the
-passphrase, `secrets/node/` and `pki/self-signed/` stay sealed in the archive, and the restore
-writes neither. No command carries them to another node, so an archive is the only way they
+passphrase, `secrets/node/`, `pki/self-signed/` and `pki/transfer-client/` stay sealed in the
+archive, and the restore writes none of them. No command carries them to another node, so an archive is the only way they
 travel.
 
 A server with TSIG keys ([TSIG keys](tsig.md)) has one more such place. `secrets/tsig/` holds the
@@ -528,6 +532,14 @@ change of the certificate can fail part way. It can leave `current` naming the n
 while the server still serves the old one, and the next change puts the old name back. A backup in
 that moment carries the new name, so a restore of it serves the new certificate. It keeps the old
 one as the one before it. Compare the fingerprint after such a restore.
+
+The archive holds the client identity that `pki/transfer-client/current` names when the backup
+runs, with its generation. A restore with the passphrase puts the two back together, so the pin of
+the node stays, also on a new machine, and its primaries keep allowing it. A restore without the
+passphrase leaves the client identity on this machine as it is. A later revision that needs the
+identity makes a new key only where the machine holds none, and its new pin then has to go to each
+primary that pins the node. Anybody with the key can transfer from every primary that pins it, so
+keep the archive as a secret.
 
 A restore of an older archive can put back an older password beside a PKCS #12 file that changed
 since. Once the server reads a PKCS #12 file, the start then fails, because the file does not open

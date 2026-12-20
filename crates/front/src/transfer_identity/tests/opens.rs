@@ -73,8 +73,10 @@ fn an_open_that_fails_after_another_open_keeps_the_pin() {
 }
 
 /// A store that did not open because of what is on the disk, such as a wrong mode, is opened
-/// again by the next need, so the warning of the start that the next need tries again holds.
-/// Break: answer the state of the failed open while no store is in the slot.
+/// again by the next need, so the warning of the start that the next need tries again holds. A
+/// need while it does not open answers `Unopened`, apart from an identity that does not read.
+/// Breaks: answer the state of the failed open while no store is in the slot; a store that did not
+/// open answers `Unreadable`.
 #[test]
 fn a_need_opens_again_a_store_that_did_not_open() {
     let root = tempfile::tempdir().unwrap();
@@ -82,10 +84,7 @@ fn a_need_opens_again_a_store_that_did_not_open() {
     store_mode(root.path(), 0o755);
     let identity = open(root.path());
     unreadable(&identity);
-    assert!(matches!(
-        identity.ensure(None),
-        Err(MakeError::Unreadable(_))
-    ));
+    assert!(matches!(identity.ensure(None), Err(MakeError::Unopened(_))));
     store_mode(root.path(), 0o700);
     assert_eq!(pin(&identity.ensure(None).unwrap()), pin(&first));
     assert_eq!(generations(root.path()), vec![first.serial.clone()]);
@@ -194,5 +193,51 @@ fn a_second_open_never_cleans_the_store_that_the_first_one_opened() {
             vec![read.serial.clone()],
             "{unreadable_before}"
         );
+    }
+}
+
+/// The first need of a handle that opened no store opens it under the one deadline of the call:
+/// the wait for the flock in the start of the store and the wait for the flock of the change get
+/// the same deadline, after a pause before the turn of the open, and the store opens once. Over a
+/// flock that a backup holds, the open is `Busy` well before the hang bound, and the store still
+/// opened once. The deadlines are read, not timed, against the one that the change made at its
+/// start. Breaks: the open of the store or the flock of
+/// the change gets a deadline of its own; the start of the store waits a bound of its own.
+#[test]
+fn a_first_need_opens_the_store_under_the_deadline_of_its_call() {
+    for held in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = store_of(root.path());
+        for directory in [root.path().join("pki"), store.clone()] {
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        put(&store.join("lock"), b"");
+        let identity = TransferIdentity::shell(root.path(), FLOOR, SHORT, None);
+        assert!(!identity.store_opened());
+        identity.run_before_the_turn(Box::new(|| std::thread::sleep(BRIEF)));
+        let backup = held.then(|| {
+            let file = std::fs::File::open(store.join("lock")).unwrap();
+            rustix::fs::flock(&file, FlockOperation::LockShared).unwrap();
+            file
+        });
+        let started = Instant::now();
+        let answer = identity.ensure(None);
+        assert!(started.elapsed() < HANG, "{held}: the call hung");
+        assert_eq!(identity.opens(), 1, "{held}");
+        let made = identity.change_deadline().unwrap();
+        match held {
+            false => {
+                answer.unwrap();
+                let deadlines = identity.store().unwrap().faults().deadlines();
+                let [opened, locked] = deadlines[..] else {
+                    panic!("not two waits for the flock: {deadlines:?}");
+                };
+                assert_eq!(opened, made, "the open got a deadline of its own");
+                assert_eq!(locked, made, "the flock got a deadline of its own");
+            }
+            true => assert!(matches!(answer, Err(MakeError::Busy(_))), "{answer:?}"),
+        }
+        drop(backup);
     }
 }

@@ -156,6 +156,11 @@ pub enum MakeError {
     /// A backup or another change held the store until the deadline.
     #[error("{0}")]
     Busy(String),
+    /// The store did not open for what is on the disk, such as a directory of a wrong mode or a
+    /// link, so no identity of it can serve. Apart from an identity that does not read in a store
+    /// that opened, which is [`MakeError::Unreadable`].
+    #[error("the store of the client identity of transfers did not open: {0}")]
+    Unopened(String),
     /// The write of the files failed.
     #[error("the client identity of transfers could not be written: {0}")]
     Unwritten(String),
@@ -189,7 +194,9 @@ struct Shared {
     state_root: PathBuf,
     /// The floor of the clock gate, in seconds since 1970: the `notBefore` of a new certificate.
     floor: i64,
-    /// How long one call waits for the store at most, the open and the flock together.
+    /// The budget of one call for its waits of the store: the call ends at `bound` after its start,
+    /// and the turn of another open, the flock of the open and the flock of the change all wait
+    /// until that one deadline. The work on the disk between them counts in it.
     bound: Duration,
     /// The store, once a call opened it. Taken alone.
     store: Mutex<Option<Store>>,
@@ -213,6 +220,12 @@ struct Shared {
     /// How long the last change gave the flock to wait at most, for a test.
     #[cfg(test)]
     lock_budget: Mutex<Option<Duration>>,
+    /// The deadline that the last change made at its start, for a test.
+    #[cfg(test)]
+    change_deadline: Mutex<Option<Instant>>,
+    /// The opens of the store that each call started, for a test of a caller.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    opens: std::sync::atomic::AtomicUsize,
 }
 
 impl TransferIdentity {
@@ -232,6 +245,57 @@ impl TransferIdentity {
         )
     }
 
+    /// [`TransferIdentity::open`] where each call waits for the store at most `bound`, for a test
+    /// of a caller that holds the lock of the store.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn open_bounded(state_root: &Path, gate: &tadoru_core::ClockGate, bound: Duration) -> Self {
+        let floor = gate.report(SystemTime::now(), Instant::now()).floor;
+        Self::build(
+            state_root,
+            make::seconds(floor),
+            bound,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// The client identity under `state_root`, with no open of the store: the first need opens it,
+    /// within the bound of its own call, so it waits for the store once.
+    pub fn unopened(state_root: &Path, gate: &tadoru_core::ClockGate) -> Self {
+        let floor = gate.report(SystemTime::now(), Instant::now()).floor;
+        Self::shell(
+            state_root,
+            make::seconds(floor),
+            LOCK_BOUND,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// [`TransferIdentity::unopened`] where each call waits for the store at most `bound`, for a
+    /// test of a caller whose first need finds the store held.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn unopened_bounded(
+        state_root: &Path,
+        gate: &tadoru_core::ClockGate,
+        bound: Duration,
+    ) -> Self {
+        let floor = gate.report(SystemTime::now(), Instant::now()).floor;
+        Self::shell(
+            state_root,
+            make::seconds(floor),
+            bound,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// Whether a call opened the store: a state of `Unreadable` with the store open is an identity
+    /// that does not read, and with no store a store that did not open.
+    pub fn store_opened(&self) -> bool {
+        self.shared.slot().is_some()
+    }
+
     /// [`TransferIdentity::open`] with a floor, a bound and the faults of the store, for a test.
     #[cfg(test)]
     pub(crate) fn open_for_tests(
@@ -249,7 +313,28 @@ impl TransferIdentity {
         bound: Duration,
         #[cfg(test)] faults: Option<crate::self_signed::tests::Faults>,
     ) -> Self {
-        let identity = Self {
+        let identity = Self::shell(
+            state_root,
+            floor,
+            bound,
+            #[cfg(test)]
+            faults,
+        );
+        let deadline = Instant::now() + bound;
+        if let Err(error) = identity.opened(deadline) {
+            tracing::warn!(target: TARGET, %error, "the store of the client identity of transfers did not open, and the next need tries again");
+        }
+        identity
+    }
+
+    /// The identity under `state_root`, with its store not opened yet.
+    fn shell(
+        state_root: &Path,
+        floor: i64,
+        bound: Duration,
+        #[cfg(test)] faults: Option<crate::self_signed::tests::Faults>,
+    ) -> Self {
+        Self {
             shared: Arc::new(Shared {
                 state_root: state_root.to_path_buf(),
                 floor,
@@ -268,13 +353,12 @@ impl TransferIdentity {
                 on_failed_open: Mutex::new(None),
                 #[cfg(test)]
                 lock_budget: Mutex::new(None),
+                #[cfg(test)]
+                change_deadline: Mutex::new(None),
+                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+                opens: std::sync::atomic::AtomicUsize::new(0),
             }),
-        };
-        let deadline = Instant::now() + bound;
-        if let Err(error) = identity.opened(deadline) {
-            tracing::warn!(target: TARGET, %error, "the store of the client identity of transfers did not open, and the next need tries again");
         }
-        identity
     }
 
     /// What the node knows of its identity now. Reads no file.
@@ -298,6 +382,14 @@ impl TransferIdentity {
         }
         self.change(node_name, Ask::Ensure)
             .map(|made| made.identity)
+    }
+
+    /// Open the store where no call opened it, within the bound of one call, and give the state
+    /// that the handle knows then. A store that does not open leaves its state, and the next call
+    /// opens it again.
+    pub fn open_store(&self) -> IdentityState {
+        let _ = self.opened(Instant::now() + self.shared.bound);
+        self.state()
     }
 
     /// The step of a request to make the identity: a new one where none is, or with `replace`, a
@@ -336,7 +428,10 @@ impl TransferIdentity {
         if let Some(store) = self.shared.slot().clone() {
             return Ok(store);
         }
-        let within = deadline.saturating_duration_since(Instant::now());
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        self.shared
+            .opens
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         let faults = self
             .shared
@@ -349,13 +444,14 @@ impl TransferIdentity {
             Some(faults) => Store::open_kind_with_faults(
                 Kind::TransferClient,
                 &self.shared.state_root,
-                within,
+                deadline,
                 faults,
             ),
-            None => Store::open_kind(Kind::TransferClient, &self.shared.state_root, within),
+            None => Store::open_kind_until(Kind::TransferClient, &self.shared.state_root, deadline),
         };
         #[cfg(not(test))]
-        let opened = Store::open_kind(Kind::TransferClient, &self.shared.state_root, within);
+        let opened =
+            Store::open_kind_until(Kind::TransferClient, &self.shared.state_root, deadline);
         let (store, opened) = match opened {
             Ok(found) => found,
             Err(error) => {
@@ -443,10 +539,18 @@ impl TransferIdentity {
     /// one deadline.
     fn change(&self, node_name: Option<&str>, ask: Ask) -> Result<Made, MakeError> {
         let deadline = Instant::now() + self.shared.bound;
+        #[cfg(test)]
+        {
+            *self
+                .shared
+                .change_deadline
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+        }
         let store = self.opened(deadline).map_err(|error| match error {
             StoreError::Busy { .. } => MakeError::Busy(error.to_string()),
             error if ask != Ask::Replace && !matches!(error, StoreError::Failed { .. }) => {
-                MakeError::Unreadable(error.to_string())
+                MakeError::Unopened(error.to_string())
             }
             error => MakeError::Unwritten(error.to_string()),
         })?;
@@ -463,17 +567,17 @@ impl TransferIdentity {
                 run();
             }
         }
-        let within = deadline.saturating_duration_since(Instant::now());
         #[cfg(test)]
         {
             *self
                 .shared
                 .lock_budget
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(within);
+                .unwrap_or_else(PoisonError::into_inner) =
+                Some(deadline.saturating_duration_since(Instant::now()));
         }
         let locked = store
-            .lock(true, within)
+            .lock_until(true, deadline)
             .map_err(|error| match error {
                 StoreError::Busy { .. } => MakeError::Busy(error.to_string()),
                 error => MakeError::Unwritten(error.to_string()),
@@ -597,6 +701,22 @@ impl TransferIdentity {
             .lock_budget
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The deadline that the last change made at its start.
+    #[cfg(test)]
+    pub(crate) fn change_deadline(&self) -> Option<Instant> {
+        *self
+            .shared
+            .change_deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The opens of the store that the calls of this handle started, for a test of a caller.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn opens(&self) -> usize {
+        self.shared.opens.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Run `run` in the next change, between the open of the store and the wait for its flock.

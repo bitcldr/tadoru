@@ -26,6 +26,10 @@ mod notify_clients;
 /// `config` live in a build with debug assertions alone.
 #[cfg(debug_assertions)]
 mod secondary_start;
+/// The client identity of transfers in the preflight of a revision. Its held stores need the
+/// bounded handle of `front`, which a build with debug assertions alone holds.
+#[cfg(debug_assertions)]
+mod transfer_identity;
 /// The update check through the commit of a revision and the start.
 pub(crate) mod update_check;
 /// `recursion_parallel` through the binary. The routes of the walk need debug
@@ -2623,6 +2627,11 @@ fn test_reload(runtime: &tokio::runtime::Runtime, config_root: &std::path::Path)
         auth: None,
         ways: outbound_ways::Ways::new(&secrets::Held::Unset),
         release_check: None,
+        client_identity: client_identity::ClientIdentity::open(
+            config_root,
+            &clock,
+            runtime.handle().clone(),
+        ),
         clock,
         signatures: Arc::default(),
         runtime: runtime.handle().clone(),

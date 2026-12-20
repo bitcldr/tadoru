@@ -1308,8 +1308,9 @@ impl Listeners {
         })
     }
 
-    /// Give back whatever a preflight bound and nothing committed.
-    fn forget_prepared(&self) {
+    /// Give back whatever a preflight bound and nothing committed. The binary calls it where a
+    /// step of the bind half after the binds refuses the revision.
+    pub fn forget_prepared(&self) {
         let dropped = match self.prepared.lock() {
             Ok(mut waiting) => waiting.take(),
             Err(poisoned) => poisoned.into_inner().take(),

@@ -8,6 +8,7 @@ use tasks::{aname, anchors, auth_log};
 mod cache_routes;
 mod challenges;
 mod cli;
+mod client_identity;
 mod clock;
 #[cfg(test)]
 mod commit;
@@ -1240,6 +1241,14 @@ fn build_reload(
     listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
     // Before any listener serves, so no forward of an update goes to this server itself.
     path.service.know_listeners(listeners.own_listeners());
+    // Once for the process. Its first need opens the store, so the start waits for no store that
+    // a backup holds.
+    let client_identity = client_identity::ClientIdentity::open(
+        &roots.state.path,
+        &clock,
+        opened.runtime.handle().clone(),
+    )
+    .with_live(Arc::clone(&live));
     let trust = trust_store::TrustStore::load();
     // One line for each file of the store that was refused or did not read, with or without a
     // root left. The read bounds their count and adds one line for the rest.
@@ -1286,6 +1295,7 @@ fn build_reload(
         auth: Some(Arc::clone(&opened.auth)),
         ways: opened.secrets.proxy_ways.clone(),
         release_check: Some(updates),
+        client_identity,
     });
     Reloading {
         reload,
@@ -3075,6 +3085,9 @@ struct Reload {
     /// The update check, which each commit turns on or off by `update_check`, and the stop closes.
     /// `None` in the tests that build no check.
     release_check: Option<release_check::ReleaseCheck>,
+    /// The client identity of zone transfers, the one handle of the process, which the bind half
+    /// of a revision that names `primary_client_certificate` makes.
+    client_identity: client_identity::ClientIdentity,
 }
 
 /// What the check half of the preflight built, for the bind half of the same snapshot.
@@ -3174,7 +3187,7 @@ impl Reload {
         )
         .map_err(config::MachineRefusal::Node)?;
         self.trust
-            .refusal(&snapshot.server)
+            .refusal(&snapshot.server, &snapshot.encrypted_secondaries)
             .map_err(config::MachineRefusal::TrustStore)?;
         // Beside the bind rather than in `node_refusals`, because the owner rule asks which account
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
@@ -3201,7 +3214,11 @@ impl Reload {
     ) -> Result<(), config::MachineRefusal> {
         self.listeners
             .bind_checked(snapshot, checked.certificate)
-            .map_err(config::MachineRefusal::Bind)
+            .map_err(config::MachineRefusal::Bind)?;
+        // After every bind worked, so a refused bind makes no identity. A refusal gives back the
+        // sockets that this preflight bound.
+        self.client_identity
+            .prepare(snapshot, || self.listeners.forget_prepared())
     }
 
     /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its

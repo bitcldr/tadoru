@@ -382,8 +382,9 @@ pub(crate) enum StoreError {
     #[error("the new certificate cannot serve: {0}")]
     Unfit(String),
     /// The flock of `lock` stayed held, by a backup or another change, until the deadline of the
-    /// wait.
-    #[error("{} is busy: another process, such as a backup, held it past {} seconds", path.display(), LOCK_BOUND.as_secs())]
+    /// wait: the lock-wait budget of the call, one deadline from its start, which the work on the
+    /// disk before the wait uses too.
+    #[error("{} is busy: another process, such as a backup, held it until the lock-wait budget of this call ran out, at most {} seconds after the call started", path.display(), LOCK_BOUND.as_secs())]
     Busy { path: PathBuf },
     /// The tickets of the store ran out, which takes 2^64 generations.
     #[error("the store of {} has no ticket left", .0.noun())]
@@ -598,10 +599,20 @@ impl Store {
         state_root: &Path,
         within: Duration,
     ) -> Result<(Self, Opened), StoreError> {
+        Self::open_kind_until(kind, state_root, Instant::now() + within)
+    }
+
+    /// [`Store::open_kind`] with a wait for the flock until `deadline`, a deadline of the caller
+    /// that the steps of the start before the flock do not move.
+    pub(crate) fn open_kind_until(
+        kind: Kind,
+        state_root: &Path,
+        deadline: Instant,
+    ) -> Result<(Self, Opened), StoreError> {
         Self::open_with(
             kind,
             state_root,
-            within,
+            deadline,
             #[cfg(test)]
             tests::Faults::default(),
         )
@@ -614,24 +625,29 @@ impl Store {
         within: Duration,
         faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
-        Self::open_with(Kind::SelfSigned, state_root, within, faults)
+        Self::open_with(
+            Kind::SelfSigned,
+            state_root,
+            Instant::now() + within,
+            faults,
+        )
     }
 
-    /// [`Store::open_kind`] with `faults`, for a test of a caller.
+    /// [`Store::open_kind_until`] with `faults`, for a test of a caller.
     #[cfg(test)]
     pub(crate) fn open_kind_with_faults(
         kind: Kind,
         state_root: &Path,
-        within: Duration,
+        deadline: Instant,
         faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
-        Self::open_with(kind, state_root, within, faults)
+        Self::open_with(kind, state_root, deadline, faults)
     }
 
     fn open_with(
         kind: Kind,
         state_root: &Path,
-        within: Duration,
+        deadline: Instant,
         #[cfg(test)] faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
         let store = Self {
@@ -643,7 +659,7 @@ impl Store {
                 faults,
             }),
         };
-        let opened = store.shared.start(within)?;
+        let opened = store.shared.start(deadline)?;
         Ok((store, opened))
     }
 
@@ -675,7 +691,16 @@ impl Store {
     /// With `make`, the tree and `lock` are made where they are missing. `None` where the store is
     /// missing and `make` is false. A flock still held at the end gives `Busy`.
     pub(crate) fn lock(&self, make: bool, within: Duration) -> Result<Option<Locked>, StoreError> {
-        self.locked(make, Wait::Until(Instant::now() + within))
+        self.lock_until(make, Instant::now() + within)
+    }
+
+    /// [`Store::lock`] with a wait until `deadline`, a deadline of the caller.
+    pub(crate) fn lock_until(
+        &self,
+        make: bool,
+        deadline: Instant,
+    ) -> Result<Option<Locked>, StoreError> {
+        self.locked(make, Wait::Until(deadline))
     }
 
     /// Take the flock of the store with no wait, for a caller under the publishing mutex and the
@@ -686,6 +711,10 @@ impl Store {
     }
 
     fn locked(&self, make: bool, wait: Wait) -> Result<Option<Locked>, StoreError> {
+        #[cfg(test)]
+        if let Wait::Until(deadline) = wait {
+            self.shared.faults.waited_until(deadline);
+        }
         let Some(walk) = self.shared.walk(make)? else {
             if make {
                 return Err(StoreError::refused(
@@ -1210,14 +1239,16 @@ impl Shared {
     /// synced before the start trusts it, and a failed sync stops the start with every directory
     /// kept. Then the start removes the temporary file and every directory of a generation that
     /// nothing names.
-    fn start(&self, within: Duration) -> Result<Opened, StoreError> {
+    fn start(&self, deadline: Instant) -> Result<Opened, StoreError> {
         let mut state = self.state();
         let mut opened = Opened::default();
         self.remove_fresh_directories();
         let Some(walk) = self.walk(false)? else {
             return Ok(opened);
         };
-        let Some(_lock) = self.lock(&walk, Wait::Until(Instant::now() + within))? else {
+        #[cfg(test)]
+        self.faults.waited_until(deadline);
+        let Some(_lock) = self.lock(&walk, Wait::Until(deadline))? else {
             return Err(StoreError::Busy {
                 path: walk.store_path.join(LOCK),
             });

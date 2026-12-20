@@ -3539,6 +3539,19 @@ that try: no later query of the try goes out, and its result changes nothing.
 `GET /api/zones/{id}` shows each encrypted primary in `secondary.primaries` as it is written, such
 as `tls://ns1.corp.example (10.0.0.53)`.
 
+Two checks of this machine run before such a revision runs. A dry run makes the first alone:
+
+- Where the trust store of this machine holds no root, an encrypted primary that names no pin is
+  refused, by name or by address, because its certificate cannot be checked
+  ([A trust store with no certificate](troubleshooting.md#a-trust-store-with-no-certificate)).
+- A revision that names `primary_client_certificate = true`, where the revision in force does not,
+  makes the client identity of transfers of this node, and is refused where the store cannot be
+  written. A revision that keeps the key never waits for it. Where none is made yet, the server
+  makes it beside the revision and logs a line
+  ([The client identity of transfers](troubleshooting.md#the-client-identity-of-transfers)).
+
+A zone that is turned off counts for both, because they follow the file.
+
 ### ZONEMD of a secondary
 
 A ZONEMD record (RFC 8976) at the apex of a zone holds a digest of every other record of the

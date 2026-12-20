@@ -28,7 +28,8 @@ pub enum MachineRefusal {
     /// that the machine does not hold, or a forwarder that points back at this server.
     #[error("{0}")]
     Node(String),
-    /// An encrypted forwarder where the trust store of the machine gave no root.
+    /// An encrypted forwarder, or an encrypted primary of a secondary that names no pin, where the
+    /// trust store of the machine gave no root.
     #[error("{0}")]
     TrustStore(String),
     /// The certificate files of the TLS listeners do not read, or are not safe to serve. The

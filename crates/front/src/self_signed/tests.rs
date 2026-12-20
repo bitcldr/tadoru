@@ -48,12 +48,24 @@ pub(crate) struct Faults {
     paused: Mutex<Option<Paused>>,
     /// A name whose open with no mount crossed gives an errno, after a number of opens that pass.
     beneath: Mutex<Option<(String, u32, Errno)>>,
+    /// The deadline of the wait for the flock of each start and each lock, in order.
+    deadlines: Mutex<Vec<std::time::Instant>>,
 }
 
 /// A held step: the step, who hears that it was reached, and the release that it waits for.
 type Paused = (Step, mpsc::Sender<()>, mpsc::Receiver<()>);
 
 impl Faults {
+    /// Keep `deadline`, the deadline of a wait for the flock.
+    pub(super) fn waited_until(&self, deadline: std::time::Instant) {
+        self.deadlines.lock().unwrap().push(deadline);
+    }
+
+    /// The deadlines of the waits for the flock, in order: the start of the store first.
+    pub(crate) fn deadlines(&self) -> Vec<std::time::Instant> {
+        self.deadlines.lock().unwrap().clone()
+    }
+
     /// Each open of `name` with no mount crossed gives `errno`, after `skip` opens that pass.
     pub(crate) fn refuse_beneath(&self, name: &str, skip: u32, errno: Errno) {
         *self.beneath.lock().unwrap() = Some((name.to_owned(), skip, errno));
@@ -1450,7 +1462,12 @@ fn a_start_syncs_the_store_before_it_trusts_current_or_removes_anything() {
     let before = listing(root.path());
     let faults = Faults::default();
     faults.strike(Step::SyncOpen, Fault::Fail, None);
-    match Store::open_with(Kind::SelfSigned, root.path(), LOCK_BOUND, faults) {
+    match Store::open_with(
+        Kind::SelfSigned,
+        root.path(),
+        Instant::now() + LOCK_BOUND,
+        faults,
+    ) {
         Err(StoreError::Failed {
             step: Step::SyncOpen,
             ..

@@ -398,6 +398,49 @@ pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool
     manager.submit(command, at).unwrap().revision
 }
 
+/// The preflight of the command line refuses an encrypted primary that names no pin where the trust
+/// store gave no root, and passes it with a store that holds a root, and with no encrypted zone.
+/// Break: `StoppedChecks` leaves the encrypted zones out of the check of the trust store.
+#[test]
+fn the_checks_of_the_command_line_refuse_an_unpinned_primary_with_no_root() {
+    use config::command::Preflight as _;
+    let snapshot = |copies| {
+        config::Snapshot::new(
+            2,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+        .with_encrypted_secondaries(std::sync::Arc::new(copies))
+    };
+    let empty = StoppedChecks {
+        root: PathBuf::from("/etc/tadoru"),
+        trust: crate::trust_store::TrustStore::Empty {
+            unparsed: 0,
+            errors: Vec::new(),
+        },
+    };
+    let unpinned = || crate::trust_store::tests::copies(&[("corp", "")]);
+    match empty.preflight(&snapshot(unpinned())) {
+        Err(config::MachineRefusal::TrustStore(words)) => {
+            assert!(
+                words.starts_with("zones/corp/zone.toml: primaries[0]"),
+                "{words}"
+            );
+        }
+        other => panic!("not a refusal of the trust store: {other:?}"),
+    }
+    empty.preflight(&snapshot(Default::default())).unwrap();
+    let rooted = StoppedChecks {
+        root: PathBuf::from("/etc/tadoru"),
+        trust: crate::trust_store::tests::rooted(),
+    };
+    rooted.preflight(&snapshot(unpinned())).unwrap();
+}
+
 /// The preflight of the command line refuses an outbound address that the machine does not
 /// hold as a refusal of the node, and an encrypted forwarder where the trust store gave no root
 /// as a refusal of the trust store. A revision with neither passes. The offline rollback below

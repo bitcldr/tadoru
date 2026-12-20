@@ -949,6 +949,37 @@ and `last_try` says `a revision changed the transport of the primaries of the zo
 started, so the try changes nothing: no copy loads and no deadline moves`. A new try starts at once
 under the revision in force.
 
+### The client identity of transfers
+
+A revision that names `primary_client_certificate = true`, where the revision in force does not,
+makes the client identity of transfers of this node before it runs. A dry run makes nothing. Where
+a backup holds `pki/transfer-client/lock` for 30 seconds, where the store does not open, such as a
+`pki/transfer-client/` of the wrong mode, or where the store cannot be written, the revision is
+refused, with words such as:
+
+```
+zones/corp/zone.toml: primary_client_certificate is true, and the client identity of transfers could not be written: ...
+zones/corp/zone.toml: primary_client_certificate is true, and the store of the client identity of transfers did not open: ...
+```
+
+Wait for the backup to end, set the mode of `pki/transfer-client/` back to 0700, or free the disk of
+the state root, and send the revision again. The 30 seconds count from the start of the make, and
+bound each wait for the lock of the store in it. A
+revision that keeps the key of the revision in force, such as a checkpoint or another change, and
+the start of the server never wait for the identity. Where none is made yet, the log warns `the
+client identity of transfers is not made yet, and the server makes it beside this revision`, and the
+server makes it once the store is free. That make waits 30 seconds for the store at most, after an
+open of the store that waits as long where no revision opened it yet. Where the store is still not
+free then, the log warns `the client identity of transfers was not made beside
+the revision, and the next revision that needs it tries again`, and the next revision that names
+the key tries again. The same holds for a store that did not open beside such a revision, such as a
+`pki/transfer-client/` of the wrong mode: once the mode is right, the next revision that names the
+key opens it and makes the identity.
+
+Where the identity in force does not read, the log warns `zone <id> shows the client identity of
+transfers, which does not read`, and the revision goes on. The server never makes a new identity in
+its place by itself, because a new one has a new pin that no primary knows.
+
 ## A zone of yours at `localhost`
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any
@@ -4241,7 +4272,7 @@ root. Each line below starts with `tls_self_signed:`. A revision that one of the
 
 | The line says | What it means, and what to do |
 | ------------- | ----------------------------- |
-| `the store of the certificate is busy: ...`, or `the new certificate cannot be stored: ... is busy: another process, such as a backup, held it past 30 seconds` | A backup, or another change of the store, held it for 30 seconds. Nothing is wrong with the store. Apply the revision again once the backup ends. At a start, start again |
+| `the store of the certificate is busy: ...`, or `the new certificate cannot be stored: ... is busy: another process, such as a backup, held it until the lock-wait budget of this call ran out, at most 30 seconds after the call started` | A backup, or another change of the store, held it until the budget ran out. The budget is one deadline, 30 seconds after the change or the start began, and the work on the disk before the wait uses it too. So a backup that holds the lock for the last seconds of a slow start can be enough. Nothing is wrong with the store. Apply the revision again once the backup ends. At a start, start again |
 | `the store of the certificate could not be read: ...` | A call of the system failed, such as a read of a disk that failed for a moment. Nothing is removed. Apply the revision again, or start again. Where it keeps failing, look at the disk and at the modes of `pki/self-signed/` |
 | `the store of the certificate does not read: ...`, at a start | `current` names a pair that does not read, a key that does not match its certificate, a file of another mode or owner, or a link. The start stops. To start again, stop the server, remove `pki/self-signed/`, and start it: the server makes a new certificate, with a new key and new fingerprints. Clients that pinned the old key need the new one |
 | the same, at a revision | The revision is refused, and the old one keeps serving. Fix or remove the store as above, then apply the revision again |
@@ -6314,6 +6345,16 @@ where it said something.
 
 The message names the destination: `forwarders[0]`, or `forward[0].to[0]` for the first
 destination of the first `[[forward]]`.
+
+A secondary whose encrypted primaries name no pin is refused the same way, by name or by address,
+because the certificate of each such primary must chain to a root of the store:
+
+```
+zones/corp/zone.toml: primaries[0] is encrypted and names no pin, and the trust store of this machine holds no certificate this build can use, so no certificate of a primary can be checked. Certificates that did not parse: 0. Install the CA bundle of the system, such as the ca-certificates package, and restart the server, or write primary_pins
+```
+
+A zone with `primary_pins` reads no root, so it passes. A zone that is turned off counts too, because
+the check follows the file.
 
 The container image carries the bundle, so this happens there only where a mount replaced it.
 

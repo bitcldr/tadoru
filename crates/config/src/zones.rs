@@ -101,7 +101,9 @@ pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_with
 pub(crate) use consumer_member::secondary_catalogs_in;
 use consumer_member::{ConsumerMember, Consumers};
 pub(crate) use encrypted_primaries::encrypted_secondaries_in;
-pub use encrypted_primaries::{EncryptedPrimaries, EncryptedSecondaries, PrimaryChannel};
+pub use encrypted_primaries::{
+    EncryptedPrimaries, EncryptedSecondaries, PrimaryChannel, in_force_shows_client_identity,
+};
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };

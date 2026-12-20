@@ -634,7 +634,7 @@ impl config::command::Preflight for StoppedChecks {
         )
         .map_err(config::MachineRefusal::Node)?;
         self.trust
-            .refusal(&snapshot.server)
+            .refusal(&snapshot.server, &snapshot.encrypted_secondaries)
             .map_err(config::MachineRefusal::TrustStore)
     }
 }
