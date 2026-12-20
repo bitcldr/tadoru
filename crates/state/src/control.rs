@@ -25,7 +25,7 @@ mod catalog_rows;
 pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-mod hooks;
+pub(crate) mod hooks;
 mod read_alone;
 #[cfg(any(test, feature = "test-support"))]
 mod reopen;

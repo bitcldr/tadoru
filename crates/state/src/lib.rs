@@ -50,6 +50,9 @@ pub use auth::{
     Account, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed, Replaced, Session,
     SetUp, Token, TokenKind,
 };
+/// The guards of the hooks of a test build that damage the ledger.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use control::hooks::{LostTable, OnOpen};
 pub use control::{
     AcmeAction, AcmeEntry, AcmeTxt, Attempt, CatalogMarks, ControlStore, FreezeRead,
     FreezeStatement, FreezeStating, HeldAdd, JournalCommand, JournalPlace, JournalRow,
@@ -67,9 +70,6 @@ pub use control::{
     RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
     SettledRecordChange,
 };
-/// The guards of the hooks of a test build that damage the ledger.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use control::{LostTable, OnOpen};
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use open::descriptors_of;

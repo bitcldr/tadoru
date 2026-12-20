@@ -1358,9 +1358,7 @@ fn each_writer_open_of_this_crate_counts_itself() {
             let counted = lines[at.saturating_sub(2)..at].iter().any(|before| {
                 matches!(
                     before.trim(),
-                    "super::count_a_writer_open();"
-                        | "crate::state_file::count_a_writer_open();"
-                        | "super::hooks::count_a_writer_open();"
+                    "super::hooks::count_a_writer_open();"
                         | "crate::state_file::hooks::count_a_writer_open();"
                 )
             });

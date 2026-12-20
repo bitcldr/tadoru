@@ -50,7 +50,6 @@ fn narrow(name: &Path) -> Result<(), PublishError> {
     if narrowed == mode {
         return Ok(());
     }
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     super::hooks::narrowing(name)?;
     // The link of the descriptor names its inode, whatever the name holds by now.
     #[cfg(target_os = "linux")]

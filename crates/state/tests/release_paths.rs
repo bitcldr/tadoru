@@ -404,3 +404,325 @@ fn two_changes_of_records_draw_two_command_ids() {
         .collect();
     assert_ne!(drawn[0], drawn[1], "{ids:?}");
 }
+
+/// A fresh state root with a state file, made as a start makes it, and the lock of the root.
+fn started_root(dir: &Path) -> std::path::PathBuf {
+    let root = dir.join("state");
+    std::fs::create_dir_all(&root).unwrap();
+    drop(state::Owner::take(&root).unwrap());
+    drop(state::state_file::open_at_start(&root, &mut |_| {}).unwrap());
+    root
+}
+
+/// An account command that removes an account crosses the hooks of `auth`: the watch of a busy
+/// write before and after its transaction, the stop before the cut of the log, the fault of the
+/// cut, and the point after the read of a publication. With each fallback, the write commits, the
+/// cut runs and ends, and no cut is owed.
+/// Break: a fallback `cut_fails` that says yes leaves a cut owed, and a fallback `stop_before_cut`
+/// that panics fails the removal.
+#[test]
+fn an_account_command_goes_through_every_fallback_of_the_accounts() {
+    use state::{Actor, AuthStore, LogCut, Removed};
+    use tadoru_core::{Role, UnixSeconds};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = started_root(dir.path());
+    let store = AuthStore::open(&root).unwrap();
+    let by = Actor::nobody("release test");
+    let now = UnixSeconds::new(1_793_188_800);
+    store
+        .create_account("admin", Role::Admin, None, None, &by, now)
+        .unwrap();
+    let viewer = store
+        .create_account("viewer", Role::Viewer, None, None, &by, now)
+        .unwrap();
+    let removed = store.remove_account(&viewer.id, &by, now).unwrap();
+    assert!(matches!(removed, Removed::Applied(_)), "{removed:?}");
+    assert_eq!(
+        store.log_cut_pending(),
+        None,
+        "the cut after the delete ended"
+    );
+    store.publish_log_cut();
+    assert!(
+        matches!(store.cut_log(), LogCut::Clean | LogCut::Cut),
+        "a cut with nothing owed"
+    );
+    assert_eq!(store.log_cut_pending(), None);
+    assert_eq!(store.accounts().unwrap().len(), 1);
+}
+
+/// A make and a hold of each lock file cross the hooks of `flock`: the stop after the new file of
+/// a make, its link, the `flock` of a hold, the point where a hold finds the lock busy, and the
+/// point right after its `flock`. With each fallback, the lock of a fresh root is made with mode
+/// 0644 and held, and an exclusive hold of the locks of the accounts waits for a shared one and
+/// then takes them.
+/// Break: a fallback `link` or `stopped` that fails the make, or a fallback `flock` that fails,
+/// fails the take of the root.
+#[test]
+fn the_locks_of_a_fresh_root_are_made_and_held_through_every_fallback_of_the_locks() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use state::auth_lock::{AuthLock, Shared};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("state");
+    std::fs::create_dir_all(&root).unwrap();
+    let owner = state::Owner::take(&root).unwrap();
+    let mode = std::fs::metadata(root.join(state::owner::FILE))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+    drop(owner);
+
+    let Shared::Held(shared) = AuthLock::share_now(&root).unwrap() else {
+        panic!("no other process holds the locks of the accounts");
+    };
+    let (asked, waits) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        // The exclusive hold says that it waits; then the shared hold goes.
+        waits
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        drop(shared);
+    });
+    let mut said = false;
+    let exclusive = AuthLock::take_waiting(&root, || {
+        said = true;
+        let _ = asked.send(());
+    })
+    .unwrap();
+    holder.join().unwrap();
+    assert!(said, "the exclusive hold waited for the shared one");
+    drop(exclusive);
+}
+
+/// A publication over an old state file of mode 0644 crosses the hooks of `publish`: each sync, the
+/// point after each act, and the narrowing of each name that goes aside. With each fallback, the
+/// new file takes the name, and the old one goes aside with the mode of a database.
+/// Break: a fallback `syncing`, `reached` or `narrowing` that fails stops the publication.
+#[test]
+fn a_publication_over_a_wide_old_file_goes_through_every_fallback_of_the_publication() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use state::publish::{FILE, Kind, MARKER, NEW_FILE, publish};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(FILE), b"the old file").unwrap();
+    std::fs::set_permissions(root.join(FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(root.join(NEW_FILE), b"the new file").unwrap();
+    let held = state::auth_lock::AuthLock::take_waiting(root, || {}).unwrap();
+    let published = publish(root, Kind::Salvage, &held).unwrap();
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), b"the new file");
+    assert_eq!(std::fs::read(&published.aside).unwrap(), b"the old file");
+    let mode = std::fs::metadata(&published.aside)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, state::DATABASE_MODE);
+    assert!(!root.join(MARKER).exists(), "the marker went");
+    assert!(!root.join(NEW_FILE).exists());
+}
+
+/// A rewrite of the state file crosses the hooks of `rewrite`: the gate and the step of each act,
+/// the fault of each system call, the free space of the root, the effective user, and the note of
+/// the hold. With each fallback, the rewrite runs whole as the user of the files.
+/// Break: a fallback `fails` that says yes fails the rewrite, a fallback `euid` that gives another
+/// user refuses it, and a fallback `free` that gives no room fails the read of the free space.
+#[test]
+fn a_rewrite_of_the_state_file_goes_through_every_fallback_of_the_rewrite() {
+    use state::rewrite::{Root, Store, look, rewrite, sweep};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = started_root(dir.path());
+    let pinned = Root::open(&root).unwrap().expect("the root stands");
+    let claim = pinned.claim().unwrap();
+    let accounts = pinned.take_accounts_waiting(|| {}).unwrap();
+    pinned.still_here().unwrap();
+    sweep(&pinned, Store::State).unwrap();
+    let looked = look(&pinned, Store::State)
+        .unwrap()
+        .expect("the state file stands");
+    let free = pinned.free_bytes().unwrap();
+    assert!(free >= looked.needed_bytes, "{free} free");
+    let rewritten = rewrite(&pinned, Store::State, &looked).unwrap();
+    assert_eq!(rewritten.file, state::STATE_FILE);
+    assert!(rewritten.after_bytes > 0);
+    // The start takes the claim and the locks of the accounts itself.
+    drop((accounts, claim, pinned));
+    drop(state::state_file::open_at_start(&root, &mut |_| {}).unwrap());
+}
+
+/// A write of the times of a zone crosses the hooks of `record_times`: the note of the begin of
+/// its transaction, and the point before its commit. Each fallback is a point that does nothing,
+/// and the next start reads the zone with its point.
+#[test]
+fn a_write_of_the_times_goes_through_every_fallback_of_the_times() {
+    use state::{TimesHead, TimesPoint, TimesWrite};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = started_root(dir.path());
+    let mut opened = state::state_file::open_at_start(&root, &mut |_| {}).unwrap();
+    let times = opened.record_times().unwrap();
+    let point = TimesPoint {
+        version: [1; 16],
+        revision: Revision::new(3),
+        record: [2; 32],
+        files: [3; 32],
+        head: TimesHead::Files,
+    };
+    times
+        .store
+        .write("example-test", TimesWrite::Whole { rows: &[] }, &point)
+        .unwrap();
+    drop(times);
+    drop(opened);
+    let mut again = state::state_file::open_at_start(&root, &mut |_| {}).unwrap();
+    let zones = again.record_times().unwrap().zones;
+    assert_eq!(zones["example-test"].point, point);
+}
+
+/// The writes and reads of the serial witness cross the hooks of `witness`: the seams of a store,
+/// the faults of a write before and after its commit, of a read, of a settle and of the rollback
+/// of a write that keeps nothing, the count of the writes of a whole set, the begin of each batch,
+/// and the batches of a prune. With each fallback, every write commits and reads back, an audited
+/// command settles, a prune deletes its entry, and a merge of a copy writes its row.
+/// Break: a fallback `fails_next_write`, `fails_after_commit`, `fails_next_read`,
+/// `fails_next_settle` or `fails_next_undo` that says yes fails the test.
+#[test]
+fn the_writes_of_the_serial_witness_go_through_every_fallback_of_the_witness() {
+    use dns_proto::Serial;
+    use state::{
+        APPLIED_KEEP_SECONDS, AppliedCommand, AppliedState, FreezeHead, SerialWitness,
+        WitnessCommandKind, WitnessRow, WitnessState, WitnessWrite, new_command_id,
+    };
+    use tadoru_core::UnixSeconds;
+
+    fn apex(text: &str) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for label in text.split('.') {
+            wire.push(u8::try_from(label.len()).unwrap());
+            wire.extend_from_slice(label.as_bytes());
+        }
+        wire.push(0);
+        wire
+    }
+    fn served(name: &str, serial: u32, digest: Option<[u8; 32]>) -> WitnessRow {
+        WitnessRow {
+            apex: apex(name),
+            first: Serial::new(serial),
+            serial: Serial::new(serial),
+            digest,
+            digest_version: 1,
+            state: WitnessState::Served,
+            zone_id: Some(name.replace('.', "-")),
+            served_at: UnixSeconds::new(1_791_374_400),
+            max_expire: digest.map(|_| 604_800),
+            spent_at: None,
+        }
+    }
+    fn witness_of(root: &Path) -> (state::ControlStore, SerialWitness) {
+        let mut opened = state::state_file::open_at_start(root, &mut |_| {}).unwrap();
+        let control = opened.control().unwrap();
+        let store = opened.witness(&control).unwrap().store;
+        (control, store)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = started_root(&dir.path().join("node"));
+    let (control, store) = witness_of(&root);
+    let now = UnixSeconds::new(1_793_188_800);
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 7, Some([1; 32])))])
+        .unwrap();
+    store
+        .record_long(&[WitnessWrite::Serve(served("lan", 9, Some([2; 32])))])
+        .unwrap();
+    assert_eq!(store.read_all().unwrap().rows.len(), 2);
+
+    // An audited command: its intent rolls back, its rows commit, and its entry settles.
+    let writes = [WitnessWrite::Raise {
+        row: served("raised.arpa", 5, None),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(604_800),
+        stated_old: None,
+    }];
+    let intent = store
+        .intent_of(WitnessCommandKind::Raise, &writes, now)
+        .unwrap();
+    let file = store.file().unwrap();
+    let command = AppliedCommand {
+        command: new_command_id(),
+        kind: WitnessCommandKind::Raise,
+        lineage: file.lineage,
+        history_lost: file.history_lost,
+        fingerprint: intent.fingerprint(),
+    };
+    store.record_command(&command, &writes, now).unwrap();
+    assert!(
+        store.quarantine_of(&apex("raised.arpa")).unwrap().is_some(),
+        "the raise wrote its quarantine row"
+    );
+    store
+        .settle_applied(command.command, AppliedState::Applied, now)
+        .unwrap();
+    let later = UnixSeconds::new(now.value() + APPLIED_KEEP_SECONDS + 1);
+    assert_eq!(store.prune_applied(later).unwrap(), 1);
+
+    // A merge of a copy writes its row, after a preview that keeps nothing.
+    let other = started_root(&dir.path().join("copy"));
+    let (_, copy) = witness_of(&other);
+    copy.record(&[WitnessWrite::Serve(served("copy.arpa", 3, Some([3; 32])))])
+        .unwrap();
+    store.preview_merge(&copy, &control, now).unwrap();
+    store.merge(&copy, &control, now).unwrap();
+    let rows = store.read_all().unwrap().rows;
+    assert!(
+        rows.iter().any(|row| row.apex == apex("copy.arpa")),
+        "{rows:?}"
+    );
+}
+
+/// Two threads that each write accounts through one store of the server, whose writes take the
+/// mutex of the part by the deadline of the write queue, meet that mutex taken by the other: each
+/// timed wait of the take goes through the hook after it (`part_lock::hooks::woke`). With the
+/// fallback, the wait goes on with the lock that it woke with, and every write lands.
+/// Break: a fallback `woke` that takes the mutex again while it still holds its guard makes the
+/// writes hang, and the test fails at its limit.
+#[test]
+fn two_writers_of_one_part_wait_for_each_other_through_the_fallback_of_the_take() {
+    use std::sync::Arc;
+
+    use state::Actor;
+    use tadoru_core::{Role, UnixSeconds};
+
+    const WRITES: usize = 300;
+    let dir = tempfile::tempdir().unwrap();
+    let root = started_root(dir.path());
+    let mut opened = state::state_file::open_at_start(&root, &mut |_| {}).unwrap();
+    let store = Arc::new(opened.auth().unwrap());
+    let (done, finished) = std::sync::mpsc::channel();
+    for writer in ["a", "b"] {
+        let store = Arc::clone(&store);
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let by = Actor::nobody("release test");
+            let now = UnixSeconds::new(1_793_188_800);
+            for at in 0..WRITES {
+                let name = format!("{writer}-{at}");
+                store
+                    .create_account(&name, Role::Viewer, None, None, &by, now)
+                    .unwrap();
+            }
+            let _ = done.send(writer);
+        });
+    }
+    for _ in 0..2 {
+        finished
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("both writers end within the limit");
+    }
+    assert_eq!(store.accounts().unwrap().len(), 2 * WRITES);
+}

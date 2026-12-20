@@ -124,10 +124,7 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
     connection
         .execute_batch("PRAGMA main.auto_vacuum = INCREMENTAL")
         .map_err(|error| same(sqlite_words("asking for auto-vacuum", &error)))?;
-    #[cfg(test)]
-    if let Ok(store) = connection.query_row("PRAGMA temp_store", [], |row| row.get(0)) {
-        super::hooks::held_temp_store(store);
-    }
+    super::hooks::held_temp_store(&connection);
     gate(Gate::Held, root);
     root.still().map_err(same)?;
     if root.identity_at(file).map_err(same)? != Some(look.identity) {

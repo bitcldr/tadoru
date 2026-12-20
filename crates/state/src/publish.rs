@@ -36,7 +36,6 @@ pub use sqlite_base::part::{FILE, MARKER};
 use crate::auth_lock::AuthLock;
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod hooks;
 mod marker;
 mod modes;
@@ -45,6 +44,10 @@ mod restore;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use hooks::{
+    ACTS_OF_A_PUBLICATION, stop_after_act, stop_after_the_marker, stop_after_the_move_of_the_file,
+};
 pub use marker::Marker;
 pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
 pub use restore::{PendingReport, RestoreFinished, finish_restore, pending_report};
@@ -346,58 +349,6 @@ pub fn pending(root: &Path) -> Result<Option<Marker>, PublishError> {
     Marker::read(root)
 }
 
-/// Stop the next publication of this thread once, right after it moves the old file aside, as a
-/// crash stops it there: for the tests of the binary that finish such a publication.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub fn stop_after_the_move_of_the_file() {
-    hooks::set(None, Some(Event::MovedFile));
-}
-
-/// Stop the next publication of this thread once, right after it placed its marker and before its
-/// first move, as a crash stops it there: for the tests of the binary that finish such a
-/// publication.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub fn stop_after_the_marker() {
-    hooks::set(None, Some(Event::SyncedPlaced));
-}
-
-/// The acts of a publication, in their order, after each of which [`stop_after_act`] stops it.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-const ACTS: [Event; 14] = [
-    Event::SyncedNew,
-    Event::WroteMarker,
-    Event::SyncedMarker,
-    Event::PlacedMarker,
-    Event::SyncedPlaced,
-    Event::MovedWal,
-    Event::MovedShm,
-    Event::MovedJournal,
-    Event::MovedFile,
-    Event::SyncedMoves,
-    Event::Renamed,
-    Event::SyncedRename,
-    Event::DeletedMarker,
-    Event::SyncedDelete,
-];
-
-/// How many acts a publication has, for [`stop_after_act`].
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub const ACTS_OF_A_PUBLICATION: usize = ACTS.len();
-
-/// Stop the next publication of this thread once, right after its act `act`, counted from 0 in
-/// the order of the steps, as a crash stops it there: for the tests of the binary that look at the
-/// disk that each crash leaves. The first act, 0, is the sync of the new file, before any marker.
-/// An act that a publication skips, such as the move of a side file that does not stand, stops
-/// nothing.
-///
-/// # Panics
-///
-/// Where `act` is not below [`ACTS_OF_A_PUBLICATION`].
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub fn stop_after_act(act: usize) {
-    hooks::set(None, Some(ACTS[act]));
-}
-
 /// Steps 4 to 6. Before any move, each name that step 4 moves gets the mode of a database, in a
 /// first publication and in a recovery alike, so whatever goes aside is the owner's alone.
 fn steps(root: &Path, marker: &Marker) -> Result<Published, PublishError> {
@@ -509,7 +460,6 @@ fn delete(path: &Path, doing: &'static str) -> Result<(), PublishError> {
 fn sync(path: &Path, event: Event, directory: bool) -> Result<(), PublishError> {
     use rustix::fs::{Mode, OFlags};
 
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     hooks::syncing(event, path)?;
     let flags = match directory {
         true => OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -523,10 +473,7 @@ fn sync(path: &Path, event: Event, directory: bool) -> Result<(), PublishError> 
 
 /// The point after the act `event`, where a test can stop the steps as a crash stops them.
 fn reached(event: Event) -> Result<(), PublishError> {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    hooks::reached(event)?;
-    let _ = event;
-    Ok(())
+    hooks::reached(event)
 }
 
 /// Write `octets` to the new file `path`, with mode 0600, and sync it. Nothing stands at the name:
@@ -543,7 +490,6 @@ fn write_synced(path: &Path, octets: &[u8]) -> Result<(), PublishError> {
     file.write_all(octets)
         .map_err(|error| disk("writing", path, error))?;
     reached(Event::WroteMarker)?;
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     hooks::syncing(Event::SyncedMarker, path)?;
     file.sync_all()
         .map_err(|error| disk("syncing", path, error))?;
@@ -561,5 +507,29 @@ fn disk(doing: &'static str, path: &Path, error: std::io::Error) -> PublishError
         doing,
         path: path.to_path_buf(),
         error,
+    }
+}
+
+/// A build without the hooks of the tests has their fallbacks: no sync fails, no act stops the
+/// steps, and each change of a mode runs.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::path::Path;
+
+    use super::{Event, PublishError};
+
+    #[inline(always)]
+    pub(super) fn syncing(_: Event, _: &Path) -> Result<(), PublishError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn reached(_: Event) -> Result<(), PublishError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn narrowing(_: &Path) -> Result<(), PublishError> {
+        Ok(())
     }
 }

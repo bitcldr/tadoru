@@ -138,14 +138,6 @@ impl SerialWitness {
     }
 }
 
-impl SerialWitness {
-    /// Each table and column that this build reads, after the migrations, as [`schema_stands`].
-    #[cfg(test)]
-    pub(super) fn check_schema(&self) -> Result<(), StoreError> {
-        schema_stands(&self.lock())
-    }
-}
-
 /// Each table and column of the witness that this build reads, on any connection to the part. A
 /// missing one is [`StoreError::Unreadable`]: SQLITE_ERROR at a prepare is no such table or column.
 pub(crate) fn schema_stands(connection: &Connection) -> Result<(), StoreError> {

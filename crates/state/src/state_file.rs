@@ -152,7 +152,7 @@ pub(crate) mod hooks {
 }
 
 #[cfg(test)]
-pub(crate) use hooks::{count_a_writer_open, writer_opens_counted};
+pub(crate) use hooks::writer_opens_counted;
 
 /// How often the step says that it still waits for a backup that holds the lock of the prune.
 pub const BACKUP_WAIT_EVERY: Duration = Duration::from_secs(10);

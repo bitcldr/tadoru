@@ -45,7 +45,7 @@ mod claim_tests;
 #[cfg(test)]
 mod fixture;
 mod hold;
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(crate) mod hooks;
 #[cfg(test)]
 mod look_tests;
@@ -58,6 +58,8 @@ mod stores;
 mod tests;
 
 pub(crate) use hold::rewrite_spec;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use hooks::aside_name_for_tests;
 pub use stores::{LEFT, Store, asides, look, rewrite, sweep, sweep_all};
 
 pub use crate::error::Left;
@@ -362,7 +364,6 @@ impl Root {
 
     /// The free space of the file system of the root, for the user of this process.
     pub fn free_bytes(&self) -> Result<u64, StoreError> {
-        #[cfg(test)]
         if let Some(free) = hooks::free() {
             return free.ok_or_else(|| StoreError::Failed {
                 operation: "reading the free space of the state root",
@@ -393,15 +394,7 @@ enum Flush {
 /// The effective user of this process. A test, and a test build of the binary through
 /// `TADORU_TEST_REWRITE_EUID`, can give another.
 fn euid() -> u32 {
-    #[cfg(test)]
     if let Some(euid) = hooks::euid() {
-        return euid;
-    }
-    #[cfg(all(debug_assertions, feature = "test-support"))]
-    if let Some(euid) = std::env::var("TADORU_TEST_REWRITE_EUID")
-        .ok()
-        .and_then(|text| text.parse().ok())
-    {
         return euid;
     }
     rustix::process::geteuid().as_raw()
@@ -502,21 +495,6 @@ fn aside_name(file: &str, source: (u64, u64), copy: (u64, u64), digest: &str) ->
         source.1,
         copy.1
     )
-}
-
-/// [`aside_name`], with the digest of the file at `copy_path`, for the tests of the start of the
-/// binary, which make the files that a publication that stopped leaves. Only a test build has it.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub fn aside_name_for_tests(
-    file: &str,
-    source: (u64, u64),
-    copy: (u64, u64),
-    copy_path: &Path,
-) -> std::io::Result<String> {
-    let digest = blake3::hash(&std::fs::read(copy_path)?)
-        .to_hex()
-        .to_string();
-    Ok(aside_name(file, source, copy, &digest))
 }
 
 /// What an aside name holds.
@@ -942,28 +920,50 @@ pub(crate) enum Fault {
 }
 
 fn gate(gate: Gate, root: &Root) {
-    #[cfg(test)]
     hooks::reach(gate, &root.path);
-    let _ = (gate, root);
 }
 
 fn step(name: &'static str) {
-    #[cfg(test)]
     hooks::record(name);
-    let _ = name;
 }
 
 fn fault(fault: Fault) -> rustix::io::Result<()> {
-    #[cfg(test)]
     if hooks::fails(fault) {
         return Err(rustix::io::Errno::IO);
     }
-    // A test build of the binary, for the tests of the start: `TADORU_TEST_REWRITE_FAULT` names
-    // the step, as `PutBack`.
-    #[cfg(all(debug_assertions, feature = "test-support"))]
-    if std::env::var("TADORU_TEST_REWRITE_FAULT").is_ok_and(|name| name == format!("{fault:?}")) {
-        return Err(rustix::io::Errno::IO);
-    }
-    let _ = fault;
     Ok(())
+}
+
+/// A build without the hooks of the tests has their fallbacks, which give what a rewrite does
+/// alone: no hold at a gate, no record of a step, no fault of a system call, the free space and the
+/// user that the system gives, and no note of the hold.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::path::Path;
+
+    use super::{Fault, Gate};
+
+    #[inline(always)]
+    pub(super) fn reach(_: Gate, _: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn record(_: &'static str) {}
+
+    #[inline(always)]
+    pub(super) fn fails(_: Fault) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn free() -> Option<Option<u64>> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn euid() -> Option<u32> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn held_temp_store(_: &rusqlite::Connection) {}
 }

@@ -206,8 +206,7 @@ impl RecordTimes {
     /// Open the part in the state file of `state_root`, which stands. For `OpenedState` and the
     /// empty of a restore alone: a start opens the part only after its check.
     pub(crate) fn open(state_root: &Path) -> Result<Self, StoreError> {
-        #[cfg(test)]
-        crate::state_file::count_a_writer_open();
+        crate::state_file::hooks::count_a_writer_open();
         let connection =
             sqlite_base::part::open_part(state_root, Part::RecordTimes, MIGRATIONS, Busy::Handled)?;
         Ok(Self {
@@ -246,10 +245,7 @@ impl RecordTimes {
         let point = stored_point(zone, point)?;
         let body = |transaction: &Transaction<'_>| {
             write_rows(transaction, zone, write, &point)?;
-            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            crate::state_file::testing::hooks::reached(
-                crate::state_file::testing::WritePoint::TimesBeforeCommit,
-            );
+            hooks::before_the_commit();
             Ok(())
         };
         match write {
@@ -309,19 +305,6 @@ impl RecordTimes {
                 .map_err(|error| StoreError::failed("deleting the times of a zone", &error))
         })
     }
-
-    /// Every point and every row, each value checked, read through the part's own connection.
-    #[cfg(test)]
-    pub(crate) fn read_all(&self) -> Result<BTreeMap<String, ZoneTimes>, StoreError> {
-        let mut connection = self.connection.take();
-        let read = connection
-            .transaction()
-            .map_err(|error| StoreError::failed("reading the times", &error))?;
-        read_rows(&read).map_err(|unread| StoreError::Failed {
-            operation: "reading the times",
-            problem: unread.to_string(),
-        })
-    }
 }
 
 /// The statements of one write of the times of `zone`, inside its transaction.
@@ -332,8 +315,7 @@ fn write_rows(
     point: &StoredPoint,
 ) -> Result<(), StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("writing the times", &error);
-    #[cfg(test)]
-    tests::began(transaction);
+    hooks::rows_began(transaction);
     transaction
         .execute(
             // An upsert and not a replace: a replace deletes the point first, and the cascade of
@@ -566,6 +548,64 @@ impl std::fmt::Display for Unread {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Damaged(problem) | Self::Failed(problem) => formatter.write_str(problem),
+        }
+    }
+}
+
+/// A build without the hooks of the tests has their fallbacks: no hook runs in a write of the
+/// times.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use rusqlite::Transaction;
+
+    #[inline(always)]
+    pub(super) fn before_the_commit() {}
+
+    #[inline(always)]
+    pub(super) fn rows_began(_: &Transaction<'_>) {}
+}
+
+/// The hooks of a write of the times: the point before its commit, which a test of another crate
+/// sets through `state_file::testing`, and the note of its begin, for the tests of this crate.
+/// Only a test build and a debug build with the feature `test-support` hold them.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks {
+    use rusqlite::Transaction;
+
+    /// A write of the times on this thread wrote its rows and has not committed: the hook of a test
+    /// of [`crate::state_file::testing::WritePoint::TimesBeforeCommit`] runs.
+    pub(super) fn before_the_commit() {
+        crate::state_file::testing::hooks::reached(
+            crate::state_file::testing::WritePoint::TimesBeforeCommit,
+        );
+    }
+
+    /// A write of the times on this thread began its transaction.
+    #[cfg(test)]
+    pub(super) fn rows_began(transaction: &Transaction<'_>) {
+        super::tests::began(transaction);
+    }
+
+    /// Outside the tests of this crate, nothing notes the begin of a write.
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn rows_began(_: &Transaction<'_>) {}
+
+    #[cfg(test)]
+    impl super::RecordTimes {
+        /// Every point and every row, each value checked, read through the part's own connection.
+        pub(crate) fn read_all(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, super::ZoneTimes>, crate::error::StoreError>
+        {
+            let mut connection = self.connection.take();
+            let read = connection
+                .transaction()
+                .map_err(|error| crate::error::StoreError::failed("reading the times", &error))?;
+            super::read_rows(&read).map_err(|unread| crate::error::StoreError::Failed {
+                operation: "reading the times",
+                problem: unread.to_string(),
+            })
         }
     }
 }

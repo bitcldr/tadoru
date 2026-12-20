@@ -33,6 +33,8 @@ use sqlite_base::write::WriteQueue;
 
 mod applied;
 mod audit;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod hooks;
 mod intent;
 mod merge;
 mod old_serials;
@@ -73,8 +75,6 @@ pub use restore::WitnessHere;
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};
 
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub use applied::fail_next_settle_for_tests;
 pub use applied::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, MAX_APPLIED,
     MAX_RESTORED_APPLIED,
@@ -84,6 +84,8 @@ pub use audit::{
     AuditState, MAX_SUMMARY, SettledCommand, WitnessAudit, settle_of,
     settle_restored_witness_commands, settle_witness_commands, settle_witness_commands_into,
 };
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use hooks::{fail_next_settle_for_tests, whole_set_writes_for_tests};
 
 /// How many rows the witness holds. A row stays after its zone goes, so a zone made again at the
 /// apex counts from it. A row is about 120 octets. The quarantine has a limit of its own
@@ -94,26 +96,6 @@ pub const MAX_WITNESS_ROWS: usize = 100_000;
 /// The mark stands, so the zone stops, and the row reads, so no other apex loses its
 /// history. No write uses this time: a writer marks at the time of its process.
 pub const UNREAD_SPENT_AT: i64 = 0;
-
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-thread_local! {
-    /// The writes of the zones of a whole set that this thread asked for.
-    static WHOLE_SET_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// How many times this thread called [`SerialWitness::record_long`], so a test of `config` proves
-/// that the seed and the gates take the long slot. It builds as
-/// [`SerialWitness::fail_next_write`] does.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-#[must_use]
-pub fn whole_set_writes_for_tests() -> usize {
-    WHOLE_SET_WRITES.with(std::cell::Cell::get)
-}
-
-/// The twin of [`whole_set_writes_for_tests`], as for the hook of a failed write.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn whole_set_writes_for_tests() {}
 
 /// Every migration, in order. Append only; never edit one that has shipped.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -500,26 +482,26 @@ enum Batch<'a> {
 }
 
 /// The serial witness: one row per apex, and the store row.
-#[derive(Debug)]
 pub struct SerialWitness {
     /// One connection behind its mutex rather than a pool, as for the other stores: one writer,
     /// short operations.
     connection: PartLock,
     path: PathBuf,
-    /// The seam of a failed write: the next [`SerialWitness::record`] fails before its commit. A
-    /// test of this crate and of `config` reaches the refusal of a failed write through it on every
-    /// platform, as root too.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    fail_next: std::sync::atomic::AtomicBool,
-    /// The seam of a write that fails after its commit, as a failed sync can: the next
-    /// [`SerialWitness::record`] commits and then gives an error, so a test of `config` meets a
-    /// write whose rows are on the disk though the caller was told that it failed.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    fail_after_commit: std::sync::atomic::AtomicBool,
-    /// The seam of a read that fails: the next [`SerialWitness::read_all`] fails, so a test of
-    /// `config` meets a failed write whose rows do not read back after it.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    fail_read: std::sync::atomic::AtomicBool,
+    /// The seams of a failed write and of a failed read, which only a test build and a debug build
+    /// with the feature `test-support` hold. A build without them has an empty value here.
+    hooks: hooks::Seams,
+}
+
+/// The store as a derive of `Debug` shows it, with the connection and the path, but not the seams
+/// of the tests.
+impl std::fmt::Debug for SerialWitness {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SerialWitness")
+            .field("connection", &self.connection)
+            .field("path", &self.path)
+            .finish()
+    }
 }
 
 impl SerialWitness {
@@ -532,8 +514,7 @@ impl SerialWitness {
     /// row lost it, and is refused.
     pub(crate) fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = crate::state_file::file_in(state_root);
-        #[cfg(test)]
-        crate::state_file::count_a_writer_open();
+        crate::state_file::hooks::count_a_writer_open();
         let connection = sqlite_base::part::open_part(
             state_root,
             Part::Serials,
@@ -581,12 +562,7 @@ impl SerialWitness {
         Self {
             connection: PartLock::new(Part::Serials, connection),
             path,
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-            fail_next: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-            fail_after_commit: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-            fail_read: std::sync::atomic::AtomicBool::new(false),
+            hooks: hooks::seams(),
         }
     }
 
@@ -621,11 +597,7 @@ impl SerialWitness {
     ///
     /// A read that failed, or a row that does not read.
     pub fn quarantine_of(&self, apex: &[u8]) -> Result<Option<QuarantineRow>, StoreError> {
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        if self
-            .fail_read
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
+        if hooks::fails_next_read(&self.hooks) {
             return Err(StoreError::failed(
                 "reading the quarantine",
                 &"the test seam failed this read",
@@ -639,11 +611,7 @@ impl SerialWitness {
     }
 
     pub fn read_all(&self) -> Result<WitnessRows, StoreError> {
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        if self
-            .fail_read
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
+        if hooks::fails_next_read(&self.hooks) {
             return Err(StoreError::failed(
                 "reading the serial witness",
                 &"the test seam failed this read",
@@ -681,8 +649,7 @@ impl SerialWitness {
     ///
     /// As [`SerialWitness::record`].
     pub fn record_long(&self, writes: &[WitnessWrite]) -> Result<(), StoreError> {
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        WHOLE_SET_WRITES.with(|count| count.set(count.get() + 1));
+        hooks::whole_set_write();
         counted(self.write_batch(Batch::Writer, writes, Length::Long)).map(|_| ())
     }
 
@@ -746,12 +713,9 @@ impl SerialWitness {
     ) -> Result<Option<WitnessIntent>, StoreError> {
         // The seam is spent by this batch, whatever it does. The read of an intent writes nothing,
         // so it leaves the seam for the next write.
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         let fail = match batch {
             Batch::Intent(..) => false,
-            Batch::Writer | Batch::Command(..) => self
-                .fail_next
-                .swap(false, std::sync::atomic::Ordering::SeqCst),
+            Batch::Writer | Batch::Command(..) => hooks::fails_next_write(&self.hooks),
         };
         let begun = std::cell::Cell::new(None);
         let reached = std::cell::Cell::new(false);
@@ -772,13 +736,7 @@ impl SerialWitness {
                     command: hex(&command.command),
                 });
             }
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-            if fail {
-                return Err(StoreError::failed(
-                    "committing the serial witness",
-                    &"the test seam failed this write",
-                ));
-            }
+            hooks::commit_fails(fail)?;
             reached.set(true);
             Ok((intent, Some(rows)))
         });
@@ -793,11 +751,8 @@ impl SerialWitness {
         }
         // The seam fails a write after its commit. The read of an intent commits nothing, so it
         // leaves the seam for the next write.
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if matches!(batch, Batch::Writer | Batch::Command(..))
-            && self
-                .fail_after_commit
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && hooks::fails_after_commit(&self.hooks)
         {
             return Err(StoreError::failed(
                 "syncing the serial witness",
@@ -916,80 +871,6 @@ impl SerialWitness {
         Ok((intent, rows))
     }
 
-    /// Make the next [`SerialWitness::record`] fail before its commit, so nothing of it is written.
-    /// It builds for the tests of this crate, and with the feature `test-support` in a build with
-    /// debug assertions alone, so no release build holds it, `--all-features` included.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn fail_next_write(&self) {
-        self.fail_next
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn fail_next_write(&self) {}
-
-    /// Make the next [`SerialWitness::record`] commit and then fail, as a sync that fails after a
-    /// commit does: its rows are on the disk, and the caller hears of an error. It builds as
-    /// [`SerialWitness::fail_next_write`] does.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn fail_next_write_after_commit(&self) {
-        self.fail_after_commit
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// The twin of [`SerialWitness::fail_next_write_after_commit`] for a build with no hook.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn fail_next_write_after_commit(&self) {}
-
-    /// Make the next [`SerialWitness::read_all`] or [`SerialWitness::quarantine_of`] fail, as a
-    /// read of a disk that fails does. It builds as [`SerialWitness::fail_next_write`] does.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn fail_next_read(&self) {
-        self.fail_read
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// The twin of [`SerialWitness::fail_next_read`] for a build with no hook.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn fail_next_read(&self) {}
-
-    /// Write `row` as it is, with no rule of the table of transitions and no check of the bound,
-    /// as a hand edit or a damaged write would leave it. No write of this store makes a row past
-    /// the bound, so a test of `config` makes one here to show the stop of its zone. It builds as
-    /// [`SerialWitness::fail_next_write`] does.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn write_row_as_is(&self, row: &WitnessRow) -> Result<(), StoreError> {
-        self.short(|transaction| upsert(transaction, row))
-    }
-
-    /// The twin of [`SerialWitness::write_row_as_is`], as for the hook above.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn write_row_as_is(&self) {}
-
-    /// The connection, for a test that has to write an entry of `applied` that this API cannot:
-    /// a table filled to its limit, or an entry whose fingerprint another intent gave. It builds
-    /// as [`SerialWitness::fail_next_write`] does.
-    ///
-    /// A test can hold it beside the connection of another store of the same part, such as a
-    /// second connection of the file that watches the writer lock, so it takes the mutex by the
-    /// way in of a copy. A second take of the same store still panics.
-    #[doc(hidden)]
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn lock_for_tests(&self) -> impl std::ops::DerefMut<Target = Connection> + '_ {
-        self.connection.take_beside_a_copy()
-    }
-
-    /// The twin of [`SerialWitness::lock_for_tests`], as for the hook above.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn lock_for_tests(&self) {}
-
     /// The mutex of the part, for a read.
     fn lock(&self) -> Taken<'_> {
         self.connection.take()
@@ -1022,8 +903,7 @@ impl SerialWitness {
         let mut gone = 0_usize;
         loop {
             let went = self.long(|transaction| batch(transaction, PRUNE_BATCH))?;
-            #[cfg(test)]
-            tests::pruned_a_batch();
+            hooks::pruned_a_batch();
             gone = gone.saturating_add(went);
             if went < PRUNE_BATCH {
                 return Ok(gone);
@@ -1041,8 +921,7 @@ impl SerialWitness {
         body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let body = |transaction: &Transaction<'_>| {
-            #[cfg(test)]
-            tests::began();
+            hooks::write_began();
             body(transaction)
         };
         match length {
@@ -1106,8 +985,7 @@ fn rolled_back<T>(
 
 /// The rollback of the savepoint of [`rolled_back`], and its release, or the problem of either.
 fn undo(transaction: &Transaction<'_>) -> Result<(), String> {
-    #[cfg(test)]
-    if tests::FAIL_UNDO.with(|fail| fail.replace(false)) {
+    if hooks::fails_next_undo() {
         return Err(String::from("the test seam failed this rollback"));
     }
     transaction
@@ -1867,6 +1745,58 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
         )
         .map(|_| ())
         .map_err(|error| StoreError::failed("writing a row of the witness", &error))
+}
+
+/// A build without the hooks of the tests has their fallbacks, which give what the witness does
+/// alone: a store holds no seam, and no write, read, settle or rollback fails for a test.
+#[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+mod hooks {
+    /// The seams of a store, of which a build without the hooks holds none.
+    pub(super) struct Seams;
+
+    #[inline(always)]
+    pub(super) fn seams() -> Seams {
+        Seams
+    }
+
+    #[inline(always)]
+    pub(super) fn fails_next_write(_: &Seams) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn commit_fails(_: bool) -> Result<(), crate::error::StoreError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn fails_after_commit(_: &Seams) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn fails_next_read(_: &Seams) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn whole_set_write() {}
+
+    #[inline(always)]
+    pub(super) fn fails_next_settle() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn write_began() {}
+
+    #[inline(always)]
+    pub(super) fn pruned_a_batch() {}
+
+    #[inline(always)]
+    pub(super) fn fails_next_undo() -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

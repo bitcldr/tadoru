@@ -53,25 +53,6 @@ impl PartLock {
         self.wait_for(Take::Alone)
     }
 
-    /// [`PartLock::take`] on a thread that may hold the mutex of another copy of this part, such
-    /// as the witness of the node beside the witness of an archive: the one way in that names the
-    /// copy.
-    ///
-    /// # Panics
-    ///
-    /// In a build with debug assertions, where the thread holds the mutex of another part or of
-    /// this lock.
-    #[cfg_attr(
-        not(any(test, all(debug_assertions, feature = "test-support"))),
-        allow(
-            dead_code,
-            reason = "no path but the hooks of the tests holds two copies of one part at once today"
-        )
-    )]
-    pub(crate) fn take_beside_a_copy(&self) -> Taken<'_> {
-        self.wait_for(Take::BesideACopy)
-    }
-
     fn wait_for(&self, take: Take) -> Taken<'_> {
         write::taking(self.part, self.identity(), take);
         let mut free = self.free();
@@ -122,31 +103,8 @@ impl PartLock {
                 .wait_timeout(free, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
-            #[cfg(test)]
-            {
-                drop(free);
-                tests::woke();
-                free = self.free();
-            }
+            free = hooks::woke(self, free);
         }
-    }
-
-    /// Take the connection where no take holds it, with no wait.
-    ///
-    /// # Panics
-    ///
-    /// As [`PartLock::take`].
-    #[cfg_attr(
-        not(any(test, all(debug_assertions, feature = "test-support"))),
-        allow(
-            dead_code,
-            reason = "only the tests ask whether a call holds the mutex"
-        )
-    )]
-    pub(crate) fn try_take(&self) -> Option<Taken<'_>> {
-        write::taking(self.part, self.identity(), Take::Alone);
-        let connection = self.free().take()?;
-        Some(self.taken(connection, Take::Alone))
     }
 
     /// The connection, for a close. `None` only where a take was forgotten and never ended.
@@ -212,6 +170,86 @@ impl Drop for Taken<'_> {
         *self.lock.free() = self.connection.take();
         // Every waiter: one whose deadline passed gives up, and must not take the only wake.
         self.lock.freed.notify_all();
+    }
+}
+
+/// A build without the hooks of the tests has their fallback: a timed wait goes on with the lock
+/// that it woke with.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::sync::MutexGuard;
+
+    use rusqlite::Connection;
+
+    use super::PartLock;
+
+    #[inline(always)]
+    pub(super) fn woke<'a>(
+        _: &'a PartLock,
+        free: MutexGuard<'a, Option<Connection>>,
+    ) -> MutexGuard<'a, Option<Connection>> {
+        free
+    }
+}
+
+/// The takes that only the hooks of the tests make, and the hook of a test after each timed wait.
+/// Only a test build and a debug build with the feature `test-support` hold them.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks {
+    use std::sync::MutexGuard;
+
+    use rusqlite::Connection;
+    use sqlite_base::write::{self, Take};
+
+    use super::{PartLock, Taken};
+
+    impl PartLock {
+        /// [`PartLock::take`] on a thread that may hold the mutex of another copy of this part,
+        /// such as the witness of the node beside the witness of an archive: the one way in that
+        /// names the copy. No path but the hooks of the tests holds two copies of one part at once
+        /// today.
+        ///
+        /// # Panics
+        ///
+        /// In a build with debug assertions, where the thread holds the mutex of another part or
+        /// of this lock.
+        pub(crate) fn take_beside_a_copy(&self) -> Taken<'_> {
+            self.wait_for(Take::BesideACopy)
+        }
+
+        /// Take the connection where no take holds it, with no wait. Only the tests ask whether a
+        /// call holds the mutex.
+        ///
+        /// # Panics
+        ///
+        /// As [`PartLock::take`].
+        pub(crate) fn try_take(&self) -> Option<Taken<'_>> {
+            write::taking(self.part, self.identity(), Take::Alone);
+            let connection = self.free().take()?;
+            Some(self.taken(connection, Take::Alone))
+        }
+    }
+
+    /// After a timed wait of [`PartLock::take_by`], with the lock let go: the hook of a test runs,
+    /// and the wait goes on with the lock taken again.
+    #[cfg(test)]
+    pub(super) fn woke<'a>(
+        lock: &'a PartLock,
+        free: MutexGuard<'a, Option<Connection>>,
+    ) -> MutexGuard<'a, Option<Connection>> {
+        drop(free);
+        super::tests::woke();
+        lock.free()
+    }
+
+    /// Outside the tests of this crate, a timed wait goes on with the lock that it woke with.
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn woke<'a>(
+        _: &'a PartLock,
+        free: MutexGuard<'a, Option<Connection>>,
+    ) -> MutexGuard<'a, Option<Connection>> {
+        free
     }
 }
 

@@ -1,5 +1,7 @@
 //! The hooks of the tests of the publication: a record of each act of the steps, a sync that fails,
-//! and a stop after an act, as a crash leaves the disk.
+//! and a stop after an act, as a crash leaves the disk. Only a test build and a debug build with
+//! the feature `test-support` hold them. A build without them has the fallbacks of `publish.rs`,
+//! which fail nothing and stop nothing.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -47,6 +49,7 @@ pub(super) const NARROWING_FAILED: &str = "the test fails this change of a mode"
 
 /// Fail the next change of a mode on this thread once, as a file of another owner fails it. The
 /// record of the acts stays.
+#[cfg(test)]
 pub(super) fn fail_narrowing() {
     HOOK.with(|hook| hook.borrow_mut().narrowing = true);
 }
@@ -67,6 +70,7 @@ pub(super) fn narrowing(path: &Path) -> Result<(), PublishError> {
 }
 
 /// The acts since the last [`set`], or the last call, and a new record.
+#[cfg(test)]
 pub(crate) fn acts() -> Vec<Event> {
     HOOK.with(|hook| std::mem::take(&mut hook.borrow_mut().acts))
 }
@@ -120,4 +124,56 @@ fn synced(event: Event) -> bool {
             | Event::SyncedDelete
             | Event::SyncedCleared
     )
+}
+
+/// Stop the next publication of this thread once, right after it moves the old file aside, as a
+/// crash stops it there: for the tests of the binary that finish such a publication.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn stop_after_the_move_of_the_file() {
+    set(None, Some(Event::MovedFile));
+}
+
+/// Stop the next publication of this thread once, right after it placed its marker and before its
+/// first move, as a crash stops it there: for the tests of the binary that finish such a
+/// publication.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn stop_after_the_marker() {
+    set(None, Some(Event::SyncedPlaced));
+}
+
+/// The acts of a publication, in their order, after each of which [`stop_after_act`] stops it.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+const ACTS: [Event; 14] = [
+    Event::SyncedNew,
+    Event::WroteMarker,
+    Event::SyncedMarker,
+    Event::PlacedMarker,
+    Event::SyncedPlaced,
+    Event::MovedWal,
+    Event::MovedShm,
+    Event::MovedJournal,
+    Event::MovedFile,
+    Event::SyncedMoves,
+    Event::Renamed,
+    Event::SyncedRename,
+    Event::DeletedMarker,
+    Event::SyncedDelete,
+];
+
+/// How many acts a publication has, for [`stop_after_act`].
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub const ACTS_OF_A_PUBLICATION: usize = ACTS.len();
+
+/// Stop the next publication of this thread once, right after its act `act`, counted from 0 in
+/// the order of the steps, as a crash stops it there: for the tests of the binary that look at the
+/// disk that each crash leaves. The first act, 0, is the sync of the new file, before any marker.
+/// An act that a publication skips, such as the move of a side file that does not stand, stops
+/// nothing.
+///
+/// # Panics
+///
+/// Where `act` is not below [`ACTS_OF_A_PUBLICATION`].
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn stop_after_act(act: usize) {
+    set(None, Some(ACTS[act]));
 }

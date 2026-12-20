@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 const EXPOSED: [(&str, &str); 3] = [
     ("crates/state/src/control/hooks.rs", "lock_for_tests"),
     ("crates/state/src/control/hooks.rs", "open_through"),
-    ("crates/state/src/witness.rs", "lock_for_tests"),
+    ("crates/state/src/witness/hooks.rs", "lock_for_tests"),
 ];
 
 /// Who may open a store.

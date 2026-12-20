@@ -191,11 +191,7 @@ impl SerialWitness {
         }
         quarantine::check_copy(&archive.quarantine, now)?;
         // A merge is a write, so it spends an armed seam as a batch does.
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        let fail = run == Run::Commit
-            && self
-                .fail_next
-                .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let fail = run == Run::Commit && super::hooks::fails_next_write(&self.hooks);
         // The statements of the merge, in the transaction of one long write. A preview runs them
         // in a savepoint that rolls back, so it keeps nothing.
         let merged = |transaction: &Transaction<'_>| -> Result<WitnessMerge, StoreError> {
@@ -266,13 +262,7 @@ impl SerialWitness {
             Run::Preview => self.long(|transaction| rolled_back(transaction, merged)),
             Run::Commit => self.long(|transaction| {
                 let merge = merged(transaction)?;
-                #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-                if fail {
-                    return Err(StoreError::failed(
-                        "committing the serial witness",
-                        &"the test seam failed this write",
-                    ));
-                }
+                super::hooks::commit_fails(fail)?;
                 Ok(merge)
             }),
         }

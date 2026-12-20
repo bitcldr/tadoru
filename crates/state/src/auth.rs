@@ -540,22 +540,6 @@ pub enum LogCut {
     Pending(String),
 }
 
-/// A test stops a process here, after the commit of a delete and before its cut, as a crash
-/// there does: it writes the file that the variable names, and waits to be killed.
-#[cfg(test)]
-const STOP_BEFORE_CUT: &str = "TADORU_TEST_AUTH_STOP_BEFORE_CUT";
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next cut on this thread fails, as a cut does on a cause other than a reader,
-    /// such as the disk.
-    static FAIL_NEXT_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// What a test runs in [`AuthStore::publish_log_cut`] on this thread, between its read of the
-    /// state of the cut and its set of the gauge.
-    static AFTER_PUBLISH_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Set the gauge [`names::LOG_CUT_PENDING`] to `pending`, the state of the cut, read under its
 /// lock.
 fn gauge_of(pending: &Option<String>) {
@@ -587,8 +571,7 @@ impl AuthStore {
         // frees hold zeros, so no verifier of a removed account or an old password stays in them.
         // It sets the limit of the log and `foreign_keys` too, which the reference in `tokens`
         // needs.
-        #[cfg(test)]
-        crate::state_file::count_a_writer_open();
+        crate::state_file::hooks::count_a_writer_open();
         let connection = sqlite_base::part::open_part(state_root, Part::Auth, MIGRATIONS, busy)?;
         // The file that the open resolved, which the cut and the messages name. Only an
         // administrator names the state file.
@@ -643,12 +626,7 @@ impl AuthStore {
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        #[cfg(test)]
-        AFTER_PUBLISH_READ.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().take() {
-                hook();
-            }
-        });
+        hooks::after_publish_read();
         gauge_of(&pending);
     }
 
@@ -665,13 +643,7 @@ impl AuthStore {
     /// a commit that deleted a row or replaced a verifier. The commit stands
     /// whatever the cut does: a cut that does not end marks the cut pending, and logs it once.
     fn cut(&self, connection: &Connection) -> LogCut {
-        #[cfg(test)]
-        if let Some(reached) = std::env::var_os(STOP_BEFORE_CUT) {
-            let _ = std::fs::write(reached, "");
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(60));
-            }
-        }
+        hooks::stop_before_cut();
         let cut = checkpoint(connection, &self.path, self.busy);
         let now = match &cut {
             LogCut::Pending(problem) => Some(problem.clone()),
@@ -1568,8 +1540,7 @@ impl AuthStore {
             }
             Busy::Timeout(wait) => {
                 let mut connection = self.locked();
-                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-                let watched = crate::state_file::testing::hooks::watch_busy(&mut connection, wait);
+                let watched = hooks::watch_busy(&mut connection, wait);
                 let written = (|| -> Result<T, StoreError> {
                     let transaction = connection
                         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1580,8 +1551,7 @@ impl AuthStore {
                         .map_err(|error| busy_or_failed("committing a write", wait, &error))?;
                     Ok(value)
                 })();
-                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-                crate::state_file::testing::hooks::unwatch_busy(&mut connection, watched, wait);
+                hooks::unwatch_busy(&mut connection, watched, wait);
                 let value = written?;
                 (value, connection)
             }
@@ -2076,37 +2046,17 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
     tadoru_core::check_display(display).map_err(|error| StoreError::refused(&error))
 }
 
-/// What the tests of another crate need of the account store. Only the feature `test-support`
-/// builds it, and only in a build with debug assertions.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub mod testing {
-    // The two that open the state file with a connection of their own are with the open of the
-    // state file, the one module that names the file.
-    pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes};
-
-    /// The lock of a store, held by a test as a long write or a cut of the log holds it.
-    #[derive(Debug)]
-    pub struct Held<'a>(#[allow(dead_code)] crate::part_lock::Taken<'a>);
-
-    /// Take the lock of `store` and hold it until the answer is dropped, so every call of the store
-    /// waits, as it does behind a write that waits for the disk.
-    pub fn hold(store: &super::AuthStore) -> Held<'_> {
-        Held(store.locked())
-    }
-
-    /// Whether a call of `store` holds its lock now, such as a write that waits for another writer.
-    pub fn busy(store: &super::AuthStore) -> bool {
-        store.connection.try_take().is_none()
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod older;
 
-/// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
-/// compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-mod testing {}
+/// What the tests of another crate need of the account store. Only the feature `test-support`
+/// builds it, and only in a build with debug assertions.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use hooks::testing;
+// The stop before a cut, and the cells of a failed cut and of a hook after the read of a
+// publication, for the tests of this crate.
+#[cfg(test)]
+use hooks::{AFTER_PUBLISH_READ, FAIL_NEXT_CUT, STOP_BEFORE_CUT};
 
 /// Fold the write-ahead log of the state file at `path` into the file and empty it, on
 /// `connection`, through the helper of maintenance of the write queue: with no wait, so a reader or
@@ -2115,8 +2065,7 @@ mod testing {}
 /// and back after it. Where that wait does not come back, the next write of the connection fails
 /// at once on a lock rather than waits, and says so.
 pub(crate) fn checkpoint(connection: &Connection, path: &Path, busy: Busy) -> LogCut {
-    #[cfg(test)]
-    if FAIL_NEXT_CUT.with(|fail| fail.replace(false)) {
+    if hooks::cut_fails() {
         return LogCut::Pending(String::from("a test failed the cut"));
     }
     if let Busy::Timeout(_) = busy
@@ -2157,6 +2106,40 @@ fn log_bytes(path: &Path) -> u64 {
         Err(_) => u64::MAX,
     }
 }
+
+/// A build without the hooks of the tests has their fallbacks, which give what the store does
+/// alone: no stop before a cut, no cut that fails, no hook after the read of a publication, and no
+/// watch of a busy write.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::time::Duration;
+
+    use rusqlite::Connection;
+
+    #[inline(always)]
+    pub(super) fn after_publish_read() {}
+
+    #[inline(always)]
+    pub(super) fn stop_before_cut() {}
+
+    #[inline(always)]
+    pub(super) fn cut_fails() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn watch_busy(_: &mut Connection, _: Duration) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn unwatch_busy(_: &mut Connection, _: bool, _: Duration) {}
+}
+
+/// The hooks of the account store, which only a test build and a debug build with the feature
+/// `test-support` hold.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

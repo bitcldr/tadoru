@@ -5,7 +5,8 @@
 //!   a statement of `src` under a gate that names one of them, and none inner in a file that only
 //!   a test builds. The private twin of a setter is the one exception.
 //! - (b) No statement, field or variant of production code under a gate that names `test` or
-//!   `debug_assertions`, and no such `cfg!`, outside a module `hooks`.
+//!   `debug_assertions`, and no such `cfg!`, outside a module `hooks`, unless [`ALLOWED_SITES`]
+//!   names its gate in its file or [`ALLOWED_VARIANTS`] names the variant.
 //! - (c) No `thread_local!` of production code outside a module `hooks`.
 //! - (d) Each item of a module `hooks` that a build with neither `test` nor `debug_assertions` can
 //!   hold is a fallback, under the exact negation of the gate of an item of its name, or the
@@ -365,11 +366,36 @@ pub const ALLOWED_SITES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Variants of production code under a gate that names `test` or `debug_assertions`, which are no
+/// hook: the file as its path ends, the gate, the name of the variant, and why. The variant and
+/// each arm that names it pass under that gate alone, so an arm under another gate is found, and so
+/// is every other site of the file.
+pub const ALLOWED_VARIANTS: &[(&str, &str, &str, &str)] = &[
+    (
+        "crates/state/src/rewrite.rs",
+        "test",
+        "Store",
+        "`Versions::Store`, the plain store of the tests of the rewrite, which keeps its version in \
+         a table `schema_version` of its own, and the arm of its `Debug`",
+    ),
+    (
+        "crates/state/src/rewrite/check.rs",
+        "test",
+        "Store",
+        "the arm of `Versions::Store` in the check of the version of a store",
+    ),
+];
+
 fn allowed_site(file: &File, site: &super::structure::Site) -> bool {
     let gate = site.gate.to_string();
     ALLOWED_SITES
         .iter()
         .any(|(path, held, _)| file.shown.ends_with(path) && *held == gate)
+        || ALLOWED_VARIANTS.iter().any(|(path, held, variant, _)| {
+            file.shown.ends_with(path)
+                && *held == gate
+                && (site.head == *variant || site.head.ends_with(&format!("::{variant}")))
+        })
 }
 
 fn allowed(file: &File, item: &Item) -> bool {

@@ -272,7 +272,6 @@ fn steps(
         .map_err(|error| failed(format!("reading the reference: {error}")))?;
     let (wanted, sequence) = schema::split_sequence(wanted);
     schema::hold(part, plan.source, &found, &wanted, sequence.as_ref()).map_err(unread)?;
-    #[cfg(test)]
     hooks::held();
 
     for table in wanted.iter().filter(|object| object.kind == "table") {
@@ -549,4 +548,11 @@ impl Saved {
         };
         length.and(trusted).and(keys)
     }
+}
+
+/// Outside the tests of this crate, nothing runs after the hold of the schema of the source.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn held() {}
 }

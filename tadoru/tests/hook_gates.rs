@@ -986,7 +986,7 @@ const CRATES: &[(&str, bool)] = &[
     ("crates/resolver", false),
     ("crates/server", false),
     ("crates/sqlite-base", false),
-    ("crates/state", false),
+    ("crates/state", true),
     ("crates/tasks", false),
     ("crates/zone", false),
     ("crates/zone-store", false),
@@ -1152,6 +1152,34 @@ fn rule_b_finds_a_gated_statement_field_and_cfg_outside_hooks() {
                   t();\n    }\n}\n";
     let files = [fixture("crates/x/src/lib.rs", &[], &[], source)];
     assert_eq!(found(&files), [('b', 3), ('b', 7), ('b', 9)]);
+}
+
+/// A variant of [`rules::ALLOWED_VARIANTS`] and its arms pass under its gate, and an arm under
+/// another gate and another site of the file under the same gate are found. Break: the allowance
+/// by the file and the gate alone, or no allowance.
+#[test]
+fn rule_b_takes_an_allowed_variant_and_its_arms_alone() {
+    let source = "enum Versions {\n    #[cfg(test)]\n    Store(u32),\n    Parts,\n}\n\
+                  fn a(versions: Versions) {\n    match versions {\n        #[cfg(test)]\n        \
+                  Versions::Store(_) => {}\n        Versions::Parts => {}\n    }\n    \
+                  #[cfg(test)]\n    crash();\n}\n\
+                  fn b(versions: Versions) {\n    match versions {\n        \
+                  #[cfg(debug_assertions)]\n        Self::Store(_) => {}\n        _ => {}\n    }\n}\n";
+    let files = [
+        fixture("crates/state/src/rewrite.rs", &["rewrite"], &[], source),
+        fixture("crates/x/src/lib.rs", &[], &[], source),
+    ];
+    assert_eq!(
+        found(&files),
+        [
+            ('b', 13),
+            ('b', 18),
+            ('b', 3),
+            ('b', 9),
+            ('b', 13),
+            ('b', 18)
+        ]
+    );
 }
 
 #[test]

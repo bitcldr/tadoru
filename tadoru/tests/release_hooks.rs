@@ -4,3 +4,185 @@
 //! is the release build where a hook that lost its gate would show.
 
 #![cfg(not(debug_assertions))]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The outer limit of one command of the binary. Only a command that a live hook stopped meets it.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// A state root under `dir`, as a start leaves it: the lock of the root and the state file.
+fn started(dir: &Path) -> PathBuf {
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    drop(state::Owner::take(&state).unwrap());
+    drop(state::state_file::open_at_start(&state, &mut |_| {}).unwrap());
+    state
+}
+
+/// The binary on `dir` with `args` and the variables `env`, run to its end within [`LIMIT`]: past
+/// it the command is killed and reaped, and the test fails with what the command wrote.
+fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BINARY);
+    command
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .args(args)
+        .env_remove("TADORU_LOG")
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("the binary runs");
+    let began = Instant::now();
+    loop {
+        if child.try_wait().expect("a status").is_some() {
+            return child.wait_with_output().expect("the output");
+        }
+        if began.elapsed() >= LIMIT {
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("the output");
+            panic!(
+                "{args:?} did not end within {LIMIT:?}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn said(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// `tadoru rewrite` with `TADORU_TEST_REWRITE_FAULT` naming the steps of a rewrite of the state
+/// file runs whole: a release binary reads no fault of a test.
+/// Break: the fallback `fails` of `state::rewrite` that reads the variable fails the rewrite.
+#[test]
+fn a_release_rewrite_ignores_the_fault_of_a_test() {
+    let dir = tempfile::tempdir().unwrap();
+    started(dir.path());
+    for fault in ["SyncSource", "SyncOutput", "Rename", "SyncDirectory"] {
+        let output = run(
+            dir.path(),
+            &["rewrite"],
+            &[("TADORU_TEST_REWRITE_FAULT", fault)],
+        );
+        assert!(output.status.success(), "{fault}: {}", said(&output));
+        assert!(
+            said(&output).contains("rewrote state.sqlite: "),
+            "{fault}: {}",
+            said(&output)
+        );
+    }
+}
+
+/// `tadoru rewrite` with `TADORU_TEST_REWRITE_EUID` naming another user runs whole as the user of
+/// the files: a release binary reads no user of a test.
+/// Break: the fallback `euid` of `state::rewrite` that reads the variable refuses the rewrite.
+#[test]
+fn a_release_rewrite_ignores_the_user_of_a_test() {
+    let dir = tempfile::tempdir().unwrap();
+    started(dir.path());
+    let other = rustix::process::geteuid()
+        .as_raw()
+        .wrapping_add(1)
+        .to_string();
+    let output = run(
+        dir.path(),
+        &["rewrite"],
+        &[("TADORU_TEST_REWRITE_EUID", other.as_str())],
+    );
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(
+        said(&output).contains("rewrote state.sqlite: "),
+        "{}",
+        said(&output)
+    );
+}
+
+/// `tadoru accounts remove` with `TADORU_TEST_AUTH_STOP_BEFORE_CUT` naming a file removes the
+/// account and cuts the log: a release binary never stops before a cut, and writes no such file.
+/// Break: the fallback `stop_before_cut` of `state::auth` that reads the variable and waits makes
+/// the command meet the limit.
+#[test]
+fn a_release_account_command_ignores_the_stop_before_a_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    started(dir.path());
+    let reached = dir.path().join("reached");
+    let stop = reached.to_str().unwrap();
+    for args in [
+        ["accounts", "add", "admin", "--role", "admin"].as_slice(),
+        ["accounts", "add", "viewer", "--role", "viewer"].as_slice(),
+        ["accounts", "remove", "viewer"].as_slice(),
+    ] {
+        let output = run(
+            dir.path(),
+            args,
+            &[("TADORU_TEST_AUTH_STOP_BEFORE_CUT", stop)],
+        );
+        assert!(output.status.success(), "{args:?}: {}", said(&output));
+    }
+    assert!(!reached.exists(), "a hook stopped before the cut");
+    let listed = run(dir.path(), &["accounts", "list"], &[]);
+    assert!(listed.status.success(), "{}", said(&listed));
+    let list = said(&listed);
+    assert!(list.contains("admin") && !list.contains("viewer"), "{list}");
+}
+
+/// The texts that only a hook of a test holds: the variables that a hook reads, and the words of
+/// a fault, a stop or a panic of a hook. A release binary holds none of them.
+const HOOK_TEXTS: [&str; 15] = [
+    "TADORU_TEST_REWRITE_FAULT",
+    "TADORU_TEST_REWRITE_EUID",
+    "TADORU_TEST_AUTH_STOP_BEFORE_CUT",
+    "a test failed the cut",
+    "a test failed the checkpoint",
+    "a test made it fail",
+    "a test stopped the restore",
+    "the test seam failed this",
+    "a test stopped the make",
+    "the test stops the publication here",
+    "the test fails this sync",
+    "the test fails this change of a mode",
+    "lifting the guard of the ledger for a test",
+    "setting the guard of the ledger again after a test",
+    "the authorizer of a lost table",
+];
+
+/// Whether `bytes` holds `text`.
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes
+        .windows(text.len())
+        .any(|window| window == text.as_bytes())
+}
+
+/// The release binary holds none of [`HOOK_TEXTS`], and it holds the words of a rewrite, so the
+/// scan reads the binary.
+/// Break: a fallback that holds the body of its hook, such as `fails` of `state::rewrite` with the
+/// read of `TADORU_TEST_REWRITE_FAULT`, puts the text in the binary.
+#[test]
+fn a_release_binary_holds_no_text_of_a_hook() {
+    let bytes = std::fs::read(BINARY).unwrap();
+    assert!(holds(&bytes, "rewrote "), "the scan reads the binary");
+    let found: Vec<&str> = HOOK_TEXTS
+        .into_iter()
+        .filter(|text| holds(&bytes, text))
+        .collect();
+    assert!(found.is_empty(), "the release binary holds {found:?}");
+}

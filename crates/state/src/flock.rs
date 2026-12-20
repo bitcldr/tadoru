@@ -85,14 +85,6 @@ pub(crate) struct Place<'a> {
     pub(crate) shown: &'a Path,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Told once, where a test set it, when a hold of this thread finds the lock busy and is about
-    /// to wait for it.
-    pub(crate) static BLOCKED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Make the lock file where it is missing, with mode 0644 whatever the umask. A file that this
 /// user owns with another mode gets mode 0644 again. A link in its place, and a file that is not a
 /// regular one, are refused. Two makers at once make one file: the name is never replaced.
@@ -192,12 +184,11 @@ fn publish(directory: BorrowedFd<'_>, path: &Path, lock: LockFile) -> Result<(),
         made => made,
     }
     .map_err(|error| refused_open(path, lock, error))?;
-    #[cfg(test)]
-    stopped_for_tests(&file)?;
+    hooks::stopped(&file)?;
     rustix::fs::fchmod(&file, crate::open::rustix_mode(MODE))
         .map_err(|error| StoreError::unopenable(path, &error))?;
     drop(file);
-    let linked = link_for_tests().and_then(|()| {
+    let linked = hooks::link().and_then(|()| {
         rustix::fs::linkat(
             directory,
             fresh.as_str(),
@@ -231,29 +222,6 @@ fn publish(directory: BorrowedFd<'_>, path: &Path, lock: LockFile) -> Result<(),
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Where a test set it, a make of this thread stops right after it made its new file, with
-    /// mode 0600 as a umask of 077 gives, as a maker killed there would.
-    pub(crate) static STOP_AFTER_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Where a test set it, the link of a make of this thread fails, as on a file system with no
-    /// hard links.
-    pub(crate) static NO_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The stop of a test right after the new file of a make.
-#[cfg(test)]
-fn stopped_for_tests(file: &OwnedFd) -> Result<(), StoreError> {
-    if !STOP_AFTER_CREATE.with(std::cell::Cell::get) {
-        return Ok(());
-    }
-    let _ = rustix::fs::fchmod(file, crate::open::rustix_mode(0o600));
-    Err(StoreError::failed(
-        "making a lock file",
-        &std::io::Error::other("a test stopped the make"),
-    ))
-}
-
 /// `noun` with its first letter in upper case, to start a sentence.
 fn capitalized(noun: &str) -> String {
     let mut letters = noun.chars();
@@ -261,15 +229,6 @@ fn capitalized(noun: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(letters).collect())
         .unwrap_or_default()
-}
-
-/// The link of a make, which a test can fail. Outside tests it does nothing.
-fn link_for_tests() -> rustix::io::Result<()> {
-    #[cfg(test)]
-    if NO_LINK.with(std::cell::Cell::get) {
-        return Err(rustix::io::Errno::PERM);
-    }
-    Ok(())
 }
 
 /// The state root, opened as a directory to open the lock file in.
@@ -380,7 +339,7 @@ fn attempt(
         Hold::Shared | Hold::SharedNow => FlockOperation::NonBlockingLockShared,
         Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::NonBlockingLockExclusive,
     };
-    match flock_for_tests().and_then(|()| rustix::fs::flock(&file, operation)) {
+    match hooks::flock().and_then(|()| rustix::fs::flock(&file, operation)) {
         Ok(()) => {}
         Err(rustix::io::Errno::WOULDBLOCK)
             if matches!(how, Hold::SharedNow | Hold::ExclusiveNow) =>
@@ -388,12 +347,7 @@ fn attempt(
             return Ok(Attempt::Found(Found::Busy));
         }
         Err(rustix::io::Errno::WOULDBLOCK) => {
-            #[cfg(test)]
-            BLOCKED.with(|blocked| {
-                if let Some(blocked) = blocked.borrow_mut().take() {
-                    let _ = blocked.send(());
-                }
-            });
+            hooks::blocked();
             waiting();
             tracing::info!(
                 path = %path.display(),
@@ -408,12 +362,7 @@ fn attempt(
         }
         Err(error) => return Err(refused_lock(path, lock, error)),
     }
-    #[cfg(test)]
-    AFTER_THE_LOCK.with(|hook| {
-        if let Some(mut hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
+    hooks::after_the_lock();
     // The name has to name the inode that this locked. A file put in its place meanwhile is
     // another lock, which another process can hold at the same time.
     match rustix::fs::statat(directory, lock.name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -444,27 +393,6 @@ fn refused_lock(path: &Path, lock: LockFile, error: rustix::io::Errno) -> StoreE
     StoreError::failed(lock.taking, &error)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Where a test set it, run once by a hold of this thread right after its `flock` took the
-    /// lock, before it checks the name: as another process that replaces the file then would.
-    pub(crate) static AFTER_THE_LOCK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        std::cell::RefCell::new(None);
-    /// Where a test set it, the `flock` of a hold of this thread fails once with this error, as on
-    /// a file system that cannot lock a file.
-    pub(crate) static FLOCK_FAILS: std::cell::Cell<Option<rustix::io::Errno>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// The `flock` of a hold, which a test can fail. Outside tests it does nothing.
-fn flock_for_tests() -> rustix::io::Result<()> {
-    #[cfg(test)]
-    if let Some(error) = FLOCK_FAILS.with(std::cell::Cell::take) {
-        return Err(error);
-    }
-    Ok(())
-}
-
 /// The `fstat` of `file`, or a refusal where it is not a regular file.
 fn regular(file: &OwnedFd, path: &Path, lock: LockFile) -> Result<rustix::fs::Stat, StoreError> {
     use rustix::fs::FileType;
@@ -492,6 +420,117 @@ fn refused_open(path: &Path, lock: LockFile, error: rustix::io::Errno) -> StoreE
             problem: format!("is not a regular file, and {} needs one", lock.noun),
         },
         error => StoreError::unopenable(path, &error),
+    }
+}
+
+/// Outside the tests of this crate, no make stops, every link and `flock` runs, and no hold tells
+/// a test or runs its hook.
+#[cfg(not(test))]
+mod hooks {
+    use std::os::fd::OwnedFd;
+
+    use crate::error::StoreError;
+
+    #[inline(always)]
+    pub(super) fn stopped(_: &OwnedFd) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn link() -> rustix::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn flock() -> rustix::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn blocked() {}
+
+    #[inline(always)]
+    pub(super) fn after_the_lock() {}
+}
+
+#[cfg(test)]
+pub(crate) use hooks::{AFTER_THE_LOCK, BLOCKED, FLOCK_FAILS, NO_LINK, STOP_AFTER_CREATE};
+
+/// The hooks of the tests of this crate in a make and a hold of a lock file: a make that stops
+/// right after its new file, a link or a `flock` that fails, and a hook where a hold finds the
+/// lock busy and right after its `flock`.
+#[cfg(test)]
+mod hooks {
+    use std::os::fd::OwnedFd;
+
+    use crate::error::StoreError;
+
+    thread_local! {
+        /// Told once, where a test set it, when a hold of this thread finds the lock busy and is
+        /// about to wait for it.
+        pub(crate) static BLOCKED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+            const { std::cell::RefCell::new(None) };
+        /// Where a test set it, a make of this thread stops right after it made its new file, with
+        /// mode 0600 as a umask of 077 gives, as a maker killed there would.
+        pub(crate) static STOP_AFTER_CREATE: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+        /// Where a test set it, the link of a make of this thread fails, as on a file system with
+        /// no hard links.
+        pub(crate) static NO_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Where a test set it, run once by a hold of this thread right after its `flock` took the
+        /// lock, before it checks the name: as another process that replaces the file then would.
+        pub(crate) static AFTER_THE_LOCK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            std::cell::RefCell::new(None);
+        /// Where a test set it, the `flock` of a hold of this thread fails once with this error,
+        /// as on a file system that cannot lock a file.
+        pub(crate) static FLOCK_FAILS: std::cell::Cell<Option<rustix::io::Errno>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The stop of a test right after the new file of a make.
+    pub(super) fn stopped(file: &OwnedFd) -> Result<(), StoreError> {
+        if !STOP_AFTER_CREATE.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        let _ = rustix::fs::fchmod(file, crate::open::rustix_mode(0o600));
+        Err(StoreError::failed(
+            "making a lock file",
+            &std::io::Error::other("a test stopped the make"),
+        ))
+    }
+
+    /// The link of a make, which a test can fail.
+    pub(super) fn link() -> rustix::io::Result<()> {
+        if NO_LINK.with(std::cell::Cell::get) {
+            return Err(rustix::io::Errno::PERM);
+        }
+        Ok(())
+    }
+
+    /// The `flock` of a hold, which a test can fail.
+    pub(super) fn flock() -> rustix::io::Result<()> {
+        if let Some(error) = FLOCK_FAILS.with(std::cell::Cell::take) {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// A hold of this thread found the lock busy and is about to wait for it.
+    pub(super) fn blocked() {
+        BLOCKED.with(|blocked| {
+            if let Some(blocked) = blocked.borrow_mut().take() {
+                let _ = blocked.send(());
+            }
+        });
+    }
+
+    /// A hold of this thread took the lock, and has not yet checked the name.
+    pub(super) fn after_the_lock() {
+        AFTER_THE_LOCK.with(|hook| {
+            if let Some(mut hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
     }
 }
 
