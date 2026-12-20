@@ -1936,6 +1936,24 @@ What to read:
   root](observability.md#a-local-copy-of-the-root) has them, and how to alert on a serial that
   stops.
 
+The figures below come from a root of the size of the real one, on a development machine with 32
+cores. Other work kept the load average of the machine at about 16. That root holds 1,450
+top-level domains and 24,869 records.
+
+- Memory: about 15 MiB of heap while the copy is in use. The copy that the server keeps takes
+  10 MiB, and the index that the walk reads takes 5 MiB. A try builds the new copy beside the old
+  one, so during a try the heap rises by about 20 MiB more. The process does not give that memory
+  back to the system: after the first few tries, its resident memory stayed about 35 MiB higher
+  than before them.
+- Time: about 0.3 seconds for one try that transfers the whole zone, from the check of the serial
+  to the copy in use, with the source on the same machine. More than a third of it is the text and
+  the write of the file of the copy. Over 20 tries in a row, the median try took about 0.34 seconds.
+- Disk and network: the file of the copy holds about 1.6 MB, and one transfer about 0.8 MB.
+
+The root that was measured has smaller signatures than the real root. The real root needs about
+1 MiB more memory, a file of about 2.6 MB, and a transfer of about 1.3 MB. An incremental transfer
+of the root was not measured. No figures of a Raspberry Pi are measured yet.
+
 An archive holds no copy of the local root. After a restore, where the server walks from the root,
 the walk asks the root servers until the local root transfers again.
 

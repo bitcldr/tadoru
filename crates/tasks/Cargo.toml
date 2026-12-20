@@ -75,6 +75,12 @@ serde_json.workspace = true
 # log task.
 rusqlite.workspace = true
 
+# The cost of a try of a local root on a root of the size of the real one. It counts the heap with
+# a global allocator of its own, so it runs on the harness of its own.
+[[bench]]
+name = "local_root"
+harness = false
+
 [features]
 # The fixtures that the tests of the binary use, in a build with debug assertions only.
 test-support = ["dep:tracing-subscriber"]
