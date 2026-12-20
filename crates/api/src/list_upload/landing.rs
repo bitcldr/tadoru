@@ -152,24 +152,27 @@ pub fn unjoined(error: &tokio::task::JoinError, what: &str, act: Act) -> Problem
 
 /// The `500` of the thread of the write of command `name`, or of the record of its refusal, that
 /// did not end. The write path can have recorded or applied it before the thread ended, so the
-/// answer names the command and says that its outcome is not known, as `still-writing` does. The
-/// `JoinError` itself is never formatted.
+/// answer names the command in `command` and in its words, and says that its outcome is not known,
+/// as `still-writing` does. The `JoinError` itself is never formatted.
 pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str, act: Act) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",
         false => "panicked",
     };
-    Problem::new(
-        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-        "internal",
-        act.unfinished(),
-        format!(
-            "{what} did not end: task {} {became}. It is command {name}, and its outcome is not \
-             known. Send it again with the same Idempotency-Key to get its outcome, or read \
-             /api/revisions and look for that identifier",
-            error.id()
-        ),
-    )
+    Problem {
+        command: Some(Box::from(name)),
+        ..Problem::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            act.unfinished(),
+            format!(
+                "{what} did not end: task {} {became}. It is command {name}, and its outcome is \
+                 not known. Send it again with the same Idempotency-Key to get its outcome, or \
+                 read /api/revisions and look for that identifier",
+                error.id()
+            ),
+        )
+    }
 }
 
 /// What the submit of the batch of an upload against revision `base` came to, sent as `sent`.

@@ -794,6 +794,8 @@ async fn the_place_is_free_after_an_early_refusal_a_cut_body_and_a_panic() {
     );
     let (status, answer) = call(&server.router, put("panics", "", &[], body)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    // Nothing was submitted, so no command has an outcome to look for.
+    assert!(answer.get("command").is_none(), "{answer}");
     assert!(
         !answer.to_string().contains("upload test panic"),
         "{answer}"
@@ -1012,8 +1014,47 @@ async fn a_write_that_panics_names_its_command_and_not_its_text() {
     let detail = body["detail"].as_str().unwrap();
     assert!(detail.contains(&id.to_string()), "{detail}");
     assert!(detail.contains("its outcome is not known"), "{detail}");
+    assert_eq!(body["command"], id.to_string(), "{body}");
     assert!(!body.to_string().contains("write-marker-7f3a"), "{body}");
     until(|| server.state.bodies.large_free()).await;
+}
+
+/// The record of a keyed refusal whose thread panics: `500`, with the command of the key in
+/// `command` and in the words, as for a write. Breaks: no `command`; the id of the request in it.
+#[tokio::test]
+async fn a_record_of_a_keyed_refusal_that_panics_names_its_command() {
+    use crate::list_upload::write::hooks as write_hooks;
+    let server = server(B_SHARES, &[]);
+    let request = put("a", "", &[("idempotency-key", "shared-panic")], TWO);
+    let headers = request.headers().clone();
+    let caller = crate::auth::writer(
+        &server.state,
+        &headers,
+        crate::guard::Client(None),
+        crate::routes::now_seconds,
+    )
+    .await
+    .unwrap();
+    let asked = Asked {
+        source: blocklist::SourceId::new("a").unwrap(),
+        action: None,
+        accept: None,
+    };
+    let identity = identity_of(&asked, &ListText::new(String::from(TWO)));
+    let id = crate::routes::keyed_id(&headers, &identity, &caller)
+        .unwrap()
+        .unwrap()
+        .to_string();
+    write_hooks::on(
+        write_hooks::Kind::Write,
+        id.clone(),
+        write_hooks::Act::Panic("refusal-marker-41c9"),
+    );
+    let (status, body) = call(&server.router, request).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["command"], id, "{body}");
+    assert!(body["detail"].as_str().unwrap().contains(&id), "{body}");
+    assert!(!body.to_string().contains("refusal-marker-41c9"), "{body}");
 }
 
 /// The `422` of the route is a `ListUnusable` or a problem with no `gate`: `anyOf` the two, and the

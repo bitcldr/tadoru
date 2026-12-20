@@ -497,6 +497,56 @@ async fn a_keyed_file_that_adds_nothing_records_its_command() {
     );
 }
 
+/// A write of a keyed import whose thread panics: `500`, with the command of the key in `command`
+/// and in its words, and never the text of the panic. Break: no `command`.
+#[tokio::test]
+async fn a_write_that_panics_names_its_command() {
+    use crate::list_upload::write::hooks as write_hooks;
+    let server = server(Role::Operator, HOUSE);
+    let body = "panics.example\n";
+    let request = import("block", &[("idempotency-key", "import-panic")], body);
+    let headers = request.headers().clone();
+    let caller = crate::auth::writer(
+        &server.state,
+        &headers,
+        crate::guard::Client(None),
+        crate::routes::now_seconds,
+    )
+    .await
+    .unwrap();
+    let identity = super::identity_of(
+        super::ImportInto::Block,
+        &config::zone_import::digest(body.as_bytes()),
+    );
+    let id = crate::routes::keyed_id(&headers, &identity, &caller)
+        .unwrap()
+        .unwrap()
+        .to_string();
+    write_hooks::on(
+        write_hooks::Kind::Write,
+        id.clone(),
+        write_hooks::Act::Panic("import-marker-2b7e"),
+    );
+    let answer = call(&server.api, request).await;
+    assert_eq!(
+        answer.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        answer.body
+    );
+    assert_eq!(answer.body["command"], id, "{}", answer.body);
+    assert!(
+        answer.body["detail"].as_str().unwrap().contains(&id),
+        "{}",
+        answer.body
+    );
+    assert!(
+        !answer.body.to_string().contains("import-marker-2b7e"),
+        "{}",
+        answer.body
+    );
+}
+
 /// What names the command: the same caller, key, file and `into`
 /// is one command; another file, another `into` and another caller under the key are each new.
 #[tokio::test]

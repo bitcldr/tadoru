@@ -382,6 +382,32 @@ fn another_error_is_the_problem_of_the_write_path() {
     assert_eq!(problem.detail, "no");
 }
 
+/// A failure that the applier answered has a known outcome, so its `500` names no command, on the
+/// path of a write and on the path of the record of a refusal. Break: a `command` on every `500`
+/// of the write path.
+#[test]
+fn a_failure_the_applier_answered_names_no_command() {
+    let storage = || {
+        config::CommandError::Storage(state::StoreError::Failed {
+            operation: "recording a command",
+            problem: String::from("a test fails the write"),
+        })
+    };
+    for sent in [Sent::Keyed, Sent::Unkeyed] {
+        let problem = problem_of(applied(sent, Err(storage()), 4, Act::Upload));
+        assert_eq!(problem.status, 500, "{problem:?}");
+        assert_eq!(problem.kind, "/problems/storage");
+        assert_eq!(problem.command, None, "{problem:?}");
+    }
+    match refused(Err(storage()), "no", 4, Act::Upload) {
+        Err(Refusal::Problem(problem)) => {
+            assert_eq!(problem.status, 500, "{problem:?}");
+            assert_eq!(problem.command, None, "{problem:?}");
+        }
+        other => panic!("the 500 of the applier, and not {other:?}"),
+    }
+}
+
 /// A read of the ledger whose thread panicked answers with the task id and the word, never the
 /// payload of the panic.
 #[tokio::test]
@@ -392,6 +418,8 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
     let task = panicked.id();
     let problem = unjoined(&panicked, "the read of the ledger", Act::Upload);
     assert_eq!(problem.status, 500);
+    // Nothing of a command was submitted, so the answer names none.
+    assert_eq!(problem.command, None);
     assert_eq!(
         problem.detail,
         format!("the read of the ledger did not end: task {task} panicked")
@@ -404,6 +432,27 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
         unjoined(&cancelled, "the read of the ledger", Act::Upload).detail,
         format!("the read of the ledger did not end: task {task} was cancelled")
     );
+}
+
+/// A write whose thread did not end names its command in `command`, beside its words, for each act,
+/// and the JSON carries it. Break: no `command`.
+#[tokio::test]
+async fn an_unsettled_write_names_its_command_in_its_own_member() {
+    let panicked = tokio::task::spawn_blocking(|| panic!("never shown"))
+        .await
+        .unwrap_err();
+    for act in [Act::Upload, Act::Delete, Act::Import] {
+        let problem = unsettled(&panicked, "the write of the upload", "api:5e1f", act);
+        assert_eq!(problem.status, 500);
+        assert_eq!(problem.command.as_deref(), Some("api:5e1f"));
+        assert!(
+            problem.detail.contains("It is command api:5e1f"),
+            "{}",
+            problem.detail
+        );
+        let json = serde_json::to_value(&problem).unwrap();
+        assert_eq!(json["command"], "api:5e1f", "{json}");
+    }
 }
 
 /// With no key, an equal request against the same base that landed first is answered by the ledger,

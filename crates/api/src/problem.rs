@@ -53,10 +53,18 @@ pub struct Problem {
     /// The id of the other source that reads the same list file. Present on `409 list-shared` of
     /// `PUT` and `DELETE /api/blocking/sources/{id}/list` alone, and absent on the
     /// `409 already-refused` of a keyed retry, which keeps the words alone.
-    // A boxed text and not a `String`, so a `Problem` stays inside the bound of its size below.
+    // A boxed text and not a `String`, as `command` below, so a `Problem` stays inside the bound of
+    // its size below.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>)]
     pub source: Option<Box<str>>,
+    /// The id of the command whose outcome is not known: on a `500` of `PUT` and
+    /// `DELETE /api/blocking/sources/{id}/list` and of `POST /api/blocking/import` whose write, or
+    /// whose record of a refusal, did not end. Send it again with the same Idempotency-Key, or look
+    /// for this id in `GET /api/revisions`. Absent on every other answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub command: Option<Box<str>>,
     /// What the door counts of this answer, which never reaches the wire.
     #[serde(skip)]
     pub(crate) counted: Option<crate::telemetry::Counted>,
@@ -65,10 +73,10 @@ pub struct Problem {
 // A `Problem` is the error of most handlers, and some enums carry one beside other variants.
 // Clippy refuses an enum whose variants differ by more than 200 bytes (`large_enum_variant`), so
 // `list_upload::landing::Refusal`, whose other variant can have no size, boxes its own. So a
-// `Problem` holds 216 bytes at most, and a new field that passes it fails here, with this reason,
+// `Problem` holds 232 bytes at most, and a new field that passes it fails here, with this reason,
 // rather than as that lint in another file. Box the field, or the `Problem` of the enum that the
 // lint names.
-const _: () = assert!(std::mem::size_of::<Problem>() <= 216);
+const _: () = assert!(std::mem::size_of::<Problem>() <= 232);
 
 /// The title of each `409 zone-unloaded`: a secondary that holds no copy, converted to a primary.
 pub(crate) const UNLOADED_TITLE: &str = "The secondary zone holds no copy yet";
@@ -125,6 +133,7 @@ impl Problem {
             sources: None,
             zones: None,
             source: None,
+            command: None,
             counted: None,
         }
     }

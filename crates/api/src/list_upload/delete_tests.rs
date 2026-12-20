@@ -537,6 +537,7 @@ async fn a_task_that_panics_names_the_command_and_not_its_text() {
     let detail = body["detail"].as_str().unwrap();
     assert!(detail.contains(&unkeyed), "{detail}");
     assert!(detail.contains("its outcome is not known"), "{detail}");
+    assert_eq!(body["command"], unkeyed, "{body}");
     assert!(!body.to_string().contains("delete-secret-5b1e"), "{body}");
 
     let refused = keyed_command(&server, "nothing-here", "panic-refusal").await;
@@ -550,6 +551,7 @@ async fn a_task_that_panics_names_the_command_and_not_its_text() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     let detail = body["detail"].as_str().unwrap();
     assert!(detail.contains(&refused), "{detail}");
+    assert_eq!(body["command"], refused, "{body}");
     assert!(!body.to_string().contains("refusal-secret-9c2d"), "{body}");
 }
 
