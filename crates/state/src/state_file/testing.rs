@@ -10,8 +10,6 @@
 
 use std::path::Path;
 
-#[cfg(any(test, debug_assertions))]
-use rusqlite::{Connection, OptionalExtension as _};
 use sqlite_base::part;
 
 use super::StateFileError;
@@ -37,23 +35,6 @@ pub fn state_file(state_root: &Path) -> Result<(), StateFileError> {
             .map_err(|error| StoreError::failed("making the state root", &error))?;
     }
     super::open_at_start(state_root, &mut |_| {}).map(drop)
-}
-
-/// [`state_file`] where no state file stands, and nothing where one does: the step that the binary
-/// runs before it opens a manager, for a test that opens a manager on a root that no start took.
-/// The new file holds every part but `serials` ([`witness_dropped`]), so the serial witness of
-/// such a test starts as a first start, with no part and no mark, as before any start of the
-/// witness.
-///
-/// # Errors
-///
-/// The errors of [`state_file`] and of [`witness_dropped`], each as a [`StoreError`].
-#[cfg(any(test, debug_assertions))]
-pub fn state_file_where_none(state_root: &Path) -> Result<(), StoreError> {
-    if state_file_made(state_root)? {
-        witness_dropped(state_root)?;
-    }
-    Ok(())
 }
 
 /// [`state_file`] where no state file stands, and nothing where one does, in a build of the tests
@@ -115,165 +96,9 @@ pub fn control(state_root: &Path) -> Result<crate::ControlStore, StateFileError>
     Ok(crate::ControlStore::open(state_root)?)
 }
 
-/// Drop the part `serials` from the state file of `state_root` by hand, where it stands, with every
-/// other part kept: the loss of the serial witness alone, with the ledger and its mark in place. A
-/// start then makes the part again, with the mark of a lost history where the ledger holds
-/// `witness_since`.
-///
-/// # Errors
-///
-/// The errors of the open and of the drop.
-#[cfg(any(test, debug_assertions))]
-pub fn witness_dropped(state_root: &Path) -> Result<(), StoreError> {
-    let path = state_root.join(part::FILE);
-    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
-    let connection = Connection::open(&path).map_err(failed)?;
-    let mut statements = String::from("BEGIN;");
-    for table in sqlite_base::part::Part::Serials.tables() {
-        statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
-    }
-    statements.push_str("DELETE FROM schema_parts WHERE part = 'serials'; COMMIT;");
-    connection.execute_batch(&statements).map_err(failed)
-}
-
-/// Write the rows of the part `query_log` in the state file of `state_root` by hand, as the log
-/// writes them: a store row, the reserved end `reserved`, and one record of a redaction for each of
-/// `records`, its job, its request and who asked. The file and its part stand already.
-///
-/// # Errors
-///
-/// The errors of the open and of the writes.
-#[cfg(any(test, debug_assertions))]
-pub fn query_log_logged(
-    state_root: &Path,
-    reserved: i64,
-    records: &[(i64, i64, &str)],
-) -> Result<(), StoreError> {
-    let path = state_root.join(part::FILE);
-    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
-    let connection =
-        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(failed)?;
-    connection
-        .execute_batch(&format!(
-            "INSERT OR REPLACE INTO query_log_store VALUES \
-             (1, x'000102030405060708090a0b0c0d0e0f', 1000, 0);
-             INSERT OR REPLACE INTO query_log_ids VALUES (1, {reserved});"
-        ))
-        .map_err(failed)?;
-    for (job, request, who) in records {
-        connection
-            .execute(
-                "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, \
-                 deleted) VALUES (?1, ?2, 5, 'name', 3, ?3, '[]')",
-                rusqlite::params![job, request, who],
-            )
-            .map_err(failed)?;
-    }
-    Ok(())
-}
-
 /// The reserved end of a part `query_log`, and the job, the request and who asked of each of its
 /// records, in the order of their ids.
 pub type QueryLogRows = (Option<i64>, Vec<(i64, i64, String)>);
-
-/// The rows of the part `query_log` of the state file at `file`, read by hand: the reserved end,
-/// and the job, the request and who asked of each record of a redaction, in the order of their
-/// ids. None where the file holds no part.
-///
-/// # Errors
-///
-/// The errors of the open and of the reads.
-#[cfg(any(test, debug_assertions))]
-pub fn query_log_read(file: &Path) -> Result<Option<QueryLogRows>, StoreError> {
-    let failed = |error: rusqlite::Error| StoreError::unopenable(file, &error);
-    let connection = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(failed)?;
-    let made: Option<i64> = connection
-        .query_row(
-            "SELECT version FROM schema_parts WHERE part = 'query_log'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(failed)?;
-    if made.is_none() {
-        return Ok(None);
-    }
-    let reserved = connection
-        .query_row("SELECT reserved FROM query_log_ids", [], |row| row.get(0))
-        .optional()
-        .map_err(failed)?;
-    let mut statement = connection
-        .prepare("SELECT job, request, who FROM query_log_redactions ORDER BY id")
-        .map_err(failed)?;
-    let records = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(failed)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(failed)?;
-    Ok(Some((reserved, records)))
-}
-
-/// Damage a page of the records of the part `query_log` in the state file of `state_root`, closed
-/// and with no `-wal`: 400 long records go in by hand, and the first page past the second that
-/// holds one is filled with bytes that no page holds. Every other part keeps its pages.
-///
-/// # Errors
-///
-/// The errors of the open, of the writes and of the file.
-#[cfg(any(test, debug_assertions))]
-pub fn query_log_page_damaged(state_root: &Path) -> Result<(), StoreError> {
-    let path = state_root.join(part::FILE);
-    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
-    let connection =
-        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(failed)?;
-    connection
-        .execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
-             INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
-             SELECT 100 + i, 0, i, 'name', 1, 'needle-of-the-records-' || printf('%0200d', i), NULL
-             FROM n;
-             PRAGMA journal_mode = DELETE;",
-        )
-        .map_err(failed)?;
-    connection.close().map_err(|(_, error)| failed(error))?;
-    let mut bytes =
-        std::fs::read(&path).map_err(|error| StoreError::failed("reading a state file", &error))?;
-    let needle = b"needle-of-the-records-";
-    let page = (2..bytes.len() / 4096)
-        .find(|page| {
-            bytes[page * 4096..(page + 1) * 4096]
-                .windows(needle.len())
-                .any(|window| window == needle)
-        })
-        .ok_or_else(|| StoreError::failed("damaging a state file", &"no page holds a record"))?;
-    bytes[page * 4096..(page + 1) * 4096].fill(0x5a);
-    std::fs::write(&path, bytes)
-        .map_err(|error| StoreError::failed("damaging a state file", &error))
-}
-
-/// Drop the part `query_log` from the state file of `state_root` by hand, with every other part
-/// kept: the file of a build before the part moved into it, which the next start gives the part.
-///
-/// # Errors
-///
-/// The errors of the open and of the drop.
-#[cfg(any(test, debug_assertions))]
-pub fn query_log_dropped(state_root: &Path) -> Result<(), StoreError> {
-    let path = state_root.join(part::FILE);
-    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
-    let connection =
-        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(failed)?;
-    let mut statements = String::from("BEGIN;");
-    for table in sqlite_base::part::Part::QueryLog.tables() {
-        statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
-    }
-    statements.push_str("DELETE FROM schema_parts WHERE part = 'query_log'; COMMIT;");
-    connection.execute_batch(&statements).map_err(failed)
-}
 
 /// Make the file of the ledger of an older build in `state_root`, a build before the ledger moved
 /// into the state file, with every step of the ledger and no row: the file that a start leaves as
@@ -290,94 +115,6 @@ pub fn older_ledger_file(state_root: &Path) -> Result<(), StoreError> {
         crate::control::MIGRATIONS,
     )?);
     Ok(())
-}
-
-/// The version of the part `control` of the state file of `state_root`, through a read-only
-/// connection to a file that nothing changes (`immutable=1`), so the read migrates nothing and
-/// writes no file. A file with no part reads 0.
-///
-/// # Errors
-///
-/// The errors of the open and of the read.
-#[cfg(any(test, debug_assertions))]
-pub fn ledger_version_read_only(state_root: &Path) -> Result<u32, StoreError> {
-    let path = super::file_in(state_root);
-    let connection = Connection::open_with_flags(
-        format!(
-            "file:{}?mode=ro&immutable=1",
-            crate::control::uri_path(&path)
-        ),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|error| StoreError::unopenable(&path, &error))?;
-    let found: Option<u32> = connection
-        .query_row(
-            "SELECT max(version) FROM schema_parts WHERE part = 'control'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| StoreError::unopenable(&path, &error))?;
-    Ok(found.unwrap_or(0))
-}
-
-/// Make the state file of `state_root`, which holds none, with the part `control` at its first
-/// `steps` steps alone, as an older build left it, and every other part at this build, and give
-/// the connection of the make, an administrator. A count past the last takes every step. The
-/// directory is made where it does not stand.
-///
-/// # Errors
-///
-/// [`StoreError::Refused`] where a state file stands, and the errors of the make and the steps.
-#[cfg(any(test, debug_assertions))]
-pub(crate) fn ledger_through(state_root: &Path, steps: usize) -> Result<Connection, StoreError> {
-    let path = state_root.join(part::FILE);
-    if super::stands(&path)? {
-        return Err(StoreError::refused(&format!(
-            "{} stands, and an older ledger goes only into a new state file",
-            path.display()
-        )));
-    }
-    let migrations = crate::control::MIGRATIONS;
-    ledger_with(&path, migrations.get(..steps).unwrap_or(migrations))
-}
-
-/// The part `control` of the state file `path` at the steps `migrations`: in a new file in
-/// write-ahead logging, with every other part at this build, where none stands, and else in the
-/// file that stands, brought to those steps. Gives a connection of an administrator to the file.
-/// The directory is made where it does not stand.
-///
-/// # Errors
-///
-/// The errors of the make, the open and the steps.
-#[cfg(any(test, debug_assertions))]
-pub(crate) fn ledger_with(
-    path: &Path,
-    migrations: &[crate::open::Migration],
-) -> Result<Connection, StoreError> {
-    let root = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(root)
-        .map_err(|error| StoreError::failed("making the state root", &error))?;
-    let connection = match super::stands(path)? {
-        true => part::open_administrator(root)?,
-        false => {
-            let connection = part::make(path)?;
-            // In write-ahead logging, as the first open of a start leaves the file, so a reader of
-            // a test does not hold off a writer.
-            connection
-                .query_row("PRAGMA journal_mode = WAL", [], |row| {
-                    row.get::<_, String>(0)
-                })
-                .map_err(|error| StoreError::unopenable(path, &error))?;
-            for (part, steps) in super::PARTS {
-                if part != part::Part::Control {
-                    part::migrate_part(&connection, path, part, steps)?;
-                }
-            }
-            connection
-        }
-    };
-    part::migrate_part(&connection, path, part::Part::Control, migrations)?;
-    Ok(connection)
 }
 
 /// The part `serials` of the state file of `state_root`, as the server opens it after the step of
@@ -417,179 +154,6 @@ pub fn witness_copy(state_root: &Path, directory: &Path) -> Result<SerialWitness
     std::fs::create_dir_all(&opened)
         .map_err(|error| StoreError::failed("making a place for the copy", &error))?;
     SerialWitness::open_copy(&file, &opened)
-}
-
-/// A database of the part `serials` alone at `path`, as an archive carries it, made with the first
-/// `steps` steps of the part, so a test writes the copy of an older build by hand on the connection
-/// that it gives.
-///
-/// # Errors
-///
-/// The errors of the make of the database and of the steps.
-#[cfg(test)]
-pub(crate) fn witness_part_at(
-    path: &Path,
-    steps: usize,
-) -> Result<rusqlite::Connection, StoreError> {
-    let connection = part::make(path)?;
-    let steps = crate::witness::MIGRATIONS
-        .get(..steps)
-        .ok_or_else(|| StoreError::refused(&format!("the part has fewer steps than {steps}")))?;
-    part::migrate_part(&connection, path, part::Part::Serials, steps)?;
-    Ok(connection)
-}
-
-/// The tables that [`break_table`] takes, the ones that the part checks at its open.
-#[cfg(any(test, debug_assertions))]
-const TABLES: [&str; 4] = crate::auth::TABLES;
-
-/// Rename `table` of the part `auth` of the state file under `state_root`, through a connection of
-/// its own, while a store may have it open. Every later read or write of that table fails with a
-/// store error. Only `state` touches the file, so a test of the API that needs a store which fails
-/// at one step calls this and not SQLite. A name that is not a table of the part is refused, so
-/// the call runs one statement on a known table and nothing else.
-///
-/// # Errors
-///
-/// [`StoreError::Refused`] for a name that is not a table of the part, and the errors of SQLite.
-#[cfg(any(test, debug_assertions))]
-pub fn break_table(state_root: &Path, table: &str) -> Result<(), StoreError> {
-    if !TABLES.contains(&table) {
-        return Err(StoreError::refused(&format!(
-            "{table} is not a table of the store"
-        )));
-    }
-    let path = state_root.join(part::FILE);
-    let connection =
-        Connection::open(&path).map_err(|error| StoreError::unopenable(&path, &error))?;
-    connection
-        .execute(&format!("ALTER TABLE {table} RENAME TO {table}_broken"), [])
-        .map(|_| ())
-        .map_err(|error| StoreError::failed("breaking a table", &error))
-}
-
-/// A connection of its own that holds the write lock of the state file, as a `tadoru accounts`
-/// command holds it in its transaction. Dropped, it gives the lock back.
-#[cfg(any(test, debug_assertions))]
-#[derive(Debug)]
-pub struct WriteHeld(Connection);
-
-#[cfg(any(test, debug_assertions))]
-impl Drop for WriteHeld {
-    fn drop(&mut self) {
-        let _ = self.0.execute_batch("ROLLBACK");
-    }
-}
-
-/// Take the write lock of the state file under `state_root` on a connection of its own, so a write
-/// of a part waits for it, with the lock of that part held.
-///
-/// # Errors
-///
-/// The errors of SQLite.
-#[cfg(any(test, debug_assertions))]
-pub fn hold_writes(state_root: &Path) -> Result<WriteHeld, StoreError> {
-    let path = state_root.join(part::FILE);
-    let connection =
-        Connection::open(&path).map_err(|error| StoreError::unopenable(&path, &error))?;
-    connection
-        .execute_batch("BEGIN IMMEDIATE")
-        .map_err(|error| StoreError::failed("holding the write lock", &error))?;
-    Ok(WriteHeld(connection))
-}
-
-/// A point of a write of the state file where a test runs a hook once, on the thread of the write.
-#[cfg(any(test, debug_assertions))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WritePoint {
-    /// In a write of the times of records, after its rows and before its commit: the lock of the
-    /// file is held.
-    TimesBeforeCommit,
-    /// In a write of an account command, at the first time that the begin of its transaction
-    /// finds the lock of the file held by another writer, as SQLite tells it: the command waits
-    /// from there.
-    CommandBusy,
-}
-
-/// The hooks that wait for their point, by point, on this thread.
-#[cfg(any(test, debug_assertions))]
-type Hooks = Vec<(WritePoint, Box<dyn FnOnce()>)>;
-
-#[cfg(any(test, debug_assertions))]
-thread_local! {
-    static HOOKS: std::cell::RefCell<Hooks> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Run `hook` once, at the next `point` that a write on this thread reaches.
-#[cfg(any(test, debug_assertions))]
-pub fn at_the_next(point: WritePoint, hook: impl FnOnce() + 'static) {
-    HOOKS.with(|hooks| hooks.borrow_mut().push((point, Box::new(hook))));
-}
-
-/// The write on this thread reached `point`: run the first hook that waits for it.
-#[cfg(any(test, debug_assertions))]
-pub(crate) fn reached(point: WritePoint) {
-    let hook = HOOKS.with(|hooks| {
-        let mut hooks = hooks.borrow_mut();
-        let found = hooks.iter().position(|(at, _)| *at == point)?;
-        Some(hooks.remove(found).1)
-    });
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-#[cfg(any(test, debug_assertions))]
-thread_local! {
-    /// Where a hook waits for [`WritePoint::CommandBusy`]: when the begin started, and how long the
-    /// command waits for the lock of the file.
-    static WAITING: std::cell::Cell<Option<(std::time::Instant, std::time::Duration)>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Before the begin of a write of a command on `connection`, which waits up to `wait`: where a hook
-/// waits for [`WritePoint::CommandBusy`] on this thread, a handler of SQLite in place of its busy
-/// timeout, which runs the hook at the first busy answer and then waits as the timeout waits, up
-/// to `wait`. It says whether it put the handler in place.
-#[cfg(any(test, debug_assertions))]
-pub(crate) fn watch_busy(connection: &mut Connection, wait: std::time::Duration) -> bool {
-    let hooked = HOOKS.with(|hooks| {
-        hooks
-            .borrow()
-            .iter()
-            .any(|(at, _)| *at == WritePoint::CommandBusy)
-    });
-    if !hooked {
-        return false;
-    }
-    WAITING.with(|waiting| waiting.set(Some((std::time::Instant::now(), wait))));
-    connection.busy_handler(Some(busy)).is_ok()
-}
-
-/// After the write: the busy timeout of `wait` again, where [`watch_busy`] put its handler in
-/// place.
-#[cfg(any(test, debug_assertions))]
-pub(crate) fn unwatch_busy(connection: &mut Connection, watched: bool, wait: std::time::Duration) {
-    if watched {
-        WAITING.with(|waiting| waiting.set(None));
-        let _ = connection.busy_timeout(wait);
-    }
-}
-
-/// The handler of [`watch_busy`]: `tries` is how many times SQLite called it for this begin.
-#[cfg(any(test, debug_assertions))]
-fn busy(tries: i32) -> bool {
-    if tries == 0 {
-        reached(WritePoint::CommandBusy);
-    }
-    let Some((began, wait)) = WAITING.with(std::cell::Cell::get) else {
-        return false;
-    };
-    if began.elapsed() >= wait {
-        return false;
-    }
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    true
 }
 
 /// The plan of the dry run of a restore over the state root of `pinned`, with `accounts` saying
@@ -672,10 +236,449 @@ pub fn restored_in_place(
     Ok(built)
 }
 
-/// Run `run` once on this thread, right after the next open of the ledger to read alone takes its
-/// snapshot and passes its check: for a test of a command that runs beside a read of the ledger
-/// with the server stopped.
+/// What breaks a table, holds the lock of the file, hooks a write or drops the serial witness, and
+/// the ledger at given steps: only in a build with debug assertions or the tests, so a release
+/// build of the tests of another crate has none of it.
 #[cfg(any(test, debug_assertions))]
-pub fn after_the_next_read_alone_open(run: impl FnOnce() + 'static) {
-    crate::ControlStore::after_the_next_read_alone_open_for_tests(run);
+pub(crate) mod hooks {
+    use super::*;
+
+    use rusqlite::{Connection, OptionalExtension as _};
+
+    /// [`state_file`] where no state file stands, and nothing where one does: the step that the binary
+    /// runs before it opens a manager, for a test that opens a manager on a root that no start took.
+    /// The new file holds every part but `serials` ([`witness_dropped`]), so the serial witness of
+    /// such a test starts as a first start, with no part and no mark, as before any start of the
+    /// witness.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`state_file`] and of [`witness_dropped`], each as a [`StoreError`].
+    pub fn state_file_where_none(state_root: &Path) -> Result<(), StoreError> {
+        if state_file_made(state_root)? {
+            witness_dropped(state_root)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the part `serials` from the state file of `state_root` by hand, where it stands, with every
+    /// other part kept: the loss of the serial witness alone, with the ledger and its mark in place. A
+    /// start then makes the part again, with the mark of a lost history where the ledger holds
+    /// `witness_since`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open and of the drop.
+    pub fn witness_dropped(state_root: &Path) -> Result<(), StoreError> {
+        let path = state_root.join(part::FILE);
+        let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+        let connection = Connection::open(&path).map_err(failed)?;
+        let mut statements = String::from("BEGIN;");
+        for table in sqlite_base::part::Part::Serials.tables() {
+            statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
+        }
+        statements.push_str("DELETE FROM schema_parts WHERE part = 'serials'; COMMIT;");
+        connection.execute_batch(&statements).map_err(failed)
+    }
+
+    /// Write the rows of the part `query_log` in the state file of `state_root` by hand, as the log
+    /// writes them: a store row, the reserved end `reserved`, and one record of a redaction for each of
+    /// `records`, its job, its request and who asked. The file and its part stand already.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open and of the writes.
+    pub fn query_log_logged(
+        state_root: &Path,
+        reserved: i64,
+        records: &[(i64, i64, &str)],
+    ) -> Result<(), StoreError> {
+        let path = state_root.join(part::FILE);
+        let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+        let connection =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(failed)?;
+        connection
+            .execute_batch(&format!(
+                "INSERT OR REPLACE INTO query_log_store VALUES \
+                 (1, x'000102030405060708090a0b0c0d0e0f', 1000, 0);
+                 INSERT OR REPLACE INTO query_log_ids VALUES (1, {reserved});"
+            ))
+            .map_err(failed)?;
+        for (job, request, who) in records {
+            connection
+                .execute(
+                    "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, \
+                     deleted) VALUES (?1, ?2, 5, 'name', 3, ?3, '[]')",
+                    rusqlite::params![job, request, who],
+                )
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// The rows of the part `query_log` of the state file at `file`, read by hand: the reserved end,
+    /// and the job, the request and who asked of each record of a redaction, in the order of their
+    /// ids. None where the file holds no part.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open and of the reads.
+    pub fn query_log_read(file: &Path) -> Result<Option<QueryLogRows>, StoreError> {
+        let failed = |error: rusqlite::Error| StoreError::unopenable(file, &error);
+        let connection =
+            Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(failed)?;
+        let made: Option<i64> = connection
+            .query_row(
+                "SELECT version FROM schema_parts WHERE part = 'query_log'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        if made.is_none() {
+            return Ok(None);
+        }
+        let reserved = connection
+            .query_row("SELECT reserved FROM query_log_ids", [], |row| row.get(0))
+            .optional()
+            .map_err(failed)?;
+        let mut statement = connection
+            .prepare("SELECT job, request, who FROM query_log_redactions ORDER BY id")
+            .map_err(failed)?;
+        let records = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok(Some((reserved, records)))
+    }
+
+    /// Damage a page of the records of the part `query_log` in the state file of `state_root`, closed
+    /// and with no `-wal`: 400 long records go in by hand, and the first page past the second that
+    /// holds one is filled with bytes that no page holds. Every other part keeps its pages.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open, of the writes and of the file.
+    pub fn query_log_page_damaged(state_root: &Path) -> Result<(), StoreError> {
+        let path = state_root.join(part::FILE);
+        let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+        let connection =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(failed)?;
+        connection
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+                 INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
+                 SELECT 100 + i, 0, i, 'name', 1, 'needle-of-the-records-' || printf('%0200d', i), NULL
+                 FROM n;
+                 PRAGMA journal_mode = DELETE;",
+            )
+            .map_err(failed)?;
+        connection.close().map_err(|(_, error)| failed(error))?;
+        let mut bytes = std::fs::read(&path)
+            .map_err(|error| StoreError::failed("reading a state file", &error))?;
+        let needle = b"needle-of-the-records-";
+        let page = (2..bytes.len() / 4096)
+            .find(|page| {
+                bytes[page * 4096..(page + 1) * 4096]
+                    .windows(needle.len())
+                    .any(|window| window == needle)
+            })
+            .ok_or_else(|| {
+                StoreError::failed("damaging a state file", &"no page holds a record")
+            })?;
+        bytes[page * 4096..(page + 1) * 4096].fill(0x5a);
+        std::fs::write(&path, bytes)
+            .map_err(|error| StoreError::failed("damaging a state file", &error))
+    }
+
+    /// Drop the part `query_log` from the state file of `state_root` by hand, with every other part
+    /// kept: the file of a build before the part moved into it, which the next start gives the part.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open and of the drop.
+    pub fn query_log_dropped(state_root: &Path) -> Result<(), StoreError> {
+        let path = state_root.join(part::FILE);
+        let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+        let connection =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(failed)?;
+        let mut statements = String::from("BEGIN;");
+        for table in sqlite_base::part::Part::QueryLog.tables() {
+            statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
+        }
+        statements.push_str("DELETE FROM schema_parts WHERE part = 'query_log'; COMMIT;");
+        connection.execute_batch(&statements).map_err(failed)
+    }
+
+    /// The version of the part `control` of the state file of `state_root`, through a read-only
+    /// connection to a file that nothing changes (`immutable=1`), so the read migrates nothing and
+    /// writes no file. A file with no part reads 0.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open and of the read.
+    pub fn ledger_version_read_only(state_root: &Path) -> Result<u32, StoreError> {
+        let path = super::super::file_in(state_root);
+        let connection = Connection::open_with_flags(
+            format!(
+                "file:{}?mode=ro&immutable=1",
+                crate::control::uri_path(&path)
+            ),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let found: Option<u32> = connection
+            .query_row(
+                "SELECT max(version) FROM schema_parts WHERE part = 'control'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        Ok(found.unwrap_or(0))
+    }
+
+    /// Make the state file of `state_root`, which holds none, with the part `control` at its first
+    /// `steps` steps alone, as an older build left it, and every other part at this build, and give
+    /// the connection of the make, an administrator. A count past the last takes every step. The
+    /// directory is made where it does not stand.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] where a state file stands, and the errors of the make and the steps.
+    pub(crate) fn ledger_through(
+        state_root: &Path,
+        steps: usize,
+    ) -> Result<Connection, StoreError> {
+        let path = state_root.join(part::FILE);
+        if super::super::stands(&path)? {
+            return Err(StoreError::refused(&format!(
+                "{} stands, and an older ledger goes only into a new state file",
+                path.display()
+            )));
+        }
+        let migrations = crate::control::MIGRATIONS;
+        ledger_with(&path, migrations.get(..steps).unwrap_or(migrations))
+    }
+
+    /// The part `control` of the state file `path` at the steps `migrations`: in a new file in
+    /// write-ahead logging, with every other part at this build, where none stands, and else in the
+    /// file that stands, brought to those steps. Gives a connection of an administrator to the file.
+    /// The directory is made where it does not stand.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the make, the open and the steps.
+    pub(crate) fn ledger_with(
+        path: &Path,
+        migrations: &[crate::open::Migration],
+    ) -> Result<Connection, StoreError> {
+        let root = path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(root)
+            .map_err(|error| StoreError::failed("making the state root", &error))?;
+        let connection = match super::super::stands(path)? {
+            true => part::open_administrator(root)?,
+            false => {
+                let connection = part::make(path)?;
+                // In write-ahead logging, as the first open of a start leaves the file, so a reader of
+                // a test does not hold off a writer.
+                connection
+                    .query_row("PRAGMA journal_mode = WAL", [], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|error| StoreError::unopenable(path, &error))?;
+                for (part, steps) in super::super::PARTS {
+                    if part != part::Part::Control {
+                        part::migrate_part(&connection, path, part, steps)?;
+                    }
+                }
+                connection
+            }
+        };
+        part::migrate_part(&connection, path, part::Part::Control, migrations)?;
+        Ok(connection)
+    }
+
+    /// A database of the part `serials` alone at `path`, as an archive carries it, made with the first
+    /// `steps` steps of the part, so a test writes the copy of an older build by hand on the connection
+    /// that it gives.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the make of the database and of the steps.
+    #[cfg(test)]
+    pub(crate) fn witness_part_at(
+        path: &Path,
+        steps: usize,
+    ) -> Result<rusqlite::Connection, StoreError> {
+        let connection = part::make(path)?;
+        let steps = crate::witness::MIGRATIONS.get(..steps).ok_or_else(|| {
+            StoreError::refused(&format!("the part has fewer steps than {steps}"))
+        })?;
+        part::migrate_part(&connection, path, part::Part::Serials, steps)?;
+        Ok(connection)
+    }
+
+    /// The tables that [`break_table`] takes, the ones that the part checks at its open.
+    const TABLES: [&str; 4] = crate::auth::TABLES;
+
+    /// Rename `table` of the part `auth` of the state file under `state_root`, through a connection of
+    /// its own, while a store may have it open. Every later read or write of that table fails with a
+    /// store error. Only `state` touches the file, so a test of the API that needs a store which fails
+    /// at one step calls this and not SQLite. A name that is not a table of the part is refused, so
+    /// the call runs one statement on a known table and nothing else.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] for a name that is not a table of the part, and the errors of SQLite.
+    pub fn break_table(state_root: &Path, table: &str) -> Result<(), StoreError> {
+        if !TABLES.contains(&table) {
+            return Err(StoreError::refused(&format!(
+                "{table} is not a table of the store"
+            )));
+        }
+        let path = state_root.join(part::FILE);
+        let connection =
+            Connection::open(&path).map_err(|error| StoreError::unopenable(&path, &error))?;
+        connection
+            .execute(&format!("ALTER TABLE {table} RENAME TO {table}_broken"), [])
+            .map(|_| ())
+            .map_err(|error| StoreError::failed("breaking a table", &error))
+    }
+
+    /// A connection of its own that holds the write lock of the state file, as a `tadoru accounts`
+    /// command holds it in its transaction. Dropped, it gives the lock back.
+    #[derive(Debug)]
+    pub struct WriteHeld(Connection);
+
+    impl Drop for WriteHeld {
+        fn drop(&mut self) {
+            let _ = self.0.execute_batch("ROLLBACK");
+        }
+    }
+
+    /// Take the write lock of the state file under `state_root` on a connection of its own, so a write
+    /// of a part waits for it, with the lock of that part held.
+    ///
+    /// # Errors
+    ///
+    /// The errors of SQLite.
+    pub fn hold_writes(state_root: &Path) -> Result<WriteHeld, StoreError> {
+        let path = state_root.join(part::FILE);
+        let connection =
+            Connection::open(&path).map_err(|error| StoreError::unopenable(&path, &error))?;
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|error| StoreError::failed("holding the write lock", &error))?;
+        Ok(WriteHeld(connection))
+    }
+
+    /// A point of a write of the state file where a test runs a hook once, on the thread of the write.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum WritePoint {
+        /// In a write of the times of records, after its rows and before its commit: the lock of the
+        /// file is held.
+        TimesBeforeCommit,
+        /// In a write of an account command, at the first time that the begin of its transaction
+        /// finds the lock of the file held by another writer, as SQLite tells it: the command waits
+        /// from there.
+        CommandBusy,
+    }
+
+    /// The hooks that wait for their point, by point, on this thread.
+    type Hooks = Vec<(WritePoint, Box<dyn FnOnce()>)>;
+
+    thread_local! {
+        static HOOKS: std::cell::RefCell<Hooks> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Run `hook` once, at the next `point` that a write on this thread reaches.
+    pub fn at_the_next(point: WritePoint, hook: impl FnOnce() + 'static) {
+        HOOKS.with(|hooks| hooks.borrow_mut().push((point, Box::new(hook))));
+    }
+
+    /// The write on this thread reached `point`: run the first hook that waits for it.
+    pub(crate) fn reached(point: WritePoint) {
+        let hook = HOOKS.with(|hooks| {
+            let mut hooks = hooks.borrow_mut();
+            let found = hooks.iter().position(|(at, _)| *at == point)?;
+            Some(hooks.remove(found).1)
+        });
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    thread_local! {
+        /// Where a hook waits for [`WritePoint::CommandBusy`]: when the begin started, and how long the
+        /// command waits for the lock of the file.
+        static WAITING: std::cell::Cell<Option<(std::time::Instant, std::time::Duration)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Before the begin of a write of a command on `connection`, which waits up to `wait`: where a hook
+    /// waits for [`WritePoint::CommandBusy`] on this thread, a handler of SQLite in place of its busy
+    /// timeout, which runs the hook at the first busy answer and then waits as the timeout waits, up
+    /// to `wait`. It says whether it put the handler in place.
+    pub(crate) fn watch_busy(connection: &mut Connection, wait: std::time::Duration) -> bool {
+        let hooked = HOOKS.with(|hooks| {
+            hooks
+                .borrow()
+                .iter()
+                .any(|(at, _)| *at == WritePoint::CommandBusy)
+        });
+        if !hooked {
+            return false;
+        }
+        WAITING.with(|waiting| waiting.set(Some((std::time::Instant::now(), wait))));
+        connection.busy_handler(Some(busy)).is_ok()
+    }
+
+    /// After the write: the busy timeout of `wait` again, where [`watch_busy`] put its handler in
+    /// place.
+    pub(crate) fn unwatch_busy(
+        connection: &mut Connection,
+        watched: bool,
+        wait: std::time::Duration,
+    ) {
+        if watched {
+            WAITING.with(|waiting| waiting.set(None));
+            let _ = connection.busy_timeout(wait);
+        }
+    }
+
+    /// The handler of [`watch_busy`]: `tries` is how many times SQLite called it for this begin.
+    fn busy(tries: i32) -> bool {
+        if tries == 0 {
+            reached(WritePoint::CommandBusy);
+        }
+        let Some((began, wait)) = WAITING.with(std::cell::Cell::get) else {
+            return false;
+        };
+        if began.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        true
+    }
+
+    /// Run `run` once on this thread, right after the next open of the ledger to read alone takes its
+    /// snapshot and passes its check: for a test of a command that runs beside a read of the ledger
+    /// with the server stopped.
+    pub fn after_the_next_read_alone_open(run: impl FnOnce() + 'static) {
+        crate::ControlStore::after_the_next_read_alone_open_for_tests(run);
+    }
 }
+
+#[cfg(any(test, debug_assertions))]
+pub use hooks::{
+    WriteHeld, WritePoint, after_the_next_read_alone_open, at_the_next, break_table, hold_writes,
+    ledger_version_read_only, query_log_dropped, query_log_logged, query_log_page_damaged,
+    query_log_read, state_file_where_none, witness_dropped,
+};
+#[cfg(test)]
+pub(crate) use hooks::{ledger_through, witness_part_at};

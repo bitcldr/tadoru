@@ -1,9 +1,13 @@
-//! The hooks of a test build that damage the ledger in place of a change of its schema, which the
-//! check at its open refuses: a write with triggers set aside and put back, a table that the store
-//! loses as a rename loses it, and statements that each open runs after its check. A test can also
-//! run a command of another store right after an open to read alone takes its snapshot. A take of
-//! the connection by a test lifts the guard of the part while it stands, so the test can damage
-//! the ledger as a writer that breaks the rules does.
+//! The hooks of the ledger, which only a test build and a debug build with the feature
+//! `test-support` hold. A build without them has the fallbacks of `control.rs`, which do nothing.
+//!
+//! The hooks damage the ledger in place of a change of its schema, which the check at its open
+//! refuses: a write with triggers set aside and put back, a table that the store loses as a rename
+//! loses it, and statements that each open runs after its check. A test can also run a command of
+//! another store right after an open to read alone takes its snapshot. A take of the connection by
+//! a test lifts the guard of the part while it stands, so the test can damage the ledger as a
+//! writer that breaks the rules does. A test can fail the next write of `activated`, the next
+//! close, or step into the writes of the ledger in the write queue of the process.
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -18,6 +22,10 @@ use super::ControlStore;
 use crate::error::StoreError;
 use crate::part_lock::Taken;
 
+/// The durability of the make of a ledger for the tests, beside [`open`].
+#[cfg(test)]
+pub(super) use crate::open::Durability;
+
 /// The make of a ledger at the steps `migrations`, for the tests of the steps of the ledger: where
 /// `path` names the state file, the part `control` of a new state file, with every other part at
 /// this build, or the part of the file that stands, brought to those steps. Every other path is a
@@ -29,7 +37,7 @@ pub(super) fn open(
     migrations: &[crate::open::Migration],
 ) -> Result<Connection, StoreError> {
     match path.file_name() == Some(std::ffi::OsStr::new(sqlite_base::part::FILE)) {
-        true => crate::state_file::testing::ledger_with(path, migrations),
+        true => crate::state_file::testing::hooks::ledger_with(path, migrations),
         false => crate::open::open(path, durability, migrations),
     }
 }
@@ -369,4 +377,162 @@ pub(super) fn activation_fails(
         }
         None => Ok(()),
     }
+}
+
+thread_local! {
+    /// Set by [`ControlStore::fail_next_close_for_tests`]: the next close on this thread fails.
+    static FAIL_NEXT_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`ControlStore::fail_next_close_for_tests`] asked the close on this thread to fail, once.
+pub(super) fn close_fails() -> bool {
+    FAIL_NEXT_CLOSE.with(|fail| fail.replace(false))
+}
+
+impl ControlStore {
+    /// The connection, for a test that has to write a row this API cannot.
+    ///
+    /// Recovery has to cope with rows an earlier version or an interrupted run
+    /// left behind, and the only way to test that is to write one.
+    ///
+    /// A test can hold it beside the connection of another store of the same part, such as a
+    /// second connection of the file that watches the writer lock, so it takes the mutex by the
+    /// way in of a copy. A second take of the same store still panics. The guard of the part is
+    /// off while the take stands, so a test can change the schema or a pragma as a writer that
+    /// breaks the rules does, and its drop sets the guard again.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn lock_for_tests(&self) -> impl std::ops::DerefMut<Target = Connection> + '_ {
+        Unguarded::of(self.connection.take_beside_a_copy(), &self.path)
+    }
+
+    /// Stage `id` with `generation` whatever its record holds, for a test that forges a record.
+    /// [`ControlStore::stage`] writes a record once, and nothing else in the server writes one.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn stage_again_for_tests(&self, id: &tadoru_core::CommandId, generation: &[u8]) {
+        let _ = self.lock().execute(
+            "UPDATE commands SET state = ?2, generation = ?3 WHERE id = ?1",
+            rusqlite::params![
+                id.as_str(),
+                tadoru_core::CommandState::Staged.label(),
+                generation
+            ],
+        );
+    }
+
+    /// Fail the next [`ControlStore::close`] on this thread before its checkpoint, as a checkpoint
+    /// that fails does, for a test of a restore that must then refuse before its mark.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn fail_next_close_for_tests() {
+        FAIL_NEXT_CLOSE.with(|fail| fail.set(true));
+    }
+}
+
+/// A step of the give-back after migration 23, for the hooks of the tests of the write queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GiveBack {
+    /// A chunk of `incremental_vacuum`, which commits.
+    Chunk,
+    /// A checkpoint that cuts the log.
+    Checkpoint,
+}
+
+/// The hook of each write of the ledger right after its begin, which the tests of the write queue
+/// set.
+#[cfg(test)]
+pub(super) fn began() {
+    super::queue_tests::began();
+}
+
+/// The hook of each write of the ledger right before `Ask::write` takes its place in the queue.
+#[cfg(test)]
+pub(super) fn asking_the_queue() {
+    super::queue_tests::asking_the_queue();
+}
+
+/// The hook right before the ask of a step of the give-back.
+#[cfg(test)]
+pub(super) fn asking(step: GiveBack) {
+    super::queue_tests::asking(step);
+}
+
+/// The hook right after a step of the give-back ended well.
+#[cfg(test)]
+pub(super) fn gave(step: GiveBack) {
+    super::queue_tests::gave(step);
+}
+
+/// Outside the tests of this crate, the hooks of the write queue do nothing.
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn began() {}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn asking_the_queue() {}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn asking(_: GiveBack) {}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn gave(_: GiveBack) {}
+
+/// What the tests of another crate need of the ledger. Only the feature `test-support` builds it,
+/// and only in a build with debug assertions. Only the tests of `tadoru`, `api` and `config` turn
+/// the feature on.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub mod testing {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    use crate::error::StoreError;
+
+    thread_local! {
+        static DRAWN: Cell<Option<[u8; 16]>> = const { Cell::new(None) };
+    }
+
+    /// Draw `octets` as the random part of the id of each change of records that this thread
+    /// starts, or draw at random again with `None`. Two copies of a root then start one change
+    /// under one command id, so a test can hold the answer that a start recovers to the answer of a
+    /// landing.
+    pub fn draw_record_ids(octets: Option<[u8; 16]>) {
+        DRAWN.with(|drawn| drawn.set(octets));
+    }
+
+    /// The octets that [`draw_record_ids`] set, where it set them.
+    pub(crate) fn drawn() -> Option<[u8; 16]> {
+        DRAWN.with(Cell::get)
+    }
+
+    /// Make the state file of `state_root`, which holds none, with the ledger at its first
+    /// `migrations` migrations alone, as an older build left it, and every other part at this
+    /// build, and give a connection to the file back. A count past the last takes them all.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] where a state file stands, and the errors of the make and the steps.
+    pub fn open_through(
+        state_root: &Path,
+        migrations: usize,
+    ) -> Result<rusqlite::Connection, StoreError> {
+        crate::state_file::testing::hooks::ledger_through(state_root, migrations)
+    }
+}
+
+/// The octets of the id of each change of records that a test of another crate drew on this
+/// thread, where it drew them.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub(super) fn drawn() -> Option<[u8; 16]> {
+    testing::drawn()
+}
+
+/// Without the feature `test-support`, no test draws the ids.
+#[cfg(not(all(debug_assertions, feature = "test-support")))]
+#[inline(always)]
+pub(super) fn drawn() -> Option<[u8; 16]> {
+    None
 }

@@ -72,14 +72,8 @@ pub(super) fn last_began() -> Option<Instant> {
     BEGAN.with(|began| began.borrow().last().copied())
 }
 
-/// A step of the give-back after migration 23.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GiveBack {
-    /// A chunk of `incremental_vacuum`, which commits.
-    Chunk,
-    /// A checkpoint that cuts the log.
-    Checkpoint,
-}
+/// A step of the give-back after migration 23, as the hooks of the ledger name it.
+pub(super) use super::hooks::GiveBack;
 
 /// The hook right before the ask of a step of the give-back: it runs the first act that the test
 /// set for its kind.

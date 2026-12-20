@@ -1569,7 +1569,7 @@ impl AuthStore {
             Busy::Timeout(wait) => {
                 let mut connection = self.locked();
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-                let watched = crate::state_file::testing::watch_busy(&mut connection, wait);
+                let watched = crate::state_file::testing::hooks::watch_busy(&mut connection, wait);
                 let written = (|| -> Result<T, StoreError> {
                     let transaction = connection
                         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1581,7 +1581,7 @@ impl AuthStore {
                     Ok(value)
                 })();
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-                crate::state_file::testing::unwatch_busy(&mut connection, watched, wait);
+                crate::state_file::testing::hooks::unwatch_busy(&mut connection, watched, wait);
                 let value = written?;
                 (value, connection)
             }

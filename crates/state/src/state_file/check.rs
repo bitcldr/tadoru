@@ -102,8 +102,7 @@ pub(super) fn parts(
 ) -> Result<Checked, StateFileError> {
     let path = state_root.join(part::FILE);
     later_refused(state_root)?;
-    #[cfg(test)]
-    super::count_a_writer_open();
+    super::hooks::count_a_writer_open();
     let connection = part::open_administrator(state_root)?;
     // The bound of the copy of a part holds for every check of this connection: a damaged cell that
     // claims a longer value fails at once, in the check of the structure and in the read of the
@@ -209,7 +208,6 @@ fn checked(
             };
         }
     }
-    #[cfg(test)]
     super::query_log::hooks::steps_ran(path);
     // Step 8 of the accounts: each of their tables stands at the schema of the build.
     if let Some(table) =

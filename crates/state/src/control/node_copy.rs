@@ -332,8 +332,7 @@ impl NodeCopy {
         };
         let reading = read_alone(files)?;
         let read = || -> rusqlite::Result<Option<Vec<Vec<Value>>>> {
-            #[cfg(test)]
-            if hooks::POINT_FAILS.with(std::cell::Cell::take) {
+            if hooks::point_fails() {
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
                     Some(String::from("disk I/O error")),
@@ -507,8 +506,7 @@ fn copied_file(from: &Path, into: &Path, whole: bool) -> Result<(), StoreError> 
 /// followed, no create, no write. Its errors name the ledger of the node.
 fn read_alone(files: &Source) -> Result<Connection, StoreError> {
     let source = files.copy.as_path();
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    if let Some(error) = hooks::READ_FAILS.with(std::cell::Cell::take) {
+    if let Some(error) = hooks::read_fails() {
         return Err(StoreError::Failed {
             operation: "reading the ledger of the node",
             problem: std::io::Error::from_raw_os_error(error).to_string(),
@@ -548,8 +546,7 @@ fn plain(found: &std::fs::Metadata) -> bool {
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod hooks {
     thread_local! {
-        pub(super) static READ_FAILS: std::cell::Cell<Option<i32>> =
-            const { std::cell::Cell::new(None) };
+        static READ_FAILS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     }
 
     /// Fail the next read of the ledger of a node on this thread once, with the error `errno` of
@@ -560,8 +557,26 @@ pub mod hooks {
 
     #[cfg(test)]
     thread_local! {
-        pub(super) static POINT_FAILS: std::cell::Cell<bool> =
-            const { std::cell::Cell::new(false) };
+        static POINT_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The error of the system that a test asked the next read of the ledger of a node to fail
+    /// with, once.
+    pub(super) fn read_fails() -> Option<i32> {
+        READ_FAILS.with(std::cell::Cell::take)
+    }
+
+    /// Whether a test asked the next point read to fail, once.
+    #[cfg(test)]
+    pub(super) fn point_fails() -> bool {
+        POINT_FAILS.with(std::cell::Cell::take)
+    }
+
+    /// Outside the tests of this crate, no point read fails.
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn point_fails() -> bool {
+        false
     }
 
     /// Fail the next point read on this thread once inside SQLite, with `SQLITE_IOERR`, as a disk
@@ -569,6 +584,21 @@ pub mod hooks {
     #[cfg(test)]
     pub(super) fn fail_next_point_read() {
         POINT_FAILS.with(|fails| fails.set(true));
+    }
+}
+
+/// Outside the tests and the feature `test-support`, or in a build without debug assertions, no
+/// read of the ledger of a node fails.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn read_fails() -> Option<i32> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn point_fails() -> bool {
+        false
     }
 }
 

@@ -19,8 +19,7 @@ impl ControlStore {
         body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let body = |transaction: &Transaction<'_>| {
-            #[cfg(test)]
-            super::queue_tests::began();
+            super::hooks::began();
             body(transaction)
         };
         // The hook of the tests comes right before `Ask::write` takes the place in the queue, with
@@ -29,15 +28,13 @@ impl ControlStore {
             Length::Short => {
                 let ask = WriteQueue::of_the_process().ask();
                 let mut connection = self.connection.take_by(ask.deadline())?;
-                #[cfg(test)]
-                super::queue_tests::asking_the_queue();
+                super::hooks::asking_the_queue();
                 ask.write(&mut connection, body)
             }
             Length::Long => {
                 let ask = WriteQueue::of_the_process().ask_long();
                 let mut connection = self.connection.take_by(ask.deadline())?;
-                #[cfg(test)]
-                super::queue_tests::asking_the_queue();
+                super::hooks::asking_the_queue();
                 ask.write(&mut connection, body)
             }
         }

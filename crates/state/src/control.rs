@@ -18,27 +18,24 @@ use sqlite_base::write::WriteQueue;
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use crate::error::StoreError;
-#[cfg(test)]
-use crate::open::Durability;
 use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
 mod catalog_rows;
 pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
 mod read_alone;
 #[cfg(any(test, feature = "test-support"))]
 mod reopen;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use hooks::testing;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-mod test_hooks;
+pub use hooks::{LostTable, OnOpen};
+// The make of a ledger at given steps, for the tests of this crate.
 #[cfg(test)]
-use test_hooks::open;
-/// A build without debug assertions holds no hooks of the ledger. A twin of their name makes such
-/// a build fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-mod test_hooks {}
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use test_hooks::{LostTable, OnOpen};
+use hooks::{Durability, open};
 mod freeze_statements;
 mod journal_history;
 mod ledger_prune;
@@ -552,8 +549,7 @@ impl ControlStore {
             check::held_at(&look, found)?;
         }
         drop(look);
-        #[cfg(test)]
-        crate::state_file::count_a_writer_open();
+        crate::state_file::hooks::count_a_writer_open();
         let mut connection = sqlite_base::part::open_part(
             state_root,
             Part::Control,
@@ -570,8 +566,7 @@ impl ControlStore {
         if (1..23).contains(&before) {
             record_changes::give_back(&mut connection, &path)?;
         }
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        test_hooks::opened(&mut connection, &path, true)?;
+        hooks::opened(&mut connection, &path, true)?;
         let store = Self {
             connection: PartLock::new(Part::Control, connection),
             path,
@@ -612,8 +607,7 @@ impl ControlStore {
             .connection
             .into_inner()
             .ok_or_else(|| failed(String::from("a take of the connection never ended")))?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        if FAIL_NEXT_CLOSE.with(|fail| fail.replace(false)) {
+        if hooks::close_fails() {
             return Err(failed(String::from("a test failed the checkpoint")));
         }
         // TRUNCATE, in the write queue of the process: every frame folded in, and the log cut to
@@ -664,10 +658,6 @@ impl ControlStore {
         // A read alone writes the `-shm`, so a side file with a second name refuses first.
         readable(&path)?;
         sides_plain(&path)?;
-        #[cfg_attr(
-            not(any(test, all(debug_assertions, feature = "test-support"))),
-            allow(unused_mut)
-        )]
         let (mut connection, found) =
             sqlite_base::part::open_part_read_only(state_root, Part::Control, MIGRATIONS)?;
         let failed = |error: rusqlite::Error| read_alone_failed(&path, &error);
@@ -691,58 +681,12 @@ impl ControlStore {
         // The ledger as the start holds it, in the snapshot of the reads: a ledger that the start
         // refuses gives no read here either.
         check::check(&connection)?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        test_hooks::opened(&mut connection, &path, false)?;
+        hooks::opened(&mut connection, &path, false)?;
         Ok(Self {
             connection: PartLock::new(Part::Control, connection),
             path,
         })
     }
-
-    /// The connection, for a test that has to write a row this API cannot.
-    ///
-    /// Recovery has to cope with rows an earlier version or an interrupted run
-    /// left behind, and the only way to test that is to write one.
-    ///
-    /// A test can hold it beside the connection of another store of the same part, such as a
-    /// second connection of the file that watches the writer lock, so it takes the mutex by the
-    /// way in of a copy. A second take of the same store still panics. The guard of the part is
-    /// off while the take stands, so a test can change the schema or a pragma as a writer that
-    /// breaks the rules does, and its drop sets the guard again.
-    #[doc(hidden)]
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn lock_for_tests(&self) -> impl std::ops::DerefMut<Target = Connection> + '_ {
-        test_hooks::Unguarded::of(self.connection.take_beside_a_copy(), &self.path)
-    }
-
-    /// Stage `id` with `generation` whatever its record holds, for a test that forges a record.
-    /// [`ControlStore::stage`] writes a record once, and nothing else in the server writes one.
-    #[doc(hidden)]
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn stage_again_for_tests(&self, id: &CommandId, generation: &[u8]) {
-        let _ = self.lock().execute(
-            "UPDATE commands SET state = ?2, generation = ?3 WHERE id = ?1",
-            params![id.as_str(), CommandState::Staged.label(), generation],
-        );
-    }
-
-    /// Fail the next [`ControlStore::close`] on this thread before its checkpoint, as a checkpoint
-    /// that fails does, for a test of a restore that must then refuse before its mark.
-    #[doc(hidden)]
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn fail_next_close_for_tests() {
-        FAIL_NEXT_CLOSE.with(|fail| fail.set(true));
-    }
-
-    /// A build without debug assertions holds neither hook above. Twins of their names make such a
-    /// build fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn lock_for_tests(&self) {}
-
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn stage_again_for_tests(&self) {}
 
     /// The connection, for a read. A write goes through [`ControlStore::queued`].
     fn lock(&self) -> Taken<'_> {
@@ -1338,8 +1282,7 @@ impl ControlStore {
                     .to_string(),
             });
         }
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        test_hooks::activation_fails(&self.path, state)?;
+        hooks::activation_fails(&self.path, state)?;
         let problem = problem.map(|text| truncated(text, MAX_TEXT));
         let finished = (!state.needs_recovery()).then_some(now.value());
         self.update(
@@ -2892,12 +2835,6 @@ where
     Ok(out)
 }
 
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Set by [`ControlStore::fail_next_close_for_tests`]: the next close on this thread fails.
-    static FAIL_NEXT_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// The side file `suffix` of the database at `path`, such as `-wal`.
 fn side_file(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -2921,52 +2858,59 @@ pub(crate) fn uri_path(path: &Path) -> String {
     out
 }
 
-/// What the tests of another crate need of the ledger. Only the feature `test-support` builds it, and
-/// only in a build with debug assertions. Only the tests of `tadoru`, `api` and `config` turn the
-/// feature on.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub mod testing {
-    use std::cell::Cell;
+/// A build without the hooks of the ledger has their fallbacks, which give what the ledger does
+/// alone: no hook at an open, no fault of a write or of a close, no step in the write queue, and the
+/// ids of a change of records drawn at random.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
     use std::path::Path;
+
+    use rusqlite::Connection;
 
     use crate::error::StoreError;
 
-    thread_local! {
-        static DRAWN: Cell<Option<[u8; 16]>> = const { Cell::new(None) };
+    /// A step of the give-back after migration 23.
+    #[derive(Clone, Copy)]
+    pub(super) enum GiveBack {
+        Chunk,
+        Checkpoint,
     }
 
-    /// Draw `octets` as the random part of the id of each change of records that this thread
-    /// starts, or draw at random again with `None`. Two copies of a root then start one change
-    /// under one command id, so a test can hold the answer that a start recovers to the answer of a
-    /// landing.
-    pub fn draw_record_ids(octets: Option<[u8; 16]>) {
-        DRAWN.with(|drawn| drawn.set(octets));
+    #[inline(always)]
+    pub(super) fn opened(_: &mut Connection, _: &Path, _: bool) -> Result<(), StoreError> {
+        Ok(())
     }
 
-    /// The octets that [`draw_record_ids`] set, where it set them.
-    pub(crate) fn drawn() -> Option<[u8; 16]> {
-        DRAWN.with(Cell::get)
+    #[inline(always)]
+    pub(super) fn activation_fails(
+        _: &Path,
+        _: tadoru_core::CommandState,
+    ) -> Result<(), StoreError> {
+        Ok(())
     }
 
-    /// Make the state file of `state_root`, which holds none, with the ledger at its first
-    /// `migrations` migrations alone, as an older build left it, and every other part at this
-    /// build, and give a connection to the file back. A count past the last takes them all.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Refused`] where a state file stands, and the errors of the make and the steps.
-    pub fn open_through(
-        state_root: &Path,
-        migrations: usize,
-    ) -> Result<rusqlite::Connection, StoreError> {
-        crate::state_file::testing::ledger_through(state_root, migrations)
+    #[inline(always)]
+    pub(super) fn close_fails() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn began() {}
+
+    #[inline(always)]
+    pub(super) fn asking_the_queue() {}
+
+    #[inline(always)]
+    pub(super) fn asking(_: GiveBack) {}
+
+    #[inline(always)]
+    pub(super) fn gave(_: GiveBack) {}
+
+    #[inline(always)]
+    pub(super) fn drawn() -> Option<[u8; 16]> {
+        None
     }
 }
-
-/// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
-/// compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-mod testing {}
 
 #[cfg(test)]
 mod tests;

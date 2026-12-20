@@ -216,8 +216,7 @@ pub fn first_snapshot(state_root: &Path, directory: &Path) -> Result<FirstSnapsh
     let ledger = directory.join(LEDGER_ENTRY_NAME);
     drop(part::make(&accounts)?);
     drop(part::make(&ledger)?);
-    #[cfg(test)]
-    super::count_a_writer_open();
+    super::hooks::count_a_writer_open();
     let connection = part::open_administrator(state_root)?;
     for (copy, name) in [(&accounts, ACCOUNTS_ATTACHED), (&ledger, ATTACHED)] {
         connection
@@ -236,7 +235,6 @@ pub fn first_snapshot(state_root: &Path, directory: &Path) -> Result<FirstSnapsh
     let copies =
         super::accounts::copied_into(&connection, "main", ACCOUNTS_ATTACHED, Source::Whole)
             .and_then(|accounts| {
-                #[cfg(test)]
                 hooks::between_the_copies();
                 copied(&connection, "main", ATTACHED, Source::Whole)
                     .map(|ledger| (accounts, ledger))
@@ -287,6 +285,13 @@ pub(crate) mod hooks {
             step();
         }
     }
+}
+
+/// Outside the tests of this crate, nothing runs between the copies.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn between_the_copies() {}
 }
 
 /// How [`scratch_ledger`] makes the part `control`.

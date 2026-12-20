@@ -321,8 +321,7 @@ fn planned(
         here => here,
     };
     let witness = (mode.decide)(&here);
-    #[cfg(test)]
-    tests::copied(scratch.path());
+    hooks::copied(names.scratch);
     let mut no_witness = |_: bool| {
         Ok(match witness {
             // A part that the preflight read and that the file no longer holds is a loss.
@@ -771,7 +770,7 @@ impl Names<'_> {
 
 /// The hook of the tests: a look at the copy, once it is made and before it is checked.
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) mod hooks {
     use std::cell::RefCell;
     use std::path::Path;
 
@@ -791,4 +790,11 @@ pub(super) mod tests {
             look(scratch);
         }
     }
+}
+
+/// Outside the tests of this crate, nobody looks at the copy.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn copied(_: &std::path::Path) {}
 }

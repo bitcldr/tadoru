@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 /// file and the item: the lock of the command log and of the serial witness, and an older ledger for
 /// the tests of a restore.
 const EXPOSED: [(&str, &str); 3] = [
-    ("crates/state/src/control.rs", "lock_for_tests"),
-    ("crates/state/src/control.rs", "open_through"),
+    ("crates/state/src/control/hooks.rs", "lock_for_tests"),
+    ("crates/state/src/control/hooks.rs", "open_through"),
     ("crates/state/src/witness.rs", "lock_for_tests"),
 ];
 
@@ -70,7 +70,7 @@ const ADMINISTRATORS: [&str; 9] = [
     "crates/query-log/src/testing.rs",
     "crates/query-log/src/backup.rs",
     "crates/state/src/state_file",
-    "crates/state/src/control/test_hooks.rs",
+    "crates/state/src/control/hooks.rs",
     "crates/state/src/control/node_copy.rs",
     "crates/state/src/control/record_changes/rebuild.rs",
 ];
@@ -213,12 +213,12 @@ const SITES: &[(&str, &str, Role)] = &[
     // A hook of the tests behind `test-support` and debug assertions: the authorizer of a table
     // that a test of the ledger lost. It opens nothing, and only a test build holds it.
     (
-        "crates/state/src/control/test_hooks.rs",
+        "crates/state/src/control/hooks.rs",
         "authorize",
         Role::Administrator,
     ),
     (
-        "crates/state/src/control/test_hooks.rs",
+        "crates/state/src/control/hooks.rs",
         "lift",
         Role::Administrator,
     ),

@@ -286,8 +286,7 @@ impl ControlStore {
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
         let now = now.value();
-        #[cfg(all(debug_assertions, feature = "test-support"))]
-        if let Some(octets) = crate::control::testing::drawn() {
+        if let Some(octets) = super::super::hooks::drawn() {
             return self.start_record_change_drawing(
                 request,
                 limits,

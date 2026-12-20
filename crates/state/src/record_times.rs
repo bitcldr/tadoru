@@ -247,7 +247,7 @@ impl RecordTimes {
         let body = |transaction: &Transaction<'_>| {
             write_rows(transaction, zone, write, &point)?;
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            crate::state_file::testing::reached(
+            crate::state_file::testing::hooks::reached(
                 crate::state_file::testing::WritePoint::TimesBeforeCommit,
             );
             Ok(())

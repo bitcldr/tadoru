@@ -189,7 +189,6 @@ pub(super) fn node_copied(node: &Path, copy: &Path) -> Result<Option<String>, St
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
         | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
         | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    #[cfg(test)]
     if hooks::recovery_fails() {
         return Ok(Some(String::from(hooks::RECOVERY_FAILED)));
     }
@@ -273,7 +272,6 @@ fn parts(
 ) -> Result<serials::SerialsMade, StateFileError> {
     let mut witness = serials::SerialsMade::Left;
     for (part, steps) in PARTS {
-        #[cfg(test)]
         hooks::building(part)?;
         match (part, sources.accounts) {
             (Part::Auth, Some(archive)) => {
@@ -447,8 +445,7 @@ pub fn restore_built(build: Build, ledger: &Path) -> Result<Built, StateFileErro
             ));
         }
     }
-    #[cfg(test)]
-    super::count_a_writer_open();
+    super::hooks::count_a_writer_open();
     let connection = part::open_administrator(build.folder())?;
     let failed = |error: rusqlite::Error| StoreError::unopenable(&file, &error);
     let checked: String = connection
@@ -503,8 +500,7 @@ pub fn restore_built(build: Build, ledger: &Path) -> Result<Built, StateFileErro
 /// Copy the part `control` of the state file `ledger` whole into the build in `folder`, which holds
 /// none, through a connection of an administrator that closes before this returns.
 fn ledger_joined(folder: &Path, ledger: &Path) -> Result<(), StateFileError> {
-    #[cfg(test)]
-    super::count_a_writer_open();
+    super::hooks::count_a_writer_open();
     let connection = part::open_administrator(folder)?;
     let file = folder.join(part::FILE);
     let copied = super::ledger::copied_ledger(&connection, &file, ledger, Source::Whole);
@@ -602,5 +598,25 @@ pub(super) mod hooks {
             }
             false => Ok(()),
         }
+    }
+}
+
+/// Outside the tests of this crate, the build fails nowhere and each recovery runs.
+#[cfg(not(test))]
+mod hooks {
+    use sqlite_base::part::Part;
+
+    use crate::error::StoreError;
+
+    pub(super) const RECOVERY_FAILED: &str = "";
+
+    #[inline(always)]
+    pub(super) fn recovery_fails() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn building(_: Part) -> Result<(), StoreError> {
+        Ok(())
     }
 }

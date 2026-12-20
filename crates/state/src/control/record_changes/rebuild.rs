@@ -403,13 +403,11 @@ fn give_back_pages(connection: &mut Connection) -> Result<(), StoreError> {
             if free == 0 {
                 break;
             }
-            #[cfg(test)]
-            super::super::queue_tests::asking(super::super::queue_tests::GiveBack::Chunk);
+            super::super::hooks::asking(super::super::hooks::GiveBack::Chunk);
             WriteQueue::of_the_process()
                 .ask_long()
                 .give_back(connection, GIVE_BACK_PAGES)?;
-            #[cfg(test)]
-            super::super::queue_tests::gave(super::super::queue_tests::GiveBack::Chunk);
+            super::super::hooks::gave(super::super::hooks::GiveBack::Chunk);
             // The log of a chunk folds in before the next, so it holds one chunk at a time. A
             // reader that holds it leaves it for the next checkpoint.
             checkpoint(connection)?;
@@ -429,11 +427,9 @@ fn give_back_pages(connection: &mut Connection) -> Result<(), StoreError> {
 
 /// A checkpoint that cuts the log of `connection`, in the write queue of the process.
 fn checkpoint(connection: &Connection) -> Result<Checkpoint, StoreError> {
-    #[cfg(test)]
-    super::super::queue_tests::asking(super::super::queue_tests::GiveBack::Checkpoint);
+    super::super::hooks::asking(super::super::hooks::GiveBack::Checkpoint);
     let cut = WriteQueue::of_the_process().ask().checkpoint(connection)?;
-    #[cfg(test)]
-    super::super::queue_tests::gave(super::super::queue_tests::GiveBack::Checkpoint);
+    super::super::hooks::gave(super::super::hooks::GiveBack::Checkpoint);
     Ok(cut)
 }
 

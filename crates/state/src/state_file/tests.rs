@@ -823,7 +823,7 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
     .unwrap();
 
     let (sent, seen) = mpsc::channel();
-    super::restore_check::tests::look_at_the_copy(move |scratch| {
+    super::restore_check::hooks::look_at_the_copy(move |scratch| {
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         let _ = sent.send((
             scratch.parent().map(Path::to_path_buf),
@@ -1358,7 +1358,10 @@ fn each_writer_open_of_this_crate_counts_itself() {
             let counted = lines[at.saturating_sub(2)..at].iter().any(|before| {
                 matches!(
                     before.trim(),
-                    "super::count_a_writer_open();" | "crate::state_file::count_a_writer_open();"
+                    "super::count_a_writer_open();"
+                        | "crate::state_file::count_a_writer_open();"
+                        | "super::hooks::count_a_writer_open();"
+                        | "crate::state_file::hooks::count_a_writer_open();"
                 )
             });
             assert!(

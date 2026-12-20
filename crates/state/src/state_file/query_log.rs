@@ -270,8 +270,7 @@ pub fn query_log_snapshot(
         .map_err(|error| StoreError::failed("making a place for the part query_log", &error))?;
     let copy = directory.join(QUERY_LOG_ENTRY_NAME);
     drop(part::make(&copy)?);
-    #[cfg(test)]
-    super::count_a_writer_open();
+    super::hooks::count_a_writer_open();
     let connection = part::open_administrator(state_root)?;
     connection
         .execute(
@@ -484,4 +483,11 @@ pub(super) mod hooks {
             hook(path);
         }
     }
+}
+
+/// Outside the tests of this crate, nothing runs after the steps.
+#[cfg(not(test))]
+pub(super) mod hooks {
+    #[inline(always)]
+    pub(crate) fn steps_ran(_: &std::path::Path) {}
 }

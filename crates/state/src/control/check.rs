@@ -131,8 +131,7 @@ pub(super) fn wanted(version: u32) -> Result<Arc<[Object]>, StoreError> {
 
 /// The reference of the ledger at `version`: the steps of this build.
 pub(super) fn reference(version: u32) -> Result<Connection, StoreError> {
-    #[cfg(test)]
-    MAKES.with(|makes| makes.set(makes.get() + 1));
+    hooks::made_a_reference();
     schema::reference(MIGRATIONS, version)
         .map_err(|error| StoreError::failed("making the reference of the ledger", &error))
 }
@@ -201,14 +200,31 @@ fn damaged(table: &'static str, operation: &'static str, error: &rusqlite::Error
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many references [`reference`] made on this thread.
-    static MAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// Outside the tests of this crate, nothing counts the references.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn made_a_reference() {}
 }
 
-/// How many references [`reference`] made on this thread.
 #[cfg(test)]
-pub(super) fn makes_for_tests() -> usize {
-    MAKES.with(std::cell::Cell::get)
+pub(super) use hooks::makes_for_tests;
+
+/// The count of the references that [`reference`] made on this thread, for the tests that hold
+/// the ledger to make one reference for each version.
+#[cfg(test)]
+mod hooks {
+    thread_local! {
+        /// How many references [`super::reference`] made on this thread.
+        static MAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn made_a_reference() {
+        MAKES.with(|makes| makes.set(makes.get() + 1));
+    }
+
+    /// How many references [`super::reference`] made on this thread.
+    pub(in crate::control) fn makes_for_tests() -> usize {
+        MAKES.with(std::cell::Cell::get)
+    }
 }
