@@ -40,7 +40,7 @@ pub fn gate(window: Duration) -> Arc<ClockGate> {
 /// second. The first time the file exists, the gate is told and the watch ends: `/run` is not
 /// cleared while the machine runs, so a witness never goes away. The task then reads the verdict
 /// once a second, to set the gauge and to log a change.
-pub fn watch(gate: Arc<ClockGate>, live: Arc<config::Live>) {
+pub fn watch(gate: Arc<ClockGate>, live: Arc<settings::Live>) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(EVERY);
         let mut said: Option<Clock> = None;

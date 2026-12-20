@@ -50,7 +50,7 @@ pub(super) fn pointer_checked(staged: &state::backup::Staged) -> Result<(), Stri
 /// The warnings of the archive, which the restore prints in its report: a forwarder under onion
 /// with addresses that the active generation holds. Each check runs before anything
 /// is replaced.
-pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, String> {
+pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<settings::KeptOnion>, String> {
     let mut kept = Vec::new();
     // An archive with no active generation cannot be restored, and finding that out
     // afterwards is the worst way: the restore replaces the databases, then has no
@@ -111,7 +111,7 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
     // a fault of a later generation shows on the next attempt.
     // The generation that the restore makes active gets the whole check, and each other one the
     // check of a generation of the history, which a rollback completes against the zones served
-    // at its time (`config::check_set_of_history`).
+    // at its time (`settings::check_set_of_history`).
     let active_revision = config::Generations::new(&staged.directory.path().join("state"))
         .current()
         .map_err(|error| refuse(error.to_string()))?;
@@ -145,7 +145,7 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
             // (`config::command::validate`). Running it after the text check below let a
             // crafted archive carry `zones/home-arpa/junk` as bytes: not text, so skipped, so
             // never judged, and the write path refuses that path. Found by review.
-            config::zones::placement_of(inside).map_err(|error| refuse(error.to_string()))?;
+            settings::zones::placement_of(inside).map_err(|error| refuse(error.to_string()))?;
             let Some(key) = inside.to_str() else {
                 continue;
             };
@@ -181,13 +181,13 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
             // The generation that the restore makes active is read as the one that runs, which the
             // start after the restore reads it as. So a forwarder under onion with addresses, which
             // an earlier build took, is not refused, and logs its warning.
-            if config::ConfigFile::ALL
+            if settings::ConfigFile::ALL
                 .iter()
                 .any(|file| file.name() == key)
             {
                 let checked = match history {
-                    true => config::check_file_of_history(inside, text),
-                    false => config::check_file_of_running(inside, text),
+                    true => settings::check_file_of_history(inside, text),
+                    false => settings::check_file_of_running(inside, text),
                 };
                 checked.map_err(|mut error| {
                     error.file = generation.name.join(&error.file);
@@ -201,7 +201,7 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
         // `server.toml` passes every check above, starts on the defaults, and then refuses every
         // change an operator makes, because the write path wants both files in the set. Found by
         // review.
-        for wanted in [config::ConfigFile::Node, config::ConfigFile::Server] {
+        for wanted in [settings::ConfigFile::Node, settings::ConfigFile::Server] {
             let name = wanted.name();
             if !pairs.iter().any(|(key, _)| *key == name) {
                 return Err(refuse(format!(
@@ -212,10 +212,10 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
         }
         match history {
             false => kept.extend(
-                config::check_set_of_running(&generation.name, &pairs)
+                settings::check_set_of_running(&generation.name, &pairs)
                     .map_err(|error| refuse(error.to_string()))?,
             ),
-            true => config::check_set_of_history(&generation.name, &pairs)
+            true => settings::check_set_of_history(&generation.name, &pairs)
                 .map_err(|error| refuse(error.to_string()))?,
         }
         // The paths of the list files of the generation that the restore makes active, against the
@@ -223,7 +223,7 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
         // a generation, which runs only after the restore replaced the state root. A generation of
         // the history passes, and a rollback to it refuses it.
         if !history {
-            config::check_list_paths(&generation.name.join(config::blocking::FILE), &files)
+            settings::check_list_paths(&generation.name.join(settings::blocking::FILE), &files)
                 .map_err(|error| refuse(error.to_string()))?;
         }
     }
@@ -283,15 +283,15 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
 /// skipped: a config root can hold a note or a picture beside the settings.
 fn parsed_here(inside: &Path) -> bool {
     if matches!(
-        config::zones::placement_of(inside),
-        Ok(config::zones::Placement::Part(..))
+        settings::zones::placement_of(inside),
+        Ok(settings::zones::Placement::Part(..))
     ) {
         return true;
     }
     let Some(name) = inside.to_str() else {
         return false;
     };
-    config::ConfigFile::ALL
+    settings::ConfigFile::ALL
         .iter()
         .any(|file| file.name() == name)
 }
@@ -436,7 +436,7 @@ fn verifiable(staged_state: &Path, record: &config::ConfigGeneration) -> Result<
 #[cfg(test)]
 pub(super) fn usable_staged(
     staged: &state::backup::Staged,
-) -> Result<Vec<config::KeptOnion>, String> {
+) -> Result<Vec<settings::KeptOnion>, String> {
     if !staged
         .directory
         .path()

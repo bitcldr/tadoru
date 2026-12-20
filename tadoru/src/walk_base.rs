@@ -25,12 +25,12 @@ use resolver::UpstreamClient;
 /// until a stub is bound to it: its store is the store of the run, which a walk bound to a stub
 /// replaces with one of its own.
 pub(crate) fn build_walk_base(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     walking: &Walking,
 ) -> pipeline::WalkBase {
     let (settings, node) = (&snapshot.server, &snapshot.node);
     let walk = walk_of(settings, node, walking);
-    let recurses = *settings.resolving() == config::Resolving::Recurse;
+    let recurses = *settings.resolving() == settings::Resolving::Recurse;
     let walk = match recurses {
         true => walk.with_hints(hints_of(settings)),
         false => walk.with_hints(Vec::new()),
@@ -52,8 +52,8 @@ pub(crate) fn build_walk_base(
 /// A walk with the client, the bounds and the family of `server.toml` and `node.toml`, and the
 /// default hints, which [`build_walk_base`] sets.
 pub(crate) fn walk_of(
-    settings: &config::Server,
-    node: &config::Node,
+    settings: &settings::Server,
+    node: &settings::Node,
     walking: &Walking,
 ) -> resolver::Iteration {
     let client = outbound_client(settings, node, &walking.sockets, &walking.case_marks);
@@ -66,20 +66,20 @@ pub(crate) fn walk_of(
     .with_lame_interval(settings.lame_interval())
     .with_hedge(settings.hedge())
     .with_parallel(match settings.recursion_parallel() {
-        config::server::RecursionParallel::One => resolver::Parallel::One,
-        config::server::RecursionParallel::Two => resolver::Parallel::Two,
-        config::server::RecursionParallel::Three => resolver::Parallel::Three,
+        settings::server::RecursionParallel::One => resolver::Parallel::One,
+        settings::server::RecursionParallel::Two => resolver::Parallel::Two,
+        settings::server::RecursionParallel::Three => resolver::Parallel::Three,
     })
     .with_subnet_exclusions(settings.ecs_exclude().to_vec())
     .with_family(match settings.ipv6() {
-        config::Ipv6::Enabled => resolver::Family::Enabled,
-        config::Ipv6::Disabled => resolver::Family::Disabled,
-        config::Ipv6::Preferred => resolver::Family::Preferred,
+        settings::Ipv6::Enabled => resolver::Family::Enabled,
+        settings::Ipv6::Disabled => resolver::Family::Disabled,
+        settings::Ipv6::Preferred => resolver::Family::Preferred,
     })
     .with_minimiser(resolver::Minimiser::new(match settings.minimization() {
-        config::Minimization::Relaxed => resolver::Mode::Relaxed,
-        config::Minimization::Strict => resolver::Mode::Strict,
-        config::Minimization::Off => resolver::Mode::Off,
+        settings::Minimization::Relaxed => resolver::Mode::Relaxed,
+        settings::Minimization::Strict => resolver::Mode::Strict,
+        settings::Minimization::Off => resolver::Mode::Off,
     }))
 }
 
@@ -88,8 +88,8 @@ pub(crate) fn walk_of(
 /// and the source addresses of `node.toml`, the socket budget of the run, and the random case
 /// where `server.toml` asks for it, with the marks both modes share.
 pub(crate) fn outbound_client(
-    settings: &config::Server,
-    node: &config::Node,
+    settings: &settings::Server,
+    node: &settings::Node,
     sockets: &resolver::SocketBudget,
     marks: &Arc<resolver::CaseMarks>,
 ) -> UpstreamClient {
@@ -111,7 +111,7 @@ pub(crate) fn outbound_client(
 pub(crate) fn clients(
     sockets: resolver::SocketBudget,
     marks: Arc<resolver::CaseMarks>,
-) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
+) -> impl Fn(&settings::Snapshot) -> UpstreamClient + Send + 'static {
     move |snapshot| outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn clients(
 /// modes share.
 pub(crate) fn randomising(
     client: UpstreamClient,
-    settings: &config::Server,
+    settings: &settings::Server,
     marks: &Arc<resolver::CaseMarks>,
 ) -> UpstreamClient {
     match settings.case_randomization() {
@@ -129,7 +129,7 @@ pub(crate) fn randomising(
 }
 
 /// The addresses priming asks: the file's, or the list built into the resolver.
-pub(crate) fn hints_of(settings: &config::Server) -> Vec<std::net::IpAddr> {
+pub(crate) fn hints_of(settings: &settings::Server) -> Vec<std::net::IpAddr> {
     settings.root_hints().map_or_else(
         || resolver::ROOT_HINTS.to_vec(),
         <[std::net::IpAddr]>::to_vec,

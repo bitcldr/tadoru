@@ -87,8 +87,8 @@ impl TrustStore {
     /// certificate, and a zone with pins reads no root.
     pub(crate) fn refusal(
         &self,
-        server: &config::Server,
-        copies: &config::zones::EncryptedSecondaries,
+        server: &settings::Server,
+        copies: &settings::zones::EncryptedSecondaries,
     ) -> Result<(), String> {
         let Self::Empty { unparsed, errors } = self else {
             return Ok(());
@@ -154,9 +154,9 @@ pub(crate) mod tests {
         TrustStore::from(vec![certificate.der().clone()], Vec::new())
     }
 
-    fn server(text: &str) -> config::Server {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+    fn server(text: &str) -> settings::Server {
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
     }
 
     /// An empty store refuses a revision with an encrypted forwarder, and the message names the
@@ -304,7 +304,7 @@ pub(crate) mod tests {
     }
 
     /// The encrypted secondaries `zones`, each `(id, lines)` with one primary over TLS by name.
-    pub(crate) fn copies(zones: &[(&str, &str)]) -> config::zones::EncryptedSecondaries {
+    pub(crate) fn copies(zones: &[(&str, &str)]) -> settings::zones::EncryptedSecondaries {
         zones
             .iter()
             .map(|(id, lines)| {
@@ -318,10 +318,10 @@ pub(crate) mod tests {
     }
 
     /// The encrypted primaries of the secondary of `text`.
-    pub(crate) fn encrypted_of(text: &str) -> config::zones::EncryptedPrimaries {
-        let raw: config::raw::Zone = toml::from_str(text).unwrap();
-        let meta = config::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
-        let config::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
+    pub(crate) fn encrypted_of(text: &str) -> settings::zones::EncryptedPrimaries {
+        let raw: settings::raw::Zone = toml::from_str(text).unwrap();
+        let meta = settings::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
+        let settings::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
             panic!("a secondary");
         };
         secondary.channel().encrypted().expect("encrypted").clone()
@@ -347,7 +347,7 @@ pub(crate) mod tests {
             empty.refusal(&server(""), &copies(&[("corp", "")])),
             Err(words("corp"))
         );
-        let by_address: config::zones::EncryptedSecondaries = [(
+        let by_address: settings::zones::EncryptedSecondaries = [(
             zone::ZoneId::new("lab").unwrap(),
             encrypted_of(
                 "name = \"lab.example\"\nkind = \"secondary\"\nprimaries = [\"tls://192.0.2.53\"]\n",

@@ -101,7 +101,7 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
     }
     if file
         .file_name()
-        .is_some_and(|held| held == config::zones::RECORDS || held == config::zones::META)
+        .is_some_and(|held| held == settings::zones::RECORDS || held == settings::zones::META)
     {
         let directory = match file.parent() {
             Some(directory) if !directory.as_os_str().is_empty() => directory.display().to_string(),
@@ -120,8 +120,8 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
     // A name this build does not check reads as valid otherwise, because nothing looked
     // at it. That is a false pass in a deployment pipeline, which is the place this
     // command is for. Found by review.
-    if !config::checks_file(&file) {
-        let known = config::checked_files().join(" or ");
+    if !settings::checks_file(&file) {
+        let known = settings::checked_files().join(" or ");
         let problem = format!("this build checks {known}, and not a file called this");
         if json {
             println!(
@@ -169,7 +169,7 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
         &name,
         json,
         &why,
-        config::check_file(&file, &text),
+        settings::check_file(&file, &text),
         Said {
             deferred,
             warning: warning.as_deref(),
@@ -180,8 +180,8 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
 /// The warning that a pass of `file` with `text` gives beside "valid": a `node.toml` that loads
 /// and holds a room under the least that a change takes, as the start logs it.
 pub(super) fn warning_of(file: &Path, text: &str) -> Option<String> {
-    (file.file_name().and_then(std::ffi::OsStr::to_str) == Some(config::node::FILE))
-        .then(|| config::node::small_room_warning_of(text))
+    (file.file_name().and_then(std::ffi::OsStr::to_str) == Some(settings::node::FILE))
+        .then(|| settings::node::small_room_warning_of(text))
         .flatten()
 }
 
@@ -197,11 +197,11 @@ pub(super) fn check_file_stopped(
     file: &Path,
     text: &str,
 ) -> Result<(), String> {
-    if file.file_name().and_then(std::ffi::OsStr::to_str) != Some(config::server::FILE) {
-        return config::check_file(file, text).map_err(|error| error.to_string());
+    if file.file_name().and_then(std::ffi::OsStr::to_str) != Some(settings::server::FILE) {
+        return settings::check_file(file, text).map_err(|error| error.to_string());
     }
     let node = node_in_force(manager, &roots.config.path)?;
-    config::check_file_routed(file, text, node.routes()).map_err(|error| error.to_string())
+    settings::check_file_routed(file, text, node.routes()).map_err(|error| error.to_string())
 }
 
 /// The node settings in force under `manager`: the `node.toml` of the active generation, read as
@@ -211,15 +211,19 @@ pub(super) fn check_file_stopped(
 pub(super) fn node_in_force(
     manager: &ConfigManager,
     config_root: &Path,
-) -> Result<config::Node, String> {
+) -> Result<settings::Node, String> {
     let current = manager
         .generations()
         .current()
         .map_err(|error| error.to_string())?;
-    let file = config_root.join(config::node::FILE);
+    let file = config_root.join(settings::node::FILE);
     match (current, file.exists()) {
-        (None, false) => Ok(config::Node::default()),
-        _ => node_of(running_bytes(manager, config::node::FILE)?, current, &file),
+        (None, false) => Ok(settings::Node::default()),
+        _ => node_of(
+            running_bytes(manager, settings::node::FILE)?,
+            current,
+            &file,
+        ),
     }
 }
 
@@ -229,10 +233,10 @@ fn check_route_of(file: &Path) -> Option<&'static str> {
     // A server from before `POST /api/blocking/check` answers it with the 404 `not-found` of its
     // fallback, and `has_no_dry_run` reads that file alone, with the reason.
     match name.to_str()? {
-        config::server::FILE => Some("/api/server/check"),
-        config::node::FILE => Some("/api/node/check"),
-        config::blocking::FILE => Some("/api/blocking/check"),
-        config::clients::FILE => Some("/api/clients/check"),
+        settings::server::FILE => Some("/api/server/check"),
+        settings::node::FILE => Some("/api/node/check"),
+        settings::blocking::FILE => Some("/api/blocking/check"),
+        settings::clients::FILE => Some("/api/clients/check"),
         _ => None,
     }
 }
@@ -455,7 +459,7 @@ pub(super) fn passed_lines(name: &str, checked: &serde_json::Value) -> Vec<Strin
     // Only the two files that name listeners bind one when applied.
     if Path::new(name)
         .file_name()
-        .is_some_and(|held| held == config::server::FILE || held == config::node::FILE)
+        .is_some_and(|held| held == settings::server::FILE || held == settings::node::FILE)
     {
         lines.push(UNBOUND.to_string());
     }
@@ -483,7 +487,7 @@ fn report(
     name: &str,
     json: bool,
     alone: &Alone,
-    checked: Result<(), config::ConfigError>,
+    checked: Result<(), settings::ConfigError>,
 ) -> Outcome {
     report_deferring(name, json, alone, checked, Said::default())
 }
@@ -502,7 +506,7 @@ fn report_deferring(
     name: &str,
     json: bool,
     alone: &Alone,
-    checked: Result<(), config::ConfigError>,
+    checked: Result<(), settings::ConfigError>,
     said: Said<'_>,
 ) -> Outcome {
     let reason = alone.reason();
@@ -526,7 +530,7 @@ fn report_deferring(
 /// the `node.toml` that it pairs the file with. `None` for `--alone`, which asks for the file
 /// alone, and for every other file.
 pub(super) fn deferred_check(file: &Path, alone: &Alone) -> Option<&'static str> {
-    let server = file.file_name().and_then(std::ffi::OsStr::to_str) == Some(config::server::FILE);
+    let server = file.file_name().and_then(std::ffi::OsStr::to_str) == Some(settings::server::FILE);
     (server && !matches!(alone, Alone::Asked)).then_some(
         "the routes of the forwarders through the outbound proxy were not checked. The write \
          checks them, against the node.toml of the configuration that it changes",

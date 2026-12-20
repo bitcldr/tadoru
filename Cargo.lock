@@ -3012,6 +3012,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server",
+ "settings",
  "sha2",
  "state",
  "tadoru-core",

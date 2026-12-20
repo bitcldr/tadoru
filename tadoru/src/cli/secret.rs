@@ -540,22 +540,22 @@ impl Bound {
         let revision = *revision;
         let unread = |problem: String| unread(active.shown(&problem));
         let bytes = manager
-            .file_of(revision, Path::new(config::node::FILE))
+            .file_of(revision, Path::new(settings::node::FILE))
             .map_err(|error| unread(error.to_string()))?
             .ok_or_else(|| {
                 unread(format!(
                     "revision {revision} holds no {}, which every configuration holds",
-                    config::node::FILE
+                    settings::node::FILE
                 ))
             })?;
         let text = std::str::from_utf8(&bytes)
-            .map_err(|_| unread(format!("its {} is not text", config::node::FILE)))?;
-        let routes = config::routes_of_node(
+            .map_err(|_| unread(format!("its {} is not text", settings::node::FILE)))?;
+        let routes = settings::routes_of_node(
             Some(text),
             &manager
                 .generations()
                 .directory(revision)
-                .join(config::node::FILE),
+                .join(settings::node::FILE),
         )
         .map_err(|error| unread(error.to_string()))?;
         let Some(proxy) = crate::secrets::RunningProxy::of(&routes) else {

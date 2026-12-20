@@ -39,6 +39,8 @@ state.workspace = true
 query-log.workspace = true
 tadoru-core.workspace = true
 config.workspace = true
+# What the configuration files say, their checks and the snapshot that the server runs.
+settings.workspace = true
 # The zone clock and the journals that the command line resumes and restores, and the stub file.
 zone-store.workspace = true
 # The atomic write of the trust anchor file, its TOML dates, and the line where it stopped reading,

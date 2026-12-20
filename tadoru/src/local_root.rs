@@ -30,15 +30,15 @@ use crate::Reload;
 /// not withdrawn yet.
 pub(crate) fn handed(
     walk: Iteration,
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     slot: &Arc<LocalRoot>,
 ) -> Iteration {
     let usage = snapshot
         .local_root
         .as_ref()
-        .map(|zone| config::RootUse::of(zone, &snapshot.server));
+        .map(|zone| settings::local_root_state::RootUse::of(zone, &snapshot.server));
     match usage {
-        Some(config::RootUse::Usable) => walk.with_local_root(Arc::clone(slot)),
+        Some(settings::local_root_state::RootUse::Usable) => walk.with_local_root(Arc::clone(slot)),
         _ => walk,
     }
 }

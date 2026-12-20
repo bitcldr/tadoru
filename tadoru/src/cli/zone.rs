@@ -95,7 +95,7 @@ pub enum ZoneCommand {
             value_name = "SCHEME",
             requires = "name",
             conflicts_with_all = ["replace", "merge"],
-            value_parser = clap::builder::PossibleValuesParser::new(config::zone_defaults::SERIAL_WORDS)
+            value_parser = clap::builder::PossibleValuesParser::new(settings::zone_defaults::SERIAL_WORDS)
         )]
         serial: Option<String>,
         /// Replace the records of a zone that exists, rather than make a new one.
@@ -345,7 +345,7 @@ pub enum ZoneCommand {
         #[arg(
             long,
             value_name = "SCHEME",
-            value_parser = clap::builder::PossibleValuesParser::new(config::zone_defaults::SERIAL_WORDS)
+            value_parser = clap::builder::PossibleValuesParser::new(settings::zone_defaults::SERIAL_WORDS)
         )]
         serial: Option<String>,
         /// A primary of a stub that learns its servers, or of a secondary: an address, with a port
@@ -1110,8 +1110,8 @@ pub(super) fn import_zone(
     // so a file elsewhere in the root does not stop an import, which review found too.
     if let Some(revision) = revision {
         let set = manager.generations().directory(revision);
-        let mine =
-            config::zones::parts_in_set(&set, &running, &id).map_err(|error| error.to_string())?;
+        let mine = settings::zones::parts_in_set(&set, &running, &id)
+            .map_err(|error| error.to_string())?;
         let checkout = config::zone_root::parts_in_root(&roots.config.path, &id)
             .map_err(|error| error.to_string())?;
         if mine != checkout {
@@ -1124,7 +1124,7 @@ pub(super) fn import_zone(
         }
     }
     let directory = PathBuf::from(zone_store::zones::DIR).join(id.as_str());
-    let meta_path = directory.join(config::zones::META);
+    let meta_path = directory.join(settings::zones::META);
     let held = running.contains_key(&meta_path);
 
     let payload = match name {
@@ -1140,7 +1140,7 @@ pub(super) fn import_zone(
                 name: name.to_owned(),
                 serial,
             };
-            config::check_file(&meta_path, &config::zone_import::meta_text(name, serial))
+            settings::check_file(&meta_path, &config::zone_import::meta_text(name, serial))
                 .map_err(|error| error.to_string())?;
             imported(&id, apex, &text, from)?;
             let digest = config::zone_import::digest(text.as_bytes());
@@ -1156,9 +1156,9 @@ pub(super) fn import_zone(
                 ));
             };
             let meta = String::from_utf8_lossy(meta);
-            let raw: config::raw::Zone =
+            let raw: settings::raw::Zone =
                 toml::from_str(&meta).map_err(|error| error.to_string())?;
-            let apex = config::zones::validate_meta(&raw, &meta_path)
+            let apex = settings::zones::validate_meta(&raw, &meta_path)
                 .map_err(|error| error.to_string())?
                 .apex()
                 .clone();
@@ -1188,7 +1188,7 @@ pub(super) fn import_zone(
     Ok(())
 }
 
-/// The serial scheme that `word` names, one of `config::zone_defaults::SERIAL_WORDS`.
+/// The serial scheme that `word` names, one of `settings::zone_defaults::SERIAL_WORDS`.
 fn serial_scheme(word: &str) -> Result<zone::SerialScheme, String> {
     [
         zone::SerialScheme::Increment,
@@ -1196,11 +1196,11 @@ fn serial_scheme(word: &str) -> Result<zone::SerialScheme, String> {
         zone::SerialScheme::Date,
     ]
     .into_iter()
-    .find(|scheme| config::zone_defaults::serial_word(*scheme) == word)
+    .find(|scheme| settings::zone_defaults::serial_word(*scheme) == word)
     .ok_or_else(|| {
         format!(
             "{word} is no serial scheme. Give one of {}",
-            config::zone_defaults::SERIAL_WORDS.join(", ")
+            settings::zone_defaults::SERIAL_WORDS.join(", ")
         )
     })
 }
@@ -1259,7 +1259,7 @@ fn import_online(
             dns_proto::Name::from_text(name)
                 .ok_or_else(|| format!("{name} is not a domain name"))?;
             let scheme = serial.map_or_else(String::new, |scheme| {
-                format!("&serial={}", config::zone_defaults::serial_word(scheme))
+                format!("&serial={}", settings::zone_defaults::serial_word(scheme))
             });
             (format!("{route}?name={}{scheme}", query_text(name)), None)
         }
@@ -1579,7 +1579,7 @@ fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_CHECKPOINT_WAY_OUT)?;
     restore_finished(roots)?;
-    let live = std::sync::Arc::new(config::Live::starting());
+    let live = std::sync::Arc::new(settings::Live::starting());
     let manager = open(roots)?.with_live(live);
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let done = manager

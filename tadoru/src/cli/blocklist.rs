@@ -63,7 +63,7 @@ pub enum Which {
 }
 
 impl Which {
-    /// The same list, as `config::list_import` names it.
+    /// The same list, as `settings::list_import` names it.
     pub(super) fn listed(self) -> list_import::Which {
         match self {
             Self::Allow => list_import::Which::Allow,
@@ -134,7 +134,7 @@ fn import_way_out(roots: &Roots) -> String {
 /// The result has to fit in `blocking.toml`, so a list bigger than that file can never land.
 /// Reading it whole and refusing afterwards is the wrong order for `/dev/zero`, a pipe with
 /// no end, or a file somebody points at by mistake. Found by review.
-pub(super) const MAX_IMPORT_BYTES: u64 = config::MAX_FILE_BYTES;
+pub(super) const MAX_IMPORT_BYTES: u64 = settings::MAX_FILE_BYTES;
 
 /// Read a file into one of the blocking lists, as one revision.
 ///
@@ -197,11 +197,11 @@ pub(super) fn import_after(
     // that is not there is an empty one, because `blocking.toml` is optional. The first version
     // of this rebuilt the file from the running generation with no check at all, and it wrote a
     // file holding nothing but the imported names, which took the sources away.
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     let current = checkout_text(&file)?;
 
     let manager = open(roots)?;
-    let running = running_bytes(&manager, config::blocking::FILE)?;
+    let running = running_bytes(&manager, settings::blocking::FILE)?;
 
     // The two have to agree, or this cannot know which one the operator means. A checkout
     // behind the generation is what a failed projection leaves, and importing on top of it
@@ -220,7 +220,7 @@ pub(super) fn import_after(
                 .current()
                 .map_err(|error| error.to_string())?
                 .unwrap_or(0),
-            config::blocking::FILE
+            settings::blocking::FILE
         ));
     }
 
@@ -248,7 +248,7 @@ pub(super) fn import_after(
     // number is spent on it. The full path, because a `path` source inside it is checked
     // against the config root, which is this file's parent. Found by review of a call that
     // passed the bare name and therefore checked against the working directory.
-    config::check_file(&file, &content).map_err(|error| error.to_string())?;
+    settings::check_file(&file, &content).map_err(|error| error.to_string())?;
 
     // A file that neither the running revision nor the checkout holds is created rather than
     // replaced. Blocking is optional, so an import is often the first thing that writes it.
@@ -257,7 +257,7 @@ pub(super) fn import_after(
     // first generation exists there is nothing to ask, and the manager's own base is the
     // checkout, so the file on disk is what decides. The command runs with the server stopped
     // and holds its claim, so nothing writes between this read and the submit.
-    let path = PathBuf::from(config::blocking::FILE);
+    let path = PathBuf::from(settings::blocking::FILE);
     let held = match &running {
         Some(_) => true,
         None => file.exists(),
@@ -289,7 +289,7 @@ pub(super) fn import_after(
         say(format_args!(
             "the {} that asked for an address answer with {address}, which is what {} holds",
             noun,
-            config::blocking::FILE
+            settings::blocking::FILE
         ));
     }
     Ok(())
@@ -379,10 +379,10 @@ fn export(roots: &Roots, which: Which) -> Result<(), String> {
     }
 }
 
-/// What `export` writes: the entries of the config root, as `config::list_import` writes them.
+/// What `export` writes: the entries of the config root, as `settings::list_import` writes them.
 pub(super) fn exported(roots: &Roots, which: Which) -> Result<String, String> {
     let blocking =
-        config::blocking::Blocking::read(&roots.config.path.join(config::blocking::FILE))
+        settings::blocking::Blocking::read(&roots.config.path.join(settings::blocking::FILE))
             .map_err(|error| error.to_string())?;
     Ok(list_import::exported(&blocking, which.listed()))
 }

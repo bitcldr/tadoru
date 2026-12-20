@@ -158,7 +158,7 @@ fn put_back_revision(
     roots: &Roots,
     staged: &state::backup::Staged,
     preflight: &config::WitnessPreflight,
-) -> Result<config::Unserved, String> {
+) -> Result<settings::Unserved, String> {
     let refused = |error: String| {
         format!(
             "this archive holds a configuration this server cannot use, so nothing was replaced: \
@@ -744,11 +744,13 @@ pub(super) fn unheld_thaws(
     };
     #[cfg(all(test, debug_assertions))]
     if UNREAD_RECORD.with(|unread| unread.replace(false)) {
-        return unread(config::CommandError::Invalid(config::ConfigError::invalid(
-            put_back,
-            "generation",
-            String::from("a record that does not read, for a test"),
-        )));
+        return unread(config::CommandError::Invalid(
+            settings::ConfigError::invalid(
+                put_back,
+                "generation",
+                String::from("a record that does not read, for a test"),
+            ),
+        ));
     }
     let unheld = match ConfigManager::open_beside_ledger_at(roots, here).and_then(|here| {
         ConfigManager::open_beside_ledger_at(roots, put_back)

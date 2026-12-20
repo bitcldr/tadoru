@@ -1180,7 +1180,7 @@ fn build_reload(
     // becomes current, and what starts serving it afterwards. All three are installed before the
     // manager applies anything, as the first command of this start goes through them like the rest.
     // The warnings of each revision read the TSIG keys that the secret task serves.
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     live.serve_tsig_keys(opened.secrets.tsig.keys());
     // The clock gate, built before the first generation is applied, because the first answer is
     // validated against it. The window starts at the longest a revision may ask for, and the first
@@ -1188,7 +1188,7 @@ fn build_reload(
     // shorter start would put a longer window out of reach.
     // It is measured from the start of the
     // process either way.
-    let clock = clock::gate(config::Node::LONGEST_GRACE);
+    let clock = clock::gate(settings::Node::LONGEST_GRACE);
     // What the probe of each reload found about the signatures of each forwarding route. The commit
     // path writes it and the health endpoint reads it.
     let signatures: Arc<tadoru_core::Signatures> = Arc::default();
@@ -1346,7 +1346,7 @@ struct Reloading {
     /// How far the wall clock is trusted.
     clock: Arc<tadoru_core::ClockGate>,
     /// Where the running configuration is published.
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 }
 
 /// The config manager, with the hooks of the server, before the serial witness and the recovery.
@@ -1537,7 +1537,7 @@ fn read_running(
     reloading: &Reloading,
     telemetry: &mut query_log::Running,
     remade: bool,
-) -> Result<config::Unserved, Box<dyn std::error::Error>> {
+) -> Result<settings::Unserved, Box<dyn std::error::Error>> {
     // No fallback to the defaults here, and that is the point. Once a
     // generation is running, a file that is missing is somebody's deletion:
     // either the pass above judged it, or the pass above failed and nothing has
@@ -1602,7 +1602,7 @@ fn load_blocklists(
     runtime: &tokio::runtime::Runtime,
     stops: &mut Stops,
     manager: &Arc<config::ConfigManager>,
-    held: &config::Unserved,
+    held: &settings::Unserved,
     compiled: &Arc<arc_swap::ArcSwap<blocklist::Sources>>,
 ) -> Result<blocklist_sources::ArrivedAt, String> {
     // And when the body behind each of them arrived, which a report needs and the record of the
@@ -1625,7 +1625,7 @@ fn load_blocklists(
 /// bound, committed and published.
 fn replay_and_serve(
     manager: &config::ConfigManager,
-    held: config::Unserved,
+    held: settings::Unserved,
     reloading: &Reloading,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The journal of each zone, replayed onto the zone of the generation, and the result published:
@@ -1720,7 +1720,7 @@ fn watch_learned(
         &reloading.live,
         &reloading.reload.learned,
         asks,
-        move |snapshot: &config::Snapshot| {
+        move |snapshot: &settings::Snapshot| {
             outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
         },
     );
@@ -2050,7 +2050,7 @@ fn ready_api(
 /// sockets of the run.
 fn notify_client_of(
     reload: &Arc<Reload>,
-) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
+) -> impl Fn(&settings::Snapshot) -> UpstreamClient + Send + 'static {
     walk_held_for_tests(reload);
     marked_for_tests("TADORU_TEST_MARK_WALK");
     let walking = reload
@@ -2370,7 +2370,7 @@ fn warn_setting(before: Option<bool>, enabled: bool, revision: u64) {
 /// Written at each revision rather than sampled on a clock, unlike the gauge of the switch: the
 /// setting changes only with a revision, and the commit of every revision calls this, the first
 /// one at a start included.
-fn report_setting(blocking: &config::blocking::Blocking) {
+fn report_setting(blocking: &settings::blocking::Blocking) {
     gauge!(telemetry::BLOCKING_SETTING_DISABLED).set(f64::from(u8::from(!blocking.enabled())));
 }
 
@@ -2446,7 +2446,7 @@ fn publish_journal_counts(
 /// connections, which is written when a connection opens. So the health line is what says which
 /// sources exist, and the manual says so. Raised by review, and this is the answer.
 fn report_blocklists(
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     held: Arc<arc_swap::ArcSwap<blocklist::Sources>>,
     records: Arc<arc_swap::ArcSwap<blocklist::record::Records>>,
 ) {
@@ -2492,7 +2492,7 @@ fn report_blocklists(
 /// The series of its own action, and the bytes,
 /// are written only where its set is held, so a source whose set is not held under its key now
 /// keeps its last count there. So does a source that the revision removed, until the process ends.
-fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) {
+fn sample_sets(sources: &[settings::blocking::Source], sets: &blocklist::Sources) {
     for source in sources {
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let held = sets.get(&key);
@@ -2522,8 +2522,8 @@ fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) 
 /// and `forwarder_concurrency` to both alike. The walk keeps `upstream_timeout_ms`, through
 /// [`outbound_client`].
 fn build_forwarding(
-    settings: &config::Server,
-    node: &config::Node,
+    settings: &settings::Server,
+    node: &settings::Node,
     walking: &Walking,
 ) -> Forwarding {
     // One upstream per address rather than one holding them all. Plain entries are separate
@@ -2574,8 +2574,8 @@ fn build_forwarding(
         // Two at once for a question that a client waits for, where the file asks for it. The
         // pipeline keeps background work at one.
         concurrency: match settings.forwarder_concurrency() {
-            config::server::Concurrency::One => pipeline::Concurrency::One,
-            config::server::Concurrency::Two => pipeline::Concurrency::Two,
+            settings::server::Concurrency::One => pipeline::Concurrency::One,
+            settings::server::Concurrency::Two => pipeline::Concurrency::Two,
         },
     }
 }
@@ -2591,7 +2591,7 @@ fn build_forwarding(
 ///
 /// A group naming a source `blocking.toml` does not define is a refused revision, so the
 /// missing case here cannot reach a running server.
-fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
+fn build_groups(snapshot: &settings::Snapshot) -> pipeline::Groups {
     let (blocking, clients) = (&snapshot.blocking, &snapshot.clients);
     let keys: Vec<(&blocklist::SourceId, blocklist::SourceKey)> = blocking
         .sources()
@@ -2604,13 +2604,13 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
         })
         .collect();
 
-    let built = |group: &config::clients::GroupConfig| pipeline::Group {
+    let built = |group: &settings::clients::GroupConfig| pipeline::Group {
         name: group.name.clone(),
         sources: match &group.sources {
-            config::clients::Selection::AllEnabled => {
+            settings::clients::Selection::AllEnabled => {
                 keys.iter().map(|(_, key)| key.clone()).collect()
             }
-            config::clients::Selection::Only(named) => named
+            settings::clients::Selection::Only(named) => named
                 .iter()
                 .filter_map(|id| {
                     keys.iter()
@@ -2622,9 +2622,9 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
         blocking: group.blocking,
         entries: std::sync::Arc::clone(&group.entries),
         // The sets this revision compiled for this group, found by the group's name rather than by
-        // its position. `config::patterns::of`
+        // its position. `settings::patterns::of`
         // owns what an absent name means, and says so in the log.
-        patterns: config::patterns::of(&snapshot.patterns, &group.name, snapshot.revision),
+        patterns: settings::patterns::of(&snapshot.patterns, &group.name, snapshot.revision),
         // The group's own answer where it wrote one, and the `blocking.toml` answer where it
         // did not. `config` checks one file at a time, so this is the first reader that can
         // resolve it.
@@ -2670,7 +2670,7 @@ const fn lists_of(ixfr: pipeline::Ixfr) -> config::DifferenceLists {
 /// The whole snapshot rather than a field per file. Everything here comes from one revision, and
 /// a caller that handed over the blocking of one revision and the patterns of another would build
 /// a group whose rules were never checked together.
-fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::Settings {
+fn build_settings(snapshot: &settings::Snapshot, walking: &Walking) -> pipeline::Settings {
     let (settings, blocking, clients) = (&snapshot.server, &snapshot.blocking, &snapshot.clients);
     // From `node.toml` rather than from the shared file, because it is about the networks this
     // machine is plugged into. A cluster does not share it.
@@ -2822,7 +2822,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
 
 /// How long the query log keeps a row and its hourly counts, and how much room it takes, from what
 /// a generation says.
-fn retention(settings: &config::Server) -> Retention {
+fn retention(settings: &settings::Server) -> Retention {
     const DAY: u64 = 24 * 60 * 60;
     Retention {
         max_age: Duration::from_secs(u64::from(settings.retention_days()) * DAY),
@@ -2832,7 +2832,7 @@ fn retention(settings: &config::Server) -> Retention {
 }
 
 /// What a row of the query log may hold, from the two privacy settings of a generation.
-fn privacy_of(settings: &config::Server) -> query_log::Privacy {
+fn privacy_of(settings: &settings::Server) -> query_log::Privacy {
     query_log::Privacy {
         store_names: settings.store_names(),
         store_clients: settings.store_clients(),
@@ -2841,7 +2841,7 @@ fn privacy_of(settings: &config::Server) -> query_log::Privacy {
 
 /// The choice of the update check that `node` asks for: `None` while `update_check` is off, so an
 /// off check has no choice, and else whether pre-releases count.
-fn update_choice(node: &config::Node) -> Option<tadoru_core::Prereleases> {
+fn update_choice(node: &settings::Node) -> Option<tadoru_core::Prereleases> {
     node.update_check()
         .then(|| match node.update_prereleases() {
             true => tadoru_core::Prereleases::Count,
@@ -2850,7 +2850,7 @@ fn update_choice(node: &config::Node) -> Option<tadoru_core::Prereleases> {
 }
 
 /// The TTL bounds and the size a generation asks the cache for.
-fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, usize) {
+fn cache_policy(settings: &settings::Server) -> (TtlLimits, cache::StaleLimits, usize) {
     // `config` holds the stale answer time to live to at least one second, so `new` refuses
     // nothing it reads. Off is the answer to a pair it would refuse, rather than a panic.
     let stale = cache::StaleLimits::new(
@@ -2902,9 +2902,9 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// current by that route either. Review found that hole.
 pub(crate) fn node_refusals(
     config_root: &std::path::Path,
-    server: &config::Server,
-    node: &config::Node,
-    zones: config::cross_file::Dns01Zones<'_>,
+    server: &settings::Server,
+    node: &settings::Node,
+    zones: settings::cross_file::Dns01Zones<'_>,
 ) -> Result<(), String> {
     #[cfg(not(feature = "console"))]
     if let Some(address) = node.console_listen().first() {
@@ -2912,10 +2912,10 @@ pub(crate) fn node_refusals(
     }
     // Each name of dns-01 must have a place for its record that the authority can read, so an
     // order never spends a limit of the authority on a record that cannot stand.
-    config::cross_file::acme_dns01_with(config_root, server, node, zones)
+    settings::cross_file::acme_dns01_with(config_root, server, node, zones)
         .map_err(|refused| refused.to_string())?;
     not_held(node.outbound_addresses())?;
-    config::cross_file::no_forward_points_here(config_root, server, node)
+    settings::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
 }
 
@@ -2951,7 +2951,7 @@ fn nothing_served(clock: &tadoru_core::ClockGate) -> Arc<arc_swap::ArcSwap<tador
 
 /// The warning for `setting` of `node`, which waits for a restart against `serving`. One line for
 /// each of the changes that wait.
-fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Serving) {
+fn warn_restart(setting: &str, node: &settings::Node, serving: &tadoru_core::Serving) {
     let workers = node.udp_workers().count();
     if let Some(list) = tadoru_core::ListenList::ALL
         .into_iter()
@@ -3016,7 +3016,7 @@ fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Servi
 
 /// The warning for `setting` of the retention of `server`, which waits for a restart against the
 /// retention `running` that the query log started with.
-fn warn_retention(setting: &str, server: &config::Server, running: tadoru_core::RetentionServed) {
+fn warn_retention(setting: &str, server: &settings::Server, running: tadoru_core::RetentionServed) {
     let asked = server.retention_served();
     let (asked, kept) = match setting {
         "retention_days" => (asked.days, running.days),
@@ -3123,19 +3123,19 @@ fn with_hooks(manager: config::ConfigManager, reload: &Arc<Reload>) -> config::C
 struct Served(Arc<Reload>);
 
 impl config::command::Preflight for Served {
-    fn preflight(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+    fn preflight(&self, snapshot: &settings::Snapshot) -> Result<(), config::MachineRefusal> {
         self.0.bind_for(snapshot)
     }
 }
 
 impl config::command::Check for Served {
-    fn check(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+    fn check(&self, snapshot: &settings::Snapshot) -> Result<(), config::MachineRefusal> {
         self.0.check_for(snapshot).map(drop)
     }
 }
 
 impl config::command::Committed for Served {
-    fn commit(&self, snapshot: &config::Snapshot) {
+    fn commit(&self, snapshot: &settings::Snapshot) {
         self.0.commit(snapshot);
     }
 }
@@ -3143,10 +3143,10 @@ impl config::command::Committed for Served {
 /// What the config manager calls of the server to serve the zones of an update.
 struct ZonesServed {
     reload: Arc<Reload>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 }
 
-impl config::command::ZonesCommitted for ZonesServed {
+impl settings::live::ZonesCommitted for ZonesServed {
     fn commit_zones(&self, zones: &Arc<zone::Zones>) {
         self.reload.commit_zones(&self.live, zones);
     }
@@ -3170,7 +3170,7 @@ impl Reload {
 
     /// Bind what this generation needs, and refuse it when that fails: the check half, then the
     /// bind half, once each.
-    fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+    fn bind_for(&self, snapshot: &settings::Snapshot) -> Result<(), config::MachineRefusal> {
         let checked = self.check_for(snapshot)?;
         self.bind_checked(snapshot, checked)
     }
@@ -3180,7 +3180,7 @@ impl Reload {
     /// It holds no port: the trial bind of `outbound_addresses` and the probe of each device close
     /// their sockets at once. It leaves what an earlier preflight bound as it is, so a dry run
     /// moves nothing.
-    fn check_for(&self, snapshot: &config::Snapshot) -> Result<Checked, config::MachineRefusal> {
+    fn check_for(&self, snapshot: &settings::Snapshot) -> Result<Checked, config::MachineRefusal> {
         #[cfg(test)]
         CHECKS.with(|checks| checks.set(checks.get() + 1));
         // Before the sockets, because this one is refused rather than bound.
@@ -3191,7 +3191,7 @@ impl Reload {
             &self.config_root,
             &snapshot.server,
             &snapshot.node,
-            config::cross_file::Dns01Zones::of(snapshot),
+            settings::cross_file::Dns01Zones::of(snapshot),
         )
         .map_err(config::MachineRefusal::Node)?;
         self.trust
@@ -3217,7 +3217,7 @@ impl Reload {
     /// refuses only a bind.
     fn bind_checked(
         &self,
-        snapshot: &config::Snapshot,
+        snapshot: &settings::Snapshot,
         checked: Checked,
     ) -> Result<(), config::MachineRefusal> {
         self.listeners
@@ -3231,7 +3231,7 @@ impl Reload {
 
     /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its
     /// hints are the same, and the walk remembered for the next generation.
-    fn settings_for(&self, snapshot: &config::Snapshot) -> pipeline::Settings {
+    fn settings_for(&self, snapshot: &settings::Snapshot) -> pipeline::Settings {
         // The grace window of this revision. It only moves earlier, so a verdict never goes back
         // from `Assumed` to `Unconfirmed`.
         self.clock.shorten(snapshot.node.clock_grace());
@@ -3241,7 +3241,7 @@ impl Reload {
         };
         let server = &snapshot.server;
         let hints = hints_of(server);
-        let recurses = *server.resolving() == config::Resolving::Recurse;
+        let recurses = *server.resolving() == settings::Resolving::Recurse;
         if needs_new_store(&walking, server.delegation_bytes(), &hints, recurses) {
             walking.delegations = Arc::new(resolver::Delegations::new(server.delegation_bytes()));
             walking.hints = hints;
@@ -3311,7 +3311,7 @@ impl Reload {
     /// last. So the order is the lock of the applier, then `Live::hold()`, then the certificate
     /// lock, as in `Reload::commit`. It fails at nothing: a panic here would leave the zone of the
     /// update unsettled.
-    fn commit_zones(&self, live: &config::Live, zones: &Arc<zone::Zones>) {
+    fn commit_zones(&self, live: &settings::Live, zones: &Arc<zone::Zones>) {
         let running = live.load();
         let (designation, report) = designation::built_of(&running.node, zones);
         self.service.reload_zones(Arc::clone(zones), designation);
@@ -3323,7 +3323,7 @@ impl Reload {
     /// Nothing here fails. The sockets are bound, the settings are checked, and
     /// what is left is a pointer write, an eviction pass, and handing sockets to
     /// tasks.
-    fn commit(&self, snapshot: &config::Snapshot) {
+    fn commit(&self, snapshot: &settings::Snapshot) {
         let settings = &snapshot.server;
 
         // The log first, so that what the rest of this function logs follows the new revision.
@@ -3394,7 +3394,7 @@ impl Reload {
             snapshot.blocking.enabled(),
             snapshot.revision,
         );
-        let reach = config::zone_reach::taking_default(&snapshot.server, &snapshot.zones);
+        let reach = settings::zone_reach::taking_default(&snapshot.server, &snapshot.zones);
         zone_reach::note(reach_before, reach, &snapshot.node, snapshot.revision);
         exposure::note(&snapshot.node, snapshot.revision);
         let (limits, stale, bytes) = cache_policy(settings);
@@ -3506,7 +3506,7 @@ impl Reload {
 /// One value rather than six parameters. They are all the shared state a server serves with,
 /// and a function taking them one by one grows a parameter every time the server gains a part.
 struct Parts<'a> {
-    live: &'a Arc<config::Live>,
+    live: &'a Arc<settings::Live>,
     manager: &'a Arc<config::ConfigManager>,
     auth: &'a Arc<state::AuthStore>,
     queries: Option<query_log::LogStore>,

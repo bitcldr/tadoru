@@ -3,15 +3,15 @@
 //! this build stops doing so at the upgrade, and this line is where an operator who never wrote the
 //! setting reads why.
 
-/// [`config::zone_reach::taking_default`] for the settings that ran before a revision, which carry the list of
+/// [`settings::zone_reach::taking_default`] for the settings that ran before a revision, which carry the list of
 /// `[zones]` in force but not whether the file wrote it. The list in force counts: a revision
 /// that keeps what those zones answer says nothing. So a `[zones]` that writes the default list
 /// counts its zones here, where `config` counts none, and the log keeps this count.
 pub(crate) fn took_default(settings: &pipeline::Settings) -> usize {
-    if settings.zone_query_from != config::zone_defaults::ZoneDefaults::default().query_from() {
+    if settings.zone_query_from != settings::zone_defaults::ZoneDefaults::default().query_from() {
         return 0;
     }
-    config::zone_reach::without_a_list(&settings.zones)
+    settings::zone_reach::without_a_list(&settings.zones)
 }
 
 /// The lines, where `now` zones take the default. The info line at a start (`before` is `None`),
@@ -22,21 +22,21 @@ pub(crate) fn took_default(settings: &pipeline::Settings) -> usize {
 /// clients, and these zones refuse them, which is the surprise of an operator who widened the
 /// recursion list and never wrote `query_from`. The words come from `config`, which lists the same
 /// two kinds in the answers of a check and of a save.
-pub(crate) fn note(before: Option<usize>, now: usize, node: &config::Node, revision: u64) {
-    if let Some(line) = config::zone_reach::default_line(before, now) {
+pub(crate) fn note(before: Option<usize>, now: usize, node: &settings::Node, revision: u64) {
+    if let Some(line) = settings::zone_reach::default_line(before, now) {
         tracing::info!(revision, zones = now, "{line}");
     }
     if now == 0 {
         return;
     }
-    for (setting, net) in config::zone_reach::uncovered(node) {
+    for (setting, net) in settings::zone_reach::uncovered(node) {
         tracing::warn!(
             revision,
             zones = now,
             %net,
             setting,
             "{}",
-            config::zone_reach::uncovered_words(setting, &net)
+            settings::zone_reach::uncovered_words(setting, &net)
         );
     }
 }
@@ -46,9 +46,9 @@ pub(crate) fn note(before: Option<usize>, now: usize, node: &config::Node, revis
 pub(crate) mod tests {
     use super::*;
 
-    fn server(text: &str) -> config::Server {
-        let raw: config::raw::Server = toml::from_str(text).expect("TOML");
-        config::Server::validate(raw, std::path::Path::new("server.toml")).expect("a server.toml")
+    fn server(text: &str) -> settings::Server {
+        let raw: settings::raw::Server = toml::from_str(text).expect("TOML");
+        settings::Server::validate(raw, std::path::Path::new("server.toml")).expect("a server.toml")
     }
 
     /// One zone of the operator, `home.example`, with the list `own` of `query_from` in its
@@ -82,27 +82,27 @@ pub(crate) mod tests {
     fn the_line_shows_while_a_zone_takes_the_default() {
         let none = zone::Zones::new(Vec::new(), zone::Served::Locally).expect("no zone");
         assert_eq!(
-            config::zone_reach::taking_default(&server(""), &zones(None)),
+            settings::zone_reach::taking_default(&server(""), &zones(None)),
             1
         );
         assert_eq!(
-            config::zone_reach::taking_default(&server(""), &zones(Some("0.0.0.0/0"))),
+            settings::zone_reach::taking_default(&server(""), &zones(Some("0.0.0.0/0"))),
             0
         );
-        assert_eq!(config::zone_reach::taking_default(&server(""), &none), 0);
+        assert_eq!(settings::zone_reach::taking_default(&server(""), &none), 0);
         for written in [
             "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
             "[zones]\nquery_from = [\"127.0.0.0/8\", \"::1\", \"10.0.0.0/8\", \"172.16.0.0/12\", \
              \"192.168.0.0/16\", \"169.254.0.0/16\", \"fe80::/10\", \"fc00::/7\"]\n",
         ] {
             assert_eq!(
-                config::zone_reach::taking_default(&server(written), &zones(None)),
+                settings::zone_reach::taking_default(&server(written), &zones(None)),
                 0,
                 "{written}"
             );
         }
-        assert!(config::zone_reach::default_line(None, 1).is_some());
-        assert!(config::zone_reach::default_line(None, 0).is_none());
+        assert!(settings::zone_reach::default_line(None, 1).is_some());
+        assert!(settings::zone_reach::default_line(None, 0).is_none());
     }
 
     /// What `run` logs at the level of info and above, with no colour and no timestamp.
@@ -182,9 +182,9 @@ pub(crate) mod tests {
         assert_eq!(logged(|| note(None, 0, &routed, 7)), "", "no zone takes it");
     }
 
-    pub(crate) fn node(text: &str) -> config::Node {
-        let raw: config::raw::Node = toml::from_str(text).expect("TOML");
-        config::Node::validate(raw, std::path::Path::new("node.toml")).expect("a node.toml")
+    pub(crate) fn node(text: &str) -> settings::Node {
+        let raw: settings::raw::Node = toml::from_str(text).expect("TOML");
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).expect("a node.toml")
     }
 
     /// A network of `allow_recursion` outside the default of `query_from` is named, with its
@@ -197,7 +197,7 @@ pub(crate) mod tests {
         let lists = "allow_recursion = [\"192.168.1.0/24\", \"2001:db8:1234::/48\", \"!192.168.1.128/25\"]\n\
                      encrypted_allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n";
         let named = |text: &str| -> Vec<(&str, String)> {
-            config::zone_reach::uncovered(&node(text))
+            settings::zone_reach::uncovered(&node(text))
                 .into_iter()
                 .map(|(setting, net)| (setting, net.to_string()))
                 .collect()
@@ -216,11 +216,11 @@ pub(crate) mod tests {
             "no encrypted listener reads the encrypted list"
         );
         assert!(
-            config::zone_reach::uncovered(&node("")).is_empty(),
+            settings::zone_reach::uncovered(&node("")).is_empty(),
             "the default lists"
         );
         assert!(
-            config::zone_reach::uncovered(&node("http_socket = true\n")).is_empty(),
+            settings::zone_reach::uncovered(&node("http_socket = true\n")).is_empty(),
             "the default lists with an encrypted listener"
         );
     }
@@ -230,14 +230,14 @@ pub(crate) mod tests {
     /// list in force. Break: log at every revision.
     #[test]
     fn a_revision_logs_only_a_turn_into_the_default() {
-        assert!(config::zone_reach::default_line(Some(0), 2).is_some());
+        assert!(settings::zone_reach::default_line(Some(0), 2).is_some());
         assert!(
-            config::zone_reach::default_line(Some(1), 2).is_some(),
+            settings::zone_reach::default_line(Some(1), 2).is_some(),
             "a rise"
         );
-        assert!(config::zone_reach::default_line(Some(2), 2).is_none());
-        assert!(config::zone_reach::default_line(Some(3), 2).is_none());
-        assert!(config::zone_reach::default_line(Some(2), 0).is_none());
+        assert!(settings::zone_reach::default_line(Some(2), 2).is_none());
+        assert!(settings::zone_reach::default_line(Some(3), 2).is_none());
+        assert!(settings::zone_reach::default_line(Some(2), 0).is_none());
         let world = pipeline::Settings {
             zones: std::sync::Arc::new(zones(None)),
             zone_query_from: vec![dns_proto::IpNet::parse("0.0.0.0/0").expect("a range")],
@@ -246,7 +246,7 @@ pub(crate) mod tests {
         assert_eq!(took_default(&world), 0);
         let default = pipeline::Settings {
             zones: std::sync::Arc::new(zones(None)),
-            zone_query_from: config::zone_defaults::ZoneDefaults::default()
+            zone_query_from: settings::zone_defaults::ZoneDefaults::default()
                 .query_from()
                 .to_vec(),
             ..pipeline::Settings::default()

@@ -477,13 +477,13 @@ pub(crate) async fn machine_lookup(host: String, port: u16) -> std::io::Result<V
 /// The file is read as the server reads it before its lock: a regular file, with no link followed
 /// and no pipe waited on. A file that does not read is a refusal, which says to name a server.
 pub(crate) fn default_server(config_root: &Path) -> Result<SocketAddr, String> {
-    let file = config_root.join(config::node::FILE);
+    let file = config_root.join(settings::node::FILE);
     if let Err(error) = std::fs::symlink_metadata(&file)
         && error.kind() == std::io::ErrorKind::NotFound
     {
         return Ok(FALLBACK);
     }
-    let node = config::Node::read_regular(&file)
+    let node = settings::Node::read_regular(&file)
         .map_err(|error| format!("{error}. Name the server with --server"))?;
     if node.listen().is_empty() {
         return Err(format!(

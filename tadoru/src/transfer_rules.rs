@@ -85,7 +85,7 @@ fn service_with(server: &str, own: &str) -> (tempfile::TempDir, DnsService) {
         .unwrap();
     }
     let config = config::load(&roots).unwrap();
-    let snapshot = config::Snapshot::new(
+    let snapshot = settings::Snapshot::new(
         1,
         config.node,
         config.server,
@@ -209,7 +209,7 @@ async fn the_query_from_of_zones_refuses_a_client_that_the_rule_allows() {
 /// in the test above.
 #[tokio::test]
 async fn the_shipped_server_toml_allows_nobody() {
-    let (_dir, service) = service_of(config::ConfigFile::Server.default_text());
+    let (_dir, service) = service_of(settings::ConfigFile::Server.default_text());
     for client in [A, B, "127.0.0.1", "::1"] {
         assert_eq!(
             verdict(&service, "open.example", client).await,

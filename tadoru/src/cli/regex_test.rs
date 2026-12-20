@@ -122,23 +122,23 @@ fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<Stri
     // The path under the config root rather than the bare file name. A `path` source is resolved
     // against the parent of the file it was named in, so a bare name points that at the current
     // directory. Found by review.
-    let blocking = match text(config::blocking::FILE) {
+    let blocking = match text(settings::blocking::FILE) {
         Some(text) => {
-            config::Blocking::from_text(&text, &roots.config.path.join(config::blocking::FILE))
+            settings::Blocking::from_text(&text, &roots.config.path.join(settings::blocking::FILE))
                 .map_err(|error| error.to_string())?
         }
-        None => config::Blocking::default(),
+        None => settings::Blocking::default(),
     };
-    let clients = match text(config::clients::FILE) {
+    let clients = match text(settings::clients::FILE) {
         Some(text) => {
-            config::clients::from_text(&text, &roots.config.path.join(config::clients::FILE))
+            settings::clients::from_text(&text, &roots.config.path.join(settings::clients::FILE))
                 .map_err(|error| error.to_string())?
         }
-        None => config::clients::Checked::default(),
+        None => settings::clients::Checked::default(),
     };
     // The same builder the validator runs, so the sets here are the sets the server holds. The
     // config root is the argument it names a refusal with, and nothing under it is read.
-    let per_group = config::patterns::compile(&roots.config.path, &blocking, &clients)
+    let per_group = settings::patterns::compile(&roots.config.path, &blocking, &clients)
         .map_err(|error| error.to_string())?;
 
     // The second line is said once, because the lines below are about the pattern rules and a
@@ -219,8 +219,8 @@ fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<Stri
 /// command holds.
 fn answer_for(
     rule: &blocklist::RegexRule,
-    group: &config::clients::GroupConfig,
-    blocking: &config::Blocking,
+    group: &settings::clients::GroupConfig,
+    blocking: &settings::Blocking,
     qtype: blocklist::RecordType,
 ) -> String {
     use blocklist::RecordType;

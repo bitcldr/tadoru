@@ -9,5 +9,5 @@ pub(crate) fn read_host_name(path: &std::path::Path) -> Option<String> {
 /// a control character or a long line reaches no answer of `GET /api/info`.
 pub(crate) fn host_name(text: &str) -> Option<String> {
     let name = text.trim();
-    config::node::is_node_name(name).then(|| name.to_string())
+    settings::node::is_node_name(name).then(|| name.to_string())
 }
