@@ -17847,7 +17847,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The primaries of a stub that learns its servers from them, or of a secondary zone that\ncopies its records from them, as `primaries` of `zone.toml` takes them: an address, with a\nport after it or without one for 53. One to eight. A stub takes `primaries` or `servers`,\nnot both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty\nlist.",
+            "description": "The primaries of a stub that learns its servers from them, or of a secondary zone that\ncopies its records from them, as `primaries` of `zone.toml` takes them: an address, with a\nport after it or without one for 53. One to eight. A secondary zone also takes encrypted\nentries, every entry or none: `tls://NAME[:PORT] (ADDRESS)` or `tls://ADDRESS[:PORT]`, and\nthe same with `quic://`, at port 853 where the entry names none. A stub takes `primaries`\nor `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not\neven an empty list.",
             "example": ["10.0.0.53"]
           },
           "serial": {
@@ -20415,7 +20415,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The primaries, in the order of `zone.toml`, each an address with its port, such as\n`10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not\nread, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4\naddress. A member of a secondary catalog zone shows the primaries in force: its own, else\nthose of its profile, of `[member]` or of its catalog."
+            "description": "The primaries, in the order of `zone.toml`, each an address with its port, such as\n`10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not\nread, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4\naddress. A zone that takes its copy over TLS or QUIC shows each entry in its written form,\nsuch as `tls://ns1.corp.example (10.0.0.53)` or `quic://[2001:db8::53]:8853`, also where\nits `zone.toml` did not read. A member of a secondary catalog zone shows the primaries in\nforce: its own, else those of its profile, of `[member]` or of its catalog."
           },
           "running": {
             "type": "boolean",
@@ -20434,7 +20434,7 @@
             "items": {
               "$ref": "#/components/schemas/ForwardRuleRow"
             },
-            "description": "The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose\nsigned updates the zone forwards to its primaries. `null` where the file names none, and an\nempty list where it writes `forward = []`; either way the zone forwards no update. A member\nof a secondary catalog zone shows the rules of its own file. This build reads and checks the\nrules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not\ntake this key. `null` for the local root."
+            "description": "The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose\nsigned updates the zone forwards to its primaries. `null` where the file names none, and an\nempty list where it writes `forward = []`; either way the zone forwards no update. A member\nof a secondary catalog zone shows the rules of its own file. A signed update that a rule\ntakes goes to plain primaries. A zone whose primaries are encrypted, over TLS or QUIC alone,\nforwards no update, and answers each one as a zone with no forward does.\n`PATCH /api/zones/{id}` does not take this key. `null` for the local root."
           },
           "verification": {
             "$ref": "#/components/schemas/ZonemdVerificationRow",
@@ -22544,13 +22544,13 @@
             "items": {
               "type": "string"
             },
-            "description": "The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each\nthe SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44\ncharacters. A request matches where it comes over TLS or QUIC with a certificate whose key\nis one of them, so a rule with it needs an encrypted channel whatever `encrypted` says. In\nthis build no transfer runs over TLS or QUIC yet, and no listener asks for a certificate,\nso a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and\n`[[group.transfer.allow]]` of a secondary catalog zone refuse it.",
+            "description": "The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each\nthe SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44\ncharacters. A request matches where it comes over TLS or QUIC with a certificate whose key\nis one of them, so a rule with it needs an encrypted channel whatever `encrypted` says.\nWhile a rule names a pin, the listeners of DNS over TLS and DNS over QUIC ask each client\nfor a certificate. In this build, `[[member.transfer.allow]]` and\n`[[group.transfer.allow]]` of a secondary catalog zone refuse it.",
             "maxItems": 8,
             "minItems": 1
           },
           "encrypted": {
             "type": ["boolean", "null"],
-            "description": "`true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`\nby default, which takes any channel, and a block that a route writes leaves it out at\n`false`. It is never a rule alone: a rule with it names `from`,\n`key` or `client_certificate` too. In this build no transfer runs over TLS or QUIC yet, so\na rule with it allows nobody. In this build, `[[member.transfer.allow]]` and\n`[[group.transfer.allow]]` of a secondary catalog zone refuse it.",
+            "description": "`true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`\nby default, which takes any channel, and a block that a route writes leaves it out at\n`false`. It is never a rule alone: a rule with it names `from`,\n`key` or `client_certificate` too. In this build, `[[member.transfer.allow]]` and\n`[[group.transfer.allow]]` of a secondary catalog zone refuse it.",
             "default": false
           },
           "from": {
@@ -22598,11 +22598,11 @@
             "items": {
               "type": "string"
             },
-            "description": "The pins of the client certificates that the rule takes, in the order of the file: 1 to 8,\neach the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64.\nAbsent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted`\nsays, so in this build it allows nobody."
+            "description": "The pins of the client certificates that the rule takes, in the order of the file: 1 to 8,\neach the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64.\nAbsent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted`\nsays."
           },
           "encrypted": {
             "type": "boolean",
-            "description": "Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always\npresent. In this build no transfer runs over TLS or QUIC yet, so a rule with `true` allows\nnobody."
+            "description": "Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always\npresent."
           },
           "from": {
             "type": "array",
@@ -23141,6 +23141,7 @@
           "forward_held_key",
           "transfer_mixed_channels",
           "transfer_unproven_client",
+          "transfer_plain_copy",
           "transfer_no_encrypted_listener",
           "zone_reach_default",
           "zone_reach_uncovered",
@@ -23350,7 +23351,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ZoneTransfer",
-                "description": "Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`\nrules, written after every other key of `[zones]`. No rule by default, so no address can\ntransfer a zone, loopback included. A client also needs to be inside `query_from`. A\ntransfer goes over plain TCP alone."
+                "description": "Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`\nrules, written after every other key of `[zones]`. No rule by default, so no address can\ntransfer a zone, loopback included. A client also needs to be inside `query_from`. A\ntransfer goes over plain TCP, DNS over TLS on TLS 1.3, or DNS over QUIC."
               },
               {
                 "type": "null"

@@ -4484,9 +4484,11 @@ export type NewZone = {
     /**
      * The primaries of a stub that learns its servers from them, or of a secondary zone that
      * copies its records from them, as `primaries` of `zone.toml` takes them: an address, with a
-     * port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`,
-     * not both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty
-     * list.
+     * port after it or without one for 53. One to eight. A secondary zone also takes encrypted
+     * entries, every entry or none: `tls://NAME[:PORT] (ADDRESS)` or `tls://ADDRESS[:PORT]`, and
+     * the same with `quic://`, at port 853 where the entry names none. A stub takes `primaries`
+     * or `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not
+     * even an empty list.
      */
     primaries?: Array<string> | null;
     serial?: SerialScheme | null;
@@ -6902,8 +6904,10 @@ export type SecondaryRow = {
      * The primaries, in the order of `zone.toml`, each an address with its port, such as
      * `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not
      * read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4
-     * address. A member of a secondary catalog zone shows the primaries in force: its own, else
-     * those of its profile, of `[member]` or of its catalog.
+     * address. A zone that takes its copy over TLS or QUIC shows each entry in its written form,
+     * such as `tls://ns1.corp.example (10.0.0.53)` or `quic://[2001:db8::53]:8853`, also where
+     * its `zone.toml` did not read. A member of a secondary catalog zone shows the primaries in
+     * force: its own, else those of its profile, of `[member]` or of its catalog.
      */
     primaries: Array<string>;
     /**
@@ -6925,9 +6929,10 @@ export type SecondaryRow = {
      * The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose
      * signed updates the zone forwards to its primaries. `null` where the file names none, and an
      * empty list where it writes `forward = []`; either way the zone forwards no update. A member
-     * of a secondary catalog zone shows the rules of its own file. This build reads and checks the
-     * rules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not
-     * take this key. `null` for the local root.
+     * of a secondary catalog zone shows the rules of its own file. A signed update that a rule
+     * takes goes to plain primaries. A zone whose primaries are encrypted, over TLS or QUIC alone,
+     * forwards no update, and answers each one as a zone with no forward does.
+     * `PATCH /api/zones/{id}` does not take this key. `null` for the local root.
      */
     update_forward: Array<ForwardRuleRow> | null;
     /**
@@ -8966,9 +8971,9 @@ export type TransferAllow = {
      * The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each
      * the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44
      * characters. A request matches where it comes over TLS or QUIC with a certificate whose key
-     * is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says. In
-     * this build no transfer runs over TLS or QUIC yet, and no listener asks for a certificate,
-     * so a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+     * is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says.
+     * While a rule names a pin, the listeners of DNS over TLS and DNS over QUIC ask each client
+     * for a certificate. In this build, `[[member.transfer.allow]]` and
      * `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
      */
     client_certificate?: Array<string> | null;
@@ -8976,8 +8981,7 @@ export type TransferAllow = {
      * `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`
      * by default, which takes any channel, and a block that a route writes leaves it out at
      * `false`. It is never a rule alone: a rule with it names `from`,
-     * `key` or `client_certificate` too. In this build no transfer runs over TLS or QUIC yet, so
-     * a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+     * `key` or `client_certificate` too. In this build, `[[member.transfer.allow]]` and
      * `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
      */
     encrypted?: boolean | null;
@@ -9023,13 +9027,12 @@ export type TransferRuleRow = {
      * The pins of the client certificates that the rule takes, in the order of the file: 1 to 8,
      * each the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64.
      * Absent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted`
-     * says, so in this build it allows nobody.
+     * says.
      */
     client_certificate?: Array<string>;
     /**
      * Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always
-     * present. In this build no transfer runs over TLS or QUIC yet, so a rule with `true` allows
-     * nobody.
+     * present.
      */
     encrypted: boolean;
     /**
@@ -9433,7 +9436,7 @@ export type ValidationState = 'unchecked' | 'secure' | 'insecure' | 'bogus' | 'i
  * that take the default of `query_from` and of the exposures of the node, and one for the entry
  * that counts the warnings past the cap.
  */
-export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'transfer_unheld_primary_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'catalog_unsigned' | 'catalog_members_unsigned' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'transfer_mixed_channels' | 'transfer_unproven_client' | 'transfer_no_encrypted_listener' | 'zone_reach_default' | 'zone_reach_uncovered' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
+export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'transfer_unheld_primary_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'catalog_unsigned' | 'catalog_members_unsigned' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'transfer_mixed_channels' | 'transfer_unproven_client' | 'transfer_plain_copy' | 'transfer_no_encrypted_listener' | 'zone_reach_default' | 'zone_reach_uncovered' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
 
 /**
  * The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`
