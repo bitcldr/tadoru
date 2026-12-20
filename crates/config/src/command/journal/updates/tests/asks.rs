@@ -587,7 +587,7 @@ fn an_update_runs_the_zones_hook_alone() {
         let zone_commits = Arc::clone(&zone_commits);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_: &crate::Snapshot| {
+            .with_commit(Box::new(move |_: &settings::Snapshot| {
                 commits.fetch_add(1, Ordering::SeqCst);
             }))
             .with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
@@ -897,7 +897,7 @@ fn measure_step_three() {
     let checks: Vec<_> = (0..RUNS)
         .map(|_| {
             let (took, checked) = timed(|| {
-                crate::cross_file::check(
+                settings::cross_file::check(
                     &million.manager.roots.config.path,
                     &published.blocking,
                     &published.clients,

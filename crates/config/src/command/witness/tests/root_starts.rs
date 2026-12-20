@@ -13,8 +13,9 @@ use super::copies::*;
 use super::root_loads::*;
 use super::*;
 use crate::command::CommandError;
-use crate::command::copies::root::{RootAside, RootUse};
+use crate::command::copies::root::RootAside;
 use crate::command::copies::{LoadRefused, hooks};
+use settings::local_root_state::RootUse;
 
 /// The mark of a copy that a load verified.
 pub(super) const VERIFIED: CopyMark = CopyMark::Verified {
@@ -511,7 +512,7 @@ fn filler(hosts: usize) -> zone::Zone {
 fn start_root_between(
     dir: &tempfile::TempDir,
     now: i64,
-    between: impl FnOnce(&mut crate::Unserved),
+    between: impl FnOnce(&mut settings::Unserved),
 ) -> (ConfigManager, Arc<Live>) {
     let (manager, live) = opened_with(dir, now, |manager| manager);
     let running = manager.generations.current().unwrap().unwrap();

@@ -104,10 +104,10 @@ pub(crate) fn as_older_build<T>(body: impl FnOnce() -> T) -> T {
     struct Off;
     impl Drop for Off {
         fn drop(&mut self) {
-            crate::take_onion_as_an_older_build_for_tests(false);
+            settings::take_onion_as_an_older_build_for_tests(false);
         }
     }
-    crate::take_onion_as_an_older_build_for_tests(true);
+    settings::take_onion_as_an_older_build_for_tests(true);
     let _off = Off;
     body()
 }

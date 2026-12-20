@@ -12,7 +12,7 @@ use dns_proto::Serial;
 #[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
 use super::*;
-use crate::error::Rule;
+use settings::error::Rule;
 use zone::journal::Noted;
 
 /// 2027-01-15T08:00:00Z, the time of the checks of these tests.

@@ -257,14 +257,16 @@ fn started(
     let refuses = Arc::clone(refusing);
     let manager = ConfigManager::open(&roots)
         .unwrap()
-        .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
-            match refuses.load(std::sync::atomic::Ordering::SeqCst) {
+        .with_preflight(Box::new(
+            move |_snapshot: &settings::Snapshot| match refuses
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 true => Err(crate::MachineRefusal::Bind(
                     crate::command::SettingRefusal::new("listen", "the port is in use"),
                 )),
                 false => Ok(()),
-            }
-        }));
+            },
+        ));
     manager.recover(50).unwrap();
     Arc::new(manager)
 }
@@ -2027,7 +2029,7 @@ fn a_refused_edit_gives_no_warning_of_its_serial() {
     let manager = Arc::new(
         ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
+            .with_preflight(Box::new(move |_snapshot: &settings::Snapshot| {
                 if failing.load(std::sync::atomic::Ordering::SeqCst) {
                     Err(crate::MachineRefusal::Bind(
                         crate::command::SettingRefusal::new("listen", "refused for a test"),
@@ -2895,11 +2897,11 @@ fn a_damaged_file_is_logged_once_per_revision() {
     }
     let damaged = [(
         PathBuf::from("server.toml"),
-        crate::error::Logged::new(String::new()),
+        settings::error::Logged::new(String::new()),
     )];
     assert_eq!(
         reconciler.first_seen(1, &damaged),
-        Vec::<&(PathBuf, crate::error::Logged)>::new(),
+        Vec::<&(PathBuf, settings::error::Logged)>::new(),
         "the passes did not note it as logged"
     );
     assert_eq!(

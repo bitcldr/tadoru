@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use dns_proto::Name;
 
 use super::*;
-use crate::raw;
-use crate::zones::{directory_allowed, overrides_of, placement_of, validate_meta};
+use settings::raw;
+use settings::zones::{directory_allowed, overrides_of, placement_of, validate_meta};
 
 const META_TEXT: &str = "name = \"home.arpa\"\nkind = \"primary\"\n";
 const RECORDS_TEXT: &str = "$TTL 300\n\
@@ -297,7 +297,7 @@ fn a_zone_file_past_the_size_bound_is_refused_on_both_paths() {
     std::fs::create_dir_all(&directory).expect("the zone directory");
     std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
     let mut records = String::from(RECORDS_TEXT);
-    while records.len() as u64 <= crate::MAX_ZONE_FILE_BYTES {
+    while records.len() as u64 <= settings::MAX_ZONE_FILE_BYTES {
         records.push_str("; a comment nobody reads\n");
     }
     std::fs::write(directory.join(RECORDS), &records).expect("a large records file");
@@ -306,14 +306,14 @@ fn a_zone_file_past_the_size_bound_is_refused_on_both_paths() {
     assert!(
         refused
             .to_string()
-            .contains(&crate::MAX_ZONE_FILE_BYTES.to_string()),
+            .contains(&settings::MAX_ZONE_FILE_BYTES.to_string()),
         "{refused}"
     );
     let refused = check_one(&directory).expect_err("a records file past the bound");
     assert!(
         refused
             .to_string()
-            .contains(&crate::MAX_ZONE_FILE_BYTES.to_string()),
+            .contains(&settings::MAX_ZONE_FILE_BYTES.to_string()),
         "{refused}"
     );
 }
@@ -326,22 +326,22 @@ fn a_zone_toml_keeps_the_bound_of_a_configuration_file() {
     let directory = root.path().join(DIR).join("home-arpa");
     std::fs::create_dir_all(&directory).expect("the zone directory");
     let mut meta = String::from(META_TEXT);
-    while meta.len() as u64 <= crate::MAX_FILE_BYTES {
+    while meta.len() as u64 <= settings::MAX_FILE_BYTES {
         meta.push_str("# a comment nobody reads\n");
     }
     std::fs::write(directory.join(META), &meta).expect("a large metadata file");
     std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-    let limit = crate::MAX_FILE_BYTES.to_string();
+    let limit = settings::MAX_FILE_BYTES.to_string();
     let refused = check_one(&directory).expect_err("a zone.toml past its bound");
     assert!(refused.to_string().contains(&limit), "{refused}");
     let refused = read(root.path(), Served::Upstream).expect_err("a zone.toml past its bound");
     assert!(refused.to_string().contains(&limit), "{refused}");
     let meta_path = Path::new("zones/home-arpa/zone.toml");
-    assert_eq!(crate::max_bytes_of(meta_path), crate::MAX_FILE_BYTES);
+    assert_eq!(settings::max_bytes_of(meta_path), settings::MAX_FILE_BYTES);
     let records_path = Path::new("zones/home-arpa/records.zone");
     assert_eq!(
-        crate::max_bytes_of(records_path),
-        crate::MAX_ZONE_FILE_BYTES
+        settings::max_bytes_of(records_path),
+        settings::MAX_ZONE_FILE_BYTES
     );
 }
 
@@ -379,7 +379,7 @@ fn written(root: &Path) -> Result<(), ConfigError> {
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
-    crate::check_set(root, &pairs)
+    settings::check_set(root, &pairs)
 }
 
 /// A zone directory this build writes, for a test that then breaks the tree around it.
@@ -517,7 +517,7 @@ fn a_zone_read_carries_its_policy() {
     assert_eq!(held.policy().map(|policy| policy.rules().len()), Some(1));
 
     let empty = format!("{META_TEXT}[update]\nallow = []\n");
-    let refused = crate::check_file(&directory.join(META), &empty).unwrap_err();
+    let refused = settings::check_file(&directory.join(META), &empty).unwrap_err();
     assert_eq!(refused.setting.as_deref(), Some("update.allow"));
 }
 
@@ -665,7 +665,7 @@ fn a_member_reads_alone() {
     std::fs::write(directory.join(META), MEMBER_TEXT).unwrap();
     check_one(&directory).expect("a member alone");
     let meta = checked(MEMBER_TEXT).expect("a member");
-    let crate::zones::ZoneKind::Secondary(read) = meta.kind() else {
+    let settings::zones::ZoneKind::Secondary(read) = meta.kind() else {
         panic!("not a secondary");
     };
     assert_eq!(read.primaries(), None);
@@ -677,7 +677,7 @@ const MEMBER_TEXT: &str = "name = \"shop.partner.example\"\nkind = \"secondary\"
                            member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n";
 
 /// The text `text`, checked as a `zone.toml`.
-fn checked(text: &str) -> Result<crate::zones::ZoneMeta, ConfigError> {
+fn checked(text: &str) -> Result<settings::zones::ZoneMeta, ConfigError> {
     let raw: raw::Zone = toml::from_str(text).expect("a zone.toml that parses");
     validate_meta(&raw, Path::new(META))
 }

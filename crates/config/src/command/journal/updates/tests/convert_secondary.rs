@@ -11,7 +11,7 @@ use super::secondaries::SECONDARY;
 use super::stub_patch::{Trace, create, empty, leave, running, submitted};
 use super::*;
 use crate::command::convert::{ConvertLists, Target, convert_lists};
-use crate::error::Rule;
+use settings::error::Rule;
 
 /// The target of a secondary that copies from 192.0.2.53.
 fn secondary_target() -> Target {
@@ -543,7 +543,7 @@ fn a_primary_made_a_secondary_writes_no_zonemd_and_takes_zones() {
         &manager,
         "zones",
         Payload::ReplaceFile {
-            path: crate::server::FILE.into(),
+            path: settings::server::FILE.into(),
             content: String::from("[zones]\nzonemd = \"require\"\n"),
         },
         150,
@@ -558,7 +558,7 @@ fn a_primary_made_a_secondary_writes_no_zonemd_and_takes_zones() {
     let meta = meta_of(&manager);
     assert!(!meta.contains_key("zonemd"), "{meta:?}");
     let snapshot = manager.snapshot_of(running(&manager)).unwrap();
-    let held = crate::zones::secondaries_in_set(
+    let held = settings::zones::secondaries_in_set(
         &manager.roots.config.path,
         &manager.files_of(running(&manager)).unwrap(),
         snapshot.server.zone_defaults(),
@@ -569,7 +569,7 @@ fn a_primary_made_a_secondary_writes_no_zonemd_and_takes_zones() {
         .find(|secondary| secondary.id() == &example_test())
         .expect("the secondary");
     assert_eq!(secondary.written_zonemd(), None);
-    assert_eq!(secondary.zonemd(), crate::zones::ZonemdPolicy::Require);
+    assert_eq!(secondary.zonemd(), settings::zones::ZonemdPolicy::Require);
 }
 
 /// A secondary that writes `zonemd` converts to each stub without it, and `dropped` names it.

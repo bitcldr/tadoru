@@ -68,13 +68,14 @@ fn is_secondary(live: &Live, id: &str) -> bool {
 }
 
 /// What the row of command `name` says that it changed, by file.
-fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, crate::changes::Change)> {
+fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, settings::changes::Change)> {
     let recorded = manager
         .control
         .get(&crate::command::tests::id(name))
         .unwrap()
         .unwrap();
-    let changes = crate::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
+    let changes =
+        settings::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
     changes
         .files
         .into_iter()
@@ -127,7 +128,7 @@ fn a_promotion_that_the_gate_judges_same_moves_nothing() {
     assert!(
         changed.contains(&(
             String::from("zones/copy-test/records.zone"),
-            crate::changes::Change::Added
+            settings::changes::Change::Added
         )),
         "{changed:?}"
     );
@@ -401,7 +402,11 @@ fn a_promotion_moves_to_a_new_id_under_a_trace() {
     );
     match &refused {
         Err(CommandError::Invalid(error)) => {
-            assert_eq!(error.rule, Some(crate::error::Rule::ZoneJournal), "{error}");
+            assert_eq!(
+                error.rule,
+                Some(settings::error::Rule::ZoneJournal),
+                "{error}"
+            );
         }
         other => panic!("not the refusal of a journal: {other:?}"),
     }

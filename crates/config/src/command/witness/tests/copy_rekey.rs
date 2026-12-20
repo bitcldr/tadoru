@@ -206,7 +206,7 @@ fn a_copy_that_the_key_signed_keeps_the_witness_rules_after_a_restart() {
         from: primary(),
         at: at(NOW + 520),
         ask: ask(&manager, &live, Some(KEY)),
-        zonemd: crate::zones::ZonemdPolicy::Verify,
+        zonemd: settings::zones::ZonemdPolicy::Verify,
     };
     manager
         .zones()
@@ -236,7 +236,7 @@ fn a_check_of_an_unproven_copy_moves_no_deadline() {
             from: primary(),
             at: at(now),
             ask: ask(manager, &live, key),
-            zonemd: crate::zones::ZonemdPolicy::Verify,
+            zonemd: settings::zones::ZonemdPolicy::Verify,
         };
         manager.zones().checked_asked(&copy_id(), &ask, now)
     };
@@ -412,7 +412,7 @@ fn a_line_of_another_key_leaves_the_copy_unproven() {
         from: primary(),
         at: at(NOW + 510),
         ask: ask(&manager, &live, Some(KEY)),
-        zonemd: crate::zones::ZonemdPolicy::Verify,
+        zonemd: settings::zones::ZonemdPolicy::Verify,
     };
     let refused = manager.zones().checked_asked(&copy_id(), &check, NOW + 510);
     assert!(
@@ -426,7 +426,7 @@ fn a_line_of_another_key_leaves_the_copy_unproven() {
 fn crashed_rekey(
     copy: (zone::copy::Copy, CopyTransfer),
     now: i64,
-    between: impl FnOnce(&mut crate::Unserved),
+    between: impl FnOnce(&mut settings::Unserved),
 ) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = keyed_after_unsigned_copies();
     crate::command::copies::hooks::crash_next_load_after(

@@ -156,7 +156,7 @@ fn an_update_publishes_a_held_zone_by_its_arc() {
         .submit_update(command("e1", add("a", 1)), 300);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let after = live.snapshot();
-    let zone = |snapshot: &crate::live::Snapshot, id: zone::ZoneId| {
+    let zone = |snapshot: &settings::live::Snapshot, id: zone::ZoneId| {
         let held = snapshot.zones.iter().find(|zone| *zone.id() == id);
         std::ptr::from_ref(held.expect("the zone is held"))
     };
@@ -482,7 +482,7 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
     // the start.
     let running = manager.generations.current().unwrap().unwrap();
     let mut narrow = manager.snapshot_of(running).unwrap();
-    narrow.node = crate::node::Node::default();
+    narrow.node = settings::node::Node::default();
     let refused = manager
         .zones()
         .replay_and_publish(narrow, |_| Ok::<(), CommandError>(()))

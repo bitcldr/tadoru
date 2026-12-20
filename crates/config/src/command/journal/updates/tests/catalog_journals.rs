@@ -129,7 +129,7 @@ fn the_barrier_of_a_catalog_answers_its_kind() {
 fn a_challenge_has_no_place_in_a_catalog() {
     let (dir, manager, live) = catalog();
     let node = Payload::ReplaceFile {
-        path: std::path::PathBuf::from(crate::node::FILE),
+        path: std::path::PathBuf::from(settings::node::FILE),
         content: "tls_listen = [\"192.0.2.1:8853\"]\nacme_terms_agreed = true\n\
                   acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
             .into(),
@@ -148,21 +148,21 @@ fn a_challenge_has_no_place_in_a_catalog() {
     // its own refusal there).
     let snapshot = live.load();
     let preflight = |zones| {
-        crate::cross_file::acme_dns01_with(
+        settings::cross_file::acme_dns01_with(
             std::path::Path::new("config"),
             &snapshot.server,
             &snapshot.node,
             zones,
         )
     };
-    let refused = preflight(crate::cross_file::Dns01Zones::of(&snapshot))
+    let refused = preflight(settings::cross_file::Dns01Zones::of(&snapshot))
         .expect_err("a name placed in a catalog");
     assert_eq!(refused.setting.as_deref(), Some("acme_names"));
     assert!(
         refused.to_string().contains("is a catalog zone"),
         "{refused}"
     );
-    let control = preflight(crate::cross_file::Dns01Zones::alone(&snapshot.zones));
+    let control = preflight(settings::cross_file::Dns01Zones::alone(&snapshot.zones));
     assert!(
         control
             .as_ref()

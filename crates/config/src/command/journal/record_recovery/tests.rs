@@ -23,7 +23,7 @@ use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, generation, journal, note, other_command,
     restarted_recovered, restarted_with, serving,
 };
-use crate::live::Live;
+use settings::live::Live;
 use zone_store::journal::{Journal, new_id};
 
 mod held_place;

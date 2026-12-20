@@ -13,7 +13,7 @@ use crate::command::journal::updates::tests::generation;
 use crate::command::tests::{manager, roots_of};
 use crate::command::witness::lists::tests::logged_debug;
 use crate::command::{CommandError, ConfigManager, DifferenceLists as Lists, Payload, Replayed};
-use crate::live::Live;
+use settings::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 /// The line that the gate logs for a catalog zone that its build moved.
@@ -168,7 +168,7 @@ fn served(live: &Live) -> (u32, Option<String>) {
 
 /// The seconds since 1970 now.
 fn seconds() -> u32 {
-    crate::zones::serial_without_row().value()
+    settings::zones::serial_without_row().value()
 }
 
 /// A start whose revision gives the records of the row serves at the serial of the row and writes

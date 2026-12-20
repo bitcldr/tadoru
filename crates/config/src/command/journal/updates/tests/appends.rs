@@ -209,7 +209,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
         let armed = Arc::clone(&armed);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_: &crate::Snapshot| {
+            .with_commit(Box::new(move |_: &settings::Snapshot| {
                 if armed.swap(false, Ordering::SeqCst) {
                     panic!("a commit hook that fails once");
                 }

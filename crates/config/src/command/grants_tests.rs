@@ -16,7 +16,7 @@ fn write(manager: &ConfigManager, name: &str, text: &str, at: i64) -> u64 {
         .revision
 }
 
-fn private_ids(grants: &crate::grants::Grants) -> Vec<String> {
+fn private_ids(grants: &settings::grants::Grants) -> Vec<String> {
     grants
         .private()
         .iter()

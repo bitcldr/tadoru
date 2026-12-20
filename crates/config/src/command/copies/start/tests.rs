@@ -9,7 +9,7 @@ use zone::{Served, Zone, ZoneId, Zones};
 
 use super::{Fate, Read, Refusal, holder_of};
 use crate::command::copies::HeldCopy;
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 fn name(text: &str) -> dns_proto::Name<'static> {
     dns_proto::Name::from_text(text).unwrap()
@@ -68,7 +68,7 @@ fn a_check_across_the_files_names_a_copy_by_its_directory_alone() {
         Served::Locally,
     )
     .unwrap();
-    let server = refused(&root.join(crate::server::FILE));
+    let server = refused(&root.join(settings::server::FILE));
     assert_eq!(server.names(&copies, &base, root), None);
     let own = refused(&root.join(crate::ZONES_DIR).join("config").join("zone.toml"));
     assert_eq!(own.names(&copies, &base, root), Some(1));

@@ -30,7 +30,7 @@ fn write(
 }
 
 /// The refusal of the configuration in `answer`.
-fn refusal(answer: Result<u64, CommandError>) -> crate::error::ConfigError {
+fn refusal(answer: Result<u64, CommandError>) -> settings::error::ConfigError {
     match answer {
         Err(CommandError::Invalid(error)) => error,
         other => panic!("not a refusal of the configuration: {other:?}"),

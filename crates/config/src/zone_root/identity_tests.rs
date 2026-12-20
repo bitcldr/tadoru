@@ -36,18 +36,18 @@ fn the_revision_in_force_says_whether_it_shows_the_identity() {
     };
     let published = |revision: u64, lines: &str| {
         let text = secondary(&["tls://192.0.2.53"], lines);
-        let raw: crate::raw::Zone = toml::from_str(&text).unwrap();
+        let raw: settings::raw::Zone = toml::from_str(&text).unwrap();
         let meta = zones::validate_meta(&raw, Path::new("zone.toml")).unwrap();
         let zones::ZoneKind::Secondary(secondary) = meta.kind() else {
             panic!("a secondary");
         };
         let encrypted = secondary.channel().encrypted().unwrap().clone();
-        crate::Snapshot::new(
+        settings::Snapshot::new(
             revision,
-            crate::Node::default(),
-            crate::Server::default(),
-            crate::Blocking::default(),
-            crate::clients::Checked::default(),
+            settings::Node::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::new(zone::Zones::default()),
         )

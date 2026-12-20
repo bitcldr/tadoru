@@ -18,7 +18,7 @@ use crate::command::tests::roots_of;
 use crate::command::tests::{id, manager};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 #[cfg(debug_assertions)]
-use crate::live::Live;
+use settings::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 const CATALOG: &str = "name = \"catalog.invalid\"\nkind = \"catalog\"\n";
@@ -351,7 +351,7 @@ fn a_start_stops_a_catalog_over_a_journal() {
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     drop(manager);
     trace_under(&dir, "catalog");
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
@@ -405,7 +405,7 @@ fn a_stopped_catalog_keeps_its_members_in_the_snapshot() {
     .unwrap();
     drop(manager);
     trace_under(&dir, "catalog");
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
@@ -457,8 +457,8 @@ fn a_restored_revision_takes_the_rows_of_the_restore() {
     let rows = |apex: &dns_proto::Name<'_>| row(apex);
     let restored = crate::command::snapshot_in(&directory, &roots, revision, &rows).unwrap();
     assert_eq!(serial_in(&restored.zones.check().unwrap()), Some(9));
-    let none =
-        crate::command::snapshot_in(&directory, &roots, revision, &crate::zones::no_row).unwrap();
+    let none = crate::command::snapshot_in(&directory, &roots, revision, &settings::zones::no_row)
+        .unwrap();
     let seconds = serial_in(&none.zones.check().unwrap()).unwrap();
     assert!(seconds > 1_700_000_000, "{seconds}");
 }
@@ -524,7 +524,7 @@ fn the_words_of_a_catalog_over_a_trace_follow_the_trace() {
 #[test]
 fn a_generation_stops_a_catalog_over_a_place_that_does_not_read() {
     let (dir, manager) = manager();
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = manager.with_live(std::sync::Arc::clone(&live));
     write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     let place = dir

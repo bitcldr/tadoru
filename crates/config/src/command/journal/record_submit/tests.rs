@@ -2288,7 +2288,7 @@ fn a_failure_of_the_engine_is_stored_or_answered() {
 #[test]
 fn the_settings_of_a_change_come_from_its_zone_first() {
     let (_dir, manager, live) = serving();
-    let settings = |live: &crate::live::Live| {
+    let settings = |live: &settings::live::Live| {
         let snapshot = live.snapshot();
         let zone = snapshot
             .zones
@@ -2410,7 +2410,7 @@ fn a_change_plans_with_the_settings_of_its_zone() {
 fn an_ns_add_takes_the_most_specific_key() {
     let (dir, manager, live) = serving();
     // Each key adds a delegation and an address of its own, so each change acts.
-    let landed_at = |manager: &ConfigManager, live: &crate::live::Live, key: &str, now: i64| {
+    let landed_at = |manager: &ConfigManager, live: &settings::live::Live, key: &str, now: i64| {
         let cut = format!("d-{key}.example.test.");
         let host = format!("a-{key}.example.test.");
         let add = |owner: &str, rdata: RData<'static>, text: String| zone::Sent {
@@ -2859,7 +2859,7 @@ fn started(
     dir: &tempfile::TempDir,
 ) -> (
     ConfigManager,
-    std::sync::Arc<crate::live::Live>,
+    std::sync::Arc<settings::live::Live>,
     crate::command::Recovered,
 ) {
     let (manager, live, _replayed) = crate::command::journal::updates::tests::restarted(dir);
@@ -3227,7 +3227,7 @@ fn an_owed_zone_stays_unsettled_through_generations() {
                 manager.head(&id)
             );
         });
-    let held = |manager: &ConfigManager, live: &crate::live::Live| {
+    let held = |manager: &ConfigManager, live: &settings::live::Live| {
         assert!(
             matches!(manager.head(&id), Some(Head::Unsettled { .. })),
             "{:?}",

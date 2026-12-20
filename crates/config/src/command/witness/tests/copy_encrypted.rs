@@ -137,9 +137,9 @@ fn the_read_follows_the_revision_and_each_form() {
         let text = format!(
             "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [{primaries}]\n{lines}"
         );
-        let raw: crate::raw::Zone = toml::from_str(&text).unwrap();
-        let meta = crate::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
-        let crate::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
+        let raw: settings::raw::Zone = toml::from_str(&text).unwrap();
+        let meta = settings::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
+        let settings::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
             panic!("a secondary");
         };
         secondary.channel().encrypted().unwrap().clone()

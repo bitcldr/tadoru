@@ -2,7 +2,7 @@
 
 use tadoru_core::zone_folder::DIR;
 
-use crate::zones::META;
+use settings::zones::META;
 
 /// A member with its own encrypted list never comes to be, so a catalog that gives it a new label,
 /// or removes it and lists it again, never makes it again over plain DNS. Each path of a revision

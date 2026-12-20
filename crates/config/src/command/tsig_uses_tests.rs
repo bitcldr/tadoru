@@ -7,8 +7,9 @@ use std::sync::Arc;
 use dns_proto::Name;
 
 use super::tests::{command, manager};
+use crate::Payload;
 use crate::tsig_uses::{KeyRole, KeyUse, KeyUses};
-use crate::{Live, Payload};
+use settings::Live;
 
 /// A file of `path` with `content`, created.
 fn created(path: &str, content: &str) -> Payload {

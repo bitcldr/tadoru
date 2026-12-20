@@ -467,7 +467,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
     let (_dir, manager, _live) = serving();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let failing = Arc::clone(&fail);
-    let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
+    let manager = manager.with_preflight(Box::new(move |_: &settings::Snapshot| {
         if failing.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new("listen", "a preflight that fails once"),
@@ -961,7 +961,7 @@ fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_preflight(Box::new(|_: &crate::Snapshot| {
+        .with_preflight(Box::new(|_: &settings::Snapshot| {
             Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new("listen", "no listener binds here"),
             ))
@@ -1404,7 +1404,7 @@ fn a_tick_that_panics_leaves_its_zone_due() {
     let (_dir, manager, _live) = serving();
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let panicking = Arc::clone(&armed);
-    let manager = manager.with_commit(Box::new(move |_: &crate::Snapshot| {
+    let manager = manager.with_commit(Box::new(move |_: &settings::Snapshot| {
         if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
             panic!("a commit hook that panics once");
         }

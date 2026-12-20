@@ -212,7 +212,7 @@ fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
         let armed = Arc::clone(&armed);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_: &crate::Snapshot| {
+            .with_commit(Box::new(move |_: &settings::Snapshot| {
                 if armed.swap(false, Ordering::SeqCst) {
                     panic!("a commit hook that fails once");
                 }

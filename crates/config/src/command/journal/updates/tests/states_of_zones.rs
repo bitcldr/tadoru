@@ -181,9 +181,9 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     assert!(matches!(head, Some(Head::At { .. })), "{head:?}");
     let mut snapshot = manager.snapshot_of(published).unwrap();
     let forward = "[[forward]]\nsuffix = \"x.other.test\"\nto = [\"192.0.2.53\"]\n";
-    let raw: crate::raw::Server = toml::from_str(forward).unwrap();
-    let path = std::path::Path::new(crate::server::FILE);
-    snapshot.server = crate::server::Server::validate(raw, path).unwrap();
+    let raw: settings::raw::Server = toml::from_str(forward).unwrap();
+    let path = std::path::Path::new(settings::server::FILE);
+    snapshot.server = settings::server::Server::validate(raw, path).unwrap();
     let error = manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

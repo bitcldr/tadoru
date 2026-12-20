@@ -399,7 +399,7 @@ fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
 #[test]
 fn a_dry_run_says_what_the_save_says() {
     crate::command::hand_edit::uncheck_hand_edits();
-    let refuses = |snapshot: &crate::live::Snapshot| match snapshot.server.max_retries() {
+    let refuses = |snapshot: &settings::live::Snapshot| match snapshot.server.max_retries() {
         7 => Err(crate::MachineRefusal::Certificate(
             crate::command::SettingRefusal::new(
                 "tls_certificate_file",
@@ -414,7 +414,7 @@ fn a_dry_run_says_what_the_save_says() {
     let (_dir, manager, _live) = serving_with(|manager| {
         manager
             .with_preflight(Box::new(refuses))
-            .with_check(Box::new(move |snapshot: &crate::Snapshot| {
+            .with_check(Box::new(move |snapshot: &settings::Snapshot| {
                 seen.lock().unwrap().push(snapshot.revision);
                 refuses(snapshot)
             }))
@@ -471,7 +471,7 @@ fn a_dry_run_says_what_the_save_says() {
     let Ok(crate::CheckedChange::Passed { node, .. }) = checked else {
         panic!("the change of node.toml did not pass: {checked:?}");
     };
-    let three = std::num::NonZeroUsize::new(3).map(crate::node::Workers::Fixed);
+    let three = std::num::NonZeroUsize::new(3).map(settings::node::Workers::Fixed);
     assert_eq!(Some(node.udp_workers()), three, "the node of the change");
     let applied = manager.submit_if_changed(set("good", "4"), 220).unwrap();
     // The three refused saves above spent numbers, so the save is not the revision after the

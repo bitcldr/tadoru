@@ -586,13 +586,14 @@ fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
 }
 
 /// What the row of command `name` says that it changed, by file.
-fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, crate::changes::Change)> {
+fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, settings::changes::Change)> {
     let recorded = manager
         .control
         .get(&crate::command::tests::id(name))
         .unwrap()
         .unwrap();
-    let changes = crate::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
+    let changes =
+        settings::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
     changes
         .files
         .into_iter()
@@ -670,7 +671,7 @@ fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
     }
     generation(&manager, "on", meta(true), NOW + 20);
     assert_eq!(served(&live, "lab-test").0, 6);
-    let replaced_file = crate::changes::Change::Replaced;
+    let replaced_file = settings::changes::Change::Replaced;
     assert_eq!(
         changed_files(&manager, "off"),
         [(String::from("zones/lab-test/zone.toml"), replaced_file)]
@@ -735,12 +736,12 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
     let meta = "name = \"lab.test\"\nkind = \"primary\"\n";
     let read = |serial: u32| {
         let text = records_at("lab.test", serial, 9);
-        let parts = crate::zones::Parts {
+        let parts = settings::zones::Parts {
             meta: Some(meta.into()),
             records: Some(text.into()),
             included: Default::default(),
         };
-        crate::zones::document_quietly(root, &id, &parts).unwrap()
+        settings::zones::document_quietly(root, &id, &parts).unwrap()
     };
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = move || {
@@ -765,12 +766,12 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
             crate::command::zone_files::thaw::serial_moved(&zone, &document, Serial::new(to))
                 .unwrap()
                 .unwrap();
-        let parts = crate::zones::Parts {
+        let parts = settings::zones::Parts {
             meta: Some(meta.into()),
             records: Some(text.as_str().into()),
             included: Default::default(),
         };
-        let moved = crate::zones::one_quietly(root, &id, &parts).unwrap();
+        let moved = settings::zones::one_quietly(root, &id, &parts).unwrap();
         let (written, _) = read(to);
         assert_eq!(moved.soa().serial, to, "{c} -> {to}");
         assert_eq!(moved.digest(), written.digest(), "{c} -> {to}");

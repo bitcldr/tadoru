@@ -1,4 +1,4 @@
-//! Every `toml_edit` document of the write path is read through `config::toml_text`.
+//! Every `toml_edit` document of the write path is read through `settings::toml_text`.
 //!
 //! `toml_edit` 0.23.10 panics on some text that does not read, and `toml_text` reads it with the
 //! `toml` crate first. Clippy refuses `Document::parse` (see `clippy.toml`), but it cannot name
@@ -395,7 +395,7 @@ fn no_toml_edit_document_is_parsed_outside_toml_text() {
     }
     assert!(
         bad.is_empty(),
-        "read a toml_edit document through config::toml_text:\n{}",
+        "read a toml_edit document through settings::toml_text:\n{}",
         bad.join("\n")
     );
 }
@@ -405,7 +405,7 @@ fn the_scan_sees_a_direct_parse() {
     assert!(!raw_parses("let d: toml_edit::DocumentMut = text.parse()?;").is_empty());
     assert!(!raw_parses("text.parse::<toml_edit::DocumentMut>()").is_empty());
     assert!(!raw_parses("toml_edit::Document::parse(text)").is_empty());
-    assert!(raw_parses("config::toml_text::editable(text)").is_empty());
+    assert!(raw_parses("settings::toml_text::editable(text)").is_empty());
 }
 
 #[test]

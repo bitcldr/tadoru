@@ -4,7 +4,7 @@
 use super::*;
 use tadoru_core::zone_folder::DIR;
 
-use crate::zones::{META, RECORDS};
+use settings::zones::{META, RECORDS};
 
 /// A hand edit of a catalog zone of a server that runs: the members that take a salt log it once,
 /// after the generation of the edit is active. A read of the same revision again, as a start makes
@@ -57,7 +57,7 @@ fn the_grants_of_a_change_log_no_salt_and_its_save_does() {
     let dir = tempfile::tempdir().unwrap();
     let manager = running(dir.path());
     let blocking = crate::command::Payload::ReplaceFile {
-        path: PathBuf::from(crate::blocking::FILE),
+        path: PathBuf::from(settings::blocking::FILE),
         content: String::from(
             "[[source]]\nid = \"house\"\nurl = \"https://nas.example/l.txt\"\nprivate = true\n",
         ),
@@ -179,8 +179,8 @@ pub(super) fn roots_in(dir: &Path) -> crate::Roots {
 
 /// A start of a server over `dir` that takes catalog zones: its pointer of what runs, and its
 /// manager, with the serial witness open and the recovery done.
-pub(super) fn started(dir: &Path, now: i64) -> (Arc<crate::Live>, Arc<crate::ConfigManager>) {
-    let live = Arc::new(crate::Live::starting());
+pub(super) fn started(dir: &Path, now: i64) -> (Arc<settings::Live>, Arc<crate::ConfigManager>) {
+    let live = Arc::new(settings::Live::starting());
     let manager = crate::ConfigManager::open(&roots_in(dir))
         .unwrap()
         .with_live(Arc::clone(&live));

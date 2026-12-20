@@ -21,7 +21,7 @@ use crate::command::journal::record_submit::{RecordChangeAnswer, RecordChangeOut
 use crate::command::journal::updates::tests::{add, generation};
 use crate::command::tests::{id, manager, roots_of};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
-use crate::live::Live;
+use settings::live::Live;
 
 // The lines of the lists beside a secondary with no copy.
 mod no_copy;
@@ -316,7 +316,7 @@ fn an_acme_record_adds_one_difference_and_its_removal_another() {
         &manager,
         "acme-node",
         Payload::ReplaceFile {
-            path: std::path::PathBuf::from(crate::node::FILE),
+            path: std::path::PathBuf::from(settings::node::FILE),
             content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                       acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
                 .into(),

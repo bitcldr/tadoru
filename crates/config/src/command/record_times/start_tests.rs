@@ -14,7 +14,7 @@ use crate::command::journal::book::times::ModeSeen;
 use crate::command::journal::updates::tests::{
     add, command, generation, journal, note, restarted, serving,
 };
-use crate::live::Live;
+use settings::live::Live;
 
 pub(super) fn example() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()

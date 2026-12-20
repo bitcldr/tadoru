@@ -48,8 +48,8 @@ use crate::command::zone_files::checkpoint::{
     CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
 };
 use crate::command::{CutDecision, Gone, JournalCommandError, RemakeDecision};
-use crate::live::Live;
 use dns_proto::Update;
+use settings::live::Live;
 use tadoru_core::{ChangeOrigin, Transport};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::journal::Kind;
@@ -429,7 +429,7 @@ fn failing() -> (
     let (dir, manager, live) = serving();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let failing = Arc::clone(&fail);
-    let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
+    let manager = manager.with_preflight(Box::new(move |_: &settings::Snapshot| {
         if failing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new("listen", "a preflight that fails"),
@@ -1383,7 +1383,7 @@ pub(in crate::command) fn unsettled_alias() -> (tempfile::TempDir, ConfigManager
 use std::sync::atomic::AtomicBool;
 
 /// A zones hook that panics once each time `armed` is set.
-fn armed_hook() -> (Arc<AtomicBool>, Box<dyn crate::command::ZonesCommitted>) {
+fn armed_hook() -> (Arc<AtomicBool>, Box<dyn settings::live::ZonesCommitted>) {
     use std::sync::atomic::Ordering;
     let armed = Arc::new(AtomicBool::new(false));
     let set = Arc::clone(&armed);
@@ -1487,9 +1487,9 @@ fn started_with_server(
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let mut snapshot = manager.snapshot_of(running).unwrap();
-    let raw: crate::raw::Server = toml::from_str(server).unwrap();
-    let path = std::path::Path::new(crate::server::FILE);
-    snapshot.server = crate::server::Server::validate(raw, path).unwrap();
+    let raw: settings::raw::Server = toml::from_str(server).unwrap();
+    let path = std::path::Path::new(settings::server::FILE);
+    snapshot.server = settings::server::Server::validate(raw, path).unwrap();
     let replayed = manager.zones().replay_and_publish(snapshot, |snapshot| {
         live.publish(snapshot);
         Ok::<(), crate::command::CommandError>(())

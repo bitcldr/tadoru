@@ -3,7 +3,7 @@
 use super::*;
 use tadoru_core::zone_folder::DIR;
 
-use crate::zones::META;
+use settings::zones::META;
 
 /// The write path of a revision refuses a `[[forward]]` inside a member, naming
 /// `forward[0].suffix`, and takes one beside it. Break: pass no forward at the judge of a revision.
@@ -33,7 +33,7 @@ fn a_revision_with_a_forward_in_a_member_is_refused() {
     )
     .expect("a catalog and its member");
     let forward = |suffix: &str| crate::Payload::ReplaceFile {
-        path: std::path::PathBuf::from(crate::server::FILE),
+        path: std::path::PathBuf::from(settings::server::FILE),
         content: forward_at(suffix),
     };
     let refused = submitted(&manager, "in", forward("x.shop.partner.example"), 200)

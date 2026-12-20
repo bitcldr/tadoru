@@ -569,7 +569,7 @@ fn acme_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         &manager,
         "acme-node",
         Payload::ReplaceFile {
-            path: std::path::PathBuf::from(crate::node::FILE),
+            path: std::path::PathBuf::from(settings::node::FILE),
             content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                       acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
                 .into(),

@@ -39,7 +39,7 @@ fn a_switch_moves_the_turn_before_the_query_path_takes_it() {
     let watched: Arc<Mutex<Option<ChannelTurn>>> = Arc::default();
     let seen: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
     let (cell, kept) = (Arc::clone(&watched), Arc::clone(&seen));
-    let commit = move |snapshot: &crate::Snapshot| {
+    let commit = move |snapshot: &settings::Snapshot| {
         if let Some(cell) = cell.lock().unwrap().as_ref() {
             kept.lock().unwrap().push((snapshot.revision, cell.now()));
         }
@@ -138,7 +138,7 @@ fn panicking_commit(
 ) -> (ConfigManager, Arc<Live>, Arc<std::sync::atomic::AtomicBool>) {
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let panicking = Arc::clone(&armed);
-    let commit = move |_: &crate::Snapshot| {
+    let commit = move |_: &settings::Snapshot| {
         if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
             panic!("a commit hook that panics once");
         }
@@ -170,7 +170,7 @@ fn a_publish_that_unwinds_in_its_commit_leaves_the_zone_denied() {
     drop(manager);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let panicking = Arc::clone(&armed);
-    let commit = move |_: &crate::Snapshot| {
+    let commit = move |_: &settings::Snapshot| {
         if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
             panic!("a commit hook that panics once");
         }

@@ -36,7 +36,7 @@ fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 /// The running revision of `dir`, as the revision that a restore puts back.
-fn revision_of(dir: &tempfile::TempDir) -> crate::Unserved {
+fn revision_of(dir: &tempfile::TempDir) -> settings::Unserved {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     manager.snapshot_of(running).unwrap()

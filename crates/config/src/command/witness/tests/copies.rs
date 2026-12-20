@@ -111,7 +111,7 @@ pub(super) fn start_with(
 pub(super) fn start_between(
     dir: &tempfile::TempDir,
     now: i64,
-    between: impl FnOnce(&ConfigManager, &mut crate::Unserved),
+    between: impl FnOnce(&ConfigManager, &mut settings::Unserved),
 ) -> (ConfigManager, Arc<Live>) {
     let (manager, live) = opened(dir, now);
     let running = manager.generations.current().unwrap().unwrap();
@@ -222,7 +222,7 @@ pub(super) fn load_until(
         expires: at(expires),
         transfer,
         deadline: Instant::now() + Duration::from_secs(600),
-        zonemd: crate::zones::ZonemdPolicy::Verify,
+        zonemd: settings::zones::ZonemdPolicy::Verify,
     }
 }
 

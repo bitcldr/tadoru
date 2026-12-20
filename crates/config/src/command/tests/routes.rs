@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use tadoru_core::{Addresses, Bypass, Forwarder, Proxy, ProxyKind, RequestKind, Routes};
 
-use crate::cross_file::{Judged, routed};
-use crate::server::{Server, Unrouted};
+use settings::cross_file::{Judged, routed};
+use settings::server::{Server, Unrouted};
 
 /// A generation of the history keeps passing a listed entry under onion, in the check of its set
 /// and of its file, and every other reader refuses it: `check_set`, `check_file`, `load` and
@@ -17,10 +17,10 @@ use crate::server::{Server, Unrouted};
 fn the_history_keeps_a_listed_entry_under_onion() {
     let root = Path::new("generations/3");
     let set = [("server.toml", LISTED_ONION)];
-    crate::check_set_of_history(root, &set).unwrap();
-    crate::check_file_of_history(Path::new("server.toml"), LISTED_ONION).unwrap();
-    assert!(crate::check_set(root, &set).is_err());
-    let error = crate::check_file(Path::new("server.toml"), LISTED_ONION).expect_err("active");
+    settings::check_set_of_history(root, &set).unwrap();
+    settings::check_file_of_history(Path::new("server.toml"), LISTED_ONION).unwrap();
+    assert!(settings::check_set(root, &set).is_err());
+    let error = settings::check_file(Path::new("server.toml"), LISTED_ONION).expect_err("active");
     assert!(
         error.to_string().contains("under onion with addresses"),
         "{error}"
@@ -384,7 +384,7 @@ fn through(kind: ProxyKind, kinds: &[RequestKind], bypass: &[&str]) -> Routes {
 }
 
 fn unrouted(text: &str) -> Unrouted {
-    let raw: crate::raw::Server = toml::from_str(text).unwrap();
+    let raw: settings::raw::Server = toml::from_str(text).unwrap();
     Server::validate_unrouted(raw, Path::new(FILE)).unwrap()
 }
 

@@ -416,7 +416,7 @@ fn a_preflight_that_fails_refuses_the_command_before_anything_moves() {
     let live = Arc::new(Live::starting());
     let manager = manager
         .with_live(Arc::clone(&live))
-        .with_preflight(Box::new(|_snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(|_snapshot: &settings::Snapshot| {
             Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new(
                     "listen",
@@ -584,7 +584,7 @@ fn a_root_spelled_with_doubled_slashes_comes_out_of_the_stored_words() {
     let words = format!("the certificate file {certificate} does not read");
     let manager = ConfigManager::open(&roots)
         .unwrap()
-        .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
             match snapshot.server.max_retries() == 7 {
                 true => Err(crate::MachineRefusal::Node(words.clone())),
                 false => Ok(()),
@@ -655,7 +655,7 @@ fn a_root_spelled_with_a_dot_comes_out_of_the_stored_words() {
     let words = format!("the certificate file {certificate} does not read");
     let manager = ConfigManager::open(&roots)
         .unwrap()
-        .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
             match snapshot.server.max_retries() == 7 {
                 true => Err(crate::MachineRefusal::Node(words.clone())),
                 false => Ok(()),
@@ -698,7 +698,7 @@ fn a_root_spelled_with_a_slash_at_its_end_comes_out_of_the_stored_words() {
     let words = format!("the certificate file {certificate} does not read");
     let manager = ConfigManager::open(&roots)
         .unwrap()
-        .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
             match snapshot.server.max_retries() == 7 {
                 true => Err(crate::MachineRefusal::Node(words.clone())),
                 false => Ok(()),
@@ -757,15 +757,15 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
         let words = rooted.clone();
         let manager = ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
-                match snapshot.server.max_retries() {
+            .with_preflight(Box::new(
+                move |snapshot: &settings::Snapshot| match snapshot.server.max_retries() {
                     7 => Err(crate::MachineRefusal::Node(String::from(
                         "the certificate file /etc/tadoru/cert.pem does not read",
                     ))),
                     8 => Err(crate::MachineRefusal::Node(words.clone())),
                     _ => Ok(()),
-                }
-            }));
+                },
+            ));
         manager.adopt(100).unwrap();
         manager
             .submit(
@@ -784,7 +784,7 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
                 command(
                     "grouped",
                     replace(
-                        crate::clients::FILE,
+                        settings::clients::FILE,
                         "[[group]]\nname = \"kids\"\nsources = [\"nothing\"]\n",
                     ),
                 ),
@@ -900,7 +900,7 @@ fn the_preflight_sees_the_snapshot_it_will_serve() {
     let (_dir, manager) = manager();
     let seen: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
     let recorder = Arc::clone(&seen);
-    let manager = manager.with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
+    let manager = manager.with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
         if let Ok(mut seen) = recorder.lock() {
             seen.push(snapshot.revision);
         }
@@ -1014,8 +1014,8 @@ fn show_reads_the_wait_and_the_retries_of_a_forwarder_through_their_life() {
     let shown = |manager: &ConfigManager| {
         let text = running(manager, "server.toml");
         ["forwarder_timeout_ms", "forwarder_retries"].map(|key| {
-            let printed = crate::setting_of("server.toml", &text, key).unwrap();
-            let value = crate::setting_value_of("server.toml", &text, key).unwrap();
+            let printed = settings::setting_of("server.toml", &text, key).unwrap();
+            let value = settings::setting_value_of("server.toml", &text, key).unwrap();
             let json = serde_json::to_string(&value).unwrap();
             assert_eq!(printed, json, "{key}: the two readers differ");
             printed
@@ -1369,7 +1369,7 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
     let pointer = store.join("current");
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
-        .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(move |_snapshot: &settings::Snapshot| {
             if arm.swap(false, Ordering::SeqCst) {
                 std::fs::remove_file(&pointer).unwrap();
                 std::fs::create_dir_all(pointer.join("in-the-way")).unwrap();
@@ -2611,7 +2611,7 @@ fn a_command_staged_after_its_flip_skips_the_preflight() {
 
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
-        .with_preflight(Box::new(|_snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(|_snapshot: &settings::Snapshot| {
             Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new("listen", "the port is taken"),
             ))
@@ -3137,7 +3137,7 @@ fn a_command_cannot_write_what_the_next_one_could_not_read() {
                 "big",
                 Payload::CreateFile {
                     path: PathBuf::from("big.toml"),
-                    content: "x".repeat(crate::MAX_FILE_BYTES as usize + 1),
+                    content: "x".repeat(settings::MAX_FILE_BYTES as usize + 1),
                 },
             ),
             200,
@@ -3168,7 +3168,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
         .values()
         .map(|(contents, _)| contents.len() as u64)
         .sum();
-    let fill = vec![b'#'; usize::try_from(crate::MAX_FILE_BYTES).unwrap()];
+    let fill = vec![b'#'; usize::try_from(settings::MAX_FILE_BYTES).unwrap()];
     let notes = root.join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     let mut left = MAX_TOTAL_BYTES - base;
@@ -3176,7 +3176,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
         if left == 0 {
             break;
         }
-        let size = left.min(crate::MAX_FILE_BYTES);
+        let size = left.min(settings::MAX_FILE_BYTES);
         let part = &fill[..usize::try_from(size).unwrap()];
         std::fs::write(notes.join(format!("fill-{at}.md")), part).unwrap();
         left -= size;
@@ -3211,7 +3211,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
 #[test]
 fn a_zone_file_at_its_bound_commits_and_one_past_it_does_not() {
     let (dir, manager) = manager();
-    let at_bound = padded(ZONE_RECORDS, crate::MAX_ZONE_FILE_BYTES);
+    let at_bound = padded(ZONE_RECORDS, settings::MAX_ZONE_FILE_BYTES);
     let zone = |records: String| {
         Payload::Batch(vec![
             Payload::CreateFile {
@@ -3234,7 +3234,7 @@ fn a_zone_file_at_its_bound_commits_and_one_past_it_does_not() {
     let read = read_set(&dir.path().join("config")).expect("the config root");
     assert_eq!(
         read[Path::new("zones/example-test/records.zone")].0.len() as u64,
-        crate::MAX_ZONE_FILE_BYTES
+        settings::MAX_ZONE_FILE_BYTES
     );
 }
 
@@ -3246,7 +3246,7 @@ fn a_zone_file_at_its_bound_commits_and_one_past_it_does_not() {
 #[test]
 fn a_list_file_at_its_bound_commits_and_an_edit_of_the_checkout_reaches_no_generation() {
     let (dir, manager) = manager();
-    let list = "#".repeat(usize::try_from(crate::MAX_LIST_FILE_BYTES).unwrap());
+    let list = "#".repeat(usize::try_from(settings::MAX_LIST_FILE_BYTES).unwrap());
     let create = |content: String| Payload::CreateFile {
         path: PathBuf::from("blocklists/ours.txt"),
         content,
@@ -3254,7 +3254,7 @@ fn a_list_file_at_its_bound_commits_and_an_edit_of_the_checkout_reaches_no_gener
     let error = manager
         .submit(command("over", create(format!("{list}#"))), 100)
         .expect_err("one byte past the bound of a list file");
-    let limit = crate::MAX_LIST_FILE_BYTES;
+    let limit = settings::MAX_LIST_FILE_BYTES;
     assert!(
         error
             .to_string()
@@ -3311,7 +3311,7 @@ fn padded(text: &str, size: u64) -> String {
 /// here are bytes and paths alone: whether a set is a whole configuration is another check.
 #[test]
 fn the_bounds_hold_at_their_edges() {
-    use crate::{MAX_FILE_BYTES, MAX_ZONE_FILE_BYTES};
+    use settings::{MAX_FILE_BYTES, MAX_ZONE_FILE_BYTES};
     let root = Path::new("/config");
     let zone = Path::new("zones/home-arpa/records.zone");
     let other = Path::new("blocking.toml");
@@ -3354,7 +3354,7 @@ fn the_walk_reads_a_zone_file_past_the_bound_of_other_files() {
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(zone.join("zone.toml"), ZONE_META).unwrap();
     let mut records = String::from(ZONE_RECORDS);
-    while records.len() as u64 <= crate::MAX_FILE_BYTES {
+    while records.len() as u64 <= settings::MAX_FILE_BYTES {
         records.push_str("; a comment nobody reads\n");
     }
     std::fs::write(zone.join("records.zone"), &records).unwrap();
@@ -3377,13 +3377,17 @@ fn the_walk_reads_a_zone_file_past_the_bound_of_other_files() {
 /// fill the whole set, and one byte more is past it. The sets here are bytes and paths alone.
 #[test]
 fn a_list_file_has_the_bound_of_its_place() {
-    use crate::{MAX_FILE_BYTES, MAX_LIST_FILE_BYTES};
+    use settings::{MAX_FILE_BYTES, MAX_LIST_FILE_BYTES};
     // The bound of a list file.
     assert_eq!(MAX_LIST_FILE_BYTES, 16 * 1024 * 1024);
     let root = Path::new("/config");
     for list in ["blocklists/ours.txt", "blocklists/somebody/list.txt"] {
         let list = Path::new(list);
-        assert_eq!(crate::max_bytes_of(list), MAX_LIST_FILE_BYTES, "{list:?}");
+        assert_eq!(
+            settings::max_bytes_of(list),
+            MAX_LIST_FILE_BYTES,
+            "{list:?}"
+        );
         assert!(set_within_bounds(root, [(list, MAX_LIST_FILE_BYTES)]).is_ok());
         let error = set_within_bounds(root, [(list, MAX_LIST_FILE_BYTES + 1)]).unwrap_err();
         assert!(
@@ -3406,7 +3410,7 @@ fn a_list_file_has_the_bound_of_its_place() {
         "blocklists/../server.toml",
     ] {
         let other = Path::new(other);
-        assert_eq!(crate::max_bytes_of(other), MAX_FILE_BYTES, "{other:?}");
+        assert_eq!(settings::max_bytes_of(other), MAX_FILE_BYTES, "{other:?}");
         let error = set_within_bounds(root, [(other, five)]).unwrap_err();
         assert!(
             error.to_string().contains("one configuration file holds"),
@@ -3442,7 +3446,7 @@ fn the_walk_reads_a_list_file_at_its_bound_and_not_past_it() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("blocklists")).unwrap();
     let path = dir.path().join("blocklists/ours.txt");
-    let bound = usize::try_from(crate::MAX_LIST_FILE_BYTES).unwrap();
+    let bound = usize::try_from(settings::MAX_LIST_FILE_BYTES).unwrap();
     std::fs::write(&path, vec![b'#'; bound]).unwrap();
     let read = read_set(dir.path()).expect("a list file at its bound");
     assert_eq!(read[Path::new("blocklists/ours.txt")].0.len(), bound);
@@ -3523,7 +3527,7 @@ fn a_generation_file_is_read_only_as_it_was_recorded() {
             .to_string()
     };
 
-    let bound = usize::try_from(crate::MAX_FILE_BYTES).unwrap();
+    let bound = usize::try_from(settings::MAX_FILE_BYTES).unwrap();
     let at_the_bound = vec![b'#'; bound];
     std::fs::write(dir.path().join("server.toml"), &at_the_bound).unwrap();
     let read = read_recorded(dir.path(), &entry("server.toml", &at_the_bound)).unwrap();
@@ -3726,14 +3730,16 @@ fn close_waits_for_the_writer_that_holds_the_lock() {
     let (entered, inside) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let released = Mutex::new(released);
-    let manager = Arc::new(manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
-        let _ = entered.send(());
-        let _ = released
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recv();
-        Ok(())
-    })));
+    let manager = Arc::new(
+        manager.with_preflight(Box::new(move |_: &settings::Snapshot| {
+            let _ = entered.send(());
+            let _ = released
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv();
+            Ok(())
+        })),
+    );
 
     let writing = Arc::clone(&manager);
     let writer = std::thread::spawn(move || {
@@ -3784,14 +3790,16 @@ fn a_writer_queued_before_the_close_refuses() {
     let (entered, inside) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let released = Mutex::new(released);
-    let manager = Arc::new(manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
-        let _ = entered.send(());
-        let _ = released
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recv_timeout(Duration::from_secs(10));
-        Ok(())
-    })));
+    let manager = Arc::new(
+        manager.with_preflight(Box::new(move |_: &settings::Snapshot| {
+            let _ = entered.send(());
+            let _ = released
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv_timeout(Duration::from_secs(10));
+            Ok(())
+        })),
+    );
     let submit = |name: &'static str, text: &'static str| {
         let writing = Arc::clone(&manager);
         std::thread::spawn(move || writing.submit(command(name, replace("server.toml", text)), 100))
@@ -4565,14 +4573,16 @@ fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
     let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let refuses = Arc::clone(&refusing);
     let manager =
-        manager.with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
-            match refuses.load(std::sync::atomic::Ordering::SeqCst) {
+        manager.with_preflight(Box::new(
+            move |_snapshot: &settings::Snapshot| match refuses
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 true => Err(crate::MachineRefusal::Node(
                     "this build holds no console".to_string(),
                 )),
                 false => Ok(()),
-            }
-        }));
+            },
+        ));
 
     let refused = manager.adopt(100).expect_err("the preflight refuses");
     assert!(
@@ -4860,8 +4870,8 @@ fn two_adopts_at_once_make_one_generation() {
     let entered = Arc::new(AtomicUsize::new(0));
     let called = Arc::new(AtomicBool::new(false));
     let (counting, waiting) = (Arc::clone(&entered), Arc::clone(&called));
-    let manager = Arc::new(
-        manager.with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
+    let manager = Arc::new(manager.with_preflight(Box::new(
+        move |_snapshot: &settings::Snapshot| {
             if counting.fetch_add(1, Ordering::SeqCst) == 0 {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while !waiting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
@@ -4870,8 +4880,8 @@ fn two_adopts_at_once_make_one_generation() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Ok(())
-        })),
-    );
+        },
+    )));
 
     let second = {
         let manager = Arc::clone(&manager);
@@ -5016,7 +5026,7 @@ fn a_rollback_refuses_a_generation_that_grew_a_file() {
 #[test]
 fn clients_toml_can_be_absent_then_added_then_deleted() {
     let (_dir, manager) = manager();
-    let file = PathBuf::from(crate::clients::FILE);
+    let file = PathBuf::from(settings::clients::FILE);
 
     // One query from the tablet's address, to one of this server's own addresses.
     let port =
@@ -5033,8 +5043,8 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
             &files,
             &manager.roots,
             revision,
-            crate::cross_file::Judged::New,
-            &crate::zones::no_row,
+            settings::cross_file::Judged::New,
+            &settings::zones::no_row,
         )
         .expect("that revision builds");
         let table = config.clients.clients();
@@ -5106,7 +5116,7 @@ fn a_group_naming_a_source_that_is_not_defined_is_refused() {
             command(
                 "c1",
                 replace(
-                    crate::blocking::FILE,
+                    settings::blocking::FILE,
                     "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
                 ),
             ),
@@ -5119,7 +5129,7 @@ fn a_group_naming_a_source_that_is_not_defined_is_refused() {
             command(
                 "c2",
                 replace(
-                    crate::clients::FILE,
+                    settings::clients::FILE,
                     "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
                 ),
             ),
@@ -5130,7 +5140,7 @@ fn a_group_naming_a_source_that_is_not_defined_is_refused() {
     let said = refused.to_string();
     assert!(said.contains("group.kids.sources"), "{said}");
     assert!(said.contains("add"), "{said}");
-    assert!(said.contains(crate::blocking::FILE), "{said}");
+    assert!(said.contains(settings::blocking::FILE), "{said}");
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(1),
@@ -5152,11 +5162,11 @@ fn renaming_a_source_in_one_batch_is_accepted() {
                 "c1",
                 Payload::Batch(vec![
                     replace(
-                        crate::blocking::FILE,
+                        settings::blocking::FILE,
                         "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
                     ),
                     replace(
-                        crate::clients::FILE,
+                        settings::clients::FILE,
                         "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n",
                     ),
                 ]),
@@ -5170,11 +5180,11 @@ fn renaming_a_source_in_one_batch_is_accepted() {
             "c2",
             Payload::Batch(vec![
                 replace(
-                    crate::blocking::FILE,
+                    settings::blocking::FILE,
                     "[[source]]\nid = \"adverts\"\nurl = \"https://example.com/l\"\n",
                 ),
                 replace(
-                    crate::clients::FILE,
+                    settings::clients::FILE,
                     "[[group]]\nname = \"kids\"\nsources = [\"adverts\"]\n",
                 ),
             ]),
@@ -5193,7 +5203,7 @@ fn renaming_a_source_in_one_batch_is_accepted() {
             command(
                 "c3",
                 replace(
-                    crate::blocking::FILE,
+                    settings::blocking::FILE,
                     "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
                 ),
             ),
@@ -5217,11 +5227,11 @@ fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
                 "c1",
                 Payload::Batch(vec![
                     replace(
-                        crate::blocking::FILE,
+                        settings::blocking::FILE,
                         "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
                     ),
                     replace(
-                        crate::clients::FILE,
+                        settings::clients::FILE,
                         "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n",
                     ),
                 ]),
@@ -5235,7 +5245,7 @@ fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
             command(
                 "c2",
                 Payload::DeleteFile {
-                    path: PathBuf::from(crate::blocking::FILE),
+                    path: PathBuf::from(settings::blocking::FILE),
                 },
             ),
             200,
@@ -5257,10 +5267,10 @@ fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
                 "c3",
                 Payload::Batch(vec![
                     Payload::DeleteFile {
-                        path: PathBuf::from(crate::blocking::FILE),
+                        path: PathBuf::from(settings::blocking::FILE),
                     },
                     Payload::DeleteFile {
-                        path: PathBuf::from(crate::clients::FILE),
+                        path: PathBuf::from(settings::clients::FILE),
                     },
                 ]),
             ),

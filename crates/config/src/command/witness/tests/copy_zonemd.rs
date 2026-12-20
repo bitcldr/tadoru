@@ -135,7 +135,7 @@ fn a_verified_copy_with_one_record_changed_goes_aside_and_starts_unloaded() {
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     let start = held.start().unwrap();
     assert!(!start.doubted());
-    assert_eq!(start.marked(), Some(crate::zones::ZonemdPolicy::Verify));
+    assert_eq!(start.marked(), Some(settings::zones::ZonemdPolicy::Verify));
     assert_eq!(
         start.reported().unwrap().outcome,
         VerificationOutcome::Verified
@@ -263,7 +263,7 @@ fn under_require_a_copy_marked_absent_serves_and_is_doubted() {
         assert_eq!(start.doubted(), doubted, "{lines}");
         match doubted {
             true => {
-                assert_eq!(start.policy(), crate::zones::ZonemdPolicy::Require);
+                assert_eq!(start.policy(), settings::zones::ZonemdPolicy::Require);
                 assert_eq!(start.marked(), None);
                 let line = logs
                     .lines()
@@ -273,7 +273,7 @@ fn under_require_a_copy_marked_absent_serves_and_is_doubted() {
                 assert!(line.contains("reason=absent"), "{line}");
             }
             false => {
-                assert_eq!(start.marked(), Some(crate::zones::ZonemdPolicy::Verify));
+                assert_eq!(start.marked(), Some(settings::zones::ZonemdPolicy::Verify));
                 assert!(!logs.contains("ZONEMD"), "{logs}");
             }
         }
@@ -325,7 +325,7 @@ fn under_off_a_changed_verified_copy_serves_with_no_verification() {
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     let start = held.start().unwrap();
-    assert_eq!(start.policy(), crate::zones::ZonemdPolicy::Off);
+    assert_eq!(start.policy(), settings::zones::ZonemdPolicy::Off);
     assert!(start.reported().is_none());
     assert!(!start.doubted());
     assert_eq!(start.marked(), None);

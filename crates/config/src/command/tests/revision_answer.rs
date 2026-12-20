@@ -7,8 +7,8 @@ use tadoru_core::zone_folder::DIR;
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 use super::catalog_member::{roots_in, started, writing};
-use crate::revision_warnings::{RevisionWarning, WarningCode};
-use crate::zones::{META, RECORDS};
+use settings::revision_warnings::{RevisionWarning, WarningCode};
+use settings::zones::{META, RECORDS};
 
 /// A check of a new name of a catalog zone that runs gives `catalog_renamed` in its list, judged
 /// against the revision that runs, which the list of that revision does not hold. Break: judge the
@@ -88,7 +88,7 @@ fn asking() -> crate::command::Payload {
 }
 
 /// A server over `dir` with its first revision, and the pointer of what runs.
-fn running(dir: &Path) -> (Arc<crate::Live>, Arc<crate::ConfigManager>) {
+fn running(dir: &Path) -> (Arc<settings::Live>, Arc<crate::ConfigManager>) {
     crate::prepare(&roots_in(dir)).unwrap();
     let (live, manager) = started(dir, NOW);
     manager.adopt(NOW).unwrap();

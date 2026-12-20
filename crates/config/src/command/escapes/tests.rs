@@ -417,14 +417,14 @@ fn the_check_of_a_restore_takes_such_a_file() {
     let meta = zone_file("zone.toml");
     let records_path = zone_file("records.zone");
     let pairs = [
-        ("node.toml", crate::ConfigFile::Node.default_text()),
-        ("server.toml", crate::ConfigFile::Server.default_text()),
+        ("node.toml", settings::ConfigFile::Node.default_text()),
+        ("server.toml", settings::ConfigFile::Server.default_text()),
         (meta.as_str(), META),
         (records_path.as_str(), ended.as_str()),
     ];
     let root = Path::new("/restored");
-    crate::check_set(root, &pairs).expect("the active generation of an archive");
-    crate::check_set_of_history(root, &pairs).expect("a generation of its history");
+    settings::check_set(root, &pairs).expect("the active generation of an archive");
+    settings::check_set_of_history(root, &pairs).expect("a generation of its history");
 }
 
 /// A rollback to a generation that holds such a file is taken, and the zone keeps its warning. The
@@ -462,7 +462,7 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
     };
     for updated in [false, true] {
         let (dir, manager) = manager();
-        let live = std::sync::Arc::new(crate::live::Live::starting());
+        let live = std::sync::Arc::new(settings::live::Live::starting());
         let manager = manager.with_live(std::sync::Arc::clone(&live));
         let escaped = format!("{}note IN TXT a\\\r\n", super::super::tests::ZONE_RECORDS);
         let made = Payload::Batch(vec![
@@ -526,13 +526,13 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
 fn check_file_refuses_such_a_text_of_a_zone_file() {
     for name in ["records.zone", "a.zone"] {
         let path = PathBuf::from(zone_file(name));
-        let error = crate::check_file(&path, "note IN TXT a\\").expect_err("such a text");
+        let error = settings::check_file(&path, "note IN TXT a\\").expect_err("such a text");
         assert_eq!((&error.file, error.line), (&path, Some(1)));
         assert_eq!(error.problem, REFUSAL);
-        crate::check_file(&path, "note IN TXT a\\\\").expect("an escaped backslash");
+        settings::check_file(&path, "note IN TXT a\\\\").expect("an escaped backslash");
     }
-    crate::check_file(Path::new(&zone_file("zone.toml")), META).expect("a zone.toml");
-    crate::check_file(Path::new("notes/a.zone"), "note IN TXT a\\").expect("no file of a zone");
+    settings::check_file(Path::new(&zone_file("zone.toml")), META).expect("a zone.toml");
+    settings::check_file(Path::new("notes/a.zone"), "note IN TXT a\\").expect("no file of a zone");
 }
 
 /// A thaw takes the files of a frozen zone from the config root, and a new text of its
@@ -800,14 +800,14 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
     let meta = zone_file("zone.toml");
     let records_path = zone_file("records.zone");
     let pairs = [
-        ("node.toml", crate::ConfigFile::Node.default_text()),
-        ("server.toml", crate::ConfigFile::Server.default_text()),
+        ("node.toml", settings::ConfigFile::Node.default_text()),
+        ("server.toml", settings::ConfigFile::Server.default_text()),
         (meta.as_str(), META),
         (records_path.as_str(), escaped.as_str()),
     ];
     let root = Path::new("/restored");
-    crate::check_set(root, &pairs).expect("the active generation of an archive");
-    crate::check_set_of_history(root, &pairs).expect("a generation of its history");
+    settings::check_set(root, &pairs).expect("the active generation of an archive");
+    settings::check_set_of_history(root, &pairs).expect("a generation of its history");
 }
 
 /// `check_file`, which `tadoru config apply` runs before its test of no change, refuses such a
@@ -816,13 +816,13 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
 fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
     for name in ["records.zone", "a.zone"] {
         let path = PathBuf::from(zone_file(name));
-        let error = crate::check_file(&path, "note IN TXT a\\\r\n").expect_err("such a text");
+        let error = settings::check_file(&path, "note IN TXT a\\\r\n").expect_err("such a text");
         assert_eq!((&error.file, error.line), (&path, Some(1)));
         assert_eq!(error.problem, CRLF_REFUSAL);
-        crate::check_file(&path, "note IN TXT a\\013\r\n").expect("a decimal escape");
+        settings::check_file(&path, "note IN TXT a\\013\r\n").expect("a decimal escape");
         // The first line of either line end, in order.
         let both = "a IN TXT b\\\nc IN TXT d\\\r\n";
-        let error = crate::check_file(&path, both).expect_err("both line ends");
+        let error = settings::check_file(&path, both).expect_err("both line ends");
         assert_eq!(
             (error.line, error.problem.as_str()),
             (Some(1), CRLF_REFUSAL)
