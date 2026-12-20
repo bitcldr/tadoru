@@ -62,6 +62,7 @@ pub mod telemetry;
 pub mod testing;
 pub mod tls;
 pub mod transfer;
+pub mod update_forward;
 pub mod upstream;
 pub mod walk;
 pub mod wall;
@@ -125,6 +126,10 @@ pub use tls::TlsClients;
 #[cfg(fuzzing)]
 pub use transfer::fuzzing::transfer_in_for_fuzzing;
 pub use transfer::{Received, TransferAsk, TransferFailed};
+pub use update_forward::{
+    Delivery, ForwardFailed, ForwardRequest, ForwardWay, Forwarded, Listening, SocketReservation,
+    signed_mac_fits,
+};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
 pub use wall::{Wall, grace_name};

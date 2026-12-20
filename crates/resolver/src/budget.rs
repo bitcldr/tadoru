@@ -50,6 +50,11 @@ impl SocketBudget {
         self.counts.limit
     }
 
+    /// The places taken now.
+    pub fn in_flight(&self) -> usize {
+        self.counts.in_flight.load(Ordering::Relaxed)
+    }
+
     /// A place in the budget, or `NoSocketsLeft` where every place is taken.
     pub(crate) fn acquire(&self) -> Result<Permit, UpstreamError> {
         // Increment only when there is room, rather than incrementing and rolling back. A rollback

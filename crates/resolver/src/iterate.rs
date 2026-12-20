@@ -492,6 +492,12 @@ impl Iteration {
     /// same default.
     pub const DEFAULT_LAME_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
+    /// The client that sends the queries of the walk, with the sources and the socket budget of the
+    /// revision. A secondary forwards an update through it too.
+    pub fn client(&self) -> &UpstreamClient {
+        &self.client
+    }
+
     pub fn new(client: UpstreamClient, delegations: Arc<Delegations>, limits: Limits) -> Self {
         Self {
             stray: Stray::Refuse,
