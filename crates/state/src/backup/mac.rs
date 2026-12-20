@@ -176,8 +176,7 @@ impl Cost {
     ) -> Result<Key, StoreError> {
         use argon2::{Algorithm, Argon2, Params, Version};
 
-        #[cfg(test)]
-        ARGON2_RUNS.with(|runs| runs.set(runs.get() + 1));
+        hooks::argon2_ran();
         let failed = |error: argon2::Error| {
             StoreError::failed("deriving the archive key", &Message(error.to_string()))
         };
@@ -191,13 +190,47 @@ impl Cost {
     }
 }
 
+/// The points of the keys where a test steps in: the count of the runs of Argon2id, and the cost
+/// that a backup writes. Outside the tests, no run is counted and the cost is that of an archive.
 #[cfg(test)]
-thread_local! {
-    /// How many times this thread ran Argon2id, for the tests that count the runs.
-    pub(super) static ARGON2_RUNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// The cost that a backup on this thread writes, where a test sets another.
-    pub(super) static WRITE_COST: std::cell::Cell<Option<Cost>> = const { std::cell::Cell::new(None) };
+mod hooks {
+    use super::Cost;
+
+    thread_local! {
+        /// How many times this thread ran Argon2id, for the tests that count the runs.
+        pub(in crate::backup) static ARGON2_RUNS: std::cell::Cell<u32> =
+            const { std::cell::Cell::new(0) };
+        /// The cost that a backup on this thread writes, where a test sets another.
+        pub(in crate::backup) static WRITE_COST: std::cell::Cell<Option<Cost>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn argon2_ran() {
+        ARGON2_RUNS.with(|runs| runs.set(runs.get() + 1));
+    }
+
+    pub(super) fn write_cost() -> Cost {
+        WRITE_COST
+            .with(std::cell::Cell::get)
+            .unwrap_or(Cost::ARCHIVE)
+    }
 }
+
+#[cfg(not(test))]
+mod hooks {
+    use super::Cost;
+
+    #[inline(always)]
+    pub(super) fn argon2_ran() {}
+
+    #[inline(always)]
+    pub(super) fn write_cost() -> Cost {
+        Cost::ARCHIVE
+    }
+}
+
+#[cfg(test)]
+pub(super) use hooks::{ARGON2_RUNS, WRITE_COST};
 
 /// The keys that a passphrase makes for one archive.
 ///
@@ -215,12 +248,7 @@ impl Sealing {
     pub(super) fn fresh(
         passphrase: &tadoru_core::Secret,
     ) -> Result<(Encryption, Self), StoreError> {
-        #[cfg(test)]
-        let cost = WRITE_COST
-            .with(std::cell::Cell::get)
-            .unwrap_or(Cost::ARCHIVE);
-        #[cfg(not(test))]
-        let cost = Cost::ARCHIVE;
+        let cost = hooks::write_cost();
         let salt = tadoru_core::Secret::generate(16).expose().to_string();
         let made = cost.run(passphrase, &salt)?;
         let (seal, mac) = split(&made)?;

@@ -230,7 +230,7 @@ fn a_staging_folder_swapped_during_the_backup_stops_it() {
     let place = dir.path().canonicalize().unwrap();
     let moved = dir.path().join("moved");
     let moved_to = moved.clone();
-    AFTER_DATABASES.with(|hook| {
+    crate::backup::hooks::AFTER_DATABASES.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             let staging = std::fs::read_dir(&place)
                 .unwrap()

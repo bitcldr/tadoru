@@ -143,7 +143,6 @@ impl Place {
 
     /// Whether the folder at `path` is on the file system of the place: the two have one device.
     pub fn shares_file_system(&self, path: &Path) -> Result<bool, StoreError> {
-        #[cfg(test)]
         if hooks::apart() {
             return Ok(false);
         }
@@ -196,7 +195,6 @@ fn roomy(folder: &OwnedFd, path: &Path, needed: u64, what: &str) -> Result<(), S
 
 /// The bytes free for this user in the file system of the open folder `folder`, which `path` names.
 fn free_in(folder: &OwnedFd, path: &Path) -> Result<u64, StoreError> {
-    #[cfg(test)]
     if let Some(free) = hooks::free_of(path) {
         return Ok(free);
     }
@@ -240,7 +238,6 @@ pub trait Report {
 /// fails, as text.
 fn walked(path: &Path) -> Result<(OwnedFd, PathBuf), String> {
     let path = std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    #[cfg(test)]
     if let Some(me) = hooks::walker() {
         return super::safe_path::walk(&path, me).map_err(|error| error.to_string());
     }
@@ -249,7 +246,6 @@ fn walked(path: &Path) -> Result<(OwnedFd, PathBuf), String> {
 
 /// `TMPDIR`, or the folder of a test.
 fn temp_dir() -> PathBuf {
-    #[cfg(test)]
     if let Some(temporary) = hooks::temporary() {
         return temporary;
     }
@@ -467,7 +463,6 @@ fn id(stat: &Stat) -> (u64, u64) {
 
 /// The lock of a claim, exclusive with no wait.
 fn lock(claim: impl std::os::fd::AsFd) -> Result<(), Errno> {
-    #[cfg(test)]
     if let Some(error) = hooks::lock_fails() {
         return Err(error);
     }
@@ -484,7 +479,6 @@ fn removed(
     made: (u64, u64),
     path: &Path,
 ) -> Result<(), StoreError> {
-    #[cfg(test)]
     hooks::removing(path)?;
     emptied(folder, path)?;
     if named(parent, name) != Some(made) {
@@ -658,7 +652,6 @@ fn unclaimed_swept(listing: &OwnedFd, name: &OsStr, path: &Path) -> Result<(), S
 /// The name of this host, by `uname`, which needs no `/proc` and holds on macOS too. It can be
 /// empty, where nobody named the host.
 pub fn host_name() -> String {
-    #[cfg(test)]
     if let Some(name) = hooks::host() {
         return name;
     }
@@ -678,7 +671,6 @@ pub fn claimed_host() -> Option<String> {
 /// The id of this boot of the host, from `/proc` on Linux, for the output alone.
 fn boot_id() -> String {
     let proc = PathBuf::from("/proc");
-    #[cfg(test)]
     let proc = hooks::proc().unwrap_or(proc);
     std::fs::read_to_string(proc.join("sys/kernel/random/boot_id"))
         .map(|id| id.trim().to_owned())
@@ -790,7 +782,6 @@ impl Partial {
                 ),
             ));
         }
-        #[cfg(test)]
         hooks::publishing(&self.path)?;
         rustix::fs::renameat(
             &self.folder,
@@ -855,8 +846,63 @@ pub(super) fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreErro
 mod restore;
 pub(super) use restore::for_restore;
 #[cfg(all(debug_assertions, feature = "test-support"))]
-pub use restore::free_room;
+pub use restore::hooks::free_room;
 pub use restore::{left_in, restore_staging_swept, room_before_mark};
+
+/// Outside the tests, each point of the staging gives what the real code would do alone.
+#[cfg(not(test))]
+pub(super) mod hooks {
+    use std::path::{Path, PathBuf};
+
+    use rustix::io::Errno;
+
+    use crate::error::StoreError;
+
+    #[inline(always)]
+    pub(super) fn walker() -> Option<u32> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn temporary() -> Option<PathBuf> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn free_of(_: &Path) -> Option<u64> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn host() -> Option<String> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn proc() -> Option<PathBuf> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn apart() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn lock_fails() -> Option<Errno> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn removing(_: &Path) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn publishing(_: &Path) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
 
 /// The points where a test steps into the staging. Nothing happens at them outside the tests.
 #[cfg(test)]

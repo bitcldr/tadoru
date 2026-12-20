@@ -201,20 +201,17 @@ fn probe(tree: &Path, report: &mut dyn Report) {
 /// The point between the copy of the tree and the copy of its part, where a test steps in. Nothing
 /// happens there outside the tests.
 pub(super) fn after_tree() {
-    #[cfg(test)]
-    AFTER_TREE.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
+    hooks::after_tree();
+}
+
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn after_tree() {}
 }
 
 #[cfg(test)]
-thread_local! {
-    /// What a test runs after the copy of the tree and before the copy of its part.
-    pub(super) static AFTER_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
+pub(super) use hooks::AFTER_TREE;
 
 /// Whether a restore of `staged` puts an entry of the tree in place, so it owns `telemetry/` and
 /// sweeps it: the tree of the archive then goes in place of the tree here.
@@ -230,4 +227,23 @@ pub(super) fn placed(staged: &super::Staged) -> bool {
 /// `telemetry/rollups.lock`, whose inode a holder holds.
 pub(super) fn stays(relative: &Path) -> bool {
     relative == Path::new(TREE).join(ROLLUPS_LOCK)
+}
+
+/// The point between the copy of the tree and the copy of its part. Outside the tests nothing runs
+/// there.
+#[cfg(test)]
+mod hooks {
+    thread_local! {
+        /// What a test runs after the copy of the tree and before the copy of its part.
+        pub(in crate::backup) static AFTER_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_tree() {
+        AFTER_TREE.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+    }
 }

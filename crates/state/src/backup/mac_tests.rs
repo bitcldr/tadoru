@@ -1112,7 +1112,7 @@ fn a_sparse_entry_is_refused_before_it_is_unpacked() {
     );
     std::io::Write::write_all(&mut gzip, &stream).unwrap();
     gzip.finish().unwrap();
-    let before = CHECKSUM_READS.with(std::cell::Cell::get);
+    let before = hooks::CHECKSUM_READS.with(std::cell::Cell::get);
     let error = refusal(stage(&crafted, "0.1.0", Some(&passphrase())));
     assert!(
         error.contains(&format!(
@@ -1122,7 +1122,7 @@ fn a_sparse_entry_is_refused_before_it_is_unpacked() {
         "{error}"
     );
     assert_eq!(
-        CHECKSUM_READS.with(std::cell::Cell::get),
+        hooks::CHECKSUM_READS.with(std::cell::Cell::get),
         before,
         "a file was read"
     );

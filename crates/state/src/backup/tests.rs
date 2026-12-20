@@ -1919,7 +1919,7 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
     }
     assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 300);
     let after = std::sync::Arc::clone(&store);
-    AFTER_DATABASES.with(|hook| {
+    hooks::AFTER_DATABASES.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             assert_eq!(after.prune_sessions(UnixSeconds::new(300)).unwrap(), 3);
         }));
@@ -2517,7 +2517,7 @@ fn a_backup_holds_the_lock_of_the_prune_while_it_copies() {
         std::thread::spawn(move || {
             let root = what.state_root.clone();
             let (seen, told) = std::sync::mpsc::channel();
-            AFTER_DATABASES.with(|hook| {
+            hooks::AFTER_DATABASES.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     let busy = crate::prune_lock::PruneLock::try_take(&root)
                         .unwrap()
@@ -2646,7 +2646,7 @@ fn a_start_that_replaces_the_state_file_waits_for_a_backup() {
     let archive = dir.path().join("backup.tar.gz");
     let read = file.clone();
     let backup = std::thread::spawn(move || {
-        AFTER_DATABASES.with(|hook| {
+        hooks::AFTER_DATABASES.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
                 let reader = rusqlite::Connection::open_with_flags(
                     &read,

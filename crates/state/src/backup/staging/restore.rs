@@ -176,11 +176,11 @@ fn freed(path: &Path) -> u64 {
 
 /// The bytes free for this user on the file system of the state root `root`.
 fn free_of_root(root: &PinnedRoot) -> Result<u64, StoreError> {
-    if let Some(free) = free_room::free_of(root.path()) {
+    let path = root.path();
+    if let Some(free) = hooks::free_room::free_of(path) {
         return Ok(free);
     }
-    #[cfg(test)]
-    if let Some(free) = super::hooks::free_of(root.path()) {
+    if let Some(free) = super::hooks::free_of(path) {
         return Ok(free);
     }
     let stat = rustix::fs::fstatvfs(root.descriptor())
@@ -188,36 +188,39 @@ fn free_of_root(root: &PinnedRoot) -> Result<u64, StoreError> {
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
-/// The free room of the state root that a test of another crate gives the check before the mark,
-/// in place of the room of its disk. Only the feature `test-support` builds it, and only in a
-/// build with debug assertions.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub mod free_room {
-    use std::cell::RefCell;
-    use std::path::Path;
+/// The room of a restore that a test of the binary gives.
+pub(super) mod hooks {
+    /// The free room of the state root that a test of another crate gives the check before the mark,
+    /// in place of the room of its disk. Only the feature `test-support` builds it, and only in a
+    /// build with debug assertions.
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    pub mod free_room {
+        use std::cell::RefCell;
+        use std::path::Path;
 
-    type Free = Box<dyn Fn(&Path) -> Option<u64>>;
+        type Free = Box<dyn Fn(&Path) -> Option<u64>>;
 
-    thread_local! {
-        static FREE: RefCell<Option<Free>> = RefCell::new(None);
+        thread_local! {
+            static FREE: RefCell<Option<Free>> = RefCell::new(None);
+        }
+
+        /// Give the check before the mark of each restore on this thread the free room that `free`
+        /// gives for the state root, where it gives one, or the room of the disk with `None`.
+        pub fn set(free: Option<Free>) {
+            FREE.with(|hook| *hook.borrow_mut() = free);
+        }
+
+        pub(in crate::backup::staging::restore) fn free_of(root: &Path) -> Option<u64> {
+            FREE.with(|hook| hook.borrow().as_ref().and_then(|free| free(root)))
+        }
     }
 
-    /// Give the check before the mark of each restore on this thread the free room that `free`
-    /// gives for the state root, where it gives one, or the room of the disk with `None`.
-    pub fn set(free: Option<Free>) {
-        FREE.with(|hook| *hook.borrow_mut() = free);
-    }
-
-    pub(super) fn free_of(root: &Path) -> Option<u64> {
-        FREE.with(|hook| hook.borrow().as_ref().and_then(|free| free(root)))
-    }
-}
-
-/// Outside the feature `test-support`, or in a build without debug assertions, the check reads
-/// the room of the disk.
-#[cfg(not(all(debug_assertions, feature = "test-support")))]
-mod free_room {
-    pub(super) fn free_of(_: &std::path::Path) -> Option<u64> {
-        None
+    /// Outside the feature `test-support`, or in a build without debug assertions, the check reads
+    /// the room of the disk.
+    #[cfg(not(all(debug_assertions, feature = "test-support")))]
+    pub(in crate::backup::staging::restore) mod free_room {
+        pub(in crate::backup::staging::restore) fn free_of(_: &std::path::Path) -> Option<u64> {
+            None
+        }
     }
 }

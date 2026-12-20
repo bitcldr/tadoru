@@ -165,7 +165,6 @@ finding	a	crates/server/src/quic.rs	-	#[cfg_attr(not(debug_assertions), allow(de
 finding	a	crates/sqlite-base/src/open.rs	-	#[cfg_attr( not(any(test, all(debug_assertions, feature = "test-support"))), allow(dead_code) )]
 finding	a	crates/sqlite-base/src/open.rs	-	#[cfg_attr( not(test), allow(dead_code, reason = "only the tests and their fixtures call it") )]
 finding	a	crates/state/src/auth.rs	testing	#[allow(dead_code)] under all(debug_assertions, feature = "test-support")
-finding	a	crates/state/src/backup.rs	-	#[cfg_attr(not(debug_assertions), allow(unused_imports))]
 finding	a	crates/state/src/control.rs	open_read_only	#[cfg_attr( not(any(test, all(debug_assertions, feature = "test-support"))), allow(unused_mut) )]
 finding	a	crates/state/src/part_lock.rs	-	#[cfg_attr( not(any(test, all(debug_assertions, feature = "test-support"))), allow( dead_code, reason = "no path but the hooks of the tests holds two copies of one part at once today" ) )]
 finding	a	crates/state/src/part_lock.rs	-	#[cfg_attr( not(any(test, all(debug_assertions, feature = "test-support"))), allow( dead_code, reason = "only the tests ask whether a call holds the mutex" ) )]
@@ -1190,25 +1189,6 @@ finding	b	crates/state/src/auth.rs	open_waiting	a statement under cfg(test): cra
 finding	b	crates/state/src/auth.rs	publish_log_cut	a statement under cfg(test): AFTER_PUBLISH_READ.with
 finding	b	crates/state/src/auth.rs	write	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): crate::state_file::testing::unwatch_busy
 finding	b	crates/state/src/auth.rs	write	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): let watched
-finding	b	crates/state/src/backup.rs	checksum	a statement under cfg(test): CHECKSUM_READS.with
-finding	b	crates/state/src/backup.rs	packed	a statement under cfg(all(test, debug_assertions)): AFTER_GENERATIONS.with
-finding	b	crates/state/src/backup.rs	packed	a statement under cfg(test): AFTER_DATABASES.with
-finding	b	crates/state/src/backup/mac.rs	fresh	a statement under cfg(not(test)): let cost
-finding	b	crates/state/src/backup/mac.rs	fresh	a statement under cfg(test): let cost
-finding	b	crates/state/src/backup/mac.rs	run	a statement under cfg(test): ARGON2_RUNS.with
-finding	b	crates/state/src/backup/query_log.rs	identity_of	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/query_log.rs	write_query_log_place	a statement under cfg(test): BEFORE_THE_WRITE.with
-finding	b	crates/state/src/backup/staging.rs	boot_id	a statement under cfg(test): let proc
-finding	b	crates/state/src/backup/staging.rs	free_in	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/staging.rs	host_name	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/staging.rs	lock	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/staging.rs	publish	a statement under cfg(test): hooks::publishing
-finding	b	crates/state/src/backup/staging.rs	removed	a statement under cfg(test): hooks::removing
-finding	b	crates/state/src/backup/staging.rs	shares_file_system	a statement under cfg(test): if hooks::apart
-finding	b	crates/state/src/backup/staging.rs	temp_dir	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/staging.rs	walked	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/staging/restore.rs	free_of_root	a statement under cfg(test): if let Some
-finding	b	crates/state/src/backup/tree.rs	after_tree	a statement under cfg(test): AFTER_TREE.with
 finding	b	crates/state/src/control.rs	close	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if FAIL_NEXT_CLOSE.with
 finding	b	crates/state/src/control.rs	open_read_only	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): test_hooks::opened
 finding	b	crates/state/src/control.rs	opened	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): test_hooks::opened
@@ -1678,14 +1658,6 @@ finding	c	crates/sqlite-base/src/open.rs	-	thread_local!
 finding	c	crates/sqlite-base/src/open.rs	seen	thread_local!
 finding	c	crates/sqlite-base/src/write.rs	-	thread_local!
 finding	c	crates/state/src/auth.rs	-	thread_local!
-finding	c	crates/state/src/backup.rs	-	thread_local!
-finding	c	crates/state/src/backup.rs	-	thread_local!
-finding	c	crates/state/src/backup.rs	stops	thread_local!
-finding	c	crates/state/src/backup/kept_list.rs	stops	thread_local!
-finding	c	crates/state/src/backup/mac.rs	-	thread_local!
-finding	c	crates/state/src/backup/query_log.rs	-	thread_local!
-finding	c	crates/state/src/backup/staging/restore.rs	free_room	thread_local!
-finding	c	crates/state/src/backup/tree.rs	-	thread_local!
 finding	c	crates/state/src/control.rs	-	thread_local!
 finding	c	crates/state/src/control.rs	testing	thread_local!
 finding	c	crates/state/src/control/check.rs	-	thread_local!
@@ -1762,7 +1734,6 @@ finding	f	crates/query-log/src/flow/writer/redact.rs	resume	hooks::resumed(.. se
 finding	f	crates/query-log/src/part.rs	redactions_of	hooks::decoded(.. decoded.get() ..)
 finding	f	crates/query-log/src/reads/walk.rs	decode	hooks::decoded(.. self.reads.tree.path() ..)
 finding	f	crates/query-log/src/rollup/gone.rs	question_hours	hooks::fail_read(.. &tree.path().join(path) ..)
-finding	f	crates/state/src/backup/staging/restore.rs	free_of_root	hooks::free_of(.. root.path() ..)
 finding	f	crates/state/src/publish.rs	stop_after_act	hooks::set(.. Some(ACTS[act]) ..)
 finding	g	crates/config/src/atomic.rs	-	fn write_bytes under any(test, not(unix)) outside a module hooks
 finding	g	crates/config/src/blocking.rs	-	fn skipped_paths_taken under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1932,13 +1903,6 @@ finding	g	crates/config/src/walk.rs	-	type Hook under test outside a module hook
 finding	g	crates/state/src/auth.rs	-	const STOP_BEFORE_CUT under test outside a module hooks
 finding	g	crates/state/src/auth.rs	-	mod testing under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/state/src/auth.rs	-	mod testing under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/state/src/backup.rs	-	mod stops under all(debug_assertions, feature = "test-support") outside a module hooks
-finding	g	crates/state/src/backup.rs	-	mod stops under not(all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/state/src/backup/kept_list.rs	-	mod stops under all(debug_assertions, feature = "test-support") outside a module hooks
-finding	g	crates/state/src/backup/kept_list.rs	-	mod stops under not(all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/state/src/backup/staging.rs	-	use restore under all(debug_assertions, feature = "test-support") outside a module hooks
-finding	g	crates/state/src/backup/staging/restore.rs	-	mod free_room under all(debug_assertions, feature = "test-support") outside a module hooks
-finding	g	crates/state/src/backup/staging/restore.rs	-	mod free_room under not(all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/state/src/control.rs	-	fn fail_next_close_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/state/src/control.rs	-	fn lock_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
 finding	g	crates/state/src/control.rs	-	fn lock_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -2065,10 +2029,16 @@ call	crates/config/src/command/copies/root/load.rs	load_root_ended	crashes_after
 call	crates/config/src/command/copies/root/load.rs	load_root_ended	fail_at	unknown
 call	crates/config/src/command/copies/root/load.rs	load_root_ended	fail_at	unknown
 call	crates/config/src/command/copies/root/load.rs	load_root_ended	fail_at	unknown
+call	crates/state/src/backup.rs	checksum	checksum_read	not(test)
 call	crates/state/src/backup.rs	directory	listed	not(test)
 call	crates/state/src/backup.rs	directory	removed	not(test)
 call	crates/state/src/backup.rs	directory	removed	not(test)
 call	crates/state/src/backup.rs	flush_directory	flushed	not(test)
+call	crates/state/src/backup.rs	packed	after_databases	not(test)
+call	crates/state/src/backup.rs	packed	after_generations	not(test)
+call	crates/state/src/backup.rs	put_file	renaming	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup.rs	put_in_place	reached	all(debug_assertions, any(test, feature = "test-support")) | all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support")) | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup.rs	put_in_place	reached	all(debug_assertions, any(test, feature = "test-support")) | all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support")) | not(all(debug_assertions, feature = "test-support"))
 call	crates/state/src/backup.rs	put_in_place	writing	not(test)
 call	crates/state/src/backup/acme.rs	changed	verifying	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/acme.rs	changed	verifying	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
@@ -2078,27 +2048,38 @@ call	crates/state/src/backup/acme.rs	walk	opening	all(debug_assertions, any(test
 call	crates/state/src/backup/acme.rs	walk	opening	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/acme.rs	walk	opening	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/acme.rs	walk	reading	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
+call	crates/state/src/backup/kept_list.rs	finished	reached	all(debug_assertions, any(test, feature = "test-support")) | all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support")) | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/kept_list.rs	finished	reached	all(debug_assertions, any(test, feature = "test-support")) | all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support")) | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/kept_list.rs	keep	reached	all(debug_assertions, any(test, feature = "test-support")) | all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support")) | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/mac.rs	fresh	write_cost	not(test)
+call	crates/state/src/backup/mac.rs	run	argon2_ran	not(test)
+call	crates/state/src/backup/query_log.rs	identity_of	identity_of	not(test)
+call	crates/state/src/backup/query_log.rs	write_query_log_place	abort_at	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/query_log.rs	write_query_log_place	abort_at	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/query_log.rs	write_query_log_place	before_the_write	not(test)
 call	crates/state/src/backup/self_signed.rs	copy	pki	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/self_signed.rs	copy	store	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/self_signed.rs	copy	walking	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/self_signed.rs	copy_held	listing	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/self_signed.rs	copy_held	reading	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/self_signed.rs	list	opening	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
-call	crates/state/src/backup/staging.rs	boot_id	proc	unknown
-call	crates/state/src/backup/staging.rs	free_in	free_of	unknown
-call	crates/state/src/backup/staging.rs	host_name	host	unknown
-call	crates/state/src/backup/staging.rs	lock	lock_fails	unknown
-call	crates/state/src/backup/staging.rs	publish	publishing	unknown
-call	crates/state/src/backup/staging.rs	removed	removing	unknown
-call	crates/state/src/backup/staging.rs	shares_file_system	apart	unknown
-call	crates/state/src/backup/staging.rs	temp_dir	temporary	unknown
-call	crates/state/src/backup/staging.rs	walked	walker	unknown
-call	crates/state/src/backup/staging/restore.rs	free_of_root	free_of	unknown
+call	crates/state/src/backup/staging.rs	boot_id	proc	not(test)
+call	crates/state/src/backup/staging.rs	free_in	free_of	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support")) | not(test)
+call	crates/state/src/backup/staging.rs	host_name	host	not(test)
+call	crates/state/src/backup/staging.rs	lock	lock_fails	not(test)
+call	crates/state/src/backup/staging.rs	publish	publishing	not(test)
+call	crates/state/src/backup/staging.rs	removed	removing	not(test)
+call	crates/state/src/backup/staging.rs	shares_file_system	apart	not(test)
+call	crates/state/src/backup/staging.rs	temp_dir	temporary	not(test)
+call	crates/state/src/backup/staging.rs	walked	walker	not(test)
+call	crates/state/src/backup/staging/restore.rs	free_of_root	free_of	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support")) | not(test)
+call	crates/state/src/backup/staging/restore.rs	free_of_root	free_of	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support")) | not(test)
+call	crates/state/src/backup/tree.rs	after_tree	after_tree	not(test)
 call	crates/state/src/part_copy.rs	steps	held	unknown
-call	crates/state/src/publish.rs	reached	reached	all(debug_assertions, any(test, feature = "test-support")) | any(test, all(debug_assertions, feature = "test-support"))
-call	crates/state/src/publish.rs	stop_after_act	set	any(test, all(debug_assertions, feature = "test-support"))
-call	crates/state/src/publish.rs	stop_after_the_marker	set	any(test, all(debug_assertions, feature = "test-support"))
-call	crates/state/src/publish.rs	stop_after_the_move_of_the_file	set	any(test, all(debug_assertions, feature = "test-support"))
+call	crates/state/src/publish.rs	reached	reached	all(debug_assertions, any(test, feature = "test-support")) | all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support")) | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/publish.rs	stop_after_act	set	all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support"))
+call	crates/state/src/publish.rs	stop_after_the_marker	set	all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support"))
+call	crates/state/src/publish.rs	stop_after_the_move_of_the_file	set	all(debug_assertions, feature = "test-support") | any(test, all(debug_assertions, feature = "test-support"))
 call	crates/state/src/publish.rs	sync	syncing	any(test, all(debug_assertions, feature = "test-support"))
 call	crates/state/src/publish.rs	write_synced	syncing	any(test, all(debug_assertions, feature = "test-support"))
 call	crates/state/src/publish/modes.rs	narrow	narrowing	any(test, all(debug_assertions, feature = "test-support"))
@@ -2290,17 +2271,11 @@ gated	crates/state/src/auth.rs	auth::STOP_BEFORE_CUT	const	test
 gated	crates/state/src/auth.rs	auth::older	mod	any(test, feature = "test-support")
 gated	crates/state/src/auth.rs	auth::testing	mod	all(debug_assertions, feature = "test-support")
 gated	crates/state/src/auth.rs	auth::testing	mod	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/state/src/backup.rs	backup::stops	mod	all(debug_assertions, feature = "test-support")
-gated	crates/state/src/backup.rs	backup::stops	mod	not(all(debug_assertions, feature = "test-support"))
-gated	crates/state/src/backup/kept_list.rs	backup::kept_list::stops	mod	all(debug_assertions, feature = "test-support")
-gated	crates/state/src/backup/kept_list.rs	backup::kept_list::stops	mod	not(all(debug_assertions, feature = "test-support"))
+gated	crates/state/src/backup/hooks.rs	backup::hooks::sweep	use	test
 gated	crates/state/src/backup/safe_path.rs	backup::safe_path::CHANGE_RIGHTS	const	any(target_os = "macos", test)
 gated	crates/state/src/backup/safe_path.rs	backup::safe_path::grants_a_change	fn	any(target_os = "macos", test)
 gated	crates/state/src/backup/safe_path.rs	backup::safe_path::kept_owner_and_mode	fn	any(target_os = "macos", test)
 gated	crates/state/src/backup/safe_path.rs	backup::safe_path::sticky_refuses	fn	any(target_os = "macos", test)
-gated	crates/state/src/backup/staging.rs	backup::staging::restore	use	all(debug_assertions, feature = "test-support")
-gated	crates/state/src/backup/staging/restore.rs	backup::staging::restore::free_room	mod	all(debug_assertions, feature = "test-support")
-gated	crates/state/src/backup/staging/restore.rs	backup::staging::restore::free_room	mod	not(all(debug_assertions, feature = "test-support"))
 gated	crates/state/src/control.rs	control::crate	use	test
 gated	crates/state/src/control.rs	control::fail_next_close_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/state/src/control.rs	control::lock_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
@@ -2445,11 +2420,6 @@ item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::uncheck_hand_edits_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
 item	crates/config/src/command/hooks.rs	command::hooks::uncheck_hand_edits_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
-item	crates/state/src/backup.rs	backup::hooks::flushed	fn	not(test)
-item	crates/state/src/backup.rs	backup::hooks::listed	fn	not(test)
-item	crates/state/src/backup.rs	backup::hooks::removed	fn	not(test)
-item	crates/state/src/backup.rs	backup::hooks::std	use	not(test)
-item	crates/state/src/backup.rs	backup::hooks::writing	fn	not(test)
 item	crates/state/src/backup/acme.rs	backup::acme::hooks::Point	enum	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/acme.rs	backup::acme::hooks::Run	type	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/acme.rs	backup::acme::hooks::collecting	fn	all(debug_assertions, any(test, feature = "test-support"))
@@ -2472,6 +2442,53 @@ item	crates/state/src/backup/acme.rs	backup::acme::hooks::verifying	fn	all(debug
 item	crates/state/src/backup/acme.rs	backup::acme::hooks::verifying	fn	not(all(debug_assertions, any(test, feature = "test-support")))
 item	crates/state/src/backup/acme.rs	backup::acme::hooks::walking	fn	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/acme.rs	backup::acme::hooks::walking	fn	not(all(debug_assertions, any(test, feature = "test-support")))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops	mod	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops	mod	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::Run	type	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::Side	enum	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::Side	enum	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::abort_at	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::abort_at	fn	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::crate	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::crate	use	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::reached	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::reached	fn	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::renaming	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::renaming	fn	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::run_before_rename	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::std	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::std	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::std	use	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/hooks.rs	backup::hooks::stops::stop_at	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep	mod	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep	use	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::after_databases	fn	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::after_generations	fn	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::checksum_read	fn	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::flushed	fn	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::listed	fn	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::removed	fn	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::std	use	not(test)
+item	crates/state/src/backup/hooks.rs	backup::hooks::sweep::writing	fn	not(test)
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops	mod	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops	mod	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::BEFORE_RENAME	const	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::BEFORE_RENAME	const	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::LIST_GONE	const	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::LIST_GONE	const	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::MARK_GONE	const	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::MARK_GONE	const	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::reached	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::reached	fn	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::std	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::stop_at	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::super	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/kept_list.rs	backup::kept_list::hooks::stops::super	use	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/mac.rs	backup::mac::hooks::argon2_ran	fn	not(test)
+item	crates/state/src/backup/mac.rs	backup::mac::hooks::super	use	not(test)
+item	crates/state/src/backup/mac.rs	backup::mac::hooks::write_cost	fn	not(test)
+item	crates/state/src/backup/query_log.rs	backup::query_log::hooks::before_the_write	fn	not(test)
+item	crates/state/src/backup/query_log.rs	backup::query_log::hooks::identity_of	fn	not(test)
 item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::Point	enum	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::Run	type	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::listing	fn	all(debug_assertions, any(test, feature = "test-support"))
@@ -2488,6 +2505,27 @@ item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::std	use	
 item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::std	use	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::store	fn	all(debug_assertions, any(test, feature = "test-support"))
 item	crates/state/src/backup/self_signed.rs	backup::self_signed::hooks::store	fn	not(all(debug_assertions, any(test, feature = "test-support")))
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::apart	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::crate	use	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::free_of	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::host	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::lock_fails	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::proc	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::publishing	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::removing	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::rustix	use	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::std	use	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::temporary	fn	not(test)
+item	crates/state/src/backup/staging.rs	backup::staging::hooks::walker	fn	not(test)
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room	mod	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room	mod	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room::Free	type	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room::free_of	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room::free_of	fn	not(all(debug_assertions, feature = "test-support"))
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room::set	fn	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room::std	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/staging/restore.rs	backup::staging::restore::hooks::free_room::std	use	all(debug_assertions, feature = "test-support")
+item	crates/state/src/backup/tree.rs	backup::tree::hooks::after_tree	fn	not(test)
 item	crates/state/src/control/node_copy.rs	control::node_copy::hooks::fail_next_node_read	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/state/src/publish/hooks.rs	publish::hooks::FAILED	const	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/state/src/publish/hooks.rs	publish::hooks::Hook	struct	any(test, all(debug_assertions, feature = "test-support"))

@@ -234,13 +234,6 @@ fn checked(plan: QueryLogPlan, state_root: &Path) -> Result<QueryLogPlan, StoreE
     Ok(plan)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// What a test runs right before the write of `telemetry.place`, after the check of the root.
-    pub(super) static BEFORE_THE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Write `telemetry.place` that `plan` names, under the mark and before the files, through the
 /// descriptor of the pinned root, each step relative to it, and the sync of that descriptor: a
 /// root moved or swapped after the check takes no write. Nothing for another
@@ -253,20 +246,15 @@ pub fn write_query_log_place(plan: &QueryLogPlan, root: &PinnedRoot) -> Result<(
         return Ok(());
     };
     root.still_at_its_path()?;
-    #[cfg(test)]
-    BEFORE_THE_WRITE.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
-    super::stops::abort_at("before the place");
+    hooks::before_the_write();
+    super::hooks::stops::abort_at("before the place");
     place_file::write_through(root.handle(), root.path(), place).map_err(|unwritten| {
         StoreError::Failed {
             operation: "writing telemetry.place for the restored query log",
             problem: unwritten.problem,
         }
     })?;
-    super::stops::abort_at("after the place");
+    super::hooks::stops::abort_at("after the place");
     Ok(())
 }
 
@@ -320,8 +308,7 @@ fn refused(problem: String) -> StoreError {
 }
 
 fn identity_of(directory: &Path) -> Result<(u64, u64), StoreError> {
-    #[cfg(test)]
-    if let Some(given) = identities_for_tests::get(directory) {
+    if let Some(given) = hooks::identity_of(directory) {
         return Ok(given);
     }
     std::fs::metadata(directory)
@@ -399,29 +386,67 @@ fn sits_with(memory: &Path, state_root: &Path) -> Result<bool, StoreError> {
     Ok(memory_inside || state_inside)
 }
 
-/// The identities that a test gives some paths in place of the file system's, as a bind mount of a
-/// directory gives it two paths.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn before_the_write() {}
+
+    #[inline(always)]
+    pub(super) fn identity_of(_: &std::path::Path) -> Option<(u64, u64)> {
+        None
+    }
+}
+
 #[cfg(test)]
-pub(super) mod identities_for_tests {
-    use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
+pub(super) use hooks::{BEFORE_THE_WRITE, identities_for_tests};
 
+/// The points of the plan of the query log where a test steps in: before the write of
+/// `telemetry.place`, and the identities that it gives some paths. Outside the tests nothing runs
+/// there, and each path has the identity of the file system.
+#[cfg(test)]
+mod hooks {
     thread_local! {
-        static GIVEN: RefCell<Vec<(PathBuf, (u64, u64))>> = const { RefCell::new(Vec::new()) };
+        /// What a test runs right before the write of `telemetry.place`, after the check of the
+        /// root.
+        pub(in crate::backup) static BEFORE_THE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
-    /// Give `path` the identity `identity` for the looks of this thread.
-    pub(in crate::backup) fn set(path: &Path, identity: (u64, u64)) {
-        GIVEN.with(|given| given.borrow_mut().push((path.to_path_buf(), identity)));
+    pub(super) fn before_the_write() {
+        BEFORE_THE_WRITE.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
     }
 
-    pub(super) fn get(path: &Path) -> Option<(u64, u64)> {
-        GIVEN.with(|given| {
-            given
-                .borrow()
-                .iter()
-                .find(|(at, _)| at == path)
-                .map(|(_, identity)| *identity)
-        })
+    pub(super) fn identity_of(directory: &std::path::Path) -> Option<(u64, u64)> {
+        identities_for_tests::get(directory)
+    }
+
+    /// The identities that a test gives some paths in place of the file system's, as a bind mount of a
+    /// directory gives it two paths.
+    pub(in crate::backup) mod identities_for_tests {
+        use std::cell::RefCell;
+        use std::path::{Path, PathBuf};
+
+        thread_local! {
+            static GIVEN: RefCell<Vec<(PathBuf, (u64, u64))>> = const { RefCell::new(Vec::new()) };
+        }
+
+        /// Give `path` the identity `identity` for the looks of this thread.
+        pub(in crate::backup) fn set(path: &Path, identity: (u64, u64)) {
+            GIVEN.with(|given| given.borrow_mut().push((path.to_path_buf(), identity)));
+        }
+
+        pub(in crate::backup) fn get(path: &Path) -> Option<(u64, u64)> {
+            GIVEN.with(|given| {
+                given
+                    .borrow()
+                    .iter()
+                    .find(|(at, _)| at == path)
+                    .map(|(_, identity)| *identity)
+            })
+        }
     }
 }

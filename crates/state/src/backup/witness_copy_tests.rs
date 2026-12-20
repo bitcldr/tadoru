@@ -119,7 +119,7 @@ fn an_archive_carries_the_copy_of_the_witness_where_asked_and_present() {
 fn a_row_written_after_the_generations_is_in_the_copy() {
     let (dir, what) = a_root(true, true);
     let root = what.state_root.clone();
-    AFTER_GENERATIONS.with(|hook| {
+    hooks::AFTER_GENERATIONS.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             let store = crate::state_file::testing::witness(&root).unwrap();
             store

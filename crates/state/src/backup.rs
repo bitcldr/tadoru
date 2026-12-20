@@ -283,23 +283,6 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 // A file that no code writes is not carried: it cannot be backed up wrongly, and a copy of one
 // is a promise this code cannot keep.
 
-#[cfg(test)]
-thread_local! {
-    /// How many files this thread read for their checksum, for the tests that count the reads.
-    static CHECKSUM_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// What a test runs in `write` after the first snapshot of the state file, on its own thread.
-    static AFTER_DATABASES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(all(test, debug_assertions))]
-thread_local! {
-    /// What a test runs in `write` after the copy of the generations and before the copy of the
-    /// serial witness, on its own thread.
-    static AFTER_GENERATIONS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// Write one archive.
 ///
 /// The order is the whole design. Each database goes through SQLite's backup
@@ -361,12 +344,7 @@ fn packed(
     if let Some(copy) = first.accounts {
         files.push((accounts_entry(), copy));
     }
-    #[cfg(test)]
-    AFTER_DATABASES.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
+    hooks::after_databases();
 
     // The generation store, which is what the server runs, and the pointer to the
     // one that is current. Copied into the staging directory first, and the checksum
@@ -417,12 +395,7 @@ fn packed(
         }
     }
 
-    #[cfg(all(test, debug_assertions))]
-    AFTER_GENERATIONS.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
+    hooks::after_generations();
 
     // The second snapshot of the state file, after the generations: the serial witness, copied
     // from a read of its own into a database of the part alone, so it holds a row at or past each
@@ -1289,10 +1262,10 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
             continue;
         }
         hooks::writing(&entry.path);
-        stops::reached(&entry.path, stops::Side::Before)?;
+        hooks::stops::reached(&entry.path, hooks::stops::Side::Before)?;
         put_file(staged, root, entry)?;
         written.push(entry.path.clone());
-        stops::reached(&entry.path, stops::Side::After)?;
+        hooks::stops::reached(&entry.path, hooks::stops::Side::After)?;
     }
     // What comes after the files goes by the path: the databases open there, and the revision
     // that records the restore is written there. So the restore stops where the path no longer
@@ -1402,7 +1375,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
         .sync_all()
         .map_err(|error| StoreError::failed("flushing a restored file", &error))?;
     drop(fresh);
-    stops::renaming(&entry.path);
+    hooks::stops::renaming(&entry.path);
     rustix::fs::renameat(&directory, temporary.as_os_str(), &directory, name)
         .map_err(|error| failed_at("putting a restored file in place", &shown, error))?;
     rustix::fs::fsync(&directory)
@@ -2120,185 +2093,6 @@ impl Sweep {
     }
 }
 
-/// The points where a test of the sweep steps in. Nothing happens at them outside the tests.
-#[cfg(not(test))]
-mod hooks {
-    use std::path::Path;
-
-    pub(super) fn listed(_: &Path) {}
-
-    pub(super) fn removed(_: &Path) -> Result<(), crate::error::StoreError> {
-        Ok(())
-    }
-
-    pub(super) fn flushed(_: &Path) {}
-
-    pub(super) fn writing(_: &Path) {}
-}
-
-/// The points where a test of another crate stops the files of a restore, as a crash would there:
-/// right before or right after the file of one path is put in place. Only the feature
-/// `test-support` builds them, and only in a build with debug assertions. Only the tests of
-/// `tadoru` turn the feature on, so an ordinary build of the binary has none, and a release build
-/// of `--all-targets` has none either. Review asked for a stop inside the real loop of the files.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub mod stops {
-    use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
-
-    use crate::error::StoreError;
-
-    /// The side of the write of its file that a stop is on.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Side {
-        Before,
-        After,
-    }
-
-    /// What a test runs on the thread of a restore, at the file of a path.
-    pub type Run = (PathBuf, Box<dyn FnMut()>);
-
-    thread_local! {
-        static AT: RefCell<Option<(PathBuf, Side)>> = const { RefCell::new(None) };
-        static RENAMING: RefCell<Option<Run>> = const { RefCell::new(None) };
-    }
-
-    /// Stop each restore on this thread at the file of `at`, on its side, or nowhere with `None`.
-    pub fn stop_at(at: Option<(PathBuf, Side)>) {
-        AT.with(|cell| *cell.borrow_mut() = at);
-    }
-
-    /// Run something in each restore on this thread at the file of a path, after the leftovers of a
-    /// database beside it are removed and its copy is written, right before the rename that puts it
-    /// in place, or nowhere with `None`.
-    pub fn run_before_rename(at: Option<Run>) {
-        RENAMING.with(|cell| *cell.borrow_mut() = at);
-    }
-
-    pub(super) fn renaming(path: &Path) {
-        RENAMING.with(|cell| {
-            if let Some((at, run)) = cell.borrow_mut().as_mut()
-                && at == path
-            {
-                run();
-            }
-        });
-    }
-
-    /// End the process at the step `step` of a restore, where `TADORU_TEST_RESTORE_ABORT` names
-    /// it, as a crash there would: no unwind, and no close of a database. A line on standard error
-    /// says first that the step was reached, for the test that waits for it.
-    pub fn abort_at(step: &str) {
-        if std::env::var("TADORU_TEST_RESTORE_ABORT").is_ok_and(|named| named == step) {
-            eprintln!("reached {step}");
-            std::process::abort();
-        }
-    }
-
-    pub(super) fn reached(path: &Path, side: Side) -> Result<(), StoreError> {
-        abort_at(&format!(
-            "{}:{}",
-            path.display(),
-            match side {
-                Side::Before => "before",
-                Side::After => "after",
-            }
-        ));
-        AT.with(|cell| match cell.borrow().as_ref() {
-            Some((at, on)) if at == path && *on == side => Err(StoreError::failed(
-                "restoring a file",
-                &super::Message(format!(
-                    "a test stopped the restore {} {}",
-                    match side {
-                        Side::Before => "before",
-                        Side::After => "after",
-                    },
-                    path.display()
-                )),
-            )),
-            _ => Ok(()),
-        })
-    }
-}
-
-/// Outside the feature `test-support`, or in a build without debug assertions, the stops of the
-/// files do nothing.
-#[cfg(not(all(debug_assertions, feature = "test-support")))]
-mod stops {
-    use std::path::Path;
-
-    use crate::error::StoreError;
-
-    pub(super) enum Side {
-        Before,
-        After,
-    }
-
-    pub(super) fn reached(_: &Path, _: Side) -> Result<(), StoreError> {
-        Ok(())
-    }
-
-    pub(super) fn renaming(_: &Path) {}
-
-    /// The step of a restore where a test of the binary ends the process: nothing here.
-    pub fn abort_at(_: &str) {}
-}
-
-/// The points where a test of the sweep steps in: after a directory is listed, after each
-/// removal, which can fail as a crash there would, after each flush, which it records, and before
-/// each restored file is written.
-#[cfg(test)]
-pub(crate) mod hooks {
-    use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
-
-    type Listed = Box<dyn FnMut(&Path)>;
-
-    thread_local! {
-        pub(crate) static LISTED: RefCell<Option<Listed>> = RefCell::new(None);
-        pub(crate) static WRITING: RefCell<Option<Listed>> = RefCell::new(None);
-        pub(crate) static FAIL_AFTER: RefCell<Option<usize>> = const { RefCell::new(None) };
-        pub(crate) static FLUSHED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
-    }
-
-    pub(super) fn listed(relative: &Path) {
-        LISTED.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook(relative);
-            }
-        });
-    }
-
-    pub(super) fn removed(relative: &Path) -> Result<(), crate::error::StoreError> {
-        FAIL_AFTER.with(|left| match left.borrow_mut().as_mut() {
-            Some(0) => Err(crate::error::StoreError::failed(
-                "a test",
-                &super::Message(format!(
-                    "a fault after the removal of {}",
-                    relative.display()
-                )),
-            )),
-            Some(left) => {
-                *left -= 1;
-                Ok(())
-            }
-            None => Ok(()),
-        })
-    }
-
-    pub(super) fn flushed(relative: &Path) {
-        FLUSHED.with(|flushed| flushed.borrow_mut().push(relative.to_path_buf()));
-    }
-
-    pub(super) fn writing(relative: &Path) {
-        WRITING.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook(relative);
-            }
-        });
-    }
-}
-
 /// Every directory below `directory`, not following a link, and not `directory` itself.
 fn directories_in(directory: &Path) -> Result<Vec<PathBuf>, StoreError> {
     let start = std::fs::symlink_metadata(directory)
@@ -2844,8 +2638,7 @@ fn newer(archive: &str, running: &str) -> bool {
 
 /// The checksum of a file, as hexadecimal.
 fn checksum(path: &Path) -> Result<String, StoreError> {
-    #[cfg(test)]
-    CHECKSUM_READS.with(|reads| reads.set(reads.get() + 1));
+    hooks::checksum_read();
     let mut file = std::fs::File::open(path)
         .map_err(|error| StoreError::failed("reading a file to check it", &error))?;
     let mut hasher = blake3::Hasher::new();
@@ -3271,6 +3064,9 @@ mod acme_tests;
 
 pub mod acme;
 mod clock;
+mod hooks;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use hooks::stops;
 pub mod kept_list;
 mod mac;
 pub use clock::{now, stamp};
@@ -3294,7 +3090,6 @@ pub use written::write_with;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-#[cfg_attr(not(debug_assertions), allow(unused_imports))]
 mod query_log_tests;
 
 #[cfg(test)]

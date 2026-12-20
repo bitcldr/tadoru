@@ -6,8 +6,10 @@ use std::os::unix::fs::MetadataExt as _;
 use super::tests::{a_server, a_server_with_telemetry, placed};
 use super::tree_tests::{COPIED, a_tree};
 use super::*;
+#[cfg(debug_assertions)]
+use ::query_log::OldCopy;
 use ::query_log::place_file::{self, Cleanup, Recorded};
-use ::query_log::{OldCopy, Place, Root, Storage, StoreId};
+use ::query_log::{Place, Root, Storage, StoreId};
 
 const ID: StoreId = StoreId::from_bytes([0x42; 16]);
 

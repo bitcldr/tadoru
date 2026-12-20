@@ -71,7 +71,7 @@ pub fn keep(root: &PinnedRoot, lines: &[String]) -> Result<(), StoreError> {
         .and_then(|()| fresh.sync_all())
         .map_err(|error| StoreError::failed("keeping the list of the redactions", &error))?;
     drop(fresh);
-    stops::reached(stops::BEFORE_RENAME)?;
+    hooks::stops::reached(hooks::stops::BEFORE_RENAME)?;
     rustix::fs::renameat(root.handle(), KEPT_LIST_NEW, root.handle(), KEPT_LIST).map_err(failed)?;
     rustix::fs::fsync(root.handle()).map_err(failed)
 }
@@ -146,56 +146,62 @@ pub(super) fn finished(root: &PinnedRoot) -> Result<(), StoreError> {
         Err(error) => return Err(failed(error)),
     }
     rustix::fs::fsync(root.handle()).map_err(failed)?;
-    stops::reached(stops::MARK_GONE)?;
+    hooks::stops::reached(hooks::stops::MARK_GONE)?;
     removed(root)?;
-    stops::reached(stops::LIST_GONE)
+    hooks::stops::reached(hooks::stops::LIST_GONE)
 }
 
-/// The points where a test of another crate stops the kept list, as a crash would there. Only the
-/// feature `test-support` builds them, and only in a build with debug assertions.
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub mod stops {
-    use std::cell::Cell;
+/// The stops of a restore at the steps of the kept list, which a test of the binary sets.
+mod hooks {
+    /// The points where a test of another crate stops the kept list, as a crash would there. Only the
+    /// feature `test-support` builds them, and only in a build with debug assertions.
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    pub mod stops {
+        use std::cell::Cell;
 
-    use super::{Message, StoreError};
+        use super::super::{Message, StoreError};
 
-    /// Before the rename of a new kept list onto its name.
-    pub const BEFORE_RENAME: &str = "before the rename of the kept list";
-    /// After the durable removal of the mark, before the removal of the kept list.
-    pub const MARK_GONE: &str = "after the removal of the mark";
-    /// After the durable removal of the kept list.
-    pub const LIST_GONE: &str = "after the removal of the kept list";
+        /// Before the rename of a new kept list onto its name.
+        pub const BEFORE_RENAME: &str = "before the rename of the kept list";
+        /// After the durable removal of the mark, before the removal of the kept list.
+        pub const MARK_GONE: &str = "after the removal of the mark";
+        /// After the durable removal of the kept list.
+        pub const LIST_GONE: &str = "after the removal of the kept list";
 
-    thread_local! {
-        static AT: Cell<Option<&'static str>> = const { Cell::new(None) };
+        thread_local! {
+            static AT: Cell<Option<&'static str>> = const { Cell::new(None) };
+        }
+
+        /// Stop each restore on this thread at `step`, one of the steps above, or nowhere with `None`.
+        pub fn stop_at(step: Option<&'static str>) {
+            AT.with(|at| at.set(step));
+        }
+
+        pub(in crate::backup::kept_list) fn reached(step: &'static str) -> Result<(), StoreError> {
+            match AT.with(Cell::get) == Some(step) {
+                true => Err(StoreError::failed(
+                    "restoring a file",
+                    &Message(format!("a test stopped the restore {step}")),
+                )),
+                false => Ok(()),
+            }
+        }
     }
 
-    /// Stop each restore on this thread at `step`, one of the steps above, or nowhere with `None`.
-    pub fn stop_at(step: Option<&'static str>) {
-        AT.with(|at| at.set(step));
-    }
+    /// Outside the feature `test-support`, or in a build without debug assertions, no step stops.
+    #[cfg(not(all(debug_assertions, feature = "test-support")))]
+    pub(in crate::backup::kept_list) mod stops {
+        use super::super::StoreError;
 
-    pub(super) fn reached(step: &'static str) -> Result<(), StoreError> {
-        match AT.with(Cell::get) == Some(step) {
-            true => Err(StoreError::failed(
-                "restoring a file",
-                &Message(format!("a test stopped the restore {step}")),
-            )),
-            false => Ok(()),
+        pub(in crate::backup::kept_list) const BEFORE_RENAME: &str = "";
+        pub(in crate::backup::kept_list) const MARK_GONE: &str = "";
+        pub(in crate::backup::kept_list) const LIST_GONE: &str = "";
+
+        pub(in crate::backup::kept_list) fn reached(_: &'static str) -> Result<(), StoreError> {
+            Ok(())
         }
     }
 }
 
-/// Outside the feature `test-support`, or in a build without debug assertions, no step stops.
-#[cfg(not(all(debug_assertions, feature = "test-support")))]
-mod stops {
-    use super::StoreError;
-
-    pub(super) const BEFORE_RENAME: &str = "";
-    pub(super) const MARK_GONE: &str = "";
-    pub(super) const LIST_GONE: &str = "";
-
-    pub(super) fn reached(_: &'static str) -> Result<(), StoreError> {
-        Ok(())
-    }
-}
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use hooks::stops;
