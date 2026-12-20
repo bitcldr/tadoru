@@ -6,6 +6,7 @@
 //! pin of the client leaf and the plaintext octets that it read.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -222,7 +223,7 @@ impl Drop for Fake {
 
 impl Fake {
     pub(crate) async fn start(setup: Setup) -> Self {
-        let config = Arc::new(server_config(&setup));
+        let config = Arc::new(server_config(&setup, &Arc::new(AtomicUsize::new(0))));
         let answers = setup.answers.clone();
         let acceptor = tokio_rustls::TlsAcceptor::from(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -368,7 +369,7 @@ async fn serve(stream: &mut Stream, answers: &Answers, seen: &mut Seen) -> bool 
     true
 }
 
-fn server_config(setup: &Setup) -> rustls::ServerConfig {
+pub(crate) fn server_config(setup: &Setup, full: &Arc<AtomicUsize>) -> rustls::ServerConfig {
     let provider = crate::crypto::tls_provider();
     let algorithms = provider.signature_verification_algorithms;
     let builder = rustls::ServerConfig::builder_with_provider(provider)
@@ -383,7 +384,10 @@ fn server_config(setup: &Setup) -> rustls::ServerConfig {
             }))
         }
     };
-    let mut config = builder.with_cert_resolver(Arc::new(Shows(Arc::clone(&setup.shows))));
+    let mut config = builder.with_cert_resolver(Arc::new(Shows {
+        key: Arc::clone(&setup.shows),
+        full: Arc::clone(full),
+    }));
     config.alpn_protocols = setup
         .alpn
         .map(|alpn| vec![alpn.to_vec()])
@@ -391,13 +395,18 @@ fn server_config(setup: &Setup) -> rustls::ServerConfig {
     config
 }
 
-/// The certified key that the fake shows, whatever the client asks.
+/// The certified key that the fake shows, whatever the client asks, and the count of the full
+/// handshakes, which alone ask for it.
 #[derive(Debug)]
-struct Shows(Arc<CertifiedKey>);
+struct Shows {
+    key: Arc<CertifiedKey>,
+    full: Arc<AtomicUsize>,
+}
 
 impl ResolvesServerCert for Shows {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.0))
+        self.full.fetch_add(1, Ordering::SeqCst);
+        Some(Arc::clone(&self.key))
     }
 }
 

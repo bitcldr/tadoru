@@ -61,7 +61,7 @@ type Io = super::hooks::Io;
 /// broken for good.
 pub struct Link<'g> {
     pub(super) primary: SocketAddr,
-    pub(super) stream: TlsStream<Gated<'g, Io>>,
+    pub(super) carrier: Carrier<'g>,
     pub(super) gate: &'g SharedGate,
     /// Whether the link takes the next exchange.
     pub(super) open: bool,
@@ -69,7 +69,18 @@ pub struct Link<'g> {
     pub(super) used: Vec<u16>,
     /// The IDs that the next draws give, before the random ones, for a test.
     pub(super) drawn: super::hooks::Drawn,
-    _place: Permit,
+}
+
+/// How a link carries its queries.
+pub(super) enum Carrier<'g> {
+    /// One stream of TLS, with the place of the budget of its socket. Boxed, since the stream of
+    /// rustls is large and a link over QUIC is small.
+    Tls {
+        stream: Box<TlsStream<Gated<'g, Io>>>,
+        _place: Permit,
+    },
+    /// A connection over QUIC, whose socket holds the place, and a stream for each query.
+    Quic(super::quic::QuicLink),
 }
 
 impl std::fmt::Debug for Link<'_> {
@@ -123,11 +134,6 @@ impl UpstreamClient {
         if zone.no_identity {
             return Err(LinkFailed::NoIdentity { primary: address });
         }
-        match primary.protocol() {
-            PrimaryProtocol::Tls => {}
-            PrimaryProtocol::Quic => return Err(LinkFailed::Unserved { primary: address }),
-        }
-        let name = server_name(address, primary.name())?;
         let place = self.budget().acquire().map_err(LinkFailed::Socket)?;
         let deadline = until.min(Instant::now() + CONNECT_WAIT);
         // tokio polls a future that is ready before its timer, so a wait that passed is read here,
@@ -135,6 +141,37 @@ impl UpstreamClient {
         if Instant::now() >= deadline {
             return Err(LinkFailed::Connect { primary: address });
         }
+        let carrier = match primary.protocol() {
+            PrimaryProtocol::Tls => self.over_tls(zone, primary, deadline, gate, place).await?,
+            PrimaryProtocol::Quic => Carrier::Quic(
+                super::quic::connect(self, zone, primary, deadline, gate, place).await?,
+            ),
+        };
+        if Instant::now() >= deadline {
+            return Err(LinkFailed::Connect { primary: address });
+        }
+        Ok(Link {
+            primary: address,
+            carrier,
+            gate,
+            open: true,
+            used: Vec::new(),
+            drawn: Default::default(),
+        })
+    }
+
+    /// The stream of TLS of a link to `primary`, from the source of the source rule, with its
+    /// handshake within `deadline` and the ALPN `dot`.
+    async fn over_tls<'g>(
+        &self,
+        zone: &ZoneTls,
+        primary: &EncryptedPrimary,
+        deadline: Instant,
+        gate: &'g SharedGate,
+        place: Permit,
+    ) -> Result<Carrier<'g>, LinkFailed> {
+        let address = *primary.address();
+        let name = server_name(address, primary.name())?;
         let tcp = connect_exact(address, self.local(), deadline)
             .await
             .map_err(|error| LinkFailed::of_connect(address, error))?;
@@ -166,16 +203,8 @@ impl UpstreamClient {
                 alpn: "dot",
             });
         }
-        if Instant::now() >= deadline {
-            return Err(LinkFailed::Connect { primary: address });
-        }
-        Ok(Link {
-            primary: address,
-            stream,
-            gate,
-            open: true,
-            used: Vec::new(),
-            drawn: Default::default(),
+        Ok(Carrier::Tls {
+            stream: Box::new(stream),
             _place: place,
         })
     }
@@ -216,24 +245,36 @@ impl Link<'_> {
     /// close-notify of the primary, so the client takes the tickets that came after the
     /// handshake, both within [`CLOSE_WAIT`] and never past `until`. A broken link drops its
     /// connection with no close-notify. The gate of the try still holds for each write.
+    ///
+    /// Over QUIC, an open link closes its connection with `DOQ_NO_ERROR` and waits, within the same
+    /// bound, for the endpoint to be idle, so the close goes out. A broken link closes with the code
+    /// of its failure, which the call that found it set.
     pub async fn close(mut self, until: Instant) {
         if !self.open {
             return;
         }
         let deadline = until.min(Instant::now() + CLOSE_WAIT);
-        let _ = tokio::time::timeout_at(deadline, async {
-            if self.stream.shutdown().await.is_err() {
-                return;
+        match &mut self.carrier {
+            Carrier::Tls { stream, .. } => {
+                let _ = tokio::time::timeout_at(deadline, async {
+                    if stream.shutdown().await.is_err() {
+                        return;
+                    }
+                    let mut scratch = [0u8; 4096];
+                    let mut read = 0usize;
+                    while read < CLOSE_READ {
+                        match stream.read(&mut scratch).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(octets) => read += octets,
+                        }
+                    }
+                })
+                .await;
             }
-            let mut scratch = [0u8; 4096];
-            let mut read = 0usize;
-            while read < CLOSE_READ {
-                match self.stream.read(&mut scratch).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(octets) => read += octets,
-                }
+            Carrier::Quic(quic) => {
+                quic.connection.close(super::quic::DOQ_NO_ERROR, b"");
+                let _ = tokio::time::timeout_at(deadline, quic.endpoint.wait_idle()).await;
             }
-        })
-        .await;
+        }
     }
 }

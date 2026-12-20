@@ -43,11 +43,14 @@ use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore};
 use tadoru_core::EncryptedPrimary;
 
+mod doq;
 mod exchange;
 mod extended;
 mod failed;
 mod identity;
 mod link;
+mod quic;
+mod socket;
 mod verify;
 
 mod hooks;
@@ -68,6 +71,9 @@ pub type SharedGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The ALPN token of a transfer over TLS (RFC 9103 section 7.1).
 pub(crate) const ALPN_DOT: &[u8] = b"dot";
+
+/// The ALPN token of DNS over QUIC (RFC 9250 section 4.1).
+pub(crate) const ALPN_DOQ: &[u8] = b"doq";
 
 /// The sessions that each configuration keeps, the default of rustls: one for each server name of
 /// the zone, and many to spare.
@@ -181,9 +187,11 @@ impl PrimaryPolicy {
     }
 }
 
-/// The TLS of one secondary zone with encrypted primaries: a configuration with its own verifier,
-/// its own resolver of the client certificate and its own store of sessions, built once by one
-/// [`XotClients`], for one policy and one client identity.
+/// The TLS of one secondary zone with encrypted primaries: a configuration for DoT and one for
+/// DoQ, each built on its own, each with its own verifier, its own resolver of the client
+/// certificate and its own store of sessions, built once by one [`XotClients`], for one policy and
+/// one client identity. Neither is a clone of the other, because a clone shares its store of
+/// sessions.
 pub struct ZoneTls {
     /// The clients that built it: their roots and their identity are the ones it holds.
     owner: Weak<Clients>,
@@ -193,6 +201,9 @@ pub struct ZoneTls {
     /// Whether the zone shows a certificate and no identity was in force at the build.
     no_identity: bool,
     dot: Built,
+    doq: Built,
+    /// The configuration of DoQ in the form that quinn takes, over the same store of sessions.
+    quic: Arc<quinn::crypto::rustls::QuicClientConfig>,
 }
 
 /// One configuration, and the verifier in it whose cell holds the refusal of a handshake.
@@ -224,12 +235,18 @@ impl ZoneTls {
         let build =
             |alpn: &[u8]| Built::new(&clients.inner.roots, &policy.pins, resolver.as_ref(), alpn);
         let dot = build(ALPN_DOT)?;
+        let doq = build(ALPN_DOQ)?;
+        // quinn refuses a configuration without the suite of the initial packets, which ring has.
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(Arc::clone(&doq.config))
+            .map_err(|error| ZoneTlsError(rustls::Error::General(error.to_string())))?;
         Ok(Self {
             owner: Arc::downgrade(&clients.inner),
             policy,
             identity,
             no_identity,
             dot,
+            doq,
+            quic: Arc::new(quic),
         })
     }
 
@@ -248,16 +265,29 @@ impl ZoneTls {
         &self.dot
     }
 
-    /// The configuration of DoT, to seed its cell in a test.
+    /// The configuration of DoT, to read the count of its full handshakes or seed its cell, in a
+    /// test.
     #[cfg(test)]
     pub(crate) fn dot_for_tests(&self) -> &Built {
         &self.dot
     }
 
-    /// The configuration of DoT, for a test.
+    /// The configuration of DoQ.
+    fn doq(&self) -> &Built {
+        &self.doq
+    }
+
+    /// The configuration of DoQ, to read the count of its full handshakes or seed its cell, in a
+    /// test.
     #[cfg(test)]
-    pub(crate) fn config_for_tests(&self) -> &ClientConfig {
-        &self.dot.config
+    pub(crate) fn doq_for_tests(&self) -> &Built {
+        &self.doq
+    }
+
+    /// The configurations of DoT and DoQ, for a test.
+    #[cfg(test)]
+    pub(crate) fn configs_for_tests(&self) -> [&ClientConfig; 2] {
+        [&self.dot.config, &self.doq.config]
     }
 }
 
@@ -298,6 +328,12 @@ impl Built {
     /// The refusal of the verifier of the last handshake, which leaves the cell empty.
     fn refusal(&self) -> Option<Refusal> {
         self.judged.take()
+    }
+
+    /// The full handshakes of this configuration, for a test: a resumed one asks no verifier.
+    #[cfg(test)]
+    pub(crate) fn verified_for_tests(&self) -> usize {
+        self.judged.verified()
     }
 
     /// Put `refusal` in the cell, as a handshake whose refusal no link read would, for a test.

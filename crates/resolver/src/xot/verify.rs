@@ -46,6 +46,9 @@ pub(crate) struct Judged {
     /// The signature algorithms of the provider of the client, the ring provider.
     algorithms: WebPkiSupportedAlgorithms,
     cell: Mutex<Option<Refusal>>,
+    /// The certificates that the verifier checked: one for each full handshake, none for a
+    /// resumed one, for a test.
+    verified: super::hooks::Count,
 }
 
 impl Judged {
@@ -71,6 +74,7 @@ impl Judged {
             trust,
             algorithms: provider.signature_verification_algorithms,
             cell: Mutex::new(None),
+            verified: Default::default(),
         }
     }
 
@@ -81,6 +85,12 @@ impl Judged {
     /// Keep `refusal` where the cell holds none yet.
     pub(crate) fn keep(&self, refusal: Refusal) {
         self.held().get_or_insert(refusal);
+    }
+
+    /// The full handshakes that asked the verifier, for a test.
+    #[cfg(test)]
+    pub(crate) fn verified(&self) -> usize {
+        self.verified.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The refusal in the cell, which leaves it empty.
@@ -119,6 +129,7 @@ impl ServerCertVerifier for Judged {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
+        super::hooks::count(&self.verified);
         match &self.trust {
             Trust::ByName(verifier) => verifier
                 .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)

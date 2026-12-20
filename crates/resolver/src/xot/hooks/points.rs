@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
@@ -60,8 +61,9 @@ impl Step {
     }
 }
 
-/// The steps of the next calls of `show`, one of each list for each call, in the order of the
-/// calls: one before the lock, one inside it, between the take of the turn and the store.
+/// The steps of the next calls of `show`, or of a send of a gated socket, one of each list for
+/// each call, in the order of the calls: one before the lock, one inside it, between the gate or
+/// the take of the turn and the send or the store.
 #[derive(Debug, Default)]
 pub(crate) struct Pauses {
     before_lock: Mutex<VecDeque<Option<Arc<Step>>>>,
@@ -137,10 +139,24 @@ struct HoldState {
     pend_once: bool,
     /// The octets that reached the TCP stream since the make.
     written: usize,
+    /// The writes that the hold answered with `Pending`.
+    pended: usize,
     waker: Option<Waker>,
 }
 
 impl Holds {
+    /// The writes that the hold answered with `Pending`.
+    pub(crate) fn pended(&self) -> usize {
+        held(&self.state).pended
+    }
+
+    /// Let the writes go, where the hold answered `Pending` to one before: a test of an I/O that
+    /// comes ready late proves nothing if the I/O never waited.
+    pub(crate) fn release_held(&self) {
+        assert!(self.pended() > 0, "the hold answered no write with Pending");
+        self.release();
+    }
+
     /// Hold each write from now on.
     pub(crate) fn hold_writes(&self) {
         held(&self.state).writes = true;
@@ -194,6 +210,7 @@ impl AsyncWrite for Held {
             let mut state = held(&holds.state);
             if state.writes {
                 state.waker = Some(cx.waker().clone());
+                state.pended += 1;
                 return Poll::Pending;
             }
             if state.pend_once {
@@ -218,6 +235,187 @@ impl AsyncWrite for Held {
     }
 }
 
+tokio::task_local! {
+    /// The gated sockets of the links over QUIC that a test makes in this scope.
+    pub(crate) static SOCKETS: Arc<Mutex<Vec<Arc<crate::xot::socket::GatedSocket>>>>;
+    /// Called after the write of a query over QUIC and before its FIN, in a test that sets it.
+    pub(crate) static BEFORE_FINISH: Arc<dyn Fn() + Send + Sync>;
+    /// Called once a stream of a query over QUIC is open, before its write, in a test that sets it.
+    pub(crate) static AFTER_OPEN: Arc<dyn Fn() + Send + Sync>;
+    /// Called after the setup of the endpoint of a link over QUIC, before its connect, in a test
+    /// that sets it.
+    pub(crate) static BEFORE_CONNECT: Arc<dyn Fn() + Send + Sync>;
+    /// The holds of the writes of the streams over QUIC of the links that a test uses in this
+    /// scope.
+    pub(crate) static STREAM_WRITES: Arc<Holds>;
+}
+
+/// A write of a stream over QUIC: `Pending` while the holds of the scope hold it, with its task
+/// woken at the release. A write that goes on counts its octets as written, the octets that reach
+/// quinn.
+pub(crate) fn stream_write(cx: &mut Context<'_>, buf: &[u8]) -> Poll<()> {
+    let Ok(holds) = STREAM_WRITES.try_with(Arc::clone) else {
+        return Poll::Ready(());
+    };
+    let mut state = held(&holds.state);
+    if state.writes {
+        state.waker = Some(cx.waker().clone());
+        state.pended += 1;
+        return Poll::Pending;
+    }
+    state.written += buf.len();
+    Poll::Ready(())
+}
+
+/// Call the hook of the scope before a connect over QUIC.
+pub(crate) fn before_connect() {
+    let _ = BEFORE_CONNECT.try_with(|hook| hook());
+}
+
+/// Call the hook of the scope once a stream of a query over QUIC is open.
+pub(crate) fn after_open() {
+    let _ = AFTER_OPEN.try_with(|hook| hook());
+}
+
+/// Call the hook of the scope before the FIN of a query over QUIC.
+pub(crate) fn before_finish() {
+    let _ = BEFORE_FINISH.try_with(|hook| hook());
+}
+
+/// Keep `socket` for the test of the scope, where it set one.
+pub(crate) fn made_socket(socket: &Arc<crate::xot::socket::GatedSocket>) {
+    let _ = SOCKETS.try_with(|sockets| held(sockets).push(Arc::clone(socket)));
+}
+
+tokio::task_local! {
+    /// The hold of the sends of the links over QUIC that a test makes in this scope.
+    pub(crate) static SENDS: Arc<SendHold>;
+}
+
+/// A hold of the sends of a socket: while it holds, each send answers `WouldBlock` and the
+/// poller of the socket answers `Pending`, so quinn keeps the datagram that it built and sends it
+/// at the release.
+#[derive(Debug, Default)]
+pub(crate) struct SendHold {
+    /// Whether the sends wait, and the tasks that wait for the release.
+    state: Mutex<(bool, Vec<Waker>)>,
+    /// The sends that waited: a poll of the poller that answered `Pending`, or a send that answered
+    /// `WouldBlock`.
+    blocked: AtomicUsize,
+}
+
+impl SendHold {
+    /// Hold each send from now on.
+    pub(crate) fn hold(&self) {
+        held(&self.state).0 = true;
+    }
+
+    /// Let the sends go, and wake the drivers that wait.
+    pub(crate) fn release(&self) {
+        let wakers = {
+            let mut state = held(&self.state);
+            state.0 = false;
+            std::mem::take(&mut state.1)
+        };
+        wakers.into_iter().for_each(Waker::wake);
+    }
+
+    /// The sends that waited.
+    pub(crate) fn blocked(&self) -> usize {
+        self.blocked.load(Ordering::SeqCst)
+    }
+
+    fn holds(&self) -> bool {
+        held(&self.state).0
+    }
+}
+
+/// `socket` under the gate of a link, under the hold of the scope where the test set one.
+pub(crate) fn under_gate(socket: Arc<dyn quinn::AsyncUdpSocket>) -> Arc<dyn quinn::AsyncUdpSocket> {
+    match SENDS.try_with(Arc::clone) {
+        Ok(hold) => Arc::new(Holdable {
+            inner: socket,
+            hold,
+        }),
+        Err(_) => socket,
+    }
+}
+
+/// A socket whose sends a test holds.
+#[derive(Debug)]
+struct Holdable {
+    inner: Arc<dyn quinn::AsyncUdpSocket>,
+    hold: Arc<SendHold>,
+}
+
+impl quinn::AsyncUdpSocket for Holdable {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn quinn::UdpPoller>> {
+        Box::pin(HoldPoller {
+            inner: Arc::clone(&self.inner).create_io_poller(),
+            hold: Arc::clone(&self.hold),
+        })
+    }
+
+    fn try_send(&self, transmit: &quinn::udp::Transmit<'_>) -> io::Result<()> {
+        if self.hold.holds() {
+            self.hold.blocked.fetch_add(1, Ordering::SeqCst);
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.inner.try_send(transmit)
+    }
+
+    fn poll_recv(
+        &self,
+        context: &mut Context<'_>,
+        buffers: &mut [io::IoSliceMut<'_>],
+        meta: &mut [quinn::udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        self.inner.poll_recv(context, buffers, meta)
+    }
+
+    fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.inner.local_addr()
+    }
+
+    fn max_transmit_segments(&self) -> usize {
+        1
+    }
+}
+
+/// The poller of a socket under a hold: `Pending` while the hold holds.
+#[derive(Debug)]
+struct HoldPoller {
+    inner: Pin<Box<dyn quinn::UdpPoller>>,
+    hold: Arc<SendHold>,
+}
+
+impl quinn::UdpPoller for HoldPoller {
+    fn poll_writable(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        {
+            let mut state = held(&self.hold.state);
+            if state.0 {
+                state.1.push(cx.waker().clone());
+                self.hold.blocked.fetch_add(1, Ordering::SeqCst);
+                return Poll::Pending;
+            }
+        }
+        self.inner.as_mut().poll_writable(cx)
+    }
+}
+
+/// The hooks of a gated socket: the pauses of a send.
+pub(crate) type SocketHooks = Pauses;
+
+/// The pause of a send before its lock.
+pub(crate) fn send_before_lock(hooks: &SocketHooks) {
+    hooks.before_lock();
+}
+
+/// The pause of a send between its gate and its system call.
+pub(crate) fn send_inside_lock(hooks: &SocketHooks) {
+    hooks.inside_lock();
+}
+
 /// The pauses of a show of the identity.
 pub(crate) type ShowPauses = Pauses;
 
@@ -233,6 +431,14 @@ pub(crate) fn show_inside_lock(pauses: &ShowPauses) {
 
 /// The stream under TLS of a link in a test.
 pub(crate) type Io = Held;
+
+/// The count of the full handshakes of a verifier in a test.
+pub(crate) type Count = AtomicUsize;
+
+/// One more full handshake.
+pub(crate) fn count(count: &Count) {
+    count.fetch_add(1, Ordering::SeqCst);
+}
 
 /// The IDs that the next draws of a link give, before the random ones, in a test.
 pub(crate) type Drawn = VecDeque<u16>;

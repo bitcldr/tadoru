@@ -22,6 +22,7 @@
 //! can hold the plaintext of several frames of one record, which it hands over with no poll of the
 //! gated stream under it.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use dns_proto::transfer::{Bound, Limits, Mode, Reader, Step, TransferError};
@@ -31,11 +32,13 @@ use dns_proto::{
 };
 use tadoru_core::tsig::Asked as TsigAsked;
 use tadoru_core::{Destination, TsigKey};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::extended::Extended;
+use super::link::Carrier;
 use super::link::within;
+use super::quic::GatedStream;
 use super::{Link, LinkFailed};
 use crate::case::{Read, matches, read_reply};
 use crate::check_soa::{CHECK_WAIT, CheckFailed, Checked, judged};
@@ -154,6 +157,26 @@ pub(crate) async fn next_frame<S: AsyncRead + Unpin>(stream: &mut S) -> std::io:
     }
 }
 
+/// Write all of `framed` to `writer`, reading the wait `at` before each write: `false` where it
+/// passed, and nothing more is written.
+async fn write_within<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    framed: &[u8],
+    at: Instant,
+) -> std::io::Result<bool> {
+    let mut rest = framed;
+    while !rest.is_empty() {
+        if Instant::now() >= at {
+            return Ok(false);
+        }
+        match writer.write(rest).await? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            written => rest = rest.get(written..).unwrap_or_default(),
+        }
+    }
+    Ok(Instant::now() < at)
+}
+
 /// The ID of `message`, where its header reads.
 fn id_of(message: &[u8]) -> Option<u16> {
     Header::parse(message).ok().map(|header| header.id)
@@ -174,7 +197,14 @@ struct Query {
     asked: Option<TsigAsked>,
 }
 
-impl Link<'_> {
+/// The stream of the answer of one query: the stream of TLS of the link, or a stream of its own
+/// over QUIC, which resets where it drops before its answer ended.
+enum Asking<'g> {
+    Tls,
+    Quic(super::quic::Query<'g>),
+}
+
+impl<'g> Link<'g> {
     /// Mark the link busy before the first await of an exchange, or refuse a link that an earlier
     /// exchange left busy.
     fn begin(&mut self) -> Result<(), LinkFailed> {
@@ -187,8 +217,12 @@ impl Link<'_> {
         Ok(())
     }
 
-    /// An ID that no earlier query of the link took.
+    /// An ID that no earlier query of the link took. Over QUIC each query has the ID 0 (RFC 9250
+    /// section 4.2.1), on a stream of its own.
     fn next_id(&mut self) -> u16 {
+        if matches!(self.carrier, Carrier::Quic(_)) {
+            return 0;
+        }
         loop {
             let id = self.draw();
             if !self.used.contains(&id) {
@@ -249,56 +283,186 @@ impl Link<'_> {
         Ok(Query { id, framed, asked })
     }
 
-    /// Write `framed` and flush it, both within `at`, so rustls holds no octet of it after. The
-    /// wait is read at each poll of the writes and the flush, before the stream is polled, and
-    /// again before each write and before the flush within one poll. tokio polls a write that is
+    /// Send `framed` within `at`. Over TLS, write it and flush it, so rustls holds no octet of it
+    /// after. Over QUIC, open a stream of its own, asking the gate at each poll of the open, write
+    /// it, and end the stream with a FIN, before anything is read. The wait is read at each poll
+    /// of the open, the writes and the flush, before the stream is polled, and again before each
+    /// write, before the flush and before the FIN within one poll. tokio polls a write that is
     /// ready before its timer, so a write that comes ready past the wait would still go on.
-    async fn send(&mut self, framed: &[u8], at: Instant) -> Result<(), Sent> {
+    async fn send(&mut self, framed: &[u8], at: Instant) -> Result<Asking<'g>, Sent> {
         let primary = self.primary;
+        let gate = self.gate;
         if Instant::now() >= at {
             return Err(Sent::Late);
         }
-        let stream = &mut self.stream;
-        match within(at, async {
-            let mut rest = framed;
-            while !rest.is_empty() {
+        match &mut self.carrier {
+            Carrier::Tls { stream, .. } => {
+                match within(at, async {
+                    if !write_within(stream, framed, at).await? {
+                        return Ok(false);
+                    }
+                    stream.flush().await.map(|()| true)
+                })
+                .await
+                {
+                    Ok(Ok(true)) => Ok(Asking::Tls),
+                    Ok(Ok(false)) | Err(_) => Err(Sent::Late),
+                    Ok(Err(error)) => Err(Sent::Link(LinkFailed::of_tls(primary, error, false))),
+                }
+            }
+            Carrier::Quic(quic) => {
+                let withdrawn = || Sent::Link(LinkFailed::Withdrawn { primary });
+                if !gate() {
+                    return Err(withdrawn());
+                }
+                // A stream waits here for the credit of the primary, so the open asks the gate at
+                // each poll, and a revision in the wait reads as one.
+                let mut opening = std::pin::pin!(quic.connection.open_bi());
+                let opened = std::future::poll_fn(|cx| match gate() {
+                    true => opening.as_mut().poll(cx).map(Some),
+                    false => std::task::Poll::Ready(None),
+                });
+                let (send, recv) = match within(at, opened).await {
+                    Ok(Some(Ok(halves))) => halves,
+                    Ok(Some(Err(error))) => {
+                        return Err(Sent::Link(LinkFailed::of_quic(primary, &error, false)));
+                    }
+                    Ok(None) => return Err(withdrawn()),
+                    Err(_) => return Err(Sent::Late),
+                };
+                // The guard comes first, so a query that the wait ends from here resets its stream
+                // with `DOQ_REQUEST_CANCELLED` as it drops.
+                let mut query = super::quic::Query {
+                    send: GatedStream::new(send, &**gate),
+                    recv: GatedStream::new(recv, &**gate),
+                    done: false,
+                };
+                super::hooks::after_open();
+                match within(at, write_within(&mut query.send, framed, at)).await {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) | Err(_) => return Err(Sent::Late),
+                    Ok(Err(error)) => {
+                        return Err(Sent::Link(LinkFailed::of_quic_io(
+                            primary,
+                            error,
+                            &quic.connection,
+                        )));
+                    }
+                }
+                if !gate() {
+                    return Err(withdrawn());
+                }
+                super::hooks::before_finish();
                 if Instant::now() >= at {
-                    return Ok(false);
+                    return Err(Sent::Late);
                 }
-                match stream.write(rest).await? {
-                    0 => return Err(std::io::ErrorKind::WriteZero.into()),
-                    written => rest = rest.get(written..).unwrap_or_default(),
-                }
+                query
+                    .send
+                    .inner
+                    .finish()
+                    .map_err(|_| Sent::Link(LinkFailed::of_closed(primary, &quic.connection)))?;
+                Ok(Asking::Quic(query))
             }
-            if Instant::now() >= at {
-                return Ok(false);
-            }
-            stream.flush().await.map(|()| true)
-        })
-        .await
-        {
-            Ok(Ok(true)) => Ok(()),
-            Ok(Ok(false)) | Err(_) => Err(Sent::Late),
-            Ok(Err(error)) => Err(Sent::Link(LinkFailed::of_tls(primary, error, false))),
         }
     }
 
-    /// The next frame, after the gate, within `at`. A frame that reads after `at` is late: tokio
-    /// polls a read that is ready before its timer, so a frame that waited in a buffer past the
-    /// wait would pass.
-    async fn frame(&mut self, at: Instant) -> Result<Frame, Sent> {
+    /// The next frame of the answer of `asking`, after the gate, within `at`. A frame that reads
+    /// after `at` is late: tokio polls a read that is ready before its timer, so a frame that waited
+    /// in a buffer past the wait would pass.
+    async fn frame(&mut self, asking: &mut Asking<'g>, at: Instant) -> Result<Frame, Sent> {
+        let primary = self.primary;
         if !(self.gate)() {
-            return Err(Sent::Link(LinkFailed::Withdrawn {
-                primary: self.primary,
-            }));
+            return Err(Sent::Link(LinkFailed::Withdrawn { primary }));
         }
         super::hooks::before_frame();
-        match within(at, next_frame(&mut self.stream)).await {
-            Ok(Ok(_)) if Instant::now() >= at => Err(Sent::Late),
-            Ok(Ok(frame)) => Ok(frame),
-            Ok(Err(error)) => Err(Sent::Link(LinkFailed::of_tls(self.primary, error, false))),
-            Err(_) => Err(Sent::Late),
+        match (&mut self.carrier, asking) {
+            (Carrier::Tls { stream, .. }, Asking::Tls) => {
+                match within(at, next_frame(stream)).await {
+                    Ok(Ok(_)) if Instant::now() >= at => Err(Sent::Late),
+                    Ok(Ok(frame)) => Ok(frame),
+                    Ok(Err(error)) => Err(Sent::Link(LinkFailed::of_tls(primary, error, false))),
+                    Err(_) => Err(Sent::Late),
+                }
+            }
+            (Carrier::Quic(quic), Asking::Quic(query)) => {
+                match within(at, next_frame(&mut query.recv)).await {
+                    Ok(Ok(_)) if Instant::now() >= at => Err(Sent::Late),
+                    Ok(Ok(frame)) => Ok(frame),
+                    Ok(Err(error)) => Err(Sent::Link(LinkFailed::of_quic_io(
+                        primary,
+                        error,
+                        &quic.connection,
+                    ))),
+                    Err(_) => Err(Sent::Late),
+                }
+            }
+            _ => Err(Sent::Link(LinkFailed::Broken { primary })),
         }
+    }
+
+    /// The check of a frame of the answer to the query `id`, before its TSIG record and the
+    /// reader. Over TLS the frame has the ID of the query, else it answers no query of the link.
+    /// Over QUIC it keeps the rules of RFC 9250 section 4.3.3, else the connection closes with
+    /// `DOQ_PROTOCOL_ERROR`.
+    fn judge(&self, message: &[u8], id: u16) -> Result<(), LinkFailed> {
+        let primary = self.primary;
+        match &self.carrier {
+            Carrier::Tls { .. } if id_of(message) != Some(id) => Err(LinkFailed::Stray { primary }),
+            Carrier::Tls { .. } => Ok(()),
+            Carrier::Quic(quic) => {
+                super::doq::check(message).map_err(|reason| quic.broken(primary, reason))
+            }
+        }
+    }
+
+    /// The failure of a stream that ended where a frame was due: over QUIC a frame cut by the
+    /// end of its stream breaks the protocol, and `None` leaves the rest to the reader.
+    fn ended(&self, frame: &Frame) -> Option<LinkFailed> {
+        match (&self.carrier, frame) {
+            (Carrier::Quic(quic), Frame::Cut) => {
+                Some(quic.broken(self.primary, "a frame cut by the end of its stream"))
+            }
+            _ => None,
+        }
+    }
+
+    /// The end of a whole answer: over QUIC, the FIN of its stream within `at`, and nothing after
+    /// it (RFC 9250 section 4.2). One octet is read, so octets after the answer break the protocol
+    /// at once, also a part of a frame that would wait for the rest. A query stream that the
+    /// primary stopped may not have carried the whole query or its FIN, so its answer is not taken.
+    async fn finish(&mut self, asking: Asking<'g>, at: Instant) -> Result<(), Sent> {
+        let Asking::Quic(mut query) = asking else {
+            return Ok(());
+        };
+        let primary = self.primary;
+        let Carrier::Quic(quic) = &self.carrier else {
+            return Err(Sent::Link(LinkFailed::Broken { primary }));
+        };
+        if !(self.gate)() {
+            return Err(Sent::Link(LinkFailed::Withdrawn { primary }));
+        }
+        super::hooks::before_frame();
+        let mut octet = [0u8; 1];
+        match within(at, query.recv.read(&mut octet)).await {
+            Ok(Ok(_)) if Instant::now() >= at => return Err(Sent::Late),
+            Ok(Ok(0)) => {}
+            Ok(Ok(_)) => {
+                return Err(Sent::Link(quic.broken(primary, "octets after the answer")));
+            }
+            Ok(Err(error)) => {
+                return Err(Sent::Link(LinkFailed::of_quic_io(
+                    primary,
+                    error,
+                    &quic.connection,
+                )));
+            }
+            Err(_) => return Err(Sent::Late),
+        }
+        if let Some(code) = super::quic::stopped(&query.send.inner) {
+            return Err(Sent::Link(LinkFailed::of_stopped(primary, code)));
+        }
+        query.done = true;
+        Ok(())
     }
 
     /// Whether the wait `at` of the last read still holds as an exchange gives its result or opens
@@ -351,24 +515,29 @@ impl Link<'_> {
                 address: Destination::Address(primary),
             }))
         };
-        self.send(&query.framed, at)
+        let mut asking = self
+            .send(&query.framed, at)
             .await
             .map_err(|sent| sent.checked(timed_out))?;
         let bytes = match self
-            .frame(at)
+            .frame(&mut asking, at)
             .await
             .map_err(|sent| sent.checked(timed_out))?
         {
             Frame::Message(bytes) => bytes,
-            Frame::End | Frame::Cut => {
+            ended @ (Frame::End | Frame::Cut) => {
+                if let Carrier::Quic(quic) = &self.carrier {
+                    let _ = ended;
+                    return Err(XotCheckFailed::Link(
+                        quic.broken(primary, "the stream ended before the whole answer"),
+                    ));
+                }
                 return Err(failed(CheckFailed::Socket(UpstreamError::ConnectionLost {
                     address: Destination::Address(primary),
                 })));
             }
         };
-        if id_of(&bytes) != Some(query.id) {
-            return Err(XotCheckFailed::Link(LinkFailed::Stray { primary }));
-        }
+        self.judge(&bytes, query.id).map_err(XotCheckFailed::Link)?;
         let mut octets = match &query.asked {
             None => bytes,
             Some(asked) => asked.check_reply(&bytes, unix_now()).map_err(|fault| {
@@ -392,11 +561,24 @@ impl Link<'_> {
             return Err(failed(CheckFailed::TruncatedOverStream { primary }));
         }
         let extended = Extended::of(&reply);
+        let judged = judged(&reply, primary, apex, true);
+        if matches!(
+            judged,
+            Ok(_)
+                | Err(CheckFailed::Code {
+                    rcode: Rcode::REFUSED,
+                    ..
+                })
+        ) {
+            self.finish(asking, at)
+                .await
+                .map_err(|sent| sent.checked(timed_out))?;
+        }
         if !Self::in_time(at) {
             return Err(timed_out());
         }
         self.holds().map_err(XotCheckFailed::Link)?;
-        match judged(&reply, primary, apex, true) {
+        match judged {
             Ok(checked) => {
                 self.open = true;
                 Ok(checked)
@@ -467,7 +649,8 @@ impl Link<'_> {
         let mut reader = Reader::new(query.id, apex.clone().into_owned(), mode, limits).padded();
         let mut check = Check::new(query.asked.as_ref(), unix_now);
         let mut wait = Wait::from_now(until);
-        self.send(&query.framed, wait.at)
+        let mut asking = self
+            .send(&query.framed, wait.at)
             .await
             .map_err(|sent| sent.transferred(|| wait.passed(primary)))?;
         let mut messages = 0usize;
@@ -475,12 +658,15 @@ impl Link<'_> {
         let mut expire = None;
         loop {
             let message = match self
-                .frame(wait.at)
+                .frame(&mut asking, wait.at)
                 .await
                 .map_err(|sent| sent.transferred(|| wait.passed(primary)))?
             {
                 Frame::Message(message) => message,
-                Frame::End | Frame::Cut => {
+                ended @ (Frame::End | Frame::Cut) => {
+                    if let Some(failed) = self.ended(&ended) {
+                        return Err(XotTransferFailed::Link(failed));
+                    }
                     let cut = match messages {
                         0 => None,
                         _ => check.finish_cut(primary),
@@ -491,9 +677,8 @@ impl Link<'_> {
                     })));
                 }
             };
-            if id_of(&message) != Some(query.id) {
-                return Err(XotTransferFailed::Link(LinkFailed::Stray { primary }));
-            }
+            self.judge(&message, query.id)
+                .map_err(XotTransferFailed::Link)?;
             messages += 1;
             metrics::counter!(crate::telemetry::SECONDARY_TRANSFER_OCTETS)
                 .increment(message.len() as u64);
@@ -523,6 +708,9 @@ impl Link<'_> {
                     if let (true, Ok(()), TransferError::Rcode(rcode)) =
                         (fallback, &checked, &source)
                     {
+                        self.finish(asking, wait.at)
+                            .await
+                            .map_err(|sent| sent.transferred(|| wait.passed(primary)))?;
                         if !Self::in_time(wait.at) {
                             return Err(failed(wait.passed(primary)));
                         }
@@ -550,6 +738,9 @@ impl Link<'_> {
                 Step::More(next) => reader = next,
                 Step::Done(transferred) => {
                     check.finish(primary).map_err(failed)?;
+                    self.finish(asking, wait.at)
+                        .await
+                        .map_err(|sent| sent.transferred(|| wait.passed(primary)))?;
                     if !Self::in_time(wait.at) {
                         return Err(failed(wait.passed(primary)));
                     }

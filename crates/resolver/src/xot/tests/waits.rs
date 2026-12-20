@@ -286,7 +286,7 @@ async fn a_write_that_comes_ready_past_its_wait_sends_nothing() {
     let before = holds.written();
     holds.hold_writes();
     let releasing = Arc::clone(&holds);
-    let busy = busy_runtime(move || releasing.release());
+    let busy = busy_runtime(move || releasing.release_held());
     let failed = link
         .check_soa(&apex(), None, Instant::now() + Duration::from_millis(200))
         .await;
@@ -319,7 +319,7 @@ async fn a_handshake_write_that_comes_ready_past_its_wait_sends_nothing() {
     let releasing = Arc::clone(&holds);
     let gate = open();
     let client = UpstreamClient::new();
-    let busy = busy_runtime(move || releasing.release());
+    let busy = busy_runtime(move || releasing.release_held());
     let failed = HOLDS
         .scope(
             Arc::clone(&holds),
@@ -339,4 +339,35 @@ async fn a_handshake_write_that_comes_ready_past_its_wait_sends_nothing() {
         "{failed:?}"
     );
     assert_eq!(holds.written(), 0, "octets of TLS reached the stream");
+}
+
+/// A frame that reads past its wait over TLS is never judged: a frame of another ID would break
+/// the link as stray, but it is late first.
+///
+/// Break: a read of a frame over TLS that is taken past its wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_read_past_its_wait_is_never_judged_over_tls() {
+    let mut primary = Primary::start(|_, query| {
+        let mut message = answer(query, vec![soa(7)]);
+        message[0] ^= 0x80;
+        Reply::of(vec![message])
+    })
+    .await;
+    let gate = open();
+    let mut link = primary.link(&gate).await;
+    let late: Arc<dyn Fn() + Send + Sync> =
+        Arc::new(|| std::thread::sleep(Duration::from_millis(300)));
+    let failed = BEFORE_FRAME
+        .scope(
+            late,
+            link.check_soa(&apex(), None, Instant::now() + Duration::from_millis(200)),
+        )
+        .await;
+    assert!(
+        matches!(
+            failed.as_ref().err().and_then(XotCheckFailed::check),
+            Some(CheckFailed::Socket(UpstreamError::TimedOut { .. }))
+        ),
+        "{failed:?}"
+    );
 }

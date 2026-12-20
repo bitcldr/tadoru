@@ -17,6 +17,9 @@ mod exchange;
 mod fake;
 mod gate;
 mod identity;
+mod quic;
+mod quic_fake;
+mod quic_faults;
 // The fake signs with the fixture of `tadoru-core`, which a release build lacks.
 #[cfg(debug_assertions)]
 mod signed;

@@ -435,15 +435,17 @@ async fn a_link_connects_from_the_source_of_the_source_rule() {
     assert_eq!(seen[0].source.map(|source| source.ip()), Some(sources[0]));
 }
 
-/// The configuration sends no early data, so no query of a transfer can be replayed.
+/// The configurations send no early data, so no query of a transfer can be replayed.
 ///
-/// Break: early data on in the configuration.
+/// Break: early data on in a configuration.
 #[test]
 fn the_configurations_send_no_early_data() {
     let entry = tadoru_core::EncryptedPrimary::parse("tls://127.0.0.1:8853").unwrap();
     let policy = zone_policy(&entry, &[self_signed(&[NAME]).pin()], false);
     let (_, zone) = zone_over(Arc::new(RootCertStore::empty()), &policy);
-    let config = zone.config_for_tests();
-    assert!(!config.enable_early_data);
-    assert_eq!(config.alpn_protocols, [b"dot".to_vec()]);
+    let [dot, doq] = zone.configs_for_tests();
+    assert!(!dot.enable_early_data);
+    assert!(!doq.enable_early_data);
+    assert_eq!(dot.alpn_protocols, [b"dot".to_vec()]);
+    assert_eq!(doq.alpn_protocols, [b"doq".to_vec()]);
 }

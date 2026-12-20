@@ -77,9 +77,14 @@ pub enum LinkFailed {
     /// query. The link broke there.
     #[error("{primary} sent a frame that answers no query of the link")]
     Stray { primary: SocketAddr },
-    /// The entry is over QUIC, which this build does not ask yet, so nothing went out.
-    #[error("{primary}: this build takes no copy over QUIC yet, so nothing went out")]
-    Unserved { primary: SocketAddr },
+    /// A message of an answer over DoQ broke RFC 9250 section 4.3.3: an ID that is not 0, the
+    /// option edns-tcp-keepalive, a frame cut by the end of its stream, or octets after the
+    /// answer. The connection closed with `DOQ_PROTOCOL_ERROR`.
+    #[error("{primary} broke DNS over QUIC: {reason}")]
+    QuicProtocol {
+        primary: SocketAddr,
+        reason: &'static str,
+    },
     /// The configuration of the zone could not be built again.
     #[error("{primary}: {source}")]
     Unbuilt {
@@ -105,7 +110,7 @@ impl LinkFailed {
             Self::Alpn { .. } => Some("tls-alpn"),
             Self::ClientCertificate { .. } => Some("tls-client-certificate"),
             Self::NoIdentity { .. } => Some("tls-no-identity"),
-            Self::Unserved { .. } => Some("tls-unserved"),
+            Self::QuicProtocol { .. } => Some("quic-protocol"),
             Self::NotOfZone { .. }
             | Self::Withdrawn { .. }
             | Self::Broken { .. }
@@ -212,6 +217,193 @@ impl LinkFailed {
                 primary,
                 category: crate::connections::handshake_category(error),
             },
+        }
+    }
+}
+
+/// The crypto range of the codes of a QUIC close: 0x100 plus the alert of TLS (RFC 9001 section
+/// 4.8).
+const CRYPTO: std::ops::Range<u64> = 0x100..0x200;
+
+/// The alert of a crypto code, where `code` is one.
+fn alert_of(code: u64) -> Option<u8> {
+    match CRYPTO.contains(&code) {
+        true => u8::try_from(code - CRYPTO.start).ok(),
+        false => None,
+    }
+}
+
+impl LinkFailed {
+    /// The failure of a connection over QUIC to `primary`, where the verifier kept no refusal. A
+    /// close of the primary with an alert of a refused client certificate reads the same in the
+    /// handshake and after it. `in_handshake` tells the rest apart: in the handshake, a failure of
+    /// the handshake; after it, a lost connection.
+    pub(crate) fn of_quic(
+        primary: SocketAddr,
+        error: &quinn::ConnectionError,
+        in_handshake: bool,
+    ) -> Self {
+        use quinn::ConnectionError;
+        let lost = || {
+            Self::Socket(UpstreamError::ConnectionLost {
+                address: Destination::Address(primary),
+            })
+        };
+        match error {
+            ConnectionError::TimedOut if in_handshake => Self::Connect { primary },
+            ConnectionError::TimedOut => Self::Socket(UpstreamError::TimedOut {
+                address: Destination::Address(primary),
+            }),
+            ConnectionError::ConnectionClosed(close) => {
+                match alert_of(u64::from(close.error_code)) {
+                    Some(alert) if CERTIFICATE_ALERTS.contains(&alert) => {
+                        Self::ClientCertificate { primary, alert }
+                    }
+                    Some(NO_APPLICATION_PROTOCOL) if in_handshake => Self::Alpn {
+                        primary,
+                        alpn: "doq",
+                    },
+                    _ if in_handshake => Self::Handshake {
+                        primary,
+                        category: format!(
+                            "the primary closed the connection (code {})",
+                            u64::from(close.error_code)
+                        ),
+                    },
+                    _ => lost(),
+                }
+            }
+            // A transport error that this side raised, such as the alert of rustls. An ALPN that
+            // the client did not offer is the alert 47, which tells nothing more: it reads as a
+            // failure of the handshake.
+            ConnectionError::TransportError(transport) => {
+                Self::of_local_code(primary, u64::from(transport.code), in_handshake)
+            }
+            ConnectionError::ApplicationClosed(_)
+            | ConnectionError::Reset
+            | ConnectionError::VersionMismatch
+                if in_handshake =>
+            {
+                Self::Handshake {
+                    primary,
+                    category: crate::connections::handshake_category(&io::Error::other(
+                        error.clone(),
+                    )),
+                }
+            }
+            ConnectionError::ApplicationClosed(_)
+            | ConnectionError::Reset
+            | ConnectionError::VersionMismatch => lost(),
+            ConnectionError::LocallyClosed | ConnectionError::CidsExhausted => {
+                Self::Socket(crate::client::socket_error(
+                    &Destination::Address(primary),
+                    io::Error::other("this side closed the connection"),
+                ))
+            }
+        }
+    }
+}
+
+impl LinkFailed {
+    /// The failure of a transport error of `code` that this side raised, such as an alert of
+    /// rustls. An ALPN that the client did not offer is the alert 47, which tells nothing more,
+    /// so it reads as a failure of the handshake.
+    pub(crate) fn of_local_code(primary: SocketAddr, code: u64, in_handshake: bool) -> Self {
+        match alert_of(code) {
+            Some(NO_APPLICATION_PROTOCOL) => Self::Alpn {
+                primary,
+                alpn: "doq",
+            },
+            Some(alert) => Self::Handshake {
+                primary,
+                category: format!("the handshake failed with the alert {alert}"),
+            },
+            None if in_handshake => Self::Handshake {
+                primary,
+                category: format!("a QUIC transport error (code {code})"),
+            },
+            None => Self::Socket(UpstreamError::ConnectionLost {
+                address: Destination::Address(primary),
+            }),
+        }
+    }
+
+    /// The failure of a connect that quinn refused before any datagram: a fault of this side.
+    pub(crate) fn of_connect_error(primary: SocketAddr, error: &quinn::ConnectError) -> Self {
+        Self::Socket(crate::client::socket_error(
+            &Destination::Address(primary),
+            io::Error::other(format!("the connect did not start: {error}")),
+        ))
+    }
+
+    /// The failure of an I/O of a stream of `connection` to `primary`, after the handshake. quinn
+    /// wraps the error of the connection in its errors of a read and of a write, and those in an
+    /// `io::Error`. Behind a stream that closed, the cause is the reason of the close of the
+    /// connection, where it has one.
+    pub(crate) fn of_quic_io(
+        primary: SocketAddr,
+        error: io::Error,
+        connection: &quinn::Connection,
+    ) -> Self {
+        Self::of_stream_error(primary, &error)
+            .unwrap_or_else(|| Self::of_closed(primary, connection))
+    }
+
+    /// The failure that an error of a stream to `primary` holds in itself, or `None` where it only
+    /// says that the stream closed, so the cause is in the connection.
+    pub(crate) fn of_stream_error(primary: SocketAddr, error: &io::Error) -> Option<Self> {
+        use quinn::{ReadError, WriteError};
+        if crate::gate::is_withdrawn(error) {
+            return Some(Self::Withdrawn { primary });
+        }
+        let inner = error.get_ref();
+        let read = inner.and_then(|inner| inner.downcast_ref::<ReadError>());
+        let write = inner.and_then(|inner| inner.downcast_ref::<WriteError>());
+        match (read, write) {
+            (Some(ReadError::ConnectionLost(lost)), _)
+            | (_, Some(WriteError::ConnectionLost(lost))) => {
+                Some(Self::of_quic(primary, lost, false))
+            }
+            (Some(ReadError::Reset(code)), _) => Some(Self::reset(
+                primary,
+                format!("the primary reset the answer stream (code {code})"),
+            )),
+            (_, Some(WriteError::Stopped(code))) => Some(Self::of_stopped(primary, *code)),
+            (Some(ReadError::ZeroRttRejected), _) | (_, Some(WriteError::ZeroRttRejected)) => {
+                Some(Self::Handshake {
+                    primary,
+                    category: String::from("the primary refused data sent before the handshake"),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The failure of a query stream that the primary stopped with `code`.
+    pub(crate) fn of_stopped(primary: SocketAddr, code: quinn::VarInt) -> Self {
+        Self::reset(
+            primary,
+            format!("the primary stopped the query stream (code {code})"),
+        )
+    }
+
+    /// A reset of a stream by the primary, in the fixed words of `what`.
+    fn reset(primary: SocketAddr, what: String) -> Self {
+        Self::Socket(crate::client::socket_error(
+            &Destination::Address(primary),
+            io::Error::new(io::ErrorKind::ConnectionReset, what),
+        ))
+    }
+
+    /// The failure of a stream that quinn calls closed: the reason of the close of the connection,
+    /// where it has one, or a fault of this side.
+    pub(crate) fn of_closed(primary: SocketAddr, connection: &quinn::Connection) -> Self {
+        match connection.close_reason() {
+            Some(reason) => Self::of_quic(primary, &reason, false),
+            None => Self::Socket(crate::client::socket_error(
+                &Destination::Address(primary),
+                io::Error::other("a stream of the link closed"),
+            )),
         }
     }
 }
