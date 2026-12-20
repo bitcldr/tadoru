@@ -17,7 +17,7 @@ use crate::Transport;
 pub(crate) const PLAIN_PORT: u16 = 53;
 
 /// The port of DNS over TLS and over QUIC where an entry names none (RFC 7858, RFC 9250).
-const ENCRYPTED_PORT: u16 = 853;
+pub(crate) const ENCRYPTED_PORT: u16 = 853;
 
 /// The port of DNS over HTTPS, on HTTP/2 or HTTP/3, where an entry names none.
 const HTTPS_PORT: u16 = 443;

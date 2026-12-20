@@ -31,6 +31,7 @@ pub mod listener_device;
 pub mod negative;
 pub mod node_secret;
 pub mod prefetch;
+pub mod primary;
 pub mod query_log_settings;
 pub mod rates;
 pub mod rebinding;
@@ -91,6 +92,7 @@ pub use node_secret::{
     BadValue, NodeSecret, Refusal, Reload, ReloadFailure, SecretFault, SecretProblem,
 };
 pub use prefetch::Prefetch;
+pub use primary::{EncryptedPrimary, PrimaryError, PrimaryProtocol};
 pub use rates::RateLimits;
 pub use rebinding::{Reach, Rebinding};
 pub use recursion::Recursion;
