@@ -21,6 +21,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use zone::{Origin, ZoneId, Zones};
 
+pub(crate) mod book;
+pub(crate) mod forward;
+
 /// How many updates of one zone wait at once, in the channel and in the command applier. An update
 /// past them gets SERVFAIL at once, so a sender that floods one zone holds no more of the queue
 /// than this. The command applier runs one command at a time for the whole server, so an update of
@@ -196,6 +199,16 @@ impl Pending {
         ctx: &crate::QueryContext,
         settings: &crate::Settings,
     ) -> Self {
+        Self::of(log, update, ctx, settings, query_log::Source::Local)
+    }
+
+    fn of(
+        log: Option<query_log::QueryLog>,
+        update: &Update<'_>,
+        ctx: &crate::QueryContext,
+        settings: &crate::Settings,
+        source: query_log::Source,
+    ) -> Self {
         Self {
             // The row of the arrival, stamped now: an off of `store_clients` while the update
             // waits drops its client, and an off of `store_names` its zone, on every path that
@@ -206,7 +219,7 @@ impl Pending {
                     &log,
                     name,
                     (query_log::Kind::Update, Some(RecordType::SOA)),
-                    false,
+                    (false, source),
                     ctx,
                     settings,
                 );
@@ -924,7 +937,14 @@ pub(crate) fn written_row(
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
     with_answer_of(
-        unanswered(log, name, (kind, qtype), authoritative, ctx, settings),
+        unanswered(
+            log,
+            name,
+            (kind, qtype),
+            (authoritative, query_log::Source::Local),
+            ctx,
+            settings,
+        ),
         ctx,
         answer,
     )
@@ -963,12 +983,13 @@ pub(crate) fn with_answer_of(
 ///
 /// `name` is the zone of the message, `kind` its kind, and `authoritative` the AA bit of the
 /// answer: none for an update, whose answer carries no AA bit, and the bit that was sent for a
-/// NOTIFY, whose row shares this one.
+/// NOTIFY, whose row shares this one. `source` is `local`, and `forwarded` for an update that a
+/// secondary sends on to a primary.
 fn unanswered(
     log: &query_log::QueryLog,
     name: Option<dns_proto::Name<'_>>,
     (kind, qtype): (query_log::Kind, Option<RecordType>),
-    authoritative: bool,
+    (authoritative, source): (bool, query_log::Source),
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
@@ -1007,7 +1028,7 @@ fn unanswered(
             tadoru_core::UnixMillis::new(0),
             qtype,
             Rcode::NOERROR,
-            query_log::Source::Local,
+            source,
         )
     };
     log.row_of(facts, settings.privacy)

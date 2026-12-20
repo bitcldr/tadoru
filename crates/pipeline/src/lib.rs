@@ -320,6 +320,9 @@ struct Inner {
     /// The key set and the replay book of the TSIG step, which the binary hands over. Shared by
     /// every clone and kept across a reload, because a revision does not hold them.
     tsig: tsig::TsigState,
+    /// The bounds of the forwards of updates (`update::book`). Shared by every clone and kept
+    /// across a reload, so they hold for the whole service.
+    forwards: update::book::Forwards,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
@@ -728,6 +731,7 @@ impl DnsService {
             transfers: Arc::default(),
             meters: Arc::new(meters::Meters::new()),
             tsig: tsig::TsigState::default(),
+            forwards: update::book::Forwards::default(),
         };
         Self {
             inner: Arc::new(inner),
@@ -1991,8 +1995,9 @@ impl DnsService {
 
     /// The body of both entry points.
     ///
-    /// A list of named steps. The two awaits, the ask of an update and the timed resolution of a
-    /// question, stay here, and each step before or after them is synchronous. The TSIG step comes
+    /// A list of named steps. The timed resolution of a question stays here, and the branch of an
+    /// update, with its ask, is `DnsService::updated`. Each step before or after
+    /// them is synchronous. The TSIG step comes
     /// after the rate limit, and every later step reads the request without its TSIG record where
     /// it was signed.
     ///
@@ -2061,7 +2066,7 @@ impl DnsService {
         if let tsig::Verdict::Signed(signed) = &verdict {
             *signer = Some(Arc::clone(signed));
         }
-        let query = verdict.request(query);
+        let (wire, query) = (query, verdict.request(query));
 
         // A NOTIFY goes its own way where the service takes one, before the parse.
         if let Some(notifies) = &self.inner.notifies
@@ -2072,28 +2077,10 @@ impl DnsService {
 
         // An update goes its own way before the parse, which refuses the records of a deletion.
         if update::is_update(query) {
-            let (read, mut verdict, asking) = self.update_judged(query, &ctx, &policy, clock);
-            // Whether the command applier counts the update, which it does where the deadline
-            // passed while it held the request (`update::Pending`).
-            let mut counted_later = false;
-            // The row of an update that entered the ask is the row of its arrival.
-            let mut logged = update::Logged::NotAsked;
-            if let Some(asking) = asking {
-                let asked = asking.ask(ctx.transport(), deadline).await;
-                verdict = update::Verdict::Applied(asked.answer);
-                counted_later = asked.counted_later;
-                logged = update::Logged::Asked(asked.row);
-            }
-            return self.update_written(
-                query,
-                &read,
-                verdict,
-                counted_later,
-                logged,
-                &ctx,
-                &policy,
-                out,
-            );
+            let at = (clock, deadline);
+            return self
+                .updated(wire, query, &verdict, &ctx, &policy, at, out)
+                .await;
         }
 
         let Some(request) = self.parsed(query, &ctx) else {

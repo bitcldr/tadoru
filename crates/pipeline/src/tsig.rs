@@ -53,7 +53,7 @@ const LINE_EVERY: Duration = Duration::from_secs(60);
 pub(crate) struct TsigState {
     keys: Arc<ArcSwap<TsigKeys>>,
     replays: Arc<Replays>,
-    lines: Arc<RefusalLines>,
+    pub(crate) lines: Arc<RefusalLines>,
 }
 
 impl std::fmt::Debug for TsigState {
@@ -76,6 +76,16 @@ pub(crate) enum Verdict {
     /// A NOTIFY that a check refused, for the rules of the NOTIFY path. Boxed, so a request that
     /// carries none keeps the future of the query small.
     Refused(Box<TsigRefusal>),
+    /// An update signed by a key that this server does not hold, for the path of an update, which
+    /// answers `refusal`, the BADKEY of the step.
+    Foreign(Box<Foreign>),
+}
+
+/// An update of a key that the set does not hold: the BADKEY that answers it, and the key set
+/// that the step read.
+pub(crate) struct Foreign {
+    pub(crate) refusal: TsigRefusal,
+    pub(crate) keys: Arc<TsigKeys>,
 }
 
 impl Verdict {
@@ -84,7 +94,7 @@ impl Verdict {
     pub(crate) fn request<'q>(&'q self, query: &'q [u8]) -> &'q [u8] {
         match self {
             Self::Signed(signed) => signed.request(),
-            Self::Unsigned | Self::Refused(_) => query,
+            Self::Unsigned | Self::Refused(_) | Self::Foreign(_) => query,
         }
     }
 }
@@ -114,7 +124,7 @@ impl DnsService {
         out: &mut Vec<u8>,
     ) -> Result<Verdict, Response> {
         let state = &self.inner.tsig;
-        let keys = state.keys.load();
+        let keys = state.keys.load_full();
         let judged = judge(query, &keys, &state.replays, ctx.transport(), unix_now());
         let refusal = match judged {
             Judged::Unsigned => return Ok(Verdict::Unsigned),
@@ -134,8 +144,13 @@ impl DnsService {
                 return Ok(Verdict::Signed(signed));
             }
             Judged::Refused(refusal) => refusal,
-            // No update is forwarded yet, so an update of a key that this server does not hold
-            // gets the BADKEY of every other request.
+            // The path of an update answers this BADKEY.
+            Judged::Foreign(foreign) if update::is_update(query) => {
+                return Ok(Verdict::Foreign(Box::new(Foreign {
+                    refusal: foreign.into_refusal(),
+                    keys,
+                })));
+            }
             Judged::Foreign(foreign) => foreign.into_refusal(),
         };
         state.lines.note(&refusal, &keys, ctx);
@@ -369,7 +384,7 @@ fn count(outcome: &'static str) {
 /// each packet with a name that it makes up, so a name that the set does not hold logs at debug,
 /// and the counter carries the volume.
 #[derive(Default)]
-struct RefusalLines {
+pub(crate) struct RefusalLines {
     /// The last line of each key, by its wire name in lower case. At most one entry for each key
     /// of the set.
     held: Mutex<HashMap<Box<[u8]>, Minute>>,
@@ -384,7 +399,7 @@ struct Minute {
 
 impl RefusalLines {
     /// The line of `refusal`, for a request of `ctx`.
-    fn note(&self, refusal: &TsigRefusal, keys: &TsigKeys, ctx: &QueryContext) {
+    pub(crate) fn note(&self, refusal: &TsigRefusal, keys: &TsigKeys, ctx: &QueryContext) {
         let client = ctx.client_ip();
         let error = refusal.word();
         let Some(key) = refusal.key().filter(|key| keys.get(key).is_some()) else {

@@ -2139,27 +2139,37 @@ impl Listeners {
     }
 
     /// A reader of the DNS listeners that serve now, which the rule of the target of the DNS client
-    /// reads before each socket of a query opens.
+    /// reads before each socket of a query opens. It leaves out a listener bound to a device.
     pub fn dns_listeners(
         &self,
     ) -> tokio::sync::watch::Receiver<Arc<[tadoru_core::destination::DnsListener]>> {
         self.dns.subscribe()
     }
 
-    /// The lease of a task that serves `transport` at `address`, or none for a listener bound to a
-    /// device, `lo` included. With `SO_BINDTODEVICE`, a socket takes only the packets of its device,
-    /// and another process can bind the same port on another device. The rule cannot tell which
-    /// device a query to loopback reaches, so no listener with a device opens the exception.
+    /// A reader of every DNS listener that serves now, those bound to a device included, each with
+    /// the scope of its address. The forward of an update reads it, so it sends nothing to this
+    /// server itself.
+    pub fn own_listeners(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Arc<[tadoru_core::destination::DnsListener]>> {
+        self.dns.subscribe_every()
+    }
+
+    /// The lease of a task that serves `transport` at `address`. A listener bound to a device,
+    /// `lo` included, is in the list of every listener alone. With `SO_BINDTODEVICE`, a socket
+    /// takes only the packets of its device, and another process can bind the same port on another
+    /// device. The rule of the DNS client cannot tell which device a query to loopback reaches, so
+    /// no listener with a device opens its exception.
     fn dns_lease(
         &self,
         address: SocketAddr,
         transport: Transport,
         device: Option<&tadoru_core::Device>,
     ) -> Option<Lease> {
-        device.is_none().then(|| {
-            self.dns
-                .lease(tadoru_core::destination::DnsListener { address, transport })
-        })
+        Some(self.dns.lease(
+            tadoru_core::destination::DnsListener { address, transport },
+            device.is_none(),
+        ))
     }
 
     /// How many addresses are being served, for the startup log and a test.

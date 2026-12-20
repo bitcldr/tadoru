@@ -12,6 +12,11 @@
 //! out is always the set of that moment. An id is never used twice, so a lease that drops late
 //! removes its own descriptor alone, never that of a newer task at the same address. And nothing
 //! else writes the list, so no publish brings back a descriptor that the end of its task took out.
+//!
+//! The set publishes two lists. The list of the DNS client leaves out a listener bound to a
+//! device, as [`Listeners::dns_listeners`](super::Listeners::dns_listeners) says. The list of every
+//! listener holds it too, with the scope of its address, for the forward of an update, which sends
+//! nothing to this server itself.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -26,13 +31,15 @@ use tokio::sync::watch;
 pub(super) struct DnsLeases {
     held: Mutex<Held>,
     published: watch::Sender<Arc<[DnsListener]>>,
+    every: watch::Sender<Arc<[DnsListener]>>,
 }
 
 /// The live leases by their id, and the next id.
 #[derive(Default)]
 struct Held {
     next: u64,
-    live: BTreeMap<u64, DnsListener>,
+    /// Each live lease: its listener, and whether the list of the DNS client holds it.
+    live: BTreeMap<u64, (DnsListener, bool)>,
 }
 
 impl DnsLeases {
@@ -41,6 +48,7 @@ impl DnsLeases {
         Arc::new(Self {
             held: Mutex::default(),
             published: watch::Sender::new(Arc::from([])),
+            every: watch::Sender::new(Arc::from([])),
         })
     }
 
@@ -50,12 +58,13 @@ impl DnsLeases {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A lease of `listener`, in the list from now until the lease drops or is withdrawn.
-    pub(super) fn lease(self: &Arc<Self>, listener: DnsListener) -> Lease {
+    /// A lease of `listener`, in the list of every listener from now until the lease drops or is
+    /// withdrawn, and in the list of the DNS client too where `public` says so.
+    pub(super) fn lease(self: &Arc<Self>, listener: DnsListener, public: bool) -> Lease {
         let mut held = self.held();
         let id = held.next;
         held.next += 1;
-        held.live.insert(id, listener);
+        held.live.insert(id, (listener, public));
         self.publish(&held);
         Lease {
             id,
@@ -73,13 +82,25 @@ impl DnsLeases {
 
     /// Send the list of `held`, while its lock is held.
     fn publish(&self, held: &Held) {
-        let list: Arc<[DnsListener]> = held.live.values().copied().collect();
+        let list: Arc<[DnsListener]> = held
+            .live
+            .values()
+            .filter(|(_, public)| *public)
+            .map(|(listener, _)| *listener)
+            .collect();
         self.published.send_replace(list);
+        let every: Arc<[DnsListener]> = held.live.values().map(|(listener, _)| *listener).collect();
+        self.every.send_replace(every);
     }
 
-    /// A reader of the list.
+    /// A reader of the list of the DNS client.
     pub(super) fn subscribe(&self) -> watch::Receiver<Arc<[DnsListener]>> {
         self.published.subscribe()
+    }
+
+    /// A reader of the list of every listener, those bound to a device included.
+    pub(super) fn subscribe_every(&self) -> watch::Receiver<Arc<[DnsListener]>> {
+        self.every.subscribe()
     }
 }
 

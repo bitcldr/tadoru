@@ -24,12 +24,12 @@ fn a_lease_leaves_the_list_once_and_for_good() {
     let leases = DnsLeases::new();
     let udp = listener("127.0.0.1:53", Transport::Udp);
     let tcp = listener("127.0.0.1:53", Transport::Tcp);
-    let first = leases.lease(udp);
-    let second = leases.lease(tcp);
+    let first = leases.lease(udp, true);
+    let second = leases.lease(tcp, true);
     assert_eq!(list(&leases), vec![udp, tcp]);
     drop(first);
     assert_eq!(list(&leases), vec![tcp]);
-    let third = leases.lease(listener("127.0.0.1:853", Transport::Tls));
+    let third = leases.lease(listener("127.0.0.1:853", Transport::Tls), true);
     assert_eq!(
         list(&leases),
         vec![tcp, listener("127.0.0.1:853", Transport::Tls)]
@@ -42,9 +42,9 @@ fn a_lease_leaves_the_list_once_and_for_good() {
     );
     // An old lease and a new one of the same descriptor: the late drop of the old one leaves the
     // new one.
-    let old = leases.lease(udp);
+    let old = leases.lease(udp, true);
     leases.withdraw(old.id());
-    let new = leases.lease(udp);
+    let new = leases.lease(udp, true);
     drop(old);
     assert!(list(&leases).contains(&udp), "the new lease stays");
     drop(new);
@@ -84,7 +84,7 @@ fn the_list_is_always_the_leases_alive() {
                     address: SocketAddr::new("127.0.0.1".parse().unwrap(), port),
                     transport,
                 };
-                alive.push((leases.lease(one), one));
+                alive.push((leases.lease(one, true), one));
             }
             1 if !alive.is_empty() => {
                 let at = usize::try_from(next(u64::try_from(alive.len()).unwrap())).unwrap();
@@ -150,7 +150,7 @@ fn the_lease_goes_before_the_last_handle_closes() {
             seen: Arc::clone(&seen),
         };
         let owned = socket();
-        let lease = leases.lease(udp);
+        let lease = leases.lease(udp, true);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -204,7 +204,7 @@ fn a_failed_start_withdraws_the_lease_before_the_last_handle_closes() {
         seen: Arc::clone(&seen),
     };
     let bound = socket();
-    let hold = Hold::new(Some(leases.lease(quic)), socket());
+    let hold = Hold::new(Some(leases.lease(quic, true)), socket());
     // The start takes the bound socket and fails, which drops it while the hold is still open.
     let start = |bound: Socket| -> Result<(), ()> {
         drop(bound);
@@ -442,4 +442,25 @@ mod through_the_listeners {
         );
         assert_eq!(listeners.serving(), 2, "the commit keeps serving both");
     }
+}
+
+/// A listener bound to a device is in the list of every listener, with the scope of its address,
+/// and not in the list of the DNS client. Its drop takes it out of both. Break: publish one list.
+#[test]
+fn a_listener_on_a_device_is_in_the_list_of_every_listener_alone() {
+    let leases = DnsLeases::new();
+    let plain = listener("127.0.0.1:53", Transport::Udp);
+    let on_device = listener("[fe80::53%2]:53", Transport::Tcp);
+    let first = leases.lease(plain, true);
+    let second = leases.lease(on_device, false);
+    assert_eq!(list(&leases), vec![plain]);
+    let every = leases.subscribe_every().borrow().to_vec();
+    assert_eq!(every, vec![plain, on_device]);
+    let SocketAddr::V6(six) = every[1].address else {
+        panic!("an IPv6 listener");
+    };
+    assert_eq!(six.scope_id(), 2);
+    drop(second);
+    assert_eq!(leases.subscribe_every().borrow().to_vec(), vec![plain]);
+    drop(first);
 }

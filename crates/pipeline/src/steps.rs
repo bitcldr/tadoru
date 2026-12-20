@@ -1,8 +1,8 @@
 //! The named steps of `DnsService::answer` and of `DnsService::decide`.
 //!
 //! The methods come first, in the order `answer` calls them, and then the free steps and their
-//! types. Each step is synchronous: the two awaits of a query, the ask of an update and the timed
-//! resolution, stay in `answer`. A tracing event here names the target `pipeline`, the target it had in `lib.rs`.
+//! types. Each step is synchronous: the timed resolution stays in `answer`, and the ask of an
+//! update in `update::forward`. A tracing event here names the target `pipeline`, the target it had in `lib.rs`.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -88,15 +88,13 @@ impl DnsService {
     }
 
     /// The second half of the branch of opcode 5, after the ask: the answer, its row, the count of
-    /// the update by its result, and the counts of the answer.
-    #[allow(clippy::too_many_arguments)]
+    /// the update by its result, and the counts of the answer. `charged` says whether the table of
+    /// strangers charged the update already, as the forward of an update does before it sends.
     pub(crate) fn update_written(
         &self,
         query: &[u8],
         read: &Option<dns_proto::Update<'_>>,
-        verdict: update::Verdict,
-        counted_later: bool,
-        logged: update::Logged,
+        (verdict, counted_later, logged, charged): (update::Verdict, bool, update::Logged, bool),
         ctx: &QueryContext,
         policy: &Policy,
         out: &mut Vec<u8>,
@@ -137,6 +135,7 @@ impl DnsService {
         // strangers, as every signed answer does. Past it the answer goes no more, and the update
         // stays as the applier left it.
         if ctx.room() > 0
+            && !charged
             && ctx.transport().is_datagram()
             && !policy.settings.resolves_for(ctx)
             && let Err(over) =

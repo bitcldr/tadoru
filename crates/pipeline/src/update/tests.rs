@@ -2205,9 +2205,12 @@ async fn early_row(early: Early, off: bool) -> query_log::StoredRow {
     let _ = service.update_written(
         &query,
         &read,
-        Verdict::Applied(asked.answer),
-        asked.counted_later,
-        Logged::Asked(asked.row),
+        (
+            Verdict::Applied(asked.answer),
+            asked.counted_later,
+            Logged::Asked(asked.row),
+            false,
+        ),
         &ctx,
         &policy,
         &mut out,

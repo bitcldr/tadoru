@@ -1238,6 +1238,8 @@ fn build_reload(
         Arc::clone(&opened.secrets.book),
     );
     listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
+    // Before any listener serves, so no forward of an update goes to this server itself.
+    path.service.know_listeners(listeners.own_listeners());
     let trust = trust_store::TrustStore::load();
     // One line for each file of the store that was refused or did not read, with or without a
     // root left. The read bounds their count and adds one line for the rest.
