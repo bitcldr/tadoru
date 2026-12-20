@@ -614,9 +614,11 @@ fn the_store_swapped_for_a_link_is_a_change() {
 }
 
 /// A directory in `pki/` that spells the store in another case is walked once, as before, where it
-/// is another directory; where the volume ignores case it is the store, which goes in once, as
-/// `pki/acme`. Each spelling is made first in its turn, so with `ACME` first the
-/// listing finds `ACME` as the name on the disk where the volume ignores case.
+/// is another directory and the store is not there. Beside the store, on a volume that tells case
+/// apart, the two are a pair of names that a restore refuses, so the backup refuses before its
+/// rename. Where the volume ignores case it is the store, which goes in once, as `pki/acme`. Each
+/// spelling is made first in its turn, so with `ACME` first the listing finds `ACME` as the name on
+/// the disk where the volume ignores case.
 /// There a renewal between the listing and the read of `current` is a change that the next try
 /// gets past, under the canonical paths. No path goes in twice. Break: take the exact name `acme`
 /// alone as the store; on a volume that ignores case, the store made as `ACME` then goes in by the
@@ -660,6 +662,29 @@ fn a_store_name_in_another_case_is_the_store_or_is_walked_once() {
                 renew(&store, "0c-01", "0b-01");
             }
         });
+        // On a volume that tells case apart, `acme` beside `ACME` is a pair of names that a
+        // restore refuses on every volume, so the backup refuses before its rename.
+        if !blind && !upper_first {
+            assert_eq!(ran.paused, [1]);
+            let refused = ran.backed.expect_err("two spellings of the store");
+            let refused = refused.to_string();
+            assert!(
+                refused.contains("name one directory in two cases"),
+                "{refused}"
+            );
+            assert!(
+                refused.contains("A restore refuses such a pair"),
+                "{refused}"
+            );
+            assert!(
+                refused.contains("move aside the one of the two"),
+                "{refused}"
+            );
+            assert!(!refused.contains("Run it again"), "{refused}");
+            assert!(!refused.contains("written by version"), "{refused}");
+            assert!(!archive.exists(), "an archive was written");
+            continue;
+        }
         let backed = ran.backed.unwrap();
         let mut all: Vec<String> = backed
             .manifest
@@ -678,21 +703,13 @@ fn a_store_name_in_another_case_is_the_store_or_is_walked_once() {
             let mut paths = a_store_of(&["0b-01", "0c-01"]);
             paths.push(format!("{STORE}/x"));
             paths
-        } else if upper_first {
+        } else {
             // No store at all: `ACME` is another directory, walked once by its names.
             assert!(ran.paused.is_empty());
             let mut paths: Vec<String> = a_store_of(&["0a-01", "0b-01"])
                 .iter()
                 .map(|path| path.replacen("pki/acme", "pki/ACME", 1))
                 .collect();
-            paths.push(String::from("pki/ACME/x"));
-            paths
-        } else {
-            // The store at `acme`, renewed under the canonical paths, and `ACME` beside it, walked
-            // by its names.
-            assert_eq!(ran.paused, [1]);
-            let mut paths = a_store_of(&["0b-01", "0c-01"]);
-            paths.push(String::from("pki/ACME/challenges.toml"));
             paths.push(String::from("pki/ACME/x"));
             paths
         };

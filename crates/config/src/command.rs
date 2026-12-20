@@ -5706,7 +5706,28 @@ impl ConfigManager {
     /// running, so a directory that was not deleted costs kilobytes and the next
     /// change tries again. Every way of not knowing what to keep ends the same way,
     /// which is that nothing is deleted this time.
+    ///
+    /// A backup beside the server holds `prune.lock` shared from its first look at the state root
+    /// to its end, and reads the revisions that it found then. So the delete takes that lock with
+    /// no wait, and skips this time where another holds it: the next change deletes them. A lock
+    /// file that no start made is held by no backup, and only that answer lets the delete go on
+    /// with no lock.
     fn prune(&self, active: u64) {
+        let _held = match state::prune_lock::PruneLock::try_take_if_made(&self.roots.state.path) {
+            Ok(state::prune_lock::Taken::Held(held)) => Some(held),
+            Ok(state::prune_lock::Taken::Busy) => {
+                tracing::info!(
+                    "prune.lock is busy, so no old generation was deleted; the next change \
+                     deletes them"
+                );
+                return;
+            }
+            Ok(state::prune_lock::Taken::Missing) => None,
+            Err(error) => {
+                tracing::warn!(%error, "could not take prune.lock, so no old generation was deleted");
+                return;
+            }
+        };
         match self.ancestors(active) {
             Ok(Chain::Whole(ancestors)) => {
                 if let Err(error) = self.generations.prune(&ancestors) {

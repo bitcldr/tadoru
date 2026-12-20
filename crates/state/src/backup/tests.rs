@@ -9,6 +9,15 @@ pub(super) fn placed(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>,
     put_in_place(staged, &PinnedRoot::open(state_root)?)
 }
 
+/// What a backup beside a running server carries of [`a_server`]: its running revision 1, with
+/// the file that its record names.
+pub(super) fn the_running_revision() -> Carry {
+    Carry::These(vec![Wanted {
+        revision: Revision::new(1),
+        files: vec![PathBuf::from("server.toml")],
+    }])
+}
+
 /// A state root with a database, a generation and a secret in it.
 ///
 /// No config root: an archive carries the generation, which is what the server runs,
@@ -2134,7 +2143,8 @@ fn the_mark_a_restore_leaves_says_it_is_unfinished() {
     mark_finished(&pinned).unwrap();
 
     // And it never travels in an archive, because it describes this machine's
-    // half-finished restore and not the installation being carried.
+    // half-finished restore and not the installation being carried: a backup refuses while it
+    // stands, before its rename, and an archive at the output path keeps its bytes.
     mark_unfinished(
         &pinned,
         Path::new("an-archive.tar.gz"),
@@ -2144,15 +2154,10 @@ fn the_mark_a_restore_leaves_says_it_is_unfinished() {
     )
     .unwrap();
     let archive = dir.path().join("backup.tar.gz");
-    let backed = write(&what, &archive).unwrap();
-    assert!(
-        backed
-            .manifest
-            .entries
-            .iter()
-            .all(|entry| entry.path != Path::new(UNFINISHED)),
-        "the mark is in the archive"
-    );
+    std::fs::write(&archive, b"an archive of before").unwrap();
+    let refused = write(&what, &archive).expect_err("a mark stands");
+    assert!(refused.to_string().contains("did not finish"), "{refused}");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"an archive of before");
 }
 
 /// The mark goes through the pinned root: with the state root swapped for a link after the pin,
@@ -2505,7 +2510,7 @@ fn the_credentials_travel_without_a_passphrase() {
 #[test]
 fn a_backup_holds_the_lock_of_the_prune_while_it_copies() {
     let (dir, mut what) = a_server();
-    what.carry = Carry::These(Vec::new());
+    what.carry = the_running_revision();
     let archive = dir.path().join("backup.tar.gz");
     let prune = crate::prune_lock::PruneLock::try_take(&what.state_root)
         .unwrap()

@@ -120,6 +120,19 @@ pub struct Backed {
     /// The copy of the tree of the query log, where the archive carries one: the names that it left
     /// out, and a segment whose copy still held damage.
     pub tree: Option<::query_log::backup::Copied>,
+    /// The older revisions that the archive leaves out because two of their names clash in case,
+    /// with the first clash of each.
+    pub clashing_left_out: Vec<ClashingLeftOut>,
+}
+
+impl Backed {
+    /// How many of the `asked` revisions that a backup beside a running server asked for changed
+    /// while it ran and are not in the archive: those that it did not carry, less those that it
+    /// left out because their names clash, which it names on lines of their own.
+    pub fn more_changed(&self, asked: usize) -> usize {
+        let carried = self.carried.as_ref().map_or(0, Vec::len);
+        asked.saturating_sub(carried + self.clashing_left_out.len())
+    }
 }
 
 /// What to put in the archive.
@@ -313,7 +326,7 @@ fn packed(
     archive: &Path,
     (place, staging): (&staging::Place, &staging::Folder),
     telemetry_left_out: Option<String>,
-    report: &mut dyn Report,
+    (report, held): (&mut dyn Report, Option<&crate::prune_lock::PruneLock>),
 ) -> Result<Backed, StoreError> {
     let telemetry = what.telemetry && telemetry_left_out.is_none();
     // The lock of the prune, shared, from before the first snapshot of the state file to after the
@@ -323,13 +336,19 @@ fn packed(
     // ledger, so that no prune raises a base between the two. Beside a running server the server
     // made the file at its start, and a file that is missing is refused. With the lock of the state
     // root no prune runs, so a missing file needs no hold.
-    let prune = match crate::prune_lock::PruneLock::share(&what.state_root)? {
-        Some(held) => Some(held),
-        None => match what.carry {
-            Carry::Everything => None,
-            Carry::These(_) => return Err(crate::prune_lock::missing(&what.state_root)),
+    // A caller beside a running server holds the share already, from before its first look at
+    // the state root, and passes it in ([`written::write_with_held`]).
+    let prune = match held {
+        Some(_) => None,
+        None => match crate::prune_lock::PruneLock::share(&what.state_root)? {
+            Some(held) => Some(held),
+            None => match what.carry {
+                Carry::Everything => None,
+                Carry::These(_) => return Err(crate::prune_lock::missing(&what.state_root)),
+            },
         },
     };
+    let mut clashing_left_out = Vec::new();
     let mut entries = Vec::new();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     // The revisions this archive holds, which is not always the ones the caller named.
@@ -358,13 +377,23 @@ fn packed(
     if generations.exists() {
         match &what.carry {
             Carry::Everything => {
-                for (relative, full) in walk(&generations, &what.state_root)? {
+                let mut walked = walk(&generations, &what.state_root)?;
+                clashing_left_out =
+                    written_names::left_out_of_walk(&mut walked, what.revision.value())?;
+                for (relative, full) in walked {
                     let copy = copy_into(staging.path().join("state"), &relative, &full)?;
                     files.push((relative, copy));
                 }
             }
             Carry::These(revisions) => {
-                for wanted in revisions {
+                clashing_left_out =
+                    written_names::left_out_of_wanted(revisions, what.revision.value())?;
+                let clashing = |wanted: &Wanted| {
+                    clashing_left_out
+                        .iter()
+                        .any(|left| left.revision == wanted.revision.value())
+                };
+                for wanted in revisions.iter().filter(|wanted| !clashing(wanted)) {
                     match carry_generation(wanted, &what.state_root, staging.path())? {
                         Some(copied) => {
                             files.extend(copied);
@@ -588,6 +617,25 @@ fn packed(
         }
     }
 
+    // The mark of a restore, under the hold, after the last copy and before the rename. A restore
+    // writes its mark only under the lock held exclusive, so no restore of this build starts one
+    // while the hold stands: this is a guard. A mark refuses, with no archive written.
+    if unfinished(&what.state_root) {
+        return Err(StoreError::failed(
+            "checking the state root before the rename",
+            &Message(format!(
+                "a restore of this state root started and did not finish while this backup \
+                 copied it. No archive was written, and {} keeps its bytes. Finish the restore \
+                 and run this again",
+                archive.display()
+            )),
+        ));
+    }
+    // The path of the state root still names the directory whose lock of the prune is held, so
+    // what the copies read by the path was held still ([`crate::prune_lock::PruneLock::holds_in`]).
+    if let Some(hold) = held.or(prune.as_ref()) {
+        hold.holds_in(&what.state_root)?;
+    }
     // Every copy is in the staging directory, so the prune can go on while this seals and packs.
     drop(prune);
 
@@ -634,6 +682,9 @@ fn packed(
         .as_ref()
         .and_then(|(_, sealing)| sealing.sign(&text));
     staging.look()?;
+    // The running revision, its pointer and the names of the archive, before the rename, so a
+    // refusal leaves the file at the output path as it was.
+    written_names::ready(&files, &manifest, what.revision.value())?;
 
     // Written fresh with mode 0600 and renamed onto the final name at the end, so a backup that
     // failed halfway leaves the archive it replaces whole, and no wider mode ever exists. Inside
@@ -673,6 +724,7 @@ fn packed(
         self_signed_left_out,
         acme_unserved,
         tree,
+        clashing_left_out,
     })
 }
 
@@ -1843,7 +1895,7 @@ impl PinnedRoot {
     /// path after the files are in place, so the restore goes on only where the path names the
     /// root that it changes: before the sweep and after the last file, and before each act of the
     /// check of the state file (`crate::state_file`).
-    pub(crate) fn still_at_its_path(&self) -> Result<(), StoreError> {
+    pub fn still_at_its_path(&self) -> Result<(), StoreError> {
         let opened = rustix::fs::fstat(&self.handle)
             .map_err(|error| failed_at("reading the state root", &self.path, error))?;
         // A path that names nothing now, or whose parent is no directory, is a root that moved as
@@ -2955,8 +3007,12 @@ mod tree;
 mod unpacked;
 use unpacked::unpacked_entries;
 mod written;
+mod written_names;
+#[cfg(test)]
+mod written_names_tests;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
-pub use written::write_with;
+pub use written::{write_with, write_with_held};
+pub use written_names::{ClashingLeftOut, pointer_reads};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

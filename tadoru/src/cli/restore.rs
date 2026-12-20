@@ -137,6 +137,23 @@ fn rest_of_run(
         fingerprint: state::backup::fingerprint(&staged.manifest),
         selection: staged.selection(),
     };
+    // The lock of the prune, exclusive, before the finish of a publication, as a start takes it:
+    // the finish replaces the state file, which a backup beside the server can still be reading.
+    // Taken in the state root that the restore pinned, and the root held to its path again after
+    // the wait, since the finish goes by the path. Bound by name, so it is held to the return. A
+    // preview takes no hold.
+    let prune = match yes {
+        true => {
+            hooks::before_the_prune_lock();
+            let prune = prune_held(&claimed.pinned)?;
+            claimed
+                .pinned
+                .still_at_its_path()
+                .map_err(|error| format!("{error}. Nothing was replaced"))?;
+            prune
+        }
+        false => None,
+    };
     let finished_first = match publication(claimed, &restored, yes, report)? {
         Publication::Reported => return Ok(()),
         Publication::Published => {
@@ -203,9 +220,6 @@ fn rest_of_run(
             let witness = (dry, here);
             return dry_run(roots, staged, copy.as_ref(), at, witness, &checked, report);
         }
-        // Bound by name, not to `_`, so the lock of the prune is held to the return.
-        let prune = prune_held(roots)?;
-
         // The plan of the times read the witness for its preview alone. The preflight reads it
         // again, after the finish of a publication that waits, and decides.
         drop(here);
@@ -310,6 +324,14 @@ fn publication(
     }
     let finished = state::publish::finish_restore(root, &claimed.accounts, restored)
         .map_err(|error| error.to_string())?;
+    // The finish goes by the path, so the path must still name the state root that the restore
+    // pinned and locked, after it as before it. A finish in a directory put at the path in between
+    // acts on a marker of that directory, and the restore stops here, with words of what it did
+    // there. A swap away and back between the two checks is not seen: a limit of the restore.
+    hooks::after_the_finish();
+    if let Err(error) = claimed.pinned.still_at_its_path() {
+        return Err(swapped_after_the_finish(&error.to_string(), &finished));
+    }
     let moved = |finished: &state::publish::Finished| {
         matches!(finished, state::publish::Finished::Published(_))
     };
@@ -345,6 +367,32 @@ fn publication(
         }
     };
     Ok(Publication::Build { finished })
+}
+
+/// The refusal of a restore where the path of the state root names another directory after the
+/// finish of a publication by the path, `error`, with what `finished` did in that directory. The
+/// marker of a start or of a salvage there is finished as a start there would finish it. The marker
+/// of a restore of this archive there is one that a start refuses: its finish published a state
+/// file that an earlier run built from this archive, and the mark of that run there still stands.
+pub(super) fn swapped_after_the_finish(
+    error: &str,
+    finished: &state::publish::RestoreFinished,
+) -> String {
+    use state::publish::RestoreFinished;
+    match finished {
+        RestoreFinished::Nothing => format!("{error}. Nothing was replaced"),
+        RestoreFinished::Other(_) => format!(
+            "{error}. This run finished, in the directory that stands at the path now, the \
+             publication of a new state file that a start or a salvage there began, as a start \
+             there would finish it. Nothing of this archive was placed"
+        ),
+        RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } => format!(
+            "{error}. This run finished, in the directory that stands at the path now, the \
+             publication of a state file that an earlier restore of this archive there built, \
+             and that a stop cut short. A start refuses that publication. The mark of that \
+             restore there still stands, so a start there refuses until a restore there finishes"
+        ),
+    }
 }
 
 /// What a restore holds from its claim until it returns: the state root, held open, the lock of
@@ -1032,19 +1080,22 @@ fn dry_run(
 
 /// The lock of the prune of a journal, taken after a backup that still copies lets it go: none
 /// where the server never made its file.
-fn prune_held(roots: &Roots) -> Result<Option<state::prune_lock::PruneLock>, String> {
+fn prune_held(
+    pinned: &state::backup::PinnedRoot,
+) -> Result<Option<state::prune_lock::PruneLock>, String> {
     // The lock of the prune of a journal, exclusive, after the lock of the state root and before
     // anything is replaced, until the mark goes. A backup beside the server that still copies holds
     // it shared, and a restore under it would replace the ledger, the generations and the journals
     // while the backup reads them. So the restore waits for it, and says so. A file that the server
     // never made is held by no backup.
-    let prune_lock = roots.state.path.join(state::prune_lock::FILE);
-    state::prune_lock::PruneLock::take_waiting(&roots.state.path, || {
+    let prune_lock = pinned.path().join(state::prune_lock::FILE);
+    state::prune_lock::PruneLock::take_waiting_in(pinned.descriptor(), pinned.path(), || {
         eprintln!(
             "tadoru restore: a backup of this state root still copies it, and holds {}. The \
              restore waits for the backup to finish",
             prune_lock.display()
         );
+        hooks::prune_waits();
     })
     .map_err(|error| error.to_string())
 }
@@ -1912,6 +1963,66 @@ pub(super) fn archive_ledger_staged(staged: &state::backup::Staged) -> Result<()
 
 /// How many replaced files are listed before the count takes over.
 const REPLACING_SHOWN: usize = 10;
+
+/// The fallback of [`hooks`] in a build without the tests or without debug assertions.
+#[cfg(not(all(test, debug_assertions)))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn before_the_prune_lock() {}
+
+    #[inline(always)]
+    pub(super) fn prune_waits() {}
+
+    #[inline(always)]
+    pub(super) fn after_the_finish() {}
+}
+
+/// The points where a test steps into the hold of the lock of the prune and the finish of a
+/// publication: each runs once what a test set on the thread of the restore. Only the tests with
+/// debug assertions have them, as the tests that set them.
+#[cfg(all(test, debug_assertions))]
+pub(super) mod hooks {
+    use std::cell::RefCell;
+
+    /// What a test runs at a point of a restore, once.
+    pub(crate) type Hook = std::thread::LocalKey<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+    thread_local! {
+        /// Right before the restore takes the lock of the prune.
+        pub(crate) static BEFORE_THE_PRUNE_LOCK: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        /// Where the restore finds the lock of the prune held and is about to wait for it.
+        pub(crate) static PRUNE_WAITS: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        /// Right after the finish of a publication by the path.
+        pub(crate) static AFTER_THE_FINISH: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+    }
+
+    /// Run the hook of `point`, where a test set one.
+    fn run(point: &'static Hook) {
+        if let Some(hook) = point.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// Set the hook of `point` on this thread.
+    pub(crate) fn set(point: &'static Hook, hook: impl FnOnce() + 'static) {
+        point.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn before_the_prune_lock() {
+        run(&BEFORE_THE_PRUNE_LOCK);
+    }
+
+    pub(super) fn prune_waits() {
+        run(&PRUNE_WAITS);
+    }
+
+    pub(super) fn after_the_finish() {
+        run(&AFTER_THE_FINISH);
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -154,6 +154,10 @@ pub(super) fn import_zone(
     super::zone_command::import_zone(roots, zone, name, None, from)
 }
 
+/// The hold of the lock of the prune by a backup beside a server and by a restore. Its hooks exist
+/// only with debug assertions.
+#[cfg(debug_assertions)]
+mod archive_held;
 /// A backup takes the query log only from the state root.
 mod backup_query_log;
 /// A backup reports its wait for the store of the certificate that the node makes.

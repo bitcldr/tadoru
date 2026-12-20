@@ -159,6 +159,45 @@ pub(super) fn backup_reporting(
         Err(refused) => return Err(refused.to_string()),
     };
 
+    // The passphrase before any hold: a passphrase file that is a pipe can keep its read waiting
+    // for as long as nobody writes it, and no restore, start or prune should wait for that.
+    let passphrase = read_passphrase(passphrase_file)?;
+
+    // Beside a running server, the share of the lock of the prune before the first look at the
+    // state root, held to the end of this function, and let go after the manager closes: a
+    // restore takes the lock exclusive before its mark and before it finishes a publication, so
+    // no restore replaces a file that this reads and none writes its mark while this holds it,
+    // and a restore that ran whole before it left one installation, which this reads whole. A file
+    // that the server never made refuses, as the copy refuses it. The wait has a bound. The path
+    // of the state root must still name the directory whose lock this holds, after the wait and
+    // before the rename. Bound by name, and before the manager, so the manager drops first on
+    // every return.
+    hooks::before_the_share();
+    let share = match online {
+        true => {
+            let lock = roots.state.path.join(state::prune_lock::FILE);
+            let waiting = || {
+                eprintln!(
+                    "tadoru backup: waiting for the exclusive hold on {} to end",
+                    lock.display()
+                );
+                hooks::waited();
+                hooks::share_waits();
+            };
+            match state::prune_lock::PruneLock::share_waiting(&roots.state.path, waiting) {
+                Ok(Some(held)) => {
+                    held.holds_in(&roots.state.path)
+                        .map_err(|error| error.to_string())?;
+                    Some(held)
+                }
+                Ok(None) => return Err(state::prune_lock::missing(&roots.state.path).to_string()),
+                Err(refused) => return Err(refused.to_string()),
+            }
+        }
+        false => None,
+    };
+    hooks::after_the_share();
+
     // Not from a state root that is part one installation and part another. An
     // archive of a mixture carries the mixture and leaves the warning behind, and it
     // starts wherever it is restored. Found by review.
@@ -174,6 +213,7 @@ pub(super) fn backup_reporting(
     // Beside a running server this opens the store as a reader, which is what keeps it
     // from sweeping the staging directory of a change that server is writing right now.
     // Found by a test that ran a change and a backup together.
+    hooks::before_the_manager();
     let manager = if online {
         config::make_roots(roots).map_err(|error| error.to_string())?;
         ConfigManager::open_beside(roots).map_err(|error| error.to_string())?
@@ -198,8 +238,8 @@ pub(super) fn backup_reporting(
              them, and take the backup after that",
         ));
     };
+    hooks::after_the_current();
 
-    let passphrase = read_passphrase(passphrase_file)?;
     let archive = output.unwrap_or_else(|| {
         PathBuf::from(format!(
             "tadoru-backup-{}.tar.gz",
@@ -251,39 +291,14 @@ pub(super) fn backup_reporting(
     };
     // Each event of the backup as it happens, flushed, so a line stands while the backup waits and
     // after a kill: the command logs nothing, since no subscriber of the log runs before a start.
-    let backed = state::backup::write_with(&what, &archive, &mut Said(report))
-        .map_err(|error| error.to_string())?;
-
-    // The revision this archive says it carries has to be in it. Pruning never deletes the
-    // generation the pointer names, and this one stopped being that the moment a change
-    // landed, so ten more changes during one backup can take it. An archive whose pointer
-    // names a generation it does not carry is one a restore refuses, and a refusal now is
-    // better than a refusal on the day somebody needs it.
-    let carried_the_pointer = backed.manifest.entries.iter().any(|entry| {
-        entry
-            .path
-            .starts_with(std::path::Path::new("generations").join(revision.to_string()))
-    });
-    if !carried_the_pointer {
-        let _ = std::fs::remove_file(&archive);
-        return Err(format!(
-            "revision {revision} was the one running when this started, and it is no \
-             longer on disk, so the archive would carry a pointer to nothing. The archive \
-             was deleted. Run it again"
-        ));
+    // The checks of the running revision, its pointer, the names and the mark come before the
+    // rename, inside the write, so a refusal leaves the file at the output path as it was. No
+    // backup deletes an archive that it renamed into place.
+    let backed = match &share {
+        Some(held) => state::backup::write_with_held(&what, &archive, &mut Said(report), held),
+        None => state::backup::write_with(&what, &archive, &mut Said(report)),
     }
-
-    // A mark that appeared while this ran means a restore started beside it, and half of
-    // what this copied can be from before that restore and half from after. Found by
-    // review, about the first version of the online path.
-    if state::backup::unfinished(&roots.state.path) {
-        let _ = std::fs::remove_file(&archive);
-        return Err(String::from(
-            "a restore of this state root started while this backup ran, so what it \
-             copied is part of one installation and part of another. The archive was \
-             deleted. Finish the restore and run this again",
-        ));
-    }
+    .map_err(|error| error.to_string())?;
 
     let mut say = |line: String| {
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))
@@ -317,16 +332,19 @@ pub(super) fn backup_reporting(
              configuration. One it left out is one a restore of this archive cannot roll \
              back to"
         ))?;
-        if let Some(asked) = asked
-            && asked > carried
-        {
+        let more = asked.map_or(0, |asked| backed.more_changed(asked));
+        if more > 0 {
             say(format!(
                 "{} more changed while this ran and are not in the archive. The server \
                  deletes old revisions as changes land, and a revision this leaves out \
                  is one a restore of this archive cannot roll back to",
-                asked - carried
+                more
             ))?;
         }
+    }
+    // Each older revision that the archive leaves out because two of its names clash in case.
+    for left in &backed.clashing_left_out {
+        say(left.line())?;
     }
     // A revision in the archive whose record names a file under a name that the walk of the
     // config root skips, which an older build could write. It verifies, so it travels with its
@@ -415,7 +433,114 @@ pub(super) fn backup_reporting(
              passphrase is lost is a backup of the configuration and not of the secrets",
         ))?;
     }
+    // The manager closes before the share goes: a restore that takes the lock next replaces the
+    // state file, and an open connection would read it through the old side files.
+    drop(manager);
+    hooks::before_the_share_goes();
+    drop(share);
     Ok(())
+}
+
+/// The fallback of [`hooks`] in a build without the tests or with no debug assertions.
+#[cfg(not(all(test, debug_assertions)))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn before_the_share() {}
+
+    #[inline(always)]
+    pub(super) fn share_waits() {}
+
+    #[inline(always)]
+    pub(super) fn after_the_share() {}
+
+    #[inline(always)]
+    pub(super) fn before_the_manager() {}
+
+    #[inline(always)]
+    pub(super) fn after_the_current() {}
+
+    #[inline(always)]
+    pub(super) fn before_the_share_goes() {}
+
+    #[inline(always)]
+    pub(super) fn waited() {}
+}
+
+/// The points where a test of a backup steps in. Nothing happens at them outside the tests: the
+/// fallback of each is a function that does nothing.
+#[cfg(all(test, debug_assertions))]
+pub(super) mod hooks {
+    use std::cell::RefCell;
+
+    /// A hook: what a test runs at one point of a backup on its thread, once.
+    pub(crate) type Hook = std::thread::LocalKey<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+    thread_local! {
+        /// Right after the online decision, before the share.
+        pub(crate) static BEFORE_THE_SHARE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Where the first try of the share finds the lock held.
+        pub(crate) static SHARE_WAITS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Right after the share is taken.
+        pub(crate) static AFTER_THE_SHARE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Right before the manager opens.
+        pub(crate) static BEFORE_THE_MANAGER: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Right after `verified_current`.
+        pub(crate) static AFTER_THE_CURRENT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Between the close of the manager and the drop of the share.
+        pub(crate) static BEFORE_THE_SHARE_GOES: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// How many times a backup on this thread said that it waits for the share.
+        pub(crate) static WAITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Count one line of the wait for the share.
+    pub(crate) fn waited() {
+        WAITED.with(|waited| waited.set(waited.get() + 1));
+    }
+
+    /// Run the hook of `point`, where a test set one.
+    pub(crate) fn run(point: &'static Hook) {
+        if let Some(hook) = point.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// Set the hook of `point` to `hook`.
+    pub(crate) fn set(point: &'static Hook, hook: impl FnOnce() + 'static) {
+        point.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Run the hook of the point `BEFORE_THE_SHARE`, where a test set one.
+    pub(crate) fn before_the_share() {
+        run(&BEFORE_THE_SHARE);
+    }
+
+    /// Run the hook of the point `SHARE_WAITS`, where a test set one.
+    pub(crate) fn share_waits() {
+        run(&SHARE_WAITS);
+    }
+
+    /// Run the hook of the point `AFTER_THE_SHARE`, where a test set one.
+    pub(crate) fn after_the_share() {
+        run(&AFTER_THE_SHARE);
+    }
+
+    /// Run the hook of the point `BEFORE_THE_MANAGER`, where a test set one.
+    pub(crate) fn before_the_manager() {
+        run(&BEFORE_THE_MANAGER);
+    }
+
+    /// Run the hook of the point `AFTER_THE_CURRENT`, where a test set one.
+    pub(crate) fn after_the_current() {
+        run(&AFTER_THE_CURRENT);
+    }
+
+    /// Run the hook of the point `BEFORE_THE_SHARE_GOES`, where a test set one.
+    pub(crate) fn before_the_share_goes() {
+        run(&BEFORE_THE_SHARE_GOES);
+    }
 }
 
 /// What a backup says while it runs, each line written to the report and flushed at once.

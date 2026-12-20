@@ -28,6 +28,29 @@ pub fn write_with(
     archive: &Path,
     report: &mut dyn Report,
 ) -> Result<Backed, StoreError> {
+    written(what, archive, report, None)
+}
+
+/// [`write_with`] beside a running server, where the caller holds the share of the lock of the
+/// prune, `held`, from before its first look at the state root to after it closed every database of
+/// it. The backup then takes no share of its own, and the hold covers the revisions that the caller
+/// found, every snapshot, every copy and the rename.
+pub fn write_with_held(
+    what: &What,
+    archive: &Path,
+    report: &mut dyn Report,
+    held: &crate::prune_lock::PruneLock,
+) -> Result<Backed, StoreError> {
+    written(what, archive, report, Some(held))
+}
+
+/// The write of [`write_with`], with the hold of the caller where one came in.
+fn written(
+    what: &What,
+    archive: &Path,
+    report: &mut dyn Report,
+    held: Option<&crate::prune_lock::PruneLock>,
+) -> Result<Backed, StoreError> {
     staging::outside(&what.state_root, archive)?;
     let folder = match archive.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -78,7 +101,7 @@ pub fn write_with(
         archive,
         (&place, &staging),
         telemetry_left_out,
-        report,
+        (report, held),
     );
     let shown = staging.path().display().to_string();
     match (written, staging.remove()) {

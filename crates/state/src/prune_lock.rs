@@ -37,6 +37,10 @@ const LOCK: crate::flock::LockFile = crate::flock::LockFile {
 pub struct PruneLock {
     /// The open file whose `flock` is the hold. Never read: what it holds is the point.
     _file: OwnedFd,
+    /// The device and the inode of the directory whose lock file this holds, where a taker of
+    /// [`PruneLock::share_waiting`] or [`PruneLock::take_waiting_in`] took it, for
+    /// [`PruneLock::holds_in`].
+    root: Option<(u64, u64)>,
 }
 
 impl PruneLock {
@@ -54,12 +58,111 @@ impl PruneLock {
         hold(state_root, Hold::Shared, &mut || {})
     }
 
+    /// [`PruneLock::share`] for a backup beside a running server, before its first look at the state
+    /// root, with a bound on the wait. It tries the lock with no wait, again and again, and `waiting`
+    /// runs once, at the first try that finds the lock held, so the caller can say why it waits. A
+    /// lock file that a try finds replaced is opened again, and `waiting` does not run again. The
+    /// hold knows its directory, so [`PruneLock::holds_in`] tells where the path of the state root
+    /// names another one.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Owned`] where the lock is still held at the end of the bound
+    /// ([`WAIT_BOUND`]), and the errors of the open of the directory and of the lock file.
+    pub fn share_waiting(
+        state_root: &Path,
+        waiting: impl FnMut(),
+    ) -> Result<Option<Self>, StoreError> {
+        let directory = crate::flock::directory(state_root)?;
+        bounded(
+            (std::os::fd::AsFd::as_fd(&directory), state_root),
+            (
+                Hold::SharedNow,
+                "an exclusive hold, of a restore, a start or a prune of a journal or of the \
+                 generations",
+            ),
+            waiting,
+        )
+    }
+
+    /// [`PruneLock::take_waiting`] in the state root that `directory` holds open, shown as
+    /// `shown`: the lock of that directory, whatever names the path of the state root now, as a
+    /// restore takes it in the state root that it pinned. It waits with the bound of
+    /// [`PruneLock::share_waiting`], and `waiting` runs once.
+    ///
+    /// # Errors
+    ///
+    /// As [`PruneLock::share_waiting`].
+    pub fn take_waiting_in(
+        directory: std::os::fd::BorrowedFd<'_>,
+        shown: &Path,
+        waiting: impl FnMut(),
+    ) -> Result<Option<Self>, StoreError> {
+        bounded(
+            (directory, shown),
+            (Hold::ExclusiveNow, "a backup"),
+            waiting,
+        )
+    }
+
+    /// Whether the path `state_root` still names the directory whose lock file this holds. A state
+    /// root renamed while its taker waited, with another put at its path, holds off nothing that
+    /// reads by the path. A hold of [`PruneLock::share`] or [`PruneLock::take_waiting`] knows no
+    /// directory, and passes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unopenable`] where the path names another directory or nothing.
+    pub fn holds_in(&self, state_root: &Path) -> Result<(), StoreError> {
+        let Some(held) = self.root else {
+            return Ok(());
+        };
+        let now = rustix::fs::statat(
+            rustix::fs::CWD,
+            state_root,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .ok()
+        .map(|stat| sqlite_base::open::identity_of(&stat));
+        match now == Some(held) {
+            true => Ok(()),
+            false => Err(StoreError::Unopenable {
+                path: state_root.to_path_buf(),
+                problem: format!(
+                    "is no longer the directory whose {FILE} this holds: it was moved, and another \
+                     put at its path. Nothing was written. Put the state root back at its path, and \
+                     run this again"
+                ),
+            }),
+        }
+    }
+
+    /// [`PruneLock::try_take`] that tells a missing lock file from every other refusal, for a prune
+    /// that goes on with no lock only where no start made the file, so no backup can hold it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open of the directory and of the lock file but a missing one.
+    pub fn try_take_if_made(state_root: &Path) -> Result<Taken, StoreError> {
+        match crate::flock::hold(state_root, LOCK, Hold::ExclusiveNow, &mut || {})? {
+            Found::Held(file) => Ok(Taken::Held(Self {
+                _file: file,
+                root: None,
+            })),
+            Found::Busy => Ok(Taken::Busy),
+            Found::Missing => Ok(Taken::Missing),
+        }
+    }
+
     /// Take the lock exclusive with no wait, as the prune does. `None` where a backup or a restore
     /// holds it, and the prune then skips its tick. A file that is missing is refused: the server
     /// made it at its start.
     pub fn try_take(state_root: &Path) -> Result<Option<Self>, StoreError> {
         match crate::flock::hold(state_root, LOCK, Hold::ExclusiveNow, &mut || {})? {
-            Found::Held(file) => Ok(Some(Self { _file: file })),
+            Found::Held(file) => Ok(Some(Self {
+                _file: file,
+                root: None,
+            })),
             Found::Busy => Ok(None),
             Found::Missing => Err(missing(state_root)),
         }
@@ -84,7 +187,10 @@ fn hold(
     waiting: &mut dyn FnMut(),
 ) -> Result<Option<PruneLock>, StoreError> {
     match crate::flock::hold(state_root, LOCK, how, waiting)? {
-        Found::Held(file) => Ok(Some(PruneLock { _file: file })),
+        Found::Held(file) => Ok(Some(PruneLock {
+            _file: file,
+            root: None,
+        })),
         Found::Missing => Ok(None),
         // A hold that waits is never busy.
         Found::Busy => Err(StoreError::Owned {
@@ -93,8 +199,112 @@ fn hold(
     }
 }
 
+/// What [`PruneLock::try_take_if_made`] found.
+#[derive(Debug)]
+pub enum Taken {
+    /// The lock, now held.
+    Held(PruneLock),
+    /// Another holds it: a backup, a restore, a start or the prune of a journal.
+    Busy,
+    /// No start made the lock file, so nothing holds it.
+    Missing,
+}
+
+/// How long a backup beside a running server and a restore wait for the lock of the prune: a
+/// restore or a start that holds it past this has stopped where it should not, and a person reads
+/// the refusal rather than a command that never ends.
+pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// How long a bounded wait sleeps between two tries.
+const WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The bound of a wait on this thread: [`WAIT_BOUND`], or the one that a test set.
+fn wait_bound() -> std::time::Duration {
+    hooks::wait_bound().unwrap_or(WAIT_BOUND)
+}
+
+/// The bounded wait of [`PruneLock::share_waiting`] and [`PruneLock::take_waiting_in`]: tries of
+/// `how`, a hold with no wait, in the directory `directory` shown as `shown`, until one takes the
+/// lock or the bound passes. The clock is read before each try, and the sleep between two tries
+/// never runs past the bound, so no try takes the lock after it. `holder` names who can hold the
+/// lock against this taker, for the words of the refusal.
+fn bounded(
+    (directory, shown): (std::os::fd::BorrowedFd<'_>, &Path),
+    (how, holder): (Hold, &str),
+    mut waiting: impl FnMut(),
+) -> Result<Option<PruneLock>, StoreError> {
+    let root = rustix::fs::fstat(directory)
+        .map(|stat| sqlite_base::open::identity_of(&stat))
+        .map_err(|error| StoreError::unopenable(shown, &std::io::Error::from(error)))?;
+    let bound = wait_bound();
+    let started = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        let Some(_) = bound
+            .checked_sub(started.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
+            return Err(StoreError::Unopenable {
+                path: shown.join(FILE),
+                problem: format!(
+                    "is still held after {} seconds, by {holder}. Nothing was written. Run this \
+                     again once it ends",
+                    bound.as_secs()
+                ),
+            });
+        };
+        let place = crate::flock::Place { directory, shown };
+        match crate::flock::hold_in(place, LOCK, how, &mut || {})? {
+            Found::Held(file) => {
+                return Ok(Some(PruneLock {
+                    _file: file,
+                    root: Some(root),
+                }));
+            }
+            Found::Missing => return Ok(None),
+            Found::Busy => {}
+        }
+        if !std::mem::replace(&mut said, true) {
+            waiting();
+        }
+        // What is left now, after the try and the line of the wait.
+        std::thread::sleep(WAIT_STEP.min(bound.saturating_sub(started.elapsed())));
+    }
+}
+
+/// The bound of the waits of this thread for the tests. Only a build with debug assertions and the
+/// tests or the feature `test-support` has it.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub mod hooks {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        static BOUND: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    /// Bound the waits of this thread by `bound`, or by [`super::WAIT_BOUND`] with `None`.
+    pub fn set_wait_bound(bound: Option<Duration>) {
+        BOUND.with(|set| set.set(bound));
+    }
+
+    /// The bound that a test set on this thread.
+    pub(super) fn wait_bound() -> Option<Duration> {
+        BOUND.with(Cell::get)
+    }
+}
+
+/// The fallback of [`hooks`] in a build without it: no test bound.
+#[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn wait_bound() -> Option<std::time::Duration> {
+        None
+    }
+}
+
 /// The refusal where the lock file is missing beside a running server.
-pub(crate) fn missing(state_root: &Path) -> StoreError {
+pub fn missing(state_root: &Path) -> StoreError {
     StoreError::Unopenable {
         path: state_root.join(FILE),
         problem: String::from(
@@ -108,6 +318,25 @@ pub(crate) fn missing(state_root: &Path) -> StoreError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A bounded wait reads the clock before each try, so a wait whose bound is spent takes no
+    /// lock, even a free one. Only a build with debug assertions has the test bound. Break: the try
+    /// before the look at the clock.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_spent_bound_takes_no_lock() {
+        let dir = made();
+        hooks::set_wait_bound(Some(std::time::Duration::ZERO));
+        let refused = PruneLock::share_waiting(dir.path(), || {}).expect_err("spent");
+        hooks::set_wait_bound(None);
+        assert!(
+            refused.to_string().contains("is still held after"),
+            "{refused}"
+        );
+        PruneLock::share_waiting(dir.path(), || {})
+            .unwrap()
+            .expect("made");
+    }
 
     /// A state root whose lock file the server made.
     fn made() -> tempfile::TempDir {

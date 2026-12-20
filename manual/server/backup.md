@@ -82,9 +82,11 @@ even where it shares the free space of one pool with another. Where the staging 
 are in two such parts of one pool, add their sizes yourself.
 
 Until the new archive is renamed onto the output path, the archive that was already there stays as
-it was. After the rename, the output path holds the new archive, whole. A backup that is killed
-before the rename can leave its staging folder and a partial archive behind, as the end of this
-section says.
+it was. After the rename, the output path holds the new archive, whole. Each check of a backup comes
+before the rename, so a refused backup leaves the archive that was there as it was. An error after
+the rename, such as a failed write of its report, leaves the new archive in place, whole. A backup
+that is killed before the rename can leave its staging folder and a partial archive behind, as the
+end of this section says.
 
 A backup beside a running server differs from one taken with the server stopped, and the output
 says so. With the server stopped, the archive carries every revision on disk. With it running, the
@@ -114,8 +116,26 @@ One case ends the backup instead of leaving a revision out. A revision deleted i
 middle of being copied can stop the copy. Nothing is written then. The message names
 the revision and says to run the backup again.
 
-Both archives restore, and both give a server that starts. The difference is how far back
-a rollback can reach afterwards.
+The backup checks the names of the archive and its pointer before it renames it into place. The
+pointer must name the revision that runs, and that revision must be in the archive. A restore runs
+more checks than that. So a restore can still refuse an archive that a backup wrote. An example is
+an active blocklist that names a file that the config root skips. A later build moves those checks
+into the backup.
+
+A backup, with the server running or stopped, leaves out an older revision whose names clash in
+case: two names that differ in ASCII case alone at one part of their paths, or a name as a file
+and a directory in two cases. A restore refuses such a revision on every volume. The backup says
+so on a line for each, and logs a warning:
+
+```
+revision 2 is not in the archive: generations/2/Zones/a.md and generations/2/zones/b.md name one
+directory in two cases, and a volume that ignores case takes them for one. A restore of this
+archive cannot roll back to revision 2
+```
+
+The count of the revisions that "more changed" names leaves those out. Such a pair in the
+revision that runs refuses the backup, with no archive written. Rename one of the two in the config
+root, and back up again.
 
 An older build could write a revision that records a file under a name that the [config root](glossary.md#config-root)
 skips, such as `.notes`. A backup, with the server running or stopped, carries that revision with
@@ -142,8 +162,35 @@ The server then starts with it, and logs the same warning at each start
 The next change that keeps the entry is refused, so take the entry out. A generation of the history
 that holds one restores too, and a rollback to it is refused.
 
-A backup beside a running server holds `prune.lock` in the state root while it copies. That
-lock keeps the prune of a journal out of the copy. Where the server prunes a journal
+A backup beside a running server reads its passphrase file first. It then holds `prune.lock` in
+the state root from its first look at the state root to its end, after the rename and its report.
+A restore with `--yes` takes that lock before it finishes a publication of a state file or writes
+its mark. So while the backup holds the lock, no restore replaces a file that the backup reads, and
+none writes its mark. A restore that starts while the backup runs waits for it. Where a restore or
+a start holds the lock, the backup waits for it, and says so once on standard error:
+
+```
+tadoru backup: waiting for the exclusive hold on /var/lib/tadoru/state/prune.lock to end
+```
+
+Each of the two waits for 15 minutes at most. Then it refuses, with nothing written, and says to
+run it again once the lock is free. Where the path of the state root names another directory after
+the wait, or before the rename, as where somebody moved the state root, the backup refuses and
+writes no archive. The prune of old revisions of the configuration deletes none while a backup
+holds the lock, and the next change deletes them.
+
+Do not move or replace the state root while a backup or a restore runs. Root, and any user who can
+write the directory that holds the state root, can move it. The two checks of the backup and of
+the restore do not see the state root moved away and back between them. Then these can happen:
+
+- A backup carries files of two directories.
+- A restore finishes the publication of a state file in the other directory, and that
+  publication can stop partway there.
+- A run again of a restore reports success, while the mark of its first run still stands and a
+  start refuses the state root.
+- A restore reports success, with no file of the archive placed in the state root.
+
+The lock also keeps the prune of a journal out of the copy. Where the server prunes a journal
 at that moment, the backup waits for the prune to end. The server makes the file at its start,
 so a backup beside a running server refuses where the file is missing. A backup with the server
 stopped needs no such lock.
@@ -792,10 +839,12 @@ A retry of a restore that stopped needs the passphrase file of the first run, wh
 had one. A run without it would leave the credentials and secrets that the first run had not
 reached.
 
-With `--yes`, a restore takes `prune.lock` in the state root before it writes anything, and holds
-it until it is done. A backup that started beside the server and still copies holds that lock.
-The restore waits for the backup to finish, and says so on standard error. The restore keeps
-`prune.lock` in place. A preview takes no such lock.
+With `--yes`, a restore takes `prune.lock` in the state root after it reads its passphrase and
+stages the archive, before it finishes a publication of a state file, and before its mark. It holds
+it until it is done. It takes the lock in the state root that it opened, and refuses where the path
+names another directory after the wait. A backup that started beside the server and still copies
+holds that lock. The restore waits for the backup to finish, and says so on standard error. The
+restore keeps `prune.lock` in place. A preview takes no such lock.
 
 A preview is not a read-only command. It makes the three roots if they are absent. It
 takes the state root's lock. It makes the empty `auth.gate` and `auth.lock` where they are
