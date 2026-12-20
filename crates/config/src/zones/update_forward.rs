@@ -2,8 +2,8 @@
 //! zone forwards to its primaries. Its refusals on every other kind, its read, and the warning of a
 //! rule that names a key that the set holds.
 //!
-//! A rule names `from`, `key` or both, and never a channel or a pin. This build reads and checks
-//! the rules, and the query path still answers each update of a secondary as before.
+//! A rule names `from`, `key` or both, and never a channel or a pin. The query path forwards a
+//! signed update that a rule takes to plain primaries, and none to primaries that are encrypted.
 
 use std::path::{Path, PathBuf};
 

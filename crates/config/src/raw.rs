@@ -796,7 +796,7 @@ pub struct ZoneDefaults {
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can
     /// transfer a zone, loopback included. A client also needs to be inside `query_from`. A
-    /// transfer goes over plain TCP alone.
+    /// transfer goes over plain TCP, DNS over TLS on TLS 1.3, or DNS over QUIC.
     pub transfer: Option<ZoneTransfer>,
 }
 
@@ -830,16 +830,15 @@ pub struct TransferAllow {
     /// `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`
     /// by default, which takes any channel, and a block that a route writes leaves it out at
     /// `false`. It is never a rule alone: a rule with it names `from`,
-    /// `key` or `client_certificate` too. In this build no transfer runs over TLS or QUIC yet, so
-    /// a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+    /// `key` or `client_certificate` too. In this build, `[[member.transfer.allow]]` and
     /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
     pub encrypted: Option<bool>,
     /// The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each
     /// the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44
     /// characters. A request matches where it comes over TLS or QUIC with a certificate whose key
-    /// is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says. In
-    /// this build no transfer runs over TLS or QUIC yet, and no listener asks for a certificate,
-    /// so a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+    /// is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says.
+    /// While a rule names a pin, the listeners of DNS over TLS and DNS over QUIC ask each client
+    /// for a certificate. In this build, `[[member.transfer.allow]]` and
     /// `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
     pub client_certificate: Option<Vec<String>>,
 }
@@ -1536,8 +1535,9 @@ pub struct ZoneUpdate {
     /// release reads and checks it, and a later release acts on it. On a primary alone.
     pub aging: Option<UpdateAging>,
     /// The clients whose signed updates a secondary forwards to its primaries, each one
-    /// `[[update.forward]]`, 8 at most. On a secondary alone. This release reads and checks the
-    /// rules, and a later release forwards: until then each update of a secondary keeps its answer.
+    /// `[[update.forward]]`, 8 at most. On a secondary alone. A signed update that a rule takes
+    /// goes to plain primaries. A secondary whose primaries are encrypted, over TLS or QUIC alone,
+    /// forwards no update: each of its updates gets the answer of a zone with no forward.
     pub forward: Option<Vec<UpdateForward>>,
 }
 

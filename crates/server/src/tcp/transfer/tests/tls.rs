@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
 use super::*;
-use crate::tcp::{Admission, Transfers};
+use crate::tcp::Admission;
 use crate::tls::{Challenges, Live};
 
 /// The bound of every wait of a test on the real clock, so a test that hangs fails.
@@ -110,7 +110,7 @@ impl Dot {
             admission,
             (peer, "192.0.2.53:853".parse().unwrap(), header.is_some()),
             service.clone(),
-            (1232, crate::tcp::Waits::DEFAULT, Transfers::Streamed),
+            (1232, crate::tcp::Waits::DEFAULT),
             (Arc::clone(&self.live), Challenges::default()),
         ));
         if let Some(header) = header {
@@ -123,21 +123,20 @@ impl Dot {
         (stream, task)
     }
 
-    /// A DoT listener of `serve_bound_with` on 127.0.0.1, whose connections take `transfers`.
+    /// A DoT listener of `serve_bound`, the listener of the binary, on 127.0.0.1.
     fn listen(
         &self,
         service: DnsService,
-        transfers: Transfers,
     ) -> (SocketAddr, tokio::task::JoinHandle<std::io::Result<()>>) {
         let bound = crate::tls::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let task = tokio::spawn(crate::tls::serve_bound_with(
+        let task = tokio::spawn(crate::tls::serve_bound(
             bound,
-            (Arc::clone(&self.live), Challenges::default()),
+            Arc::clone(&self.live),
+            Challenges::default(),
             service,
             1232,
             crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
-            transfers,
         ));
         (address, task)
     }
@@ -794,7 +793,7 @@ async fn a_half_close_over_tls_drains_a_transfer_and_a_query() {
             &texts(60),
             &["127.0.0.1"],
         );
-        let (address, listener) = dot.listen(service, Transfers::Streamed);
+        let (address, listener) = dot.listen(service);
         tokio::time::timeout(BOUND, async {
             let mut stream = dot.dial(address, &client).await;
             write_message(&mut stream, &asked(0x5501, RecordType::AXFR))
@@ -1122,61 +1121,28 @@ async fn a_transfer_over_tls_and_one_over_tcp_share_the_places_of_a_client() {
     .await;
 }
 
-/// The DoT listener that the binary runs, `serve_bound`, refuses an AXFR from a client that the
-/// rule allows over TLS 1.3 and `dot`, and its connection answers the next query. The same
-/// listener with transfers streamed, `serve_bound_with`, sends that AXFR whole. On that listener a
-/// later client of TLS 1.2, and one of TLS 1.3 with no ALPN, each get the refusal of its own case:
-/// each connection reads its own session.
+/// The DoT listener that the binary runs, `serve_bound`, sends an AXFR whole to a client that the
+/// rule allows over TLS 1.3 and `dot`, and its connection answers the next query. On that listener
+/// a later client of TLS 1.2, and one of TLS 1.3 with no ALPN, each get the refusal of its own
+/// case: each connection reads its own session.
 ///
-/// Breaks: the binary streams transfers over DoT, the listener streams none, or it reads the
-/// session of its first connection for every connection.
+/// Breaks: the listener calls `handle` in place of `handle_stream`, or it reads the session of its
+/// first connection for every connection.
 #[tokio::test]
-async fn the_dot_listener_of_the_binary_refuses_a_transfer() {
+async fn the_dot_listener_of_the_binary_streams_a_transfer() {
     let dot = Dot::new();
     let service = open(&texts(20), &["127.0.0.1"]);
     let axfr = with_opt(&asked(0x5901, RecordType::AXFR), 1232);
     let client = dot.client(TLS13, &[b"dot"]);
     tokio::time::timeout(BOUND, async {
-        let bound = crate::tls::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let address = bound.address();
-        let binary = tokio::spawn(crate::tls::serve_bound(
-            bound,
-            Arc::clone(&dot.live),
-            Challenges::default(),
-            service.clone(),
-            1232,
-            crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
-        ));
-        let mut stream = dot.dial(address, &client).await;
-        write_message(&mut stream, &axfr).await.unwrap();
-        let got = refusal(&read_message(&mut stream).await.unwrap());
-        assert_eq!(
-            (got.id, got.asked, got.rcode, got.records),
-            (
-                0x5901,
-                Some((
-                    "example.test.".to_owned(),
-                    RecordType::AXFR,
-                    dns_proto::Class::IN
-                )),
-                Rcode::REFUSED,
-                0
-            )
-        );
-        assert_eq!(
-            got.errors.iter().map(|(code, _)| *code).collect::<Vec<_>>(),
-            [18]
-        );
-        answers_a_query(&mut stream, 0x5902).await;
-        binary.abort();
-
-        let (address, streaming) = dot.listen(service.clone(), Transfers::Streamed);
+        let (address, binary) = dot.listen(service.clone());
         let mut stream = dot.dial(address, &client).await;
         write_message(&mut stream, &axfr).await.unwrap();
         assert_eq!(
             axfr_over(&mut stream, 0x5901).await,
             Ok(fixture(&texts(20)))
         );
+        answers_a_query(&mut stream, 0x5902).await;
         let later: [(Versions, Offered, &str); 2] = [
             (TLS12, &[b"dot"], "a zone transfer over TLS needs TLS 1.3"),
             (TLS13, &[], "a zone transfer over TLS needs the ALPN dot"),
@@ -1189,7 +1155,7 @@ async fn the_dot_listener_of_the_binary_refuses_a_transfer() {
                 refused(0x5901, RecordType::AXFR, text)
             );
         }
-        streaming.abort();
+        binary.abort();
     })
     .await
     .expect("the test ended in time");
@@ -1254,6 +1220,75 @@ async fn the_session_of_a_connection_reads_its_version_and_its_alpn() {
         }
     })
     .await;
+}
+
+/// A transfer over DoT that runs while a reload of the rules alone takes its pin away goes on to its
+/// end, and a fresh request on the same connection gets REFUSED with no text. The stream of the
+/// test holds 4 KiB each way, and the zone of 600 records takes about 40 messages. So past the 8
+/// messages that the connection queues for a transfer, the transfer waits for the client while the
+/// rules change. The messages of both queries share the connection, each with the ID of its query.
+///
+/// Break: a reload ends each transfer over TLS that runs.
+#[tokio::test]
+async fn a_transfer_over_tls_ends_whole_across_a_reload_that_removes_its_pin() {
+    tokio::time::timeout(BOUND, async {
+        let dot = Dot::with_offer(crate::tls::ClientOffer::On);
+        let holder = crate::testing::Identity::new();
+        let service = pinned(&texts(600), holder.pin());
+        let (client, _, _) = dot.showing(TLS13, Some(&holder));
+        let (mut stream, _task) = dot.connect(&service, &client, 4 * 1024, None).await;
+        write_message(
+            &mut stream,
+            &with_opt(&asked(0x5501, RecordType::AXFR), 1232),
+        )
+        .await
+        .unwrap();
+        let mut read = vec![read_message(&mut stream).await.unwrap()];
+        // The rules alone change: the zone and every other setting stay as they are.
+        let settings = service.settings();
+        service.reload(
+            tadoru_core::Revision::new(3),
+            pipeline::Settings {
+                zone_transfer: zone::TransferRules::default(),
+                ..settings
+            },
+        );
+        write_message(
+            &mut stream,
+            &with_opt(&asked(0x5502, RecordType::AXFR), 1232),
+        )
+        .await
+        .unwrap();
+        let unfinished = |read: &[Vec<u8>]| {
+            matches!(
+                read_in(0x5501, Mode::Axfr, read),
+                Err(TransferError::Unfinished)
+            )
+        };
+        while unfinished(&read) || !read.iter().any(|message| id_of(message) == 0x5502) {
+            read.push(read_message(&mut stream).await.unwrap());
+        }
+        let transfer = read
+            .iter()
+            .filter(|message| id_of(message) == 0x5501)
+            .count();
+        assert!(transfer > 10, "the transfer took {transfer} messages");
+        // The refusal came while the transfer ran, so the transfer ran across the reload.
+        let refused_at = read.iter().position(|message| id_of(message) == 0x5502);
+        let ended_at = read.iter().rposition(|message| id_of(message) == 0x5501);
+        assert!(refused_at < ended_at, "{refused_at:?} after {ended_at:?}");
+        assert_eq!(
+            held(read_in(0x5501, Mode::Axfr, &read)),
+            Ok(fixture(&texts(600)))
+        );
+        let fresh = read
+            .iter()
+            .find(|message| id_of(message) == 0x5502)
+            .unwrap();
+        assert_eq!(refusal(fresh), refused(0x5502, RecordType::AXFR, ""));
+    })
+    .await
+    .expect("the test ended in time");
 }
 
 /// A service with the zone of `text`, whose one rule allows the holder of the key of `pin` alone.

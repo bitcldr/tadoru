@@ -7,9 +7,9 @@
 //!
 //! A zone transfer that the pipeline admits goes on the stream of its query: each message with its
 //! length field, then the FIN (RFC 9250 section 4.2). Several transfers of one connection are
-//! several streams, each a task of the connection, so their messages interleave (section 5.7). The
-//! listener of the binary refuses every transfer until the primary side of zone transfers over QUIC
-//! opens.
+//! several streams, each a task of the connection, so their messages interleave (section 5.7). Every
+//! query goes through the stream entry of the pipeline, which admits a transfer over QUIC under the
+//! rules of its zone.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -26,12 +26,7 @@ use tokio::time::Instant;
 use tracing::{Instrument, debug, trace_span, warn};
 
 use crate::quic::{Admission, Protocol};
-use crate::tcp::{QUIC_READ_TIMEOUT, QUIC_WRITE_TIMEOUT, Transfers, frame};
-
-/// Whether the DoQ listener that the binary runs streams the zone transfers that the pipeline
-/// admits. Off until the primary side of zone transfers over QUIC opens: every query then goes
-/// through `DnsService::handle`, which refuses each transfer.
-const TRANSFERS: Transfers = Transfers::Refused;
+use crate::tcp::{QUIC_READ_TIMEOUT, QUIC_WRITE_TIMEOUT, frame};
 
 /// `DOQ_INTERNAL_ERROR`, the reset of a stream that cannot end in order: an answer, a message of
 /// a transfer or its terminator that did not leave within the write wait, or a transfer that
@@ -184,13 +179,11 @@ pub async fn serve(
         service,
         max_udp_payload,
         Waits::SERVED,
-        TRANSFERS,
     )
     .await;
 }
 
-/// [`serve`], with the waits `waits` and the switch `transfers`. A test makes the waits short, and
-/// streams the transfers.
+/// [`serve`], with the waits `waits`. A test makes the waits short.
 async fn serve_within(
     connection: quinn::Connection,
     admission: Admission,
@@ -198,7 +191,6 @@ async fn serve_within(
     service: DnsService,
     max_udp_payload: u16,
     waits: Waits,
-    transfers: Transfers,
 ) {
     // Read once, after the handshake, for every stream of the connection.
     let session = session_of(&connection).map(Arc::new);
@@ -227,7 +219,6 @@ async fn serve_within(
                     service.clone(),
                     Arc::clone(&closing),
                     waits,
-                    transfers,
                 )));
             }
             Some(joined) = streams.join_next() => match joined {
@@ -325,7 +316,6 @@ async fn answer(
     service: DnsService,
     closing: Arc<tokio::sync::Notify>,
     waits: Waits,
-    transfers: Transfers,
 ) -> Ended {
     let client = context.client();
     let stream = match tokio::time::timeout(waits.read, recv.read_to_end(LARGEST_STREAM)).await {
@@ -358,23 +348,12 @@ async fn answer(
     // then. A resolution it started carries on, because the cache wants its answer.
     let mut out = Vec::new();
     let span = trace_span!("query", %client, transport = "quic");
-    let outcome = match transfers {
-        Transfers::Streamed => {
-            let handled = service
-                .handle_stream(query, context, &mut out)
-                .instrument(span);
-            tokio::select! {
-                outcome = handled => outcome,
-                _ = send.stopped() => return Ended::Done,
-            }
-        }
-        Transfers::Refused => {
-            let handled = service.handle(query, context, &mut out).instrument(span);
-            tokio::select! {
-                outcome = handled => Streamed::Once(outcome),
-                _ = send.stopped() => return Ended::Done,
-            }
-        }
+    let handled = service
+        .handle_stream(query, context, &mut out)
+        .instrument(span);
+    let outcome = tokio::select! {
+        outcome = handled => outcome,
+        _ = send.stopped() => return Ended::Done,
     };
     let outcome = match outcome {
         Streamed::Once(outcome) => outcome,

@@ -2396,8 +2396,9 @@ the third `node.toml`, which each machine keeps for itself, so two machines can 
 empty `outbound_addresses` gives no warning, because the system then picks the source address.
 
 `[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
-another server, a secondary, over plain TCP. [Zone transfers](zones.md#zone-transfers) says what a
-transfer sends, and how to test one with `dig`.
+another server, a secondary. It goes over plain TCP, DNS over TLS or DNS over QUIC.
+[Zone transfers](zones.md#zone-transfers) says what a transfer sends, and how to test one with
+`dig`.
 
 No address can transfer a zone until a rule names it, loopback included. A rule is one block. A
 client that one rule allows can transfer the zone. Inside one rule, every condition must match. A
@@ -2455,9 +2456,9 @@ key = ["backup.example.com"]             # an address of the range, signed by th
   `openssl x509 -pubkey -noout -in client.pem | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`
   prints it. A pin that does not read, a pin named twice, and more than 8 are refused. A rule with
   pins needs TLS or QUIC whatever `encrypted` says.
-- In this build no zone transfer runs over TLS or QUIC yet, and no listener asks for a client
-  certificate. So a rule with `encrypted = true` or `client_certificate` allows nobody: it never
-  matches a transfer over plain TCP or UDP.
+- A rule with `encrypted = true` or `client_certificate` never matches a transfer over plain TCP or
+  UDP. While a rule names a pin, the DoT and DoQ listeners ask each client for a certificate, as
+  [Zone transfers over TLS and QUIC](zones.md#zone-transfers-over-tls-and-quic) says.
 - A key that a rule does not take is refused.
 - These rules cover every zone whose `zone.toml` names no rules of its own
   ([Transfers: `[[transfer.allow]]`](#transfers-transferallow)).
@@ -3620,6 +3621,14 @@ so the encryption ends at the secondary, and TSIG signs the hop to the primary. 
 over HTTPS never forwards. An update of a key that this server does not hold never forwards over
 UDP at a listener with a global address, or behind a PROXY header over UDP, because its source can
 be forged there.
+
+A secondary whose primaries are encrypted, over TLS or QUIC alone
+([A secondary over TLS or QUIC](#a-secondary-over-tls-or-quic)), forwards no update. A forward in
+clear text would send what the zone keeps encrypted, and this build has no forward over TLS or
+QUIC. Each update of such a zone gets the answer of a zone that no rule forwards, as above. A
+revision that makes the primaries encrypted also stops a forward in flight: once the server takes
+that revision, the forward sends nothing more, and its client gets SERVFAIL. One send that began
+before can still go.
 
 - The next primary gets the update only where none of it reached the one before: a primary with no
   source address of its family, a UDP socket that did not bind or connect or whose first send

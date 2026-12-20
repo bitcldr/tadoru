@@ -90,7 +90,6 @@ fn serving_bound(
                     read: read_timeout,
                     ..Waits::SERVED
                 },
-                TRANSFERS,
             )
         },
     ));
@@ -126,12 +125,11 @@ const LARGE: u32 = 4 << 20;
 /// The window of a connection with no bound of its own.
 const UNBOUNDED: u32 = u32::MAX;
 
-/// A DoQ endpoint on loopback that serves `service` under `waits`, with the switch `transfers`,
-/// and the root a client trusts. The task of the endpoint comes back too, so a test can retire it.
+/// A DoQ endpoint on loopback that serves `service` under `waits`, and the root a client trusts.
+/// The task of the endpoint comes back too, so a test can retire it.
 fn endpoint(
     service: DnsService,
     waits: Waits,
-    transfers: Transfers,
 ) -> (
     SocketAddr,
     rustls::pki_types::CertificateDer<'static>,
@@ -150,15 +148,7 @@ fn endpoint(
         service,
         quic::Places::default(),
         move |connection, admission| {
-            serve_within(
-                connection,
-                admission,
-                address,
-                serving.clone(),
-                1232,
-                waits,
-                transfers,
-            )
+            serve_within(connection, admission, address, serving.clone(), 1232, waits)
         },
     ));
     (address, root, task)
@@ -228,7 +218,7 @@ async fn an_answer_that_passes_its_write_wait_is_reset() {
         write: Duration::from_millis(500),
         ..Waits::SERVED
     };
-    let (address, root, _endpoint) = endpoint(service(), waits, TRANSFERS);
+    let (address, root, _endpoint) = endpoint(service(), waits);
     // With an OPT record, because an answer over DoQ pads with the option alone.
     let mut padded = query(0);
     padded[10..12].copy_from_slice(&1u16.to_be_bytes());
@@ -1397,7 +1387,6 @@ fn a_task_of_a_doq_stream_holds_the_place() {
                         read: Duration::from_secs(30),
                         ..Waits::SERVED
                     },
-                    TRANSFERS,
                 )
             },
         ));

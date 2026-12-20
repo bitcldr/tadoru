@@ -110,9 +110,9 @@ pub const TRANSFERS_IN_FLIGHT: &str = "dns_transfers_in_flight";
 /// The octets of every message of every zone transfer.
 pub const TRANSFER_BYTES: &str = "dns_transfer_bytes_total";
 
-/// IXFR answers, by `transport` (`tcp` or `udp`), `kind` (`ixfr-incremental`, `ixfr-whole`,
-/// `ixfr-current` or `ixfr-over-tcp`) and `reason` (why the whole zone goes, or `none`): the form
-/// that the decision chose, once admitted. It does not prove that a stream ended.
+/// IXFR answers, by `transport` (`tcp`, `udp`, `tls` or `quic`), `kind` (`ixfr-incremental`,
+/// `ixfr-whole`, `ixfr-current` or `ixfr-over-tcp`) and `reason` (why the whole zone goes, or
+/// `none`): the form that the decision chose, once admitted. It does not prove that a stream ended.
 pub const IXFR_ANSWERS: &str = "dns_ixfr_answers_total";
 
 /// The differences that the lists of the zones in force hold. A gauge.

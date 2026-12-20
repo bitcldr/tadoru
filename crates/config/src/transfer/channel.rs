@@ -3,8 +3,7 @@
 //!
 //! A rule with `encrypted = true` matches a request over DNS over TLS on TLS 1.3, or over DNS over
 //! QUIC. A rule with `client_certificate` matches such a request whose client showed a certificate
-//! of one of its pins. In this build no transfer runs over TLS or QUIC yet, so such a rule allows
-//! nobody, and the words of the warnings say what a rule needs, not what the server serves.
+//! of one of its pins. The words of the warnings say what a rule needs.
 
 use std::path::{Path, PathBuf};
 

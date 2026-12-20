@@ -211,8 +211,8 @@ fn dug(printed: &str) -> Vec<&str> {
 /// itself with a `[transfer]` table and no rule. From 127.0.0.1, `lab.test` and `open.test`
 /// transfer whole and `shut.test` gets REFUSED with Extended DNS Error 18 and no record. From
 /// 127.0.0.2, `open.test` transfers and `lab.test` is refused. Each connection answers an SOA query
-/// after its refusals. Break: give the listener of plain TCP `Transfers::Refused`, and each
-/// transfer gets REFUSED.
+/// after its refusals. Break: the listener of plain TCP calls `handle` in place of `handle_stream`,
+/// and each transfer gets REFUSED.
 #[test]
 fn the_rules_of_the_files_open_transfers_in_the_binary() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -268,8 +268,8 @@ fn the_rules_of_the_files_open_transfers_in_the_binary() {
 /// rule names, 127.0.0.1: the SOA record first and last, the NS and the A record. From 127.0.0.2,
 /// which no rule names, it prints `Transfer failed` and no record. Where `dig` is not on the path,
 /// the test prints that it skipped, and fails instead where `TADORU_REQUIRE_DIG` is set, as in CI.
-/// Break: give the listener of plain TCP `Transfers::Refused`, and the transfer from 127.0.0.1
-/// fails too.
+/// Break: the listener of plain TCP calls `handle` in place of `handle_stream`, and the transfer
+/// from 127.0.0.1 fails too.
 #[test]
 fn dig_transfers_a_zone_to_an_allowed_address_and_not_to_another() {
     let dir = a_zone_at(1);
@@ -441,9 +441,11 @@ fn a_zone_fenced_after_a_restore_onto_an_empty_state_root_answers_servfail() {
 }
 
 /// No page of the manual, no line of `README.md` and no comment of the default `server.toml` still
-/// says that this build refuses every zone transfer. The words are read with the line breaks and
-/// the comment marks folded, so a break inside an old sentence does not hide it. Break: put one
-/// sentence back.
+/// says that this build refuses every zone transfer, or that a transfer goes over plain TCP alone.
+/// The words are read with the line breaks and the comment marks folded, so a break inside an old
+/// sentence does not hide it. Break: put one sentence back, such as the old sentence of the
+/// default `server.toml`, of `zones.md`, of `configuration.md`, or of a doc comment that
+/// `api.md` takes.
 #[test]
 fn no_page_says_that_every_transfer_is_refused() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -484,6 +486,20 @@ fn no_page_says_that_every_transfer_is_refused() {
             "Not built yet: zone transfers",
             "once transfers open",
             "Two of them act",
+            "This build has no transfer over TLS",
+            "no transfer runs over TLS or QUIC yet",
+            "no zone transfer runs over TLS or QUIC yet",
+            "carries no transfer over TLS or QUIC yet",
+            "only plain TCP carries a transfer",
+            "sends a transfer over plain TCP alone",
+            "A transfer goes over plain TCP alone",
+            "no listener asks for a",
+            "in this build it allows nobody",
+            "`client_certificate` allows nobody",
+            "to another server, a secondary, over plain TCP",
+            "AXFR, which sends the whole zone over plain TCP",
+            "The server sends its zones over plain TCP to",
+            "to a secondary server (RFC 5936), over plain TCP, to",
         ] {
             assert!(!folded.contains(words), "{name} still says {words:?}");
         }

@@ -349,8 +349,9 @@ async fn handle_asks_for_no_transfer() {
     reads_whole(&transfer(ask(&service, &axfr(), allowed()).await));
 }
 
-/// Plain TCP alone carries a transfer. UDP gets REFUSED with no code, even with an OPT record, and
-/// each encrypted transport REFUSED with code 18.
+/// With no session of TLS, plain TCP alone carries a transfer through the stream entry. UDP gets
+/// REFUSED with no code, even with an OPT record, and each encrypted transport REFUSED with code 18,
+/// because no session says TLS 1.3 and its ALPN. `encrypted.rs` holds the cases with a session.
 #[tokio::test]
 async fn only_plain_tcp_carries_a_transfer() {
     let service = example();

@@ -204,9 +204,10 @@ pub struct SecondaryRow {
     /// The `[[update.forward]]` rules of `zone.toml`, in the order of the file: the clients whose
     /// signed updates the zone forwards to its primaries. `null` where the file names none, and an
     /// empty list where it writes `forward = []`; either way the zone forwards no update. A member
-    /// of a secondary catalog zone shows the rules of its own file. This build reads and checks the
-    /// rules, and answers each update of a secondary as before. `PATCH /api/zones/{id}` does not
-    /// take this key. `null` for the local root.
+    /// of a secondary catalog zone shows the rules of its own file. A signed update that a rule
+    /// takes goes to plain primaries. A zone whose primaries are encrypted, over TLS or QUIC alone,
+    /// forwards no update, and answers each one as a zone with no forward does.
+    /// `PATCH /api/zones/{id}` does not take this key. `null` for the local root.
     #[schema(required = true)]
     pub update_forward: Option<Vec<ForwardRuleRow>>,
     /// The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of

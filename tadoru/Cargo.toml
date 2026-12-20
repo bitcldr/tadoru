@@ -128,6 +128,8 @@ rusqlite.workspace = true
 # The certificates of the tests of the trust store of the machine and of a backup of the
 # certificates of ACME.
 rcgen.workspace = true
+# A client of DNS over QUIC, for the tests of zone transfers over QUIC from the binary.
+quinn.workspace = true
 # The digest of a list file that a test of a pending restore writes, and the hash of a style of the
 # console in the content security policy.
 sha2.workspace = true

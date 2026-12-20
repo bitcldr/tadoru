@@ -293,12 +293,12 @@ fn assert_internal_reset(read: Result<Vec<u8>, quinn::ReadToEndError>) {
     }
 }
 
-/// The waits of the binary, with the switch of the tests: the transfers stream.
+/// A DoQ endpoint on loopback under `waits` that serves `service`, and the root a client trusts.
 fn streaming(
     service: DnsService,
     waits: Waits,
 ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
-    let (address, root, _task) = endpoint(service, waits, Transfers::Streamed);
+    let (address, root, _task) = endpoint(service, waits);
     (address, root)
 }
 
@@ -325,15 +325,7 @@ fn exposing(
         quic::Places::default(),
         move |connection: quinn::Connection, admission| {
             let _ = told.send(connection.clone());
-            serve_within(
-                connection,
-                admission,
-                address,
-                serving.clone(),
-                1232,
-                waits,
-                Transfers::Streamed,
-            )
+            serve_within(connection, admission, address, serving.clone(), 1232, waits)
         },
     ));
     (address, heard)
@@ -427,13 +419,13 @@ fn an_axfr_over_doq_has_the_id_zero_in_every_message_and_a_fin_after_the_last() 
     assert_eq!(tally.of(telemetry::TRANSFERS, "outcome", "sent"), 2);
 }
 
-/// The DoQ listener of the binary refuses a transfer that the rules allow: one message, REFUSED
-/// with Extended DNS Error 18 and no record, then the FIN. The endpoint calls `serve`, the entry
-/// of the binary. The connection answers the next query. The control streams the same transfer.
+/// The DoQ listener of the binary streams a transfer that the rules allow: every message of the
+/// zone, each with ID 0, then the FIN. The endpoint calls `serve`, the entry of the binary, with
+/// its waits. The connection answers the next query.
 ///
-/// Breaks: the switch of the binary streams; `serve` passes `Streamed`.
+/// Break: `serve` calls `handle` in place of `handle_stream`, and the AXFR gets one REFUSED.
 #[tokio::test]
-async fn the_doq_listener_of_the_binary_refuses_a_transfer() {
+async fn the_doq_listener_of_the_binary_streams_a_transfer() {
     let (certified, root) = testing::another_certified();
     let crypto = quic::crypto(certified, Protocol::Doq).unwrap();
     let config = quic::server_config(crypto, TUNING, Protocol::Doq);
@@ -450,24 +442,14 @@ async fn the_doq_listener_of_the_binary_refuses_a_transfer() {
         move |connection, admission| serve(connection, admission, address, serving.clone(), 1232),
     ));
     let connection = connect(address, root).await;
-    let refused = ask(&connection, &frame(axfr(true)).unwrap()).await.unwrap();
-    let messages = framed_messages(&refused);
-    assert_eq!(messages.len(), 1);
-    assert_eq!(rcode_of(&messages[0]), Rcode::REFUSED);
-    assert_eq!(answers_of(&messages[0]), 0, "a record of the zone");
-    assert_eq!(extended_errors(&messages[0]), [18]);
+    let streamed = ask(&connection, &frame(axfr(true)).unwrap()).await.unwrap();
+    let messages = framed_messages(&streamed);
+    assert!(messages.iter().all(|message| id_of(message) == 0));
+    assert_eq!(whole(read_back(&messages)), Ok(records_of(20)));
     let answer = ask(&connection, &frame(asked(RecordType::A, false)).unwrap())
         .await
         .unwrap();
     assert_eq!(rcode_of(unframe(&answer).unwrap()), Rcode::NOERROR);
-
-    let (address, root) = streaming(open(&texts(20)), Waits::SERVED);
-    let connection = connect(address, root).await;
-    let streamed = ask(&connection, &frame(axfr(true)).unwrap()).await.unwrap();
-    assert_eq!(
-        whole(read_back(&framed_messages(&streamed))),
-        Ok(records_of(20))
-    );
 }
 
 /// Two transfers on two streams of one connection run at once. Each stream has the credit of
@@ -749,7 +731,6 @@ async fn an_abort_in_the_middle_of_a_message_resets_the_stream() {
                     service,
                     Arc::new(tokio::sync::Notify::new()),
                     Waits::SERVED,
-                    Transfers::Streamed,
                 ));
                 let _ = told.send((connection.clone(), writer.abort_handle()));
                 connection.closed().await;
@@ -775,7 +756,7 @@ async fn an_abort_in_the_middle_of_a_message_resets_the_stream() {
         "the connection closed, so the reset proves nothing"
     );
 
-    let (address, root, listener) = endpoint(open(&texts(600)), Waits::SERVED, Transfers::Streamed);
+    let (address, root, listener) = endpoint(open(&texts(600)), Waits::SERVED);
     let connection = connect_with(address, root, b"doq", SMALL, UNBOUNDED).await;
     let (_send, mut recv) = transfer_of(&connection, &axfr(false)).await;
     next_message(&mut recv).await.unwrap();

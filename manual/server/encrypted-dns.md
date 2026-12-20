@@ -614,6 +614,42 @@ The count stays at 0 on a home network whose few clients resume as they normally
 
 A session that went costs its client one full handshake when it comes back, and nothing breaks.
 
+### Zone transfers
+
+The DoT and DoQ listeners also carry zone transfers, AXFR and IXFR, to the secondaries that a rule
+allows, as [Zone transfers over TLS and QUIC](zones.md#zone-transfers-over-tls-and-quic) says.
+Over DoT a transfer needs TLS 1.3 and the ALPN `dot`. A phone on TLS 1.2, or a client that offers
+no ALPN, keeps its ordinary answers, and only its transfers are refused. DoQ uses the ALPN `doq`,
+and QUIC is always TLS 1.3. DoH, DoH3 and the doors of the console and the API carry no transfer.
+
+While a rule of a zone, or of `[zones]`, names a pin in `client_certificate`, the DoT and DoQ
+listeners ask each client for a certificate:
+
+- A client with no certificate goes on as before. Asking changes nothing for it.
+- A client certificate travels encrypted on TLS 1.3. A TLS 1.2 handshake of DoT can show it in
+  clear text, and its key never allows a transfer there.
+- A chain of more than 4 certificates, or of more than 7,168 octets, fails the whole handshake, the
+  ordinary queries of that client included.
+- A client that resumes its session keeps the key of its full handshake, for 12 hours at most. Each
+  request meets the rules in force. So a removed pin refuses the next request of that client,
+  unless another rule takes it, such as a rule of its address
+  ([When a change of the rules acts](zones.md#when-a-change-of-the-rules-acts)).
+- A change of the offer starts new stores of sessions and new keys of tickets. So no session or
+  ticket of before resumes, and each client makes one full handshake.
+- With the offer on, the store of DoT sessions holds sessions of up to 2,560 octets, so a full store
+  takes about 14 MB in place of about 6 MB.
+- DoH, DoH3 and the doors never ask. Neither listener takes early data.
+
+The log says when the offer turns, at the level `info`. Each line reports a change, so a log that
+was rotated, or a filter above `info`, can hold none of them while the offer is on:
+
+| Line                                                                                      | When                                                                   |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `the configurations of DoT and DoQ now ask for client certificates`                       | A certificate now serves with the offer on                             |
+| `the configurations of DoT and DoQ no longer ask for client certificates`                 | A certificate now serves with the offer off, after one with it on      |
+| `the configurations of DoT and DoQ ask for client certificates once a certificate serves` | The offer turned on while no certificate serves, such as before an ACME order ends |
+| `the configurations of DoT and DoQ stop asking for client certificates once a certificate serves` | The offer turned off while no certificate serves                |
+
 ## DNS over HTTPS
 
 DoH carries the same queries as DoT, inside HTTP requests. A client asks one URL: the host name of

@@ -1415,9 +1415,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:     [[zones.transfer.allow]]
 #:     from = ["192.0.2.53", "2001:db8::53"]
 #:
-#: A client also needs to be inside query_from. A transfer goes over plain TCP
-#: alone, and an address is no proof of who sent it: keep the servers on a
-#: network that you trust.
+#: A client also needs to be inside query_from. A transfer goes over plain TCP,
+#: DNS over TLS or DNS over QUIC. Over plain TCP an address is no proof of who
+#: sent it: keep the servers on a network that you trust. Or add encrypted = true
+#: and a key to the rule, or name the client_certificate of the secondary, so
+#: that it takes TLS or QUIC alone.
 
 #: }}}
 

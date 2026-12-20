@@ -35,7 +35,6 @@ async fn the_future_of_a_query_of_a_stream_stays_within_its_budget() {
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport: Transport::Tcp,
         max_udp_payload: 1232,
-        transfers: Transfers::Streamed,
         session: None,
         query: vec![0; 12],
         slot,

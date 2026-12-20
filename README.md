@@ -38,7 +38,7 @@ The web console lives in the `console/` directory of this repository. [Tadoru Co
 - Blocking with published lists, allow entries, pattern rules and per-client groups.
 - Local zones that this server answers itself, from a master file.
 - Dynamic updates of those zones (RFC 2136) from the networks that a rule names, kept in a journal on the disk.
-- Zone transfers of those zones to a secondary server (RFC 5936), over plain TCP, to the networks that a rule names.
+- Zone transfers of those zones to a secondary server (RFC 5936), over plain TCP, DNS over TLS or DNS over QUIC, to the clients that a rule names.
 - NOTIFY of those zones to the secondary servers of a list (RFC 1996), at each change of the serial.
 - TSIG keys (RFC 8945) that sign and check zone transfers and NOTIFY, and check updates, with rules by key.
 - A query log in SQLite, with hourly aggregates and redaction decided at write time.

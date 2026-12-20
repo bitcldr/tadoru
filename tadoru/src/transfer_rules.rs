@@ -279,9 +279,9 @@ async fn an_allowed_client_reads_the_zone_back_whole() {
 }
 
 /// A rule that needs TLS or QUIC never lets a plain TCP transfer in, in `[zones]` and in a zone of
-/// its own, though the address is in its `from`: `encrypted = true`, and a pin. No transfer runs
-/// over TLS or QUIC in this build, so such a rule allows nobody. The control is each rule without
-/// the key, which transfers. Break: `allows` that drops the condition of the channel.
+/// its own, though the address is in its `from`: `encrypted = true`, and a pin. Such a rule takes
+/// DNS over TLS on TLS 1.3 or DNS over QUIC alone. The control is each rule without the key, which
+/// transfers. Break: `allows` that drops the condition of the channel.
 #[tokio::test]
 async fn a_rule_that_needs_an_encrypted_channel_refuses_plain_tcp() {
     let pin = format!(

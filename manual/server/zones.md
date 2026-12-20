@@ -920,9 +920,9 @@ says what to run.
 ## Zone transfers
 
 A secondary server, such as BIND, can copy a zone of yours and answer for it too. It asks this
-server for a zone transfer, AXFR, which sends the whole zone over plain TCP
-([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)). No address can transfer a zone until a
-rule names it, loopback included:
+server for a zone transfer, AXFR ([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)), which
+sends the whole zone over plain TCP, over DNS over TLS or over DNS over QUIC. No address can
+transfer a zone until a rule names it, loopback included:
 
 ```toml
 # zones/home-arpa/zone.toml, below the name and the kind of the zone
@@ -1002,10 +1002,12 @@ Give one zone one primary. A secondary that takes a zone from two servers can ho
 other server, with other records under the same number. It then takes the changes of this server
 onto the wrong records. No server can tell. A cluster of servers sends whole zones for every IXFR.
 
-A transfer goes over plain TCP alone. DNS over TLS, HTTPS and QUIC refuse it. A rule trusts the
-network of an address, and is no proof of who sent the request: TCP proves that the reply reached
-the address, and not which program on that machine asked. So keep this server and its secondaries
-on a network that you trust, such as a VPN between them. This build has no transfer over TLS.
+A transfer goes over plain TCP, over DNS over TLS on TLS 1.3 with the ALPN `dot`, or over DNS over
+QUIC with the ALPN `doq`. DNS over HTTPS and over HTTP/3 refuse it. Over plain TCP, a rule trusts
+the network of an address, and is no proof of who sent the request: TCP proves that the reply
+reached the address, and not which program on that machine asked. So keep this server and its
+secondaries on a network that you trust, such as a VPN between them, or send the zone over TLS or
+QUIC, as [Zone transfers over TLS and QUIC](#zone-transfers-over-tls-and-quic) says.
 
 A transfer request signed with a TSIG key that this server holds gets a signed answer. Each message
 of an AXFR or IXFR carries its own TSIG record, the first and the last included, so the secondary
@@ -1029,6 +1031,127 @@ dig axfr @192.168.1.2 home.arpa
 The answer lists every record of the zone, with the SOA record first and last, and ends with a line
 such as `;; XFR size: 12 records (messages 1, bytes 412)`. A client that the rules refuse gets
 `; Transfer failed.` and no record.
+
+### Zone transfers over TLS and QUIC
+
+A transfer over plain TCP shows every record of the zone to anybody on the path. Over DNS over TLS
+(DoT) and DNS over QUIC (DoQ), the same AXFR and IXFR travel encrypted
+([RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103)). The node needs `tls_listen` or
+`quic_listen`, and a certificate, as [Encrypted DNS](encrypted-dns.md) says. Over DoT a transfer
+needs TLS 1.3 and the ALPN `dot`. Over DoQ the ALPN is `doq`, and QUIC is always TLS 1.3.
+
+Two conditions of a rule ask for the channel:
+
+```toml
+# zones/home-arpa/zone.toml, below the name and the kind of the zone
+[[transfer.allow]]
+from = ["192.0.2.53"]
+key = ["xfr.home.arpa"]
+encrypted = true                      # over TLS or QUIC alone
+
+[[transfer.allow]]
+client_certificate = ["mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="]   # one client certificate
+```
+
+- `encrypted = true` takes a request over DoT on TLS 1.3, or over DoQ, and nothing else.
+- `client_certificate` takes a request over TLS or QUIC whose client showed a certificate with one
+  of the pinned public keys. It needs TLS or QUIC whatever `encrypted` says.
+- A rule of `from` or `key` with no `encrypted` takes any channel. So a secondary that such a rule
+  allows can transfer over plain TCP, DoT and DoQ alike.
+- A zone whose every rule needs TLS or QUIC refuses each AXFR and IXFR over plain TCP or UDP that
+  loads the policy after the revision that makes it so. A plain transfer that began before that
+  revision goes on, as [When a change of the rules acts](#when-a-change-of-the-rules-acts) says. A
+  client that a rule with `encrypted = true` allows gets REFUSED there, with the text `this zone
+  transfers over TLS or QUIC alone`.
+
+RFC 9103 counts a transfer as protected in two setups. In both, the secondary checks the
+certificate of this server by its name or by a pin, and stops where the check fails:
+
+- The rule names the client certificate of the secondary.
+- The rule names the address of the secondary and a TSIG key, with `encrypted = true`.
+
+A rule that needs TLS or QUIC and proves neither gets a warning, as
+[Transfers: `[[transfer.allow]]`](configuration.md#transfers-transferallow) says.
+
+The pin of a client certificate is the SHA-256 of its public key, in base64. This prints the pin of
+the certificate that a secondary shows:
+
+```bash
+openssl x509 -pubkey -noout -in client.pem | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64
+```
+
+The pin is of the key alone, so a new certificate with the same key keeps it. The server checks no
+chain, no name and no date of a client certificate. It checks that the client holds the key of the
+certificate. A pin of an authority above the certificate never matches. While a rule names a pin,
+the DoT and DoQ listeners ask each client for a certificate, as
+[Zone transfers](encrypted-dns.md#zone-transfers) of Encrypted DNS says.
+
+A transfer over DoT with TLS 1.2 gets REFUSED with code 18 and the text `a zone transfer over TLS
+needs TLS 1.3`. A transfer over DoT with no ALPN gets `a zone transfer over TLS needs the ALPN dot`.
+Both come before any rule, and the ordinary queries of the connection go on.
+
+What XoT hides, and what it shows:
+
+- It hides the records of the zone and of its changes from anybody on the path.
+- It shows that two servers transfer, the time of each transfer, and the size of each message to a
+  block of 468 octets. Over DoT a message shows its size to the octet where the query has no OPT
+  record, where the message is longer than the size that the query advertises (any size under
+  about 16,000 octets, such as 1,232), or where fewer than 4 octets are left under the ceiling. A
+  message that pads to the ceiling shows only that it reached it. Over DoQ the datagram pads to the
+  path size.
+- It protects AXFR and IXFR alone. Ordinary queries over UDP and TCP still show records, as
+  `query_from` allows. NSEC records in a zone let a client walk its names. A catalog zone that
+  transfers over plain TCP names its member zones, also those whose rules need TLS or QUIC. The
+  routes `GET /api/zones/{id}/export` and `GET /api/zones/{id}/records` give a viewer every record,
+  over the doors of the API, which take TLS 1.3 alone.
+- A record that a zone of yours above this one holds too, such as the glue of the delegation to
+  this zone, goes in the transfers of that zone, under its rules. Such a transfer goes only to a
+  client that the `query_from` of this zone allows.
+- A secondary zone of this server sends its copy by its own rules of `[[transfer.allow]]`. A copy
+  that came in over TLS or QUIC, as
+  [A secondary over TLS or QUIC](configuration.md#a-secondary-over-tls-or-quic) says, goes out over
+  plain TCP where those rules take plain TCP.
+
+Over TLS and QUIC, each message of a transfer pads to a block of 468 octets where the query carries
+an OPT record. A query with no OPT record gets no padding. A message pads only as far as its ceiling
+where the next block passes it, and goes out unpadded where it has no room for the option. Over DoT
+the ceiling is the size that the query advertises, and 512 octets where it advertises less. A
+message of a transfer holds up to about 16,000 octets. So a secondary that advertises less than
+that, such as the 1,232 octets of `dig`, gets most messages unpadded. Over DoQ the ceiling is
+65,535 octets.
+
+A proxy in front of the server must pass TLS through, so that this server ends the TLS session. A
+proxy that ends TLS itself and sends plain TCP on gives a plain transfer, which a rule with
+`encrypted = true` refuses. A PROXY header never makes a connection count as encrypted.
+
+Test a rule from the machine of the secondary, with the authority of the certificate of this server
+and its name. The first rule of the example needs the TSIG key too, which `-k` reads from a key file
+in the format of BIND:
+
+```bash
+dig -k xfr.home.arpa.key +tls +tls-ca=ca.pem +tls-hostname=ns1.home.arpa axfr @192.168.1.2 home.arpa
+```
+
+For the rule of `client_certificate`, leave out `-k`, and add `+tls-certfile=client.pem
++tls-keyfile=client.key`. The log line `sent a zone transfer` names the transport, `tls` or `quic`,
+and the pin of the client certificate as `client_key`.
+
+#### When a change of the rules acts
+
+Each AXFR and IXFR request reads the rules once, when it loads the policy. A revision swaps the
+policy at its commit. Each request that loads the policy after that swap takes the new rules, on an
+open connection too. A transfer that read the old rules goes on under them. This holds for a wider
+rule and for a narrower one:
+
+- A revision that makes a zone take TLS or QUIC alone does not cut a plain transfer of it that
+  runs.
+- A revision that removes a pin after a leak refuses each new request of that key, where no other
+  rule takes the client, such as a rule of its address. A transfer of that key that runs goes on.
+
+A transfer that read the old rules goes on until its last message, or until its deadline, 10
+minutes after its start. From that deadline the server takes no new message with records for it. A
+message that it was writing, octets already queued, and one last SERVFAIL message can still reach
+the client after the deadline.
 
 ### NOTIFY
 

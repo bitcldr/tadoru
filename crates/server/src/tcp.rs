@@ -234,28 +234,11 @@ pub(crate) struct Profile<C> {
     /// A connection whose writer failed is dropped instead. Its peer stopped reading, so a close
     /// that writes would wait on it too.
     pub(crate) close: C,
-    /// Whether a zone transfer that the pipeline admits streams on this connection.
-    pub(crate) transfers: Transfers,
     /// The facts of the TLS session that this server ended for the connection, read once after
     /// its handshake, or `None` where no TLS session carries it. Only the transport that ended the
     /// session sets it. A PROXY header never does, so a relay that saw TLS never makes a
     /// connection count as encrypted.
     pub(crate) session: Option<Arc<pipeline::Session>>,
-}
-
-/// Whether the queries of a connection reach the stream entry of the pipeline, which can answer
-/// with a zone transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Transfers {
-    /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
-    /// the transport: REFUSED, with Extended DNS Error 18 where the query carries an OPT record.
-    /// The listeners of DNS over TLS and over QUIC that the binary runs take this until the primary
-    /// side of zone transfers over TLS and QUIC opens. Their tests take [`Transfers::Streamed`].
-    Refused,
-    /// Every query goes through `DnsService::handle_stream`, and a transfer streams. The listener
-    /// of plain TCP that [`serve_bound`] runs takes this: the binary opens the serial witness
-    /// before it serves, so each zone that a transfer sends holds its serials.
-    Streamed,
 }
 
 /// The profile of plain TCP: the `waits` of the accept, and a close that shuts the write side.
@@ -265,7 +248,6 @@ fn plain<S>(waits: Waits) -> Profile<fn(S) -> ShutDown<S>> {
         transport: Transport::Tcp,
         waits,
         close: ShutDown,
-        transfers: Transfers::Streamed,
         session: None,
     }
 }
@@ -1063,7 +1045,6 @@ struct QueryTask {
     arrived_on: SocketAddr,
     transport: Transport,
     max_udp_payload: u16,
-    transfers: Transfers,
     /// The facts of the TLS session of the connection, which the context of the query takes.
     session: Option<Arc<pipeline::Session>>,
     query: Vec<u8>,
@@ -1074,6 +1055,11 @@ struct QueryTask {
 /// Answer one query of a stream, or stream the zone transfer it asks. This is the future that each
 /// query of a connection spawns, so its size is the room that each query in flight reserves, and a
 /// test holds it to a budget.
+///
+/// Every query of a stream goes through `DnsService::handle_stream`, on plain TCP and on DNS over
+/// TLS alike, as each query of DNS over QUIC does. So a transfer that the pipeline admits streams
+/// on each of them. The binary opens the serial witness before any listener serves, so each zone
+/// that a transfer sends holds its serials.
 async fn answer_query(task: QueryTask) {
     let QueryTask {
         service,
@@ -1085,7 +1071,6 @@ async fn answer_query(task: QueryTask) {
         arrived_on,
         transport,
         max_udp_payload,
-        transfers,
         session,
         query,
         slot,
@@ -1115,20 +1100,10 @@ async fn answer_query(task: QueryTask) {
 
     let mut answer = Vec::with_capacity(512);
     let span = trace_span!("query", %client, transport = transport.label());
-    let outcome = match transfers {
-        Transfers::Streamed => {
-            service
-                .handle_stream(&query, context, &mut answer)
-                .instrument(span)
-                .await
-        }
-        Transfers::Refused => Streamed::Once(
-            service
-                .handle(&query, context, &mut answer)
-                .instrument(span)
-                .await,
-        ),
-    };
+    let outcome = service
+        .handle_stream(&query, context, &mut answer)
+        .instrument(span)
+        .await;
     let outcome = match outcome {
         Streamed::Once(outcome) => outcome,
         // A zone transfer streams in this task, its first message in the slot of its
@@ -1191,7 +1166,6 @@ async fn serve_connection<S, C, F>(
         transport,
         waits,
         close,
-        transfers,
         session,
     } = profile;
     let idle_timeout = waits.idle;
@@ -1369,7 +1343,6 @@ async fn serve_connection<S, C, F>(
             arrived_on,
             transport,
             max_udp_payload,
-            transfers,
             session: session.clone(),
             query,
             slot,

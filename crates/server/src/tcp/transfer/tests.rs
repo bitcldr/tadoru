@@ -1405,7 +1405,6 @@ async fn dns_over_tls_refuses_a_transfer_and_goes_on() {
                 ..crate::tcp::Waits::DEFAULT
             },
             close: |stream: DuplexStream| async move { drop(stream) },
-            transfers: crate::tcp::Transfers::Streamed,
             session: None,
         };
         let task = tokio::spawn(serve_connection(
@@ -1819,8 +1818,8 @@ async fn the_drains_and_the_terminator_take_the_write_wait_of_the_connection() {
 /// The listener of [`crate::tcp::serve_bound`], which the binary runs for plain TCP, streams a
 /// transfer that the rules allow, from 127.0.0.1, whole. A client that no rule names, 127.0.0.2,
 /// gets REFUSED with Extended DNS Error 18 and no record, and its connection answers the next
-/// query. Break: give the connections of `serve_bound` `Transfers::Refused`, and the first half
-/// gets REFUSED too.
+/// query. Break: the listener calls `handle` in place of `handle_stream`, and the first half gets
+/// REFUSED too.
 #[tokio::test]
 async fn the_listener_of_the_binary_streams_a_transfer_that_the_rules_allow() {
     let service = open(&texts(20), &["127.0.0.1"]);

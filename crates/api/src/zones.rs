@@ -471,13 +471,12 @@ pub struct TransferRuleRow {
     #[schema(nullable = false)]
     pub key: Option<Vec<String>>,
     /// Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always
-    /// present. In this build no transfer runs over TLS or QUIC yet, so a rule with `true` allows
-    /// nobody.
+    /// present.
     pub encrypted: bool,
     /// The pins of the client certificates that the rule takes, in the order of the file: 1 to 8,
     /// each the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64.
     /// Absent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted`
-    /// says, so in this build it allows nobody.
+    /// says.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub client_certificate: Option<Vec<String>>,

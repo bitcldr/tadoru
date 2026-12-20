@@ -1234,13 +1234,16 @@ The connection stays open after each refusal, so the next query on it gets its a
 | Answer                                                                    | Why                                                                                                       | What to change                                                                                                                       |
 | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | REFUSED, with no code                                                     | An AXFR came over UDP. An IXFR over UDP is answered with the SOA record, with the codes of TCP for a refusal | Ask over TCP. `dig axfr` does                                                                                                        |
-| REFUSED, with code 18                                                     | The query came over DNS over TLS, HTTPS or QUIC                                                           | Ask over plain TCP. This build sends a transfer over plain TCP alone                                                                 |
+| REFUSED, with code 18                                                     | The query came over DNS over HTTPS, on HTTP/2 or HTTP/3                                                   | Ask over plain TCP, DNS over TLS or DNS over QUIC. No transfer goes over HTTPS                                                       |
+| REFUSED, with code 18 and `a zone transfer over TLS needs TLS 1.3`        | The query came over DNS over TLS on TLS 1.2. The ordinary queries of the connection keep their answers   | Use a client of TLS 1.3                                                                                                              |
+| REFUSED, with code 18 and `a zone transfer over TLS needs the ALPN dot`   | The query came over DNS over TLS, and the handshake agreed no ALPN                                       | Offer the ALPN `dot`, as `dig +tls` does                                                                                             |
+| REFUSED, with code 18                                                     | Only a rule of `client_certificate` names the client, and the client showed no certificate, or one of another key, or came over plain TCP or UDP | Give the client the certificate whose pin the rule names, over DNS over TLS on TLS 1.3 or over DNS over QUIC |
 | REFUSED, with code 18                                                     | No rule of the zone names the address of the client, or the address is outside the `query_from` of the zone | Add the address to a `[[transfer.allow]]` rule and to `query_from`. Behind a relay that sends a PROXY header, the address is the one that the header names |
 | REFUSED, with code 18                                                     | No zone of yours holds the name, or it names a stub zone, a zone turned off, or a zone that the server answers itself, such as `localhost` | Ask for the apex of a primary zone that is turned on                                                                                 |
 | NOTAUTH, with code 20                                                     | The name is below the apex of a zone that allows the client                                               | Ask for the apex of the zone                                                                                                         |
 | REFUSED, with code 18 and `the zone holds an ANAME, which no transfer carries` | The zone holds an ANAME, which a secondary cannot read                                               | Move the ANAME to a zone that no secondary copies                                                                                    |
 | REFUSED, with code 18 and `a zone below this zone does not answer this client` | The `query_from` of a zone of yours below this one leaves the client out                             | Add the address to the `query_from` of the zone below, or transfer from an address that it allows                                    |
-| REFUSED, with code 18 and `this zone transfers over TLS or QUIC alone`   | A rule with `encrypted = true` lets the client in over TLS or QUIC with no client certificate, and the query came over plain TCP or UDP. Only a client that such a rule names, inside the `query_from` of the zone and of every zone below it, gets this text. A client that only a `client_certificate` rule names gets code 18 with no text | This build carries no transfer over TLS or QUIC yet. Until it does, add a rule without `encrypted` for the client, or wait for a build that does |
+| REFUSED, with code 18 and `this zone transfers over TLS or QUIC alone`   | A rule with `encrypted = true` lets the client in over TLS or QUIC with no client certificate, and the query came over plain TCP or UDP. Only a client that such a rule names, inside the `query_from` of the zone and of every zone below it, gets this text. A client that only a `client_certificate` rule names gets code 18 with no text | Ask over DNS over TLS on TLS 1.3, as `dig +tls` does, or over DNS over QUIC. Plain TCP needs a rule that takes the client with `encrypted` off and no `client_certificate` |
 | FORMERR                                                                   | The query holds a record in its answer or authority section, an IXFR holds no SOA record at the name of its question, or the query holds an extra record other than one OPT record | Send the query without those records                                     |
 | NOTAUTH, with a TSIG error                                                | The query is signed, and its TSIG record did not pass: BADKEY for a key that this server does not hold, BADSIG for a wrong secret, BADTIME for a clock out of the fudge or a replay | Add the key to this server, or fix the secret or the clock of the client                                     |
 | SERVFAIL                                                                  | The zone is stopped, and its SOA query answers SERVFAIL too                                               | Read [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) and [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) below |
@@ -1249,7 +1252,9 @@ The connection stays open after each refusal, so the next query on it gets its a
 A client that no rule allows gets the same REFUSED with code 18 for every name, whether a zone of
 yours holds the name or not, so it learns nothing about your zones. The counter
 `dns_refused_total` with `reason="transfer"` counts each REFUSED and NOTAUTH answer to a transfer.
-The log line `refused a zone transfer`, at the level `debug`, names the client and the reason.
+The log line `refused a zone transfer`, at the level `debug`, names the client and the reason. The
+reason `tls-version` is a transfer over TLS 1.2, `tls-alpn` one over TLS with no ALPN, and `plain`
+one over plain TCP or UDP of a zone that takes the client over TLS or QUIC alone.
 
 A transfer past a limit logs `refused a zone transfer at a limit` at the level `debug`, with the
 limit:
@@ -1278,6 +1283,13 @@ the reason and the count of records sent so far. The counter `dns_transfers_tota
 | `oversized`            | A record fits no message. The warning `a record is too large for a zone transfer` names its owner and its type. The secondary gets one SERVFAIL message. Make the record smaller, such as a TXT record split in two |
 | `octets`               | The address reached its 1 GiB of the hour during the transfer. The secondary gets one SERVFAIL message           |
 
+Over DNS over QUIC, each message has a write wait of its own, 10 seconds, which
+`tcp_write_timeout_seconds` does not change. A message that passes it resets the stream of the
+transfer with the code `DOQ_INTERNAL_ERROR`, and the log gives the reason `peer-stopped-reading`.
+The connection stays. A secondary that stops reading the stream with STOP_SENDING before the FIN
+ends the transfer as `peer-closed`. A STOP_SENDING that comes after the FIN finds the transfer
+already counted as sent, with `outcome="sent"`.
+
 A revision warns of a record too large for a transfer before any secondary asks, as
 [Configuration](configuration.md) says. The check keeps room in each message for the longest TSIG
 record that this server signs, 235 octets, because any transfer can be signed. So it also warns of
@@ -1301,6 +1313,17 @@ says when the server keeps changes.
 
 A secondary that gets the whole zone at every change with the reason `not-held` has a serial that
 this server did not serve. That is the case where two primaries feed it. Give the zone one primary.
+
+### A client that fails its handshake while a rule names a pin
+
+While a rule of transfers names a pin in `client_certificate`, the DoT and DoQ listeners ask each
+client for a certificate. A client that sends a chain of more than 4 certificates, or of more than
+7,168 octets, then fails its whole handshake, its ordinary queries included. Over DoT,
+`dns_tls_handshake_failures_total` counts it with `reason="protocol"`. Send the leaf alone, or a
+shorter chain: the pin is of the key of the leaf, so the certificates above it allow nothing. The
+log line `the configurations of DoT and DoQ now ask for client certificates` marks the moment the
+asking began, where the log still holds it ([Zone transfers](encrypted-dns.md#zone-transfers) of
+Encrypted DNS).
 
 ## A hand edit of a zone that takes updates
 

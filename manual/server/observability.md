@@ -658,10 +658,10 @@ a point in time is a Unix time in seconds.
 | `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
 | `dns_truncated_responses_total`  | counter   |                       | Answers too large for UDP, sent with the TC bit                 |
 | `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, `rebinding` for an answer that points at a private address, `transfer` for a zone transfer refused, or answered NOTAUTH, `proxy_datagram` for an unsigned dynamic update or a NOTIFY over UDP behind a PROXY header, and `notify` for a NOTIFY refused over an encrypted transport or from a sender that the zone does not take |
-| `dns_transfers_total`            | counter   | `kind`, `outcome`, `transport` | Zone transfers, by `axfr` or `ixfr`, by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone, and by `transport`: `tcp`, `tls` or `quic`. An IXFR over TCP answered with the SOA alone counts as `ixfr` and `sent` too. In this build only plain TCP carries a transfer, so `transport` is `tcp` |
+| `dns_transfers_total`            | counter   | `kind`, `outcome`, `transport` | Zone transfers, by `axfr` or `ixfr`, by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone, and by `transport`: `tcp`, `tls` or `quic`. An IXFR over TCP answered with the SOA alone counts as `ixfr` and `sent` too |
 | `dns_transfers_in_flight`        | gauge     |                       | Zone transfers that stream now |
 | `dns_transfer_bytes_total`       | counter   |                       | The octets of every message of every zone transfer |
-| `dns_ixfr_answers_total`         | counter   | `transport`, `kind`, `reason` | IXFR answers, over `tcp` or `udp`, by the form that the server chose: `ixfr-incremental` for the changes alone, `ixfr-whole` for the whole zone, `ixfr-current` for the SOA where the secondary holds the serial, and `ixfr-over-tcp` for the answer over UDP that sends the secondary to TCP. `reason` says why the whole zone goes, or is `none`. A refusal or a failure is no answer here, and a count does not mean that the stream ended |
+| `dns_ixfr_answers_total`         | counter   | `transport`, `kind`, `reason` | IXFR answers, over `tcp`, `udp`, `tls` or `quic`, by the form that the server chose: `ixfr-incremental` for the changes alone, `ixfr-whole` for the whole zone, `ixfr-current` for the SOA where the secondary holds the serial, and `ixfr-over-tcp` for the answer over UDP that sends the secondary to TCP. `reason` says why the whole zone goes, or is `none`. A refusal or a failure is no answer here, and a count does not mean that the stream ended |
 | `dns_zone_differences`           | gauge     |                       | The changes of the zones that the server keeps in memory to answer IXFR |
 | `dns_zone_differences_bytes`     | gauge     |                       | The memory of those changes, which stays under 64 MiB |
 | `dns_zone_differences_emptied_total` | counter | `reason`            | Each time the kept changes of a zone started again with none: `start`, `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest` |
@@ -690,8 +690,11 @@ So a dashboard that sums `transport="https"` counts less from the upgrade on: ad
 
 A zone transfer that reaches its last message logs `sent a zone transfer` at the level `info`. The
 line holds the zone, its serial, the client, the transport, the records, the messages, the octets
-and the seconds. A transfer that ends early logs `cut a zone transfer` with its reason and the
-transport. In this build only plain TCP carries a transfer, so the transport is `tcp`.
+and the seconds. The transport is `tcp`, `tls` or `quic`. Where the client showed a certificate,
+`client_key` holds the pin of its key. A transfer that ends early logs `cut a zone transfer` with
+its reason and the transport. While a rule names a pin, the log says when the configurations of
+DoT and DoQ start or stop asking for client certificates:
+[Zone transfers](encrypted-dns.md#zone-transfers) of Encrypted DNS lists the four lines.
 [A transfer that stops part way](troubleshooting.md#a-transfer-that-stops-part-way) says what each
 reason means. `dns_transfers_total` counts a transfer of a stopped zone as `failed`, and one past a
 limit as `busy`.

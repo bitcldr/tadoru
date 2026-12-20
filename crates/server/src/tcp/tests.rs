@@ -723,7 +723,6 @@ fn served_with_idle(
             ..Waits::DEFAULT
         },
         close: |stream: DuplexStream| async move { drop(stream) },
-        transfers: Transfers::Streamed,
         session: None,
     };
     let task = tokio::spawn(serve_connection(
@@ -1388,7 +1387,6 @@ async fn the_slot_is_held_until_the_close_ends() {
             let _ = released.await;
             drop(stream);
         },
-        transfers: Transfers::Streamed,
         session: None,
     };
 
@@ -1438,7 +1436,6 @@ async fn a_writer_that_failed_skips_the_close() {
         close: move |_stream: DuplexStream| async move {
             ran.store(true, std::sync::atomic::Ordering::SeqCst);
         },
-        transfers: Transfers::Streamed,
         session: None,
     };
     let task = tokio::spawn(serve_connection(
@@ -1520,7 +1517,6 @@ async fn a_read_timeout_ends_the_connection_within_one_write_wait() {
         transport: Transport::Tcp,
         waits,
         close: ShutDown,
-        transfers: Transfers::Streamed,
         session: None,
     };
     let (client, server) = tokio::io::duplex(1024);
