@@ -76,3 +76,7 @@ pub(crate) fn read_open(
     }
     Ok(contents)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

@@ -552,7 +552,7 @@ fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
             NOW + 10,
         );
         assert_eq!(served(&live, "lab-test").0, last);
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
             generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
         });
@@ -694,7 +694,7 @@ fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
 fn the_warning_of_a_serial_that_stays_gives_way_to_the_move() {
     let (dir, manager, _live) = running(1);
     drop(manager);
-    let unwitnessed = crate::zones::tests::logged(|| {
+    let unwitnessed = crate::testing::logged(|| {
         offline(&dir, NOW + 10, |manager| {
             generation(
                 manager,
@@ -709,7 +709,7 @@ fn the_warning_of_a_serial_that_stays_gives_way_to_the_move() {
         "{unwitnessed}"
     );
     let (_dir, manager, _live) = running(1);
-    let witnessed = crate::zones::tests::logged(|| {
+    let witnessed = crate::testing::logged(|| {
         generation(
             &manager,
             "edit-2",
@@ -845,7 +845,7 @@ fn a_waiting_zone_gets_no_warning_to_raise_its_serial() {
             .unwrap();
         wait.kind = super::super::gate::WaitKind::Failed;
     }
-    let logged = crate::zones::tests::logged(|| {
+    let logged = crate::testing::logged(|| {
         super::waits::edit_lab(&manager, 1, 11, NOW + 120);
     });
     assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
@@ -950,7 +950,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
             held.rows.insert(ahead.apex.clone(), ahead);
             held.seed_owed = false;
         }
-        let logged = crate::zones::tests::logged(|| {
+        let logged = crate::testing::logged(|| {
             assert_eq!(manager.adopt(NOW).unwrap(), Some(1), "split {split}");
         });
         let staged = String::from_utf8(

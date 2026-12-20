@@ -316,12 +316,12 @@ fn an_edit_reads_the_running_zone_once_and_logs_nothing_of_it() {
     let warnings_of_a = |logged: &str| logged.matches("the file a.zone ends on line 1").count();
 
     uncheck_escapes();
-    let unchecked = crate::zones::tests::logged(|| {
+    let unchecked = crate::testing::logged(|| {
         manager.submit(edit("edit-1", "www"), 200).expect("an edit");
     });
     check_escapes_again();
     let before = reads();
-    let checked = crate::zones::tests::logged(|| {
+    let checked = crate::testing::logged(|| {
         manager
             .submit(edit("edit-2", "www2"), 210)
             .expect("an edit");

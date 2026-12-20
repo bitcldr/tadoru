@@ -63,7 +63,7 @@ fn events(run: impl FnOnce()) -> Vec<Event> {
     }
 
     // A second dispatcher alive for the whole test binary, so a callsite that another test
-    // thread meets first still reads as wanted here (`crate::zones::tests::capture` says why).
+    // thread meets first still reads as wanted here (`crate::testing::capture` says why).
     static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
         tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
     });

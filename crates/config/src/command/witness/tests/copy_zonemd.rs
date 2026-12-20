@@ -80,7 +80,7 @@ fn secondary_with(lines: &str) -> tempfile::TempDir {
 /// of the terminal taken out.
 fn logged_start(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>, String) {
     let mut started = None;
-    let logs = crate::zones::tests::logged(|| started = Some(start(dir, now)));
+    let logs = crate::testing::logged(|| started = Some(start(dir, now)));
     let (manager, live) = started.unwrap();
     (manager, live, plain(&logs))
 }

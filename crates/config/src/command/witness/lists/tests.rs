@@ -222,7 +222,7 @@ pub(in crate::command) fn logged_debug(run: impl FnOnce()) -> String {
 
     // The capture of the warnings keeps a second dispatcher alive for the whole test binary, so
     // the interest of a callsite comes from every dispatcher alive.
-    drop(crate::zones::tests::capture());
+    drop(crate::testing::capture());
     let kept = Kept::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(kept.clone())

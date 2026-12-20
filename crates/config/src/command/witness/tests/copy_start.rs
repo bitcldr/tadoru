@@ -857,13 +857,13 @@ fn a_copy_close_to_the_end_of_its_history_gets_the_warning_at_a_start() {
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     drop(manager);
     let line = "a zone has used most of its serial space";
-    let calm = crate::zones::tests::logged(|| drop(start(&dir, NOW + 300)));
+    let calm = crate::testing::logged(|| drop(start(&dir, NOW + 300)));
     assert!(!calm.contains(line), "{calm}");
     change_row(&dir, |row| WitnessRow {
         first: Serial::new(5_u32.wrapping_sub((1 << 31) - 1_000)),
         ..row
     });
-    let logs = crate::zones::tests::logged(|| drop(start(&dir, NOW + 400)));
+    let logs = crate::testing::logged(|| drop(start(&dir, NOW + 400)));
     let lines: Vec<&str> = logs.lines().filter(|text| text.contains(line)).collect();
     assert!(
         lines.iter().any(|text| text.contains("copy-test")),
@@ -1015,14 +1015,14 @@ fn a_copy_with_a_spent_history_gets_the_line_of_the_bound_at_a_start() {
     let (dir, manager, _live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     drop(manager);
-    let calm = crate::zones::tests::logged(|| drop(start(&dir, NOW + 300)));
+    let calm = crate::testing::logged(|| drop(start(&dir, NOW + 300)));
     assert!(bound_lines(&calm).is_empty(), "{calm}");
     change_row(&dir, |row| WitnessRow {
         spent_at: Some(UnixSeconds::new(NOW + 310)),
         ..row
     });
     let mut stop = None;
-    let logs = crate::zones::tests::logged(|| {
+    let logs = crate::testing::logged(|| {
         let (_manager, live) = start(&dir, NOW + 400);
         stop = stop_in(&live, "copy-test");
     });

@@ -687,7 +687,7 @@ fn a_writer_at_the_end_of_its_history_stops_its_zone() {
         let edited = if last { LAST } else { LAST - 1 };
         super::thaws::raise_row(&manager, "example.test", edited);
         assert_eq!(row_serial(&manager), Some(edited));
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         let answered = tracing::dispatcher::with_default(&dispatch, || {
             manager
                 .zones()

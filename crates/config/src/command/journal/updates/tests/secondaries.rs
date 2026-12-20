@@ -152,7 +152,7 @@ fn a_change_to_or_from_a_secondary_gives_no_warning_to_raise_a_serial() {
     ]);
     submitted(&manager, "primary", primary, 100).expect("a primary");
     let warned = |name: &str, payload: Payload, now: i64| {
-        crate::zones::tests::logged(|| {
+        crate::testing::logged(|| {
             submitted(&manager, name, payload, now).expect("a revision");
         })
         .contains("did not move forward")

@@ -668,24 +668,6 @@ fn a_member_with_no_primaries_anywhere_takes_those_of_its_catalog() {
     assert!(words.contains("is missing"), "{words}");
 }
 
-/// Test 28. `tadoru config validate` of the folder of a member with no primaries of its own passes:
-/// the check of one zone knows no catalog, and the set is not checked. Break: a member refused
-/// where its file writes no primaries.
-#[test]
-fn a_member_reads_alone() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join(DIR).join("shop");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join(META), MEMBER_TEXT).unwrap();
-    check_one(&directory).expect("a member alone");
-    let meta = checked(MEMBER_TEXT).expect("a member");
-    let ZoneKind::Secondary(read) = meta.kind() else {
-        panic!("not a secondary");
-    };
-    assert_eq!(read.primaries(), None);
-    assert_eq!(read.notifiers(), None);
-}
-
 /// Test 29. A secondary that names a catalog zone of this server is listed in the build of that
 /// catalog zone, read back with its records, beside a primary. Break: the read of a secondary
 /// gives no member keys, so the catalog lists the primary alone.

@@ -2974,35 +2974,6 @@ fn a_link_in_the_config_root_is_refused() {
     assert!(error.to_string().contains("symbolic link"), "{error}");
 }
 
-/// A file the walk reads is opened without following a link.
-///
-/// The entry said regular file and the open used to follow the name, so a link that arrived
-/// between the two was read from wherever it pointed. `O_NOFOLLOW` closes that, for a `path`
-/// source brought here. Found by review.
-///
-/// This holds the flag for the readers that open by a path. The window of the walk itself is
-/// tested with a hook in `held_walk`.
-#[cfg(unix)]
-#[test]
-fn a_file_is_opened_without_following_a_link() {
-    let (dir, _manager) = manager();
-    let config = dir.path().join("config");
-    std::fs::write(dir.path().join("outside.toml"), "# outside\n").unwrap();
-    let linked = config.join("linked.toml");
-    std::os::unix::fs::symlink(dir.path().join("outside.toml"), &linked).unwrap();
-
-    let refused = crate::read::open_without_following(&linked)
-        .expect_err("a link is not a file this walk reads");
-    assert!(refused.to_string().contains("linked.toml"), "{refused}");
-
-    // The real file beside it opens and reads.
-    let plain = config.join("server.toml");
-    std::fs::write(&plain, "# mine\n").unwrap();
-    let file = crate::read::open_without_following(&plain).expect("a plain file");
-    let bytes = crate::read::read_open(file, &plain, 64).expect("it reads");
-    assert_eq!(bytes, b"# mine\n");
-}
-
 /// Two threads submitting at once produce two revisions, one after the
 /// other, and each one is built on what the one before it left.
 ///
@@ -5815,4 +5786,9 @@ fn a_client_key_is_bound_to_what_it_asked_for() {
     );
 }
 
+mod catalog_member;
+mod catalog_standing;
 mod closed;
+mod encrypted_primaries;
+mod revision_answer;
+mod routes;

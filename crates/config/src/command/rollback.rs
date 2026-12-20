@@ -1439,7 +1439,7 @@ mod tests {
     fn a_crash_after_the_flip_keeps_the_warning_of_a_serial() {
         let (_dir, manager) = manager();
         let (made, _) = two_revisions(&manager, META, (7, SPLIT), (500, SPLIT));
-        let logged = crate::zones::tests::logged(|| {
+        let logged = crate::testing::logged(|| {
             super::super::CRASH_BEFORE
                 .with(|crash| crash.set(Some(super::super::CrashBefore::UnmovedWarning)));
             let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

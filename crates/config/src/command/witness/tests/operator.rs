@@ -13,7 +13,7 @@ use crate::telemetry::{SERIAL_MOVES, WITNESS_STOPS};
 fn seen(run: impl FnOnce()) -> (String, String) {
     let recorder = PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
-    let logged = metrics::with_local_recorder(&recorder, || crate::zones::tests::logged(run));
+    let logged = metrics::with_local_recorder(&recorder, || crate::testing::logged(run));
     (logged, handle.render())
 }
 

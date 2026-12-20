@@ -453,7 +453,7 @@ fn a_restored_revision_takes_the_rows_of_the_restore() {
     let roots = crate::command::tests::roots_of(&dir);
     let directory = manager.generations.directory(revision);
     drop(manager);
-    let row = crate::zones::catalog_tests::row_at(9, crate::zones::catalog_tests::BUILT_IN);
+    let row = crate::testing::row_at(9, crate::testing::BUILT_IN);
     let rows = |apex: &dns_proto::Name<'_>| row(apex);
     let restored = crate::command::snapshot_in(&directory, &roots, revision, &rows).unwrap();
     assert_eq!(serial_in(&restored.zones.check().unwrap()), Some(9));

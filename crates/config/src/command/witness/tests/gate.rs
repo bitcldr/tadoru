@@ -131,7 +131,7 @@ fn a_candidate_past_the_bound_stops_its_zone() {
         offline(&dir, NOW + 100, |manager| {
             edit(manager, serial, 9, NOW + 100)
         });
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         let (manager, live, _witness, replayed) =
             tracing::dispatcher::with_default(&dispatch, || started(&dir, NOW + 100, |_| {}));
         let replayed = replayed.unwrap();

@@ -653,3 +653,31 @@ fn the_check_of_one_zone_takes_a_catalog() {
     let refused = check_one(&directory).expect_err("a records.zone beside it");
     assert_eq!(refused.setting.as_deref(), Some("zones"));
 }
+
+/// Test 28. `tadoru config validate` of the folder of a member with no primaries of its own passes:
+/// the check of one zone knows no catalog, and the set is not checked. Break: a member refused
+/// where its file writes no primaries.
+#[test]
+fn a_member_reads_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join(DIR).join("shop");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join(META), MEMBER_TEXT).unwrap();
+    check_one(&directory).expect("a member alone");
+    let meta = checked(MEMBER_TEXT).expect("a member");
+    let crate::zones::ZoneKind::Secondary(read) = meta.kind() else {
+        panic!("not a secondary");
+    };
+    assert_eq!(read.primaries(), None);
+    assert_eq!(read.notifiers(), None);
+}
+
+/// The smallest member of the secondary catalog zone `catalog`, with no primaries of its own.
+const MEMBER_TEXT: &str = "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
+                           member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n";
+
+/// The text `text`, checked as a `zone.toml`.
+fn checked(text: &str) -> Result<crate::zones::ZoneMeta, ConfigError> {
+    let raw: raw::Zone = toml::from_str(text).expect("a zone.toml that parses");
+    validate_meta(&raw, Path::new(META))
+}

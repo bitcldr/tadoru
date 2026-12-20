@@ -62,6 +62,10 @@ pub mod zone_reach;
 pub mod zone_root;
 pub mod zonemd_check;
 pub mod zones;
+// The helpers of the tests of the command applier that the tests of the rules of the files hold too.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod testing;
 // How far a step raises the resident memory, for the tests that bound what a reader holds. The
 // harness lives with the memory tests of `zone`, which `config` depends on.
 #[cfg(all(test, target_os = "linux"))]

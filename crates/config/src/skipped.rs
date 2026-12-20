@@ -83,3 +83,7 @@ pub(crate) const SKIPPED_STARTS: [&str; 1] = ["."];
 
 /// How the name of a file an editor left behind ends. Published the same way.
 pub(crate) const SKIPPED_ENDS: [&str; 2] = ["~", ".tmp"];
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

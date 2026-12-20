@@ -1709,7 +1709,6 @@ finding	g	crates/config/src/cross_file/routes.rs	-	fn take_onion_as_an_older_bui
 finding	g	crates/config/src/cross_file/routes.rs	older_build	fn on under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/cross_file/routes.rs	older_build	fn on under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
 finding	g	crates/config/src/cross_file/routes.rs	older_build	fn set under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/cross_file/routes.rs	older_build	fn with under test outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_for_tests under test outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under debug_assertions outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under not(debug_assertions) outside a module hooks
@@ -2059,7 +2058,6 @@ gated	crates/config/src/cross_file.rs	cross_file::routes	use	any(test, all(debug
 gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::on	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::on	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::set	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/config/src/cross_file/routes.rs	cross_file::routes::older_build::with	fn	test
 gated	crates/config/src/cross_file/routes.rs	cross_file::routes::take_onion_as_an_older_build_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
 gated	crates/config/src/cross_file/routes.rs	cross_file::routes::take_onion_as_an_older_build_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/gate.rs	gate::held_for_tests	fn	test
