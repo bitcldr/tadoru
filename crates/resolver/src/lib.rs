@@ -22,6 +22,7 @@ mod dot;
 pub mod edns_marks;
 pub mod error;
 mod evidence;
+pub mod gate;
 pub mod health;
 mod http3;
 mod http3_cut;

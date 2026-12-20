@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use dns_proto::transfer::{Bound, Difference};
 use dns_proto::{Opcode, Serial};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -1312,6 +1312,8 @@ async fn a_refused_stream_counts_each_message_that_came_in() {
     assert_eq!(octets_in(&handle.render()), sent);
 }
 
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod gate;
 // The fake signs with the fixture of `tadoru-core`, which a release build lacks.
 #[cfg(debug_assertions)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

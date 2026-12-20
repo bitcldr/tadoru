@@ -418,6 +418,7 @@ pub(super) fn failure_class(failed: &TransferFailed) -> Ended {
         // A TSIG fault is a fault of the stream, also a TSIG error of the primary: that error is a
         // claim of the peer that no signature covers, and `refused` is a refusal that one does.
         TransferFailed::Stream { .. } | TransferFailed::Tsig { .. } => Ended::Stream,
+        TransferFailed::Withdrawn { .. } => Ended::Local,
         TransferFailed::Paused { .. } | TransferFailed::Overran { .. } => Ended::Timeout,
         TransferFailed::Socket(error) => match error {
             UpstreamError::TimedOut { .. } => Ended::Timeout,

@@ -33,7 +33,7 @@ use dns_proto::{
 };
 use tadoru_core::tsig::{Asked as TsigAsked, ReplyFault};
 use tadoru_core::{Destination, TsigKey};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use crate::case::{Read, matches, read_reply};
@@ -42,6 +42,7 @@ use crate::client::{
 };
 use crate::connect_exact::connect_exact;
 use crate::error::UpstreamError;
+use crate::gate::{Gate, Gated};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry;
 
@@ -142,6 +143,10 @@ pub enum CheckFailed {
         primary: SocketAddr,
         fault: ReplyFault,
     },
+    /// The gate of the check failed at a poll of a socket, so nothing more went to `primary`
+    /// ([`crate::gate`]).
+    #[error("{primary}: {}", crate::gate::Withdrawn)]
+    Withdrawn { primary: SocketAddr },
 }
 
 /// What one query, over UDP and over TCP after TC, came back with: an answer to judge, or the
@@ -155,6 +160,8 @@ struct Signing<'k> {
     key: Option<&'k Arc<TsigKey>>,
     clock: fn() -> u64,
     first: FirstFault,
+    /// The gate of each send and each read of the check.
+    gate: Gate<'k>,
 }
 
 /// The first fault of a reply that the check of its record dropped, shared by each transport of a
@@ -225,6 +232,7 @@ impl Signing<'_> {
     fn failed(&mut self, primary: SocketAddr, failed: CheckFailed) -> CheckFailed {
         match (self.first.take(), failed) {
             (_, failed @ CheckFailed::Socket(UpstreamError::Unparsable { .. })) => failed,
+            (_, failed @ CheckFailed::Withdrawn { .. }) => failed,
             (Some(fault), _) => CheckFailed::Tsig { primary, fault },
             (None, failed) => failed,
         }
@@ -268,7 +276,23 @@ impl UpstreamClient {
         key: Option<&Arc<TsigKey>>,
         until: Instant,
     ) -> Result<Checked, CheckFailed> {
-        self.check_soa_at(primary, apex, key, until, CHECK_WAIT, unix_now)
+        self.check_soa_while(primary, apex, key, until, crate::gate::OPEN)
+            .await
+    }
+
+    /// [`Self::check_soa`], where `gate` is asked at each poll of each socket of the check, before
+    /// anything goes out or comes in. A gate that fails ends the check with
+    /// [`CheckFailed::Withdrawn`]: the first datagram, each send again, the query over TCP after TC
+    /// or a reply cut inside a record, and the query with no OPT record each pass it.
+    pub async fn check_soa_while(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        key: Option<&Arc<TsigKey>>,
+        until: Instant,
+        gate: Gate<'_>,
+    ) -> Result<Checked, CheckFailed> {
+        self.check_soa_gated(primary, apex, key, until, (CHECK_WAIT, unix_now), gate)
             .await
     }
 
@@ -285,8 +309,23 @@ impl UpstreamClient {
             .await
     }
 
+    /// [`Self::check_soa_waiting`] with `gate`.
+    #[cfg(test)]
+    pub(crate) async fn check_soa_gated_waiting(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        until: Instant,
+        wait: Duration,
+        gate: Gate<'_>,
+    ) -> Result<Checked, CheckFailed> {
+        self.check_soa_gated(primary, apex, None, until, (wait, unix_now), gate)
+            .await
+    }
+
     /// [`Self::check_soa`], where each send and the answer over TCP wait `wait`, and `clock` is the
     /// wall clock of TSIG in seconds since 1970.
+    #[cfg(test)]
     pub(crate) async fn check_soa_at(
         &self,
         primary: SocketAddr,
@@ -295,6 +334,21 @@ impl UpstreamClient {
         until: Instant,
         wait: Duration,
         clock: fn() -> u64,
+    ) -> Result<Checked, CheckFailed> {
+        self.check_soa_gated(primary, apex, key, until, (wait, clock), crate::gate::OPEN)
+            .await
+    }
+
+    /// [`Self::check_soa_while`], where `(wait, clock)` are the wait of each send and the
+    /// wall clock of TSIG.
+    async fn check_soa_gated(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        key: Option<&Arc<TsigKey>>,
+        until: Instant,
+        (wait, clock): (Duration, fn() -> u64),
+        gate: Gate<'_>,
     ) -> Result<Checked, CheckFailed> {
         let request = Request::new(Question {
             name: apex.clone().into_owned(),
@@ -305,6 +359,7 @@ impl UpstreamClient {
             key,
             clock,
             first: FirstFault::default(),
+            gate,
         };
         let mut edns = true;
         // The code of the answer to the query with an OPT record, once the query with none goes
@@ -411,8 +466,11 @@ impl UpstreamClient {
             .await
             .map_err(CheckFailed::Socket)?;
         socket.connect(primary).await.map_err(failed)?;
-        match send_datagram_on(&socket, send.wire, primary).await {
+        match send_datagram_on(&socket, send.wire, primary, signing.gate).await {
             Ok(_) => {}
+            Err(error) if crate::gate::is_withdrawn(&error) => {
+                return Err(CheckFailed::Withdrawn { primary });
+            }
             Err(error) if unreachable(&error) => {
                 return Ok(Datagram::Unreachable {
                     dropped: 0,
@@ -446,6 +504,9 @@ impl UpstreamClient {
                         Err(failed @ CheckFailed::Socket(UpstreamError::Unparsable { .. })) => {
                             return Err(failed);
                         }
+                        // A gate that failed ends the check: a later datagram of the socket must
+                        // not end it with a reply.
+                        Err(failed @ CheckFailed::Withdrawn { .. }) => return Err(failed),
                         // The socket of the send waits on for the true reply.
                         Err(_) => {}
                     }
@@ -515,6 +576,7 @@ impl UpstreamClient {
                         key: signing.key,
                         clock: signing.clock,
                         first: signing.first.clone(),
+                        gate: signing.gate,
                     };
                     let (edns, deadline, wait) = (send.edns, send.deadline, send.wait);
                     probe = Some(Box::pin(async move {
@@ -543,7 +605,10 @@ impl UpstreamClient {
         signing: &mut Signing<'_>,
     ) -> Asked {
         let peer = Destination::Address(primary);
-        let failed = |error| CheckFailed::Socket(socket_error(&peer, error));
+        let failed = |error: std::io::Error| match crate::gate::is_withdrawn(&error) {
+            true => CheckFailed::Withdrawn { primary },
+            false => CheckFailed::Socket(socket_error(&peer, error)),
+        };
         let id = query_id(primary);
         let mut body = query(request, id, edns, self.payload_size(), primary)?;
         let asked = signing.sign(&mut body, primary)?;
@@ -554,9 +619,11 @@ impl UpstreamClient {
             ));
         };
         let _place = self.budget().acquire().map_err(CheckFailed::Socket)?;
-        let mut stream = connect_exact(primary, self.local(), until)
+        let stream = connect_exact(primary, self.local(), until)
             .await
             .map_err(CheckFailed::Socket)?;
+        // Each poll of the stream asks the gate, from the first octet of the query on.
+        let mut stream = Gated::new(stream, signing.gate);
         let deadline = until.min(Instant::now() + wait);
         let timed_out = || {
             CheckFailed::Socket(UpstreamError::TimedOut {
@@ -625,7 +692,7 @@ fn truncated(bytes: &[u8]) -> bool {
 }
 
 /// The next message of `stream`, after its length of two octets.
-async fn next_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+async fn next_frame<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Vec<u8>> {
     let mut prefix = [0u8; 2];
     stream.read_exact(&mut prefix).await?;
     let mut message = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
@@ -658,13 +725,14 @@ enum Datagram {
     Unreachable { dropped: usize, errors: usize },
 }
 
-/// The send of `wire` on `socket`, or the error that it reports.
+/// The send of `wire` on `socket`, with `gate` asked at each poll, or the error that it reports.
 async fn send_datagram_on(
     socket: &tokio::net::UdpSocket,
     wire: &[u8],
     primary: SocketAddr,
+    gate: Gate<'_>,
 ) -> std::io::Result<usize> {
-    let sent = socket.send(wire).await;
+    let sent = crate::gate::send(socket, wire, gate).await;
     #[cfg(test)]
     if let Some(error) = hooks::send_error(primary) {
         return Err(error);
@@ -674,7 +742,8 @@ async fn send_datagram_on(
     sent
 }
 
-/// The next datagram of `socket`, or the error that it reports.
+/// The next datagram of `socket`, or the error that it reports. A read sends nothing, so it asks no
+/// gate: the next send asks it.
 async fn read_datagram(
     socket: &tokio::net::UdpSocket,
     buffer: &mut [u8],

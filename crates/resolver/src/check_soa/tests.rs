@@ -1075,4 +1075,6 @@ async fn the_query_asks_for_no_recursion_and_no_check() {
 }
 
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod gate;
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tsig;

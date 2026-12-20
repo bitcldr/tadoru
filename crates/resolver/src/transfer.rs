@@ -31,19 +31,25 @@ use dns_proto::{
 };
 use tadoru_core::tsig::{Asked as TsigAsked, ReplyFault, StreamCheck};
 use tadoru_core::{Destination, TsigKey};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use crate::client::{UpstreamClient, socket_error, transaction_id, unix_now};
 use crate::connect_exact::connect_exact;
 use crate::error::UpstreamError;
+use crate::gate::{Gate, Gated};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry;
 
 /// The longest pause before one message of a transfer: from the query to the first message, and
 /// from each message to the next. A message has to arrive whole within it.
 pub const MESSAGE_WAIT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Called between the two transfers of a retry with no OPT record, in a test that sets it.
+    pub(crate) static BEFORE_RETRY: Arc<dyn Fn() + Send + Sync>;
+}
 
 /// The longest time of one transfer, from its start to its last message, as for a transfer out of
 /// this server. Both tries count where the first got a FORMERR or a NOTIMP for its OPT record.
@@ -161,6 +167,10 @@ pub enum TransferFailed {
         primary: SocketAddr,
         fault: ReplyFault,
     },
+    /// The gate of the transfer failed at a poll of its stream, so nothing more went to `primary`
+    /// and nothing more of its answer was read ([`crate::gate`]).
+    #[error("{primary}: {}", crate::gate::Withdrawn)]
+    Withdrawn { primary: SocketAddr },
 }
 
 /// The end of one transfer that failed, and how many messages it read before, the one that failed
@@ -193,11 +203,35 @@ impl UpstreamClient {
         limits: Limits,
         until: Instant,
     ) -> Result<Received, TransferFailed> {
-        self.transfer_at(primary, apex, ask, key, limits, until, unix_now)
+        self.transfer_while(primary, apex, ask, key, limits, until, crate::gate::OPEN)
+            .await
+    }
+
+    /// [`Self::transfer`], where `gate` is asked at each poll of the stream, before anything goes
+    /// out or comes in: the write of the query, each read of a message, and the transfer again
+    /// with no OPT record. A gate that fails ends the transfer with [`TransferFailed::Withdrawn`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn transfer_while(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        ask: TransferAsk<'_>,
+        key: Option<&Arc<TsigKey>>,
+        limits: Limits,
+        until: Instant,
+        gate: Gate<'_>,
+    ) -> Result<Received, TransferFailed> {
+        let signing = Signing {
+            key,
+            clock: unix_now,
+            gate,
+        };
+        self.transfer_signed(primary, apex, ask, limits, until, signing)
             .await
     }
 
     /// [`Self::transfer`], with `clock` as the wall clock of TSIG in seconds since 1970.
+    #[cfg(any(all(test, debug_assertions), fuzzing))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn transfer_at(
         &self,
@@ -209,8 +243,27 @@ impl UpstreamClient {
         until: Instant,
         clock: fn() -> u64,
     ) -> Result<Received, TransferFailed> {
+        let signing = Signing {
+            key,
+            clock,
+            gate: crate::gate::OPEN,
+        };
+        self.transfer_signed(primary, apex, ask, limits, until, signing)
+            .await
+    }
+
+    /// One transfer, and once more with no OPT record after FORMERR or NOTIMP, with the key, the
+    /// clock and the gate of `signing`.
+    async fn transfer_signed(
+        &self,
+        primary: SocketAddr,
+        apex: &Name<'_>,
+        ask: TransferAsk<'_>,
+        limits: Limits,
+        until: Instant,
+        signing: Signing<'_>,
+    ) -> Result<Received, TransferFailed> {
         let until = until.min(Instant::now() + TRANSFER_TIME);
-        let signing = Signing { key, clock };
         let rcode = match self
             .transfer_once(primary, apex, ask, limits, until, signing)
             .await
@@ -225,6 +278,8 @@ impl UpstreamClient {
             }) if ask.edns => rcode,
             other => return other.map_err(|ended| ended.failed),
         };
+        #[cfg(test)]
+        let _ = BEFORE_RETRY.try_with(|hook| hook());
         match self
             .transfer_once(primary, apex, ask.with_edns(false), limits, until, signing)
             .await
@@ -275,9 +330,15 @@ impl UpstreamClient {
             .budget()
             .acquire()
             .map_err(|error| before(TransferFailed::Socket(error)))?;
-        let mut stream = connect_exact(primary, self.local(), until)
+        let stream = connect_exact(primary, self.local(), until)
             .await
             .map_err(|error| before(TransferFailed::Socket(error)))?;
+        // Each poll of the stream asks the gate, from the first octet of the query on.
+        let mut stream = Gated::new(stream, signing.gate);
+        let io_failed = |error: std::io::Error| match crate::gate::is_withdrawn(&error) {
+            true => TransferFailed::Withdrawn { primary },
+            false => TransferFailed::Socket(socket_error(&peer, error)),
+        };
         let mode = match ask.copy {
             None => Mode::Axfr,
             Some(copy) => Mode::Ixfr {
@@ -290,9 +351,7 @@ impl UpstreamClient {
         let mut wait = Wait::from_now(until);
         match tokio::time::timeout_at(wait.at, stream.write_all(&framed)).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                return Err(before(TransferFailed::Socket(socket_error(&peer, error))));
-            }
+            Ok(Err(error)) => return Err(before(io_failed(error))),
             Err(_) => return Err(before(wait.passed(primary))),
         }
         let mut messages = 0;
@@ -315,9 +374,7 @@ impl UpstreamClient {
                     });
                     return Err(ended(failed));
                 }
-                Ok(Err(error)) => {
-                    return Err(ended(TransferFailed::Socket(socket_error(&peer, error))));
-                }
+                Ok(Err(error)) => return Err(ended(io_failed(error))),
                 Err(_) => return Err(ended(wait.passed(primary))),
             };
             messages += 1;
@@ -375,6 +432,8 @@ impl UpstreamClient {
 struct Signing<'k> {
     key: Option<&'k Arc<TsigKey>>,
     clock: fn() -> u64,
+    /// The gate of each poll of the stream of each connection.
+    gate: Gate<'k>,
 }
 
 /// The check of the messages of one connection, where its query was signed.
@@ -475,7 +534,7 @@ impl Wait {
 
 /// The next message of `stream`, after its length of two octets, or none where the stream ended,
 /// at a message or inside one.
-async fn next_message(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+async fn next_message<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Option<Vec<u8>>> {
     let mut prefix = [0u8; 2];
     if !read_whole(stream, &mut prefix).await? {
         return Ok(None);
@@ -488,7 +547,10 @@ async fn next_message(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>
 }
 
 /// Fill `buffer` from `stream`: true where it filled, false where the stream ended first.
-async fn read_whole(stream: &mut TcpStream, buffer: &mut [u8]) -> std::io::Result<bool> {
+async fn read_whole<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    buffer: &mut [u8],
+) -> std::io::Result<bool> {
     match stream.read_exact(buffer).await {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),

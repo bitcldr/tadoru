@@ -553,6 +553,58 @@ async fn a_cut_reply_asks_over_tcp_and_a_failed_probe_waits_on() {
     assert_eq!(fake.heard().await.iter().filter(|q| !q.tcp).count(), 1);
 }
 
+/// A gate that fails after the first send stops the probe over TCP of a cut reply before its query,
+/// and the check ends with `Withdrawn` at once: the true reply that comes on the socket later does
+/// not give the serial. The control with the open gate takes the probe. Break: the withdrawn probe
+/// lets the socket wait on.
+#[tokio::test]
+async fn a_withdrawn_probe_ends_the_check() {
+    for close in [false, true] {
+        let shut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flip = Arc::clone(&shut);
+        let mut fake = Fake::new(
+            Box::new(move |n, wire| {
+                flip.store(close, std::sync::atomic::Ordering::SeqCst);
+                match n {
+                    1 => vec![
+                        Sent::Now(truncated(&query_of(wire), true)),
+                        Sent::Later(Duration::from_millis(100), signed_good(wire, 7)),
+                    ],
+                    _ => Vec::new(),
+                }
+            }),
+            Box::new(|wire| Streamed::closed(vec![signed_good(wire, 9)])),
+        )
+        .await;
+        let gate = move || !shut.load(std::sync::atomic::Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(10);
+        let checked = UpstreamClient::new()
+            .check_soa_gated(
+                fake.address,
+                &apex(),
+                Some(&key()),
+                until,
+                (WAIT, unix_now),
+                &gate,
+            )
+            .await;
+        let tcp = fake.heard().await.into_iter().filter(|q| q.tcp).count();
+        match close {
+            true => {
+                assert!(
+                    matches!(checked, Err(CheckFailed::Withdrawn { .. })),
+                    "{checked:?}"
+                );
+                assert_eq!(tcp, 0, "the probe asked over TCP");
+            }
+            false => {
+                assert_eq!(checked.unwrap().serial(), Serial::new(9));
+                assert_eq!(tcp, 1);
+            }
+        }
+    }
+}
+
 /// The denial: an unsigned FORMERR is dropped like any unsigned reply, so each send goes on
 /// with its OPT record, and the check fails `tsig-unsigned`. The control: a signed FORMERR asks
 /// once more with no OPT record, and that query carries a signature of its own, which the primary
