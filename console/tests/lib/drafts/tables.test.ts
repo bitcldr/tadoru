@@ -13,6 +13,7 @@ import {
   isTableKey,
   type MemberKind,
   ruleWords,
+  KEPT_MEMBERS,
   TABLE_MEMBERS,
   type TableKey,
 } from "../../../lib/drafts/tables.ts"
@@ -51,7 +52,9 @@ for (const table of Object.keys(TABLE_MEMBERS) as TableKey[]) {
   test(`each member of ${table} is a property of its schema, of the same type, and each property a member`, () => {
     const properties = propertiesOf(table)
     const members = TABLE_MEMBERS[table]
-    assert.deepEqual(members.map((member) => member.key).sort(), Object.keys(properties).sort())
+    // A member that the dialog keeps but does not edit yet counts as a member here.
+    const keys = [...members.map((member) => member.key), ...KEPT_MEMBERS[table]]
+    assert.deepEqual(keys.sort(), Object.keys(properties).sort())
     for (const member of members) {
       const property = properties[member.key]
       assert.ok(property, member.key)
@@ -217,6 +220,12 @@ test("entryOf of a new forward leaves out the members at the value of the server
 test("entryOf keeps a member that the entry held, and one that the console does not know", () => {
   const before = { suffix: "home.lan", to: ["192.168.1.1"], dnssec: "validate", later: 1 }
   const built = entryOf("forward", entryInputs("forward", before), before)
+  assert.deepEqual(built, { ok: true, entry: before })
+})
+
+test("a rule of zones.transfer.allow keeps encrypted and client_certificate as it came", () => {
+  const before = { from: ["192.0.2.0/24"], encrypted: true, client_certificate: ["ab12"] }
+  const built = entryOf("zones.transfer.allow", entryInputs("zones.transfer.allow", before), before)
   assert.deepEqual(built, { ok: true, entry: before })
 })
 

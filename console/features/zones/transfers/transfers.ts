@@ -7,7 +7,7 @@
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { Applied, ServerSettings } from "../../../lib/api/settings.ts"
-import type { ReplicationRow, TransferRuleRow, ZoneRow } from "../../../lib/api/zones.ts"
+import type { ReplicationRow, TransferRuleBody, TransferRuleRow, ZoneRow } from "../../../lib/api/zones.ts"
 import type { Pending } from "../../../lib/drafts/draft.ts"
 import { rulesOf as settingRules } from "../../../lib/drafts/rules.ts"
 import { type Entry, ruleWords } from "../../../lib/drafts/tables.ts"
@@ -290,8 +290,9 @@ function tooMany(key: string, most: number): Phrase {
 }
 
 // A rule as the body sends it: `from`, `key` or both, and each other member
-// of the read.
-export type RuleBody = TransferRuleRow & Readonly<Record<string, unknown>>
+// of the read. A new rule names no `encrypted`, which the server reads as
+// false.
+export type RuleBody = TransferRuleBody & Readonly<Record<string, unknown>>
 
 // The body of PATCH /api/zones/{id}, with only the keys that changed. A list
 // names the rules or the servers of the zone, an empty list is "Nobody", and
@@ -304,7 +305,7 @@ export type TransfersBody = { "transfer.allow"?: RuleBody[] | null; notify?: str
 export function transfersBody(read: ReplicationRow, inputs: TransfersInputs): TransfersBody {
   const body: TransfersBody = {}
   const allow = transferValue(inputs.transfer)
-  if (!sameValue(allow, read.transfer === null ? null : read.transfer.allow)) body["transfer.allow"] = allow
+  if (!sameValue(readRules(allow), read.transfer === null ? null : read.transfer.allow)) body["transfer.allow"] = allow
   const notify = notifyValue(inputs.notify)
   if (!sameValue(notify, read.notify)) body.notify = notify
   return body
@@ -334,9 +335,10 @@ export function transfersReview(
   const body = rowsBody(rows, transfersBody(read, inputs))
   const allow = body["transfer.allow"]
   const next: ReplicationRow = {
-    transfer: allow === undefined ? read.transfer : allow === null ? null : { allow },
+    transfer: allow === undefined ? read.transfer : allow === null ? null : { allow: readRules(allow) },
     notify: body.notify === undefined ? read.notify : body.notify,
     notify_key: read.notify_key,
+    primary_key: read.primary_key,
   }
   const changed = rows.filter((row) =>
     row === "transfer" ? allow !== undefined : row === "notify" && body.notify !== undefined,
@@ -397,12 +399,24 @@ function transferValue({ choice, rules }: TransfersInputs["transfer"]): RuleBody
     // The server refuses an empty `from` and an empty `key`, so a rule sends
     // only the lists that hold an entry. A rule with neither sends `from: []`,
     // which the check before the review stops.
+    // A read rule says `encrypted: false` where it is not encrypted. That is
+    // the value of a rule that leaves it out, so the body sends only true.
+    const { encrypted, ...others } = rule.others
     return {
-      ...rule.others,
+      ...others,
+      ...(encrypted === true ? { encrypted } : {}),
       ...(from.length > 0 || key.length === 0 ? { from } : {}),
       ...(key.length > 0 ? { key } : {}),
     }
   })
+}
+
+// The rules of a body as a read gives them. A rule that leaves `encrypted`
+// out is not encrypted, so it equals the read rule that says false.
+function readRules(rules: RuleBody[]): TransferRuleRow[]
+function readRules(rules: RuleBody[] | null): TransferRuleRow[] | null
+function readRules(rules: RuleBody[] | null): TransferRuleRow[] | null {
+  return rules === null ? null : rules.map((rule) => ({ ...rule, encrypted: rule.encrypted ?? false }))
 }
 
 function notifyValue({ choice, servers }: TransfersInputs["notify"]): string[] | null {

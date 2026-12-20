@@ -47,6 +47,16 @@ export const TABLE_MEMBERS: Record<TableKey, readonly Member[]> = {
   ],
 }
 
+// The members of a schema that the dialog of a table does not edit yet. An
+// entry keeps each one as it came (entryOf), so a save never drops it. A rule
+// of zones.transfer.allow gains `encrypted` and `client_certificate` on the
+// server, which no transfer uses yet.
+export const KEPT_MEMBERS: Record<TableKey, readonly string[]> = {
+  forward: [],
+  negative_trust_anchor: [],
+  "zones.transfer.allow": ["client_certificate", "encrypted"],
+}
+
 export function isTableKey(key: string): key is TableKey {
   return Object.hasOwn(TABLE_MEMBERS, key)
 }

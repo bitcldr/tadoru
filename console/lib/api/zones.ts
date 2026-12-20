@@ -54,6 +54,10 @@ export type AnameRow = Gen.AnameRow
 export type ReplicationRow = Gen.ReplicationRow
 export type TransferRow = Gen.TransferRow
 export type TransferRuleRow = Gen.TransferRuleRow
+// A rule of transfers as a change sends it. A read rule always names
+// `encrypted`, and a rule that a change sends can leave it out, which the
+// server reads as false.
+export type TransferRuleBody = Omit<TransferRuleRow, "encrypted"> & { encrypted?: boolean }
 export type NsTtlRow = Gen.NsTtlRow
 export type ConvertZone = Gen.ConvertZone
 export type Converted = Gen.Converted
@@ -78,7 +82,7 @@ export type ZoneClockResumed = Gen.ZoneClockResumed
 // sends.
 export type ZoneChange =
   | { enabled: boolean }
-  | { "transfer.allow"?: TransferRuleRow[] | null; notify?: string[] | null }
+  | { "transfer.allow"?: TransferRuleBody[] | null; notify?: string[] | null }
   | { ns_ttl?: number | null }
   | { record_expiry?: boolean }
   | MemberChange

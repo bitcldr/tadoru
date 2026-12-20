@@ -1182,7 +1182,10 @@ export type CheckedChange = {
      * such as a rule of transfers that holds every address of IPv4. Each has its file, its `code`
      * and the words of its line in the log, in the order of the log: the warnings of transfers, of
      * catalog zones, of NOTIFY and of the keys of forwarded updates, at most 64. An entry `more`
-     * counts the rest. Then come the exposures of `node.toml`, which the cap does not count. For a
+     * counts the rest. Then come the zones that take the default of `query_from`: one
+     * `zone_reach_default` where more of them take it than in the revision that runs, and one
+     * `zone_reach_uncovered` for each network of the recursion lists that the default leaves out.
+     * Then the exposures of `node.toml`. The cap counts neither of the last two kinds. For a
      * change that passed, the list is of the configuration that it makes, against the revision
      * that runs. For an `unchanged` change, and where `command` is present, it is the list of the
      * revision that runs. Empty where none holds.
@@ -4015,15 +4018,15 @@ export type LocalRootHealth = {
      */
     not_in_use?: NotInUse;
     /**
-     * The id of the zone.
-     */
-    zone: string;
-    /**
      * The warning of a copy whose serial names a date more than 2 days back, as
      * `serial_age_days` of `GET /api/zones/{id}` counts it. This warning changes nothing of the
      * use of the copy. Absent otherwise, and where the server does not trust its clock.
      */
     serial_old?: SerialOld;
+    /**
+     * The id of the zone.
+     */
+    zone: string;
 };
 
 /**
@@ -4051,6 +4054,13 @@ export type LocalRootRow = {
      */
     serial?: number;
     /**
+     * The days between the date that `serial` names, as the operator of the root writes it
+     * (`YYYYMMDDnn`), and the date of the wall clock, both in UTC. A date one day ahead counts 0.
+     * Absent where no serial shows, where it names no date or one further ahead, and where the
+     * server does not trust its clock.
+     */
+    serial_age_days?: number;
+    /**
      * Where the copy comes from.
      */
     sources: LocalRootSources;
@@ -4059,13 +4069,6 @@ export type LocalRootRow = {
      * loaded since.
      */
     withdrawn?: LocalRootWithdrawn;
-    /**
-     * The days between the date that `serial` names, as the operator of the root writes it
-     * (`YYYYMMDDnn`), and the date of the wall clock, both in UTC. A date one day ahead counts 0.
-     * Absent where no serial shows, where it names no date or one further ahead, and where the
-     * server does not trust its clock.
-     */
-    serial_age_days?: number;
 };
 
 /**
@@ -4235,18 +4238,30 @@ export type MemberSettingsRow = {
      */
     notify_from?: Array<string>;
     /**
+     * The TSIG key that signs the NOTIFY of a member, in lower case without the last dot. A `PATCH`
+     * that leaves it out of a table that holds it is refused: send it as `null` to take it out.
+     */
+    notify_key?: string;
+    /**
      * The primaries of a member, each an address with its port.
      */
     primaries?: Array<string>;
+    /**
+     * The TSIG key of the primaries of a member: it signs the checks and the transfers, and a
+     * NOTIFY in must carry it. In lower case without the last dot. A `PATCH` that leaves it out of
+     * a table that holds it is refused: send it as `null` to take it out.
+     */
+    primary_key?: string;
     /**
      * The networks whose clients get answers from a member.
      */
     query_from?: Array<string>;
     /**
      * Who can transfer a member, as `replication.transfer` shows rules: each with its networks
-     * and the names of its keys.
+     * and the names of its keys. A rule of a profile names no channel and no client certificate
+     * in this build, so its row has neither.
      */
-    transfer?: TransferRow;
+    transfer?: ProfileTransferRow;
 };
 
 /**
@@ -5622,6 +5637,14 @@ export type PrivateRelay = 'allow' | 'block';
  */
 export type Problem = {
     /**
+     * The id of the command whose outcome is not known: on a `500` of `PUT` and
+     * `DELETE /api/blocking/sources/{id}/list` and of `POST /api/blocking/import` whose write, or
+     * whose record of a refusal, did not end, and on their `503 still-writing`. Send it again with
+     * the same Idempotency-Key, or look for this id in `GET /api/revisions`. Absent on every other
+     * answer.
+     */
+    command?: string | null;
+    /**
      * What is running now. Present on a conflict, and absent otherwise.
      */
     current_revision?: number | null;
@@ -5642,6 +5665,12 @@ export type Problem = {
      * interface puts the message next to.
      */
     setting?: string | null;
+    /**
+     * The id of the other source that reads the same list file. Present on `409 list-shared` of
+     * `PUT` and `DELETE /api/blocking/sources/{id}/list` alone, and absent on the
+     * `409 already-refused` of a keyed retry, which keeps the words alone.
+     */
+    source?: string | null;
     /**
      * Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
      * Absent on every other answer.
@@ -5679,6 +5708,36 @@ export type ProfileRow = MemberSettingsRow & {
      * Whether a member of the group is made.
      */
     take: boolean;
+};
+
+/**
+ * One `[[transfer.allow]]` rule of `[member]` or of a `[[group]]`: `from`, `key` or both. Unlike
+ * the rule of a zone, it has no `encrypted` and no `client_certificate`, which a profile refuses
+ * in this build, so a profile sent back as it reads is taken.
+ */
+export type ProfileRuleRow = {
+    /**
+     * The networks that a client comes from, in the order of the file. Absent where the rule names
+     * no network.
+     */
+    from?: Array<string>;
+    /**
+     * The TSIG keys that sign the request, in lower case without the last dot. Absent where the
+     * rule names no key.
+     */
+    key?: Array<string>;
+};
+
+/**
+ * The `[transfer]` table of `[member]` or of a `[[group]]`: who can transfer a member that takes
+ * it.
+ */
+export type ProfileTransferRow = {
+    /**
+     * The `[[transfer.allow]]` rules of the profile, in the order of the file. An empty list where
+     * the table holds no rule, which closes each member that takes it.
+     */
+    allow: Array<ProfileRuleRow>;
 };
 
 /**
@@ -6527,10 +6586,22 @@ export type ReplicationRow = {
     /**
      * The TSIG key that signs the NOTIFY of the zone: the `notify_key` of `zone.toml`, in lower
      * case and without its last dot, such as `notify.example.com`. `null` where the file names
-     * none, so the zone takes `zones.notify_key` of `server.toml`, and its NOTIFY goes unsigned
-     * where that names none either. A zone whose key the server does not hold sends no NOTIFY.
+     * none. The zone then takes `zones.notify_key` of `server.toml`, and a member of a secondary
+     * catalog zone first the key of its profile or of `member` of its catalog. Its NOTIFY goes
+     * unsigned where no place names one. A zone whose key the server does not hold sends no
+     * NOTIFY. A member shows the key of its own file alone, not the key that it takes from its
+     * catalog, so the row sent back writes no key there.
      */
     notify_key: string | null;
+    /**
+     * The TSIG key of the primaries of a secondary zone: the `primary_key` of `zone.toml`, in
+     * lower case and without its last dot, such as `xfr.example.com`. The zone signs its checks
+     * and its transfers with it, and takes a NOTIFY only where it signed it. `null` where the file
+     * names none, and for a zone of another kind. A secondary catalog zone shows the key of its
+     * own copy. A member of one shows the key of its own file alone, not the key that it takes
+     * from `member` or a profile of its catalog, so the row sent back writes no key there.
+     */
+    primary_key: string | null;
     transfer: TransferRow | null;
 };
 
@@ -6925,6 +6996,24 @@ export type SecretValue = {
      * The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break.
      */
     value: string;
+};
+
+/**
+ * The serial of the copy of the root names a date more than 2 days back.
+ */
+export type SerialOld = {
+    /**
+     * Its age in days, as `serial_age_days` counts it.
+     */
+    days: number;
+    /**
+     * The serial of the copy.
+     */
+    serial: number;
+    /**
+     * What it means, in plain words.
+     */
+    words: string;
 };
 
 /**
@@ -8874,9 +8963,28 @@ export type TopList = {
  */
 export type TransferAllow = {
     /**
+     * The client certificates that the rule takes, by the pins of their public keys: 1 to 8, each
+     * the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64, 44
+     * characters. A request matches where it comes over TLS or QUIC with a certificate whose key
+     * is one of them, so a rule with it needs an encrypted channel whatever `encrypted` says. In
+     * this build no transfer runs over TLS or QUIC yet, and no listener asks for a certificate,
+     * so a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+     * `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+     */
+    client_certificate?: Array<string> | null;
+    /**
+     * `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false`
+     * by default, which takes any channel, and a block that a route writes leaves it out at
+     * `false`. It is never a rule alone: a rule with it names `from`,
+     * `key` or `client_certificate` too. In this build no transfer runs over TLS or QUIC yet, so
+     * a rule with it allows nobody. In this build, `[[member.transfer.allow]]` and
+     * `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+     */
+    encrypted?: boolean | null;
+    /**
      * The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
-     * `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key` or
-     * both.
+     * `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key`,
+     * `client_certificate`, or more than one of them.
      */
     from?: Array<string> | null;
     /**
@@ -8884,8 +8992,8 @@ export type TransferAllow = {
      * 128 octets in wire format, with or without its last dot, in any case. A request signed by
      * one of them matches, from any address unless `from` names the networks too. An unsigned
      * request never matches a rule with `key`. A name that the server holds no key of allows
-     * nobody, and the revision warns. In this build, `[[member.transfer.allow]]` and
-     * `[[group.transfer.allow]]` of a secondary catalog zone refuse it.
+     * nobody, and the revision warns. `[[member.transfer.allow]]` and `[[group.transfer.allow]]`
+     * of a secondary catalog zone take it too, for each member that takes the rule.
      */
     key?: Array<string> | null;
 };
@@ -8906,9 +9014,24 @@ export type TransferRow = {
 
 /**
  * One `[[transfer.allow]]` rule of a zone. A client that matches each condition of the rule can
- * transfer the zone. A rule has `from`, `key` or both.
+ * transfer the zone. A rule has `from`, `key`, `client_certificate`, or more than one of them.
+ * Send it back as it reads, `encrypted` and `client_certificate` included, and the rule stays as
+ * it is.
  */
 export type TransferRuleRow = {
+    /**
+     * The pins of the client certificates that the rule takes, in the order of the file: 1 to 8,
+     * each the SHA-256 of the SubjectPublicKeyInfo of a certificate in padded standard base64.
+     * Absent where the rule names none. A rule with pins needs TLS or QUIC whatever `encrypted`
+     * says, so in this build it allows nobody.
+     */
+    client_certificate?: Array<string>;
+    /**
+     * Whether the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. Always
+     * present. In this build no transfer runs over TLS or QUIC yet, so a rule with `true` allows
+     * nobody.
+     */
+    encrypted: boolean;
     /**
      * The networks that a client comes from, in the order of the file: 1 to 64, each an address
      * alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
@@ -9306,10 +9429,11 @@ export type ValidationState = 'unchecked' | 'secure' | 'insecure' | 'bogus' | 'i
 
 /**
  * The kind of a warning of a revision. The list is closed: one code for each case of the
- * warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates and of the
- * exposures of the node, and one for the entry that counts the warnings past the cap.
+ * warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones
+ * that take the default of `query_from` and of the exposures of the node, and one for the entry
+ * that counts the warnings past the cap.
  */
-export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
+export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'transfer_unheld_primary_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'catalog_unsigned' | 'catalog_members_unsigned' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'transfer_mixed_channels' | 'transfer_unproven_client' | 'transfer_no_encrypted_listener' | 'zone_reach_default' | 'zone_reach_uncovered' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
 
 /**
  * The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`
@@ -9767,13 +9891,15 @@ export type ZoneRow = {
     stub?: StubRow;
     /**
      * The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an
-     * RFC 2136 update, and the intervals of aging. A field of the read alone, `PATCH` takes no such
-     * key yet. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null`
-     * where the file has no table. Absent where the file did not read, or the server could not
-     * read it now (no free place, or past 2 s). A line of the log says which, and the rest of the
-     * row answers as before.
+     * RFC 2136 update, and the intervals of aging. `PATCH` writes it by its keys, `update.allow`
+     * as a list of objects in the shape of `allow`, and `update.aging.no_refresh_interval` and
+     * `update.aging.refresh_interval`, so the parts of a read go back as they came. Present for a
+     * primary zone on `GET /api/zones/{id}` alone, with both parts `null` where the file has no
+     * table. Absent where the file did not read, or the server could not read it now (no free
+     * place, or past 2 s). A line of the log says which, and the rest of the row answers as
+     * before.
      */
-    readonly update?: UpdateRow;
+    update?: UpdateRow;
     /**
      * The cause of the stop, where the serial witness stops the zone: a code that a client reads
      * in place of the words of `reason`. Absent for every other state and for every other stop.
@@ -9854,24 +9980,6 @@ export type ZonemdVerificationRow = {
      * The serial of the SOA record of the copy that it verified.
      */
     serial: number;
-};
-
-/**
- * The serial of the copy of the root names a date more than 2 days back.
- */
-export type SerialOld = {
-    /**
-     * Its age in days, as `serial_age_days` counts it.
-     */
-    days: number;
-    /**
-     * The serial of the copy.
-     */
-    serial: number;
-    /**
-     * What it means, in plain words.
-     */
-    words: string;
 };
 
 /**
@@ -10112,209 +10220,6 @@ export type BlockingPatchWritable = {
      * The lists to block from, in the order they are tried.
      */
     source?: Array<BlockingSource> | null;
-};
-
-/**
- * One zone of an operator, as the server runs it.
- */
-export type ZoneRowWritable = {
-    /**
-     * Each ANAME owner of the zone, in the canonical order of its names, with where its set
-     * stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone.
-     */
-    anames?: Array<AnameRow>;
-    /**
-     * On a catalog zone, the object with its members, as its build lists them, each with its
-     * label and its salt. On a primary or a secondary zone that names a catalog zone, the id of
-     * that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
-     */
-    catalog?: CatalogField;
-    /**
-     * The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can
-     * be 0. Absent where it writes none, and the label then takes the epoch 0. Present on
-     * `GET /api/zones/{id}` alone.
-     */
-    catalog_epoch?: number;
-    /**
-     * The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can
-     * be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
-     */
-    catalog_groups?: Array<string>;
-    /**
-     * The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id
-     * of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
-     * Present on `GET /api/zones/{id}` alone.
-     */
-    catalog_leaving?: string;
-    /**
-     * The lifetime of a record that an add gives where it names none, with the key of
-     * `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the
-     * list leaves it out to stay small, and a stub zone takes no such key.
-     */
-    default_ttl?: DefaultTtlRow;
-    /**
-     * Whether `zone.toml` turns the zone on. A zone turned off answers no name.
-     */
-    enabled: boolean;
-    /**
-     * What blocks the removal of the records of the zone at their expiry times: the next due
-     * time, and why a group past its time is still there. Present for a primary zone with
-     * `record_expiry` on `GET /api/zones/{id}` alone.
-     */
-    expiry?: ZoneExpiryRow;
-    /**
-     * The first serial of the history of the apex in the serial witness: every serial that the
-     * apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
-     * with it alone, so absent for a secondary zone that holds no copy yet.
-     */
-    first_serial?: number;
-    /**
-     * When the freeze was made, in seconds since 1970. Present for a frozen zone alone.
-     */
-    frozen_since?: number | null;
-    /**
-     * The id of the zone, the name of its directory under `zones/`.
-     */
-    id: string;
-    /**
-     * Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger,
-     * a statement of a freeze state, or history of a journal tied to it. A convert that keeps the
-     * id, or that moves another zone to it, is refused while it holds one, so a client asks for a
-     * new id first. `true` also where the look failed, did not end within 2 seconds, or found no
-     * free place, so it errs on the side of a new id. A change can land after the read, and the
-     * convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read
-     * yet, takes no convert at any id, whatever this says. History of a journal that no zone is
-     * tied to counts under every id, so then every id reads `true`. Present on
-     * `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out,
-     * because each look reads the ledger and the state root.
-     */
-    journal?: boolean;
-    /**
-     * What kind of zone it is.
-     */
-    kind: ZoneKind;
-    /**
-     * For the local root: whether the walk reads its copy now, and why not. The list gives
-     * `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its
-     * serial, and the withdraw of the walk.
-     */
-    local_root?: LocalRootField;
-    /**
-     * The id of the secondary catalog zone of this server that made the zone, the `member_of` of
-     * its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names
-     * the catalog zone that lists the zone, a key apart: a member can be in both.
-     */
-    made_by?: string;
-    /**
-     * What a member of a secondary catalog zone is to its catalog: its label, its groups, its
-     * profile, and the member settings that its own `zone.toml` writes. Present on
-     * `GET /api/zones/{id}` of a member alone.
-     */
-    member?: MemberRow;
-    /**
-     * The id of the catalog zone of this server that lists the zone, the `catalog` of its
-     * `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
-     * it still lists the zone.
-     */
-    member_of?: string;
-    /**
-     * The apex of the zone, with its final dot.
-     */
-    name: string;
-    /**
-     * The lifetime of a new NS set, one that the zone does not serve, where an add names none,
-     * with the key of `zone.toml` that sets it. Present for a primary zone on
-     * `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
-     * such key.
-     */
-    ns_ttl?: NsTtlRow;
-    /**
-     * The `query_from` that the `zone.toml` of a primary, a catalog or a secondary zone writes, as
-     * networks. Absent where it writes none, and then `[zones]` decides for a primary and a
-     * secondary, and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone.
-     */
-    query_from?: Array<string>;
-    /**
-     * Why the zone is not served as usual, in plain words. Present with `serving` alone.
-     */
-    reason?: string | null;
-    /**
-     * Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`,
-     * `false` where the file names none. Only such a zone reads the mark `;expires=` of its
-     * files, and in any other zone that text is a comment. Present for a primary zone on
-     * `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
-     * such key.
-     */
-    record_expiry?: boolean;
-    /**
-     * How many records the zone holds: the records that it serves, or for a zone turned off the
-     * records that it serves once it is turned on. Absent for a zone stopped for its journal,
-     * because the server keeps the name of such a zone alone until a start replays it, and for a
-     * secondary zone that holds no copy or that is stopped, as one whose copy expired is.
-     */
-    records?: number;
-    /**
-     * How many records `;off` lines turn off, counted as `records` is, and absent where it is.
-     */
-    records_off?: number;
-    /**
-     * What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of
-     * `server.toml`. Present for a primary, a catalog and a secondary zone on `GET
-     * /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it
-     * has none. Where it is absent, it says nothing of the rules of the zone: it does not mean
-     * that the zone takes those of `[zones]`.
-     */
-    replication?: ReplicationRow;
-    /**
-     * Where a secondary zone copies its records from, and where its copy and its tries stand.
-     * Present for a secondary zone on `GET /api/zones/{id}` alone, so the list stays small.
-     */
-    secondary?: SecondaryRow;
-    /**
-     * The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
-     * its own, and for a secondary zone that holds no copy yet.
-     */
-    serial?: number;
-    /**
-     * How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets
-     * it. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is
-     * not the serial number, which is `serial`.
-     */
-    serial_scheme?: SerialSchemeRow;
-    /**
-     * The last serial that the apex of the zone served, from its row in the serial witness. A
-     * zone of the apex never serves a serial behind it. The value is the last copy of the rows
-     * that the witness published, so a write in flight can leave it behind the row on the disk
-     * for a moment. It can be ahead of `serial`: the row is written before the zone serves its new
-     * serial, and a zone that the witness stops can hold a serial behind its row until its serial
-     * moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
-     * past the bound too, and absent for a secondary zone that holds no copy yet, whatever row
-     * stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under
-     * any id, counts from it.
-     */
-    served_serial?: number;
-    /**
-     * What the zone answers where it is not served as usual: turned off, stopped for its
-     * journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy
-     * expired. Absent where the zone answers from its records and takes the changes that its
-     * state says. It follows the stop that the server published: a copy whose deadline passed
-     * answers until its stop is published, a moment later.
-     */
-    serving?: ZoneState;
-    /**
-     * How the records of the zone change.
-     */
-    state: ZoneEdits;
-    /**
-     * Where the servers of a stub zone come from, and where its last refresh stands. Present for
-     * a stub zone on `GET /api/zones/{id}` alone, so the list stays small.
-     */
-    stub?: StubRow;
-    /**
-     * The cause of the stop, where the serial witness stops the zone: a code that a client reads
-     * in place of the words of `reason`. Absent for every other state and for every other stop.
-     */
-    witness_stop?: WitnessStopCode;
 };
 
 export type ReadAccountsData = {
@@ -11143,11 +11048,11 @@ export type ImportEntriesErrors = {
      */
     429: Problem;
     /**
-     * `blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
+     * `blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
      */
     500: Problem;
     /**
-     * The import ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Too many changes wait (`too-many-changes`), with nothing submitted. The ledger did not answer for the key in time (`ledger-unread`): an earlier try may have landed, so send it again with the same key. The change did not settle in time (`still-writing`): its outcome is not known, and the answer names the command, so send it again with the same key, or look for it in `GET /api/revisions`. Or the server is stopping (`stopping`), and nothing changed. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The import ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Too many changes wait (`too-many-changes`), with nothing submitted. The ledger did not answer for the key in time (`ledger-unread`): an earlier try may have landed, so send it again with the same key. The change did not settle in time (`still-writing`): its outcome is not known, and the answer names the command in `command`, so send it again with the same key, or look for it in `GET /api/revisions`. Or the server is stopping (`stopping`), and nothing changed. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -11452,7 +11357,7 @@ export type DeleteListFileErrors = {
      */
     408: Problem;
     /**
-     * The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`). A request with a key keeps its first refusal, so it goes again with a new key, or with none
+     * The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`, with that source in `source`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`, with the words of the first refusal alone). A request with a key keeps its first refusal, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -11468,11 +11373,11 @@ export type DeleteListFileErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command, its outcome is not known: send it again with the same key
+     * Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command in `command`, its outcome is not known: send it again with the same key, or look for the command in `GET /api/revisions`
      */
     500: Problem;
     /**
-     * The delete did not settle inside the write timeout (`still-writing`), with its command, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The delete did not settle inside the write timeout (`still-writing`), with its command in `command`, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -11605,7 +11510,7 @@ export type UploadErrors = {
      */
     408: Problem;
     /**
-     * The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands it and runs the pass that takes it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers
+     * The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands it and runs the pass that takes it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`, with that source in `source`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words alone, with no `source`, so send it again with a new key, or with none, to read its numbers
      */
     409: ListShrinks | Problem;
     /**
@@ -11621,11 +11526,11 @@ export type UploadErrors = {
      */
     429: Problem;
     /**
-     * The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
+     * The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
      */
     500: Problem;
     /**
-     * The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), with its command in `command`, so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12426,6 +12331,19 @@ export type LogsData = {
          * The most lines of the page, 1 to 1000. 200 by default.
          */
         limit?: number;
+        /**
+         * Keeps the lines of one part of the server: those whose target is this, or a target under it
+         * at `::`, such as `tadoru` for `tadoru::listeners`. Case counts. An empty source keeps every
+         * line.
+         */
+        source?: string;
+        /**
+         * Keeps the lines that hold this text. The text of a line is the whole line as the log wrote
+         * it and as `line` shows it, with its time, its level and its target, and in the JSON form of
+         * `log_format` with its escapes. The letters A to Z match in either case, and every other
+         * character only itself. An empty text keeps every line.
+         */
+        text?: string;
     };
     url: '/api/logs';
 };
@@ -14805,7 +14723,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`, a field of the read alone: its `[update]` table as the file writes it, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`: its `[update]` table as the file writes it, which `PATCH` writes by `update.allow` and the two keys of `update.aging`, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then
      */
     200: ZoneRow;
 };
@@ -14814,7 +14732,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, `{"key": [...]}` or both, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify`, `notify_key` and `transfer.allow`. `notify_key` names the TSIG key that signs the NOTIFY of the zone, and `null` takes it out, so the zone takes `zones.notify_key`. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{"from": [...]}` or `{"key": [...]}`. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each with `from`, `key` or `client_certificate`, one of them at least, such as `{"from": [...]}`, `{"key": [...]}` or a rule of pins alone, `{"client_certificate": [...]}`, and `encrypted` beside them to ask for TLS or QUIC, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A primary zone takes the rules of updates the same way: `update.allow` as a list of objects in the shape of `allow` of `update` in `GET /api/zones/{id}`, each with `names` and `types`, `from`, `key` or both, and `udp` where it is set, each key named once, written as `[[update.allow]]` blocks. A list that checks to the rules of the file is no change, and without an `idempotency-key` it spends no revision. `[]` and `null` take the blocks out, and an `[update]` header with nothing else under it goes with them, so the zone takes no update. `update.aging.no_refresh_interval` and `update.aging.refresh_interval` each take a time, such as `"7d"`, and `null` takes the key out, so the interval of 7 days applies. `update.aging` sent as `null` takes the table out whole. A zone with `[update.aging]` takes no update with no rule, so `[]` or `null` of `update.allow` alone is refused there with 422 and `setting` `update.allow`: send `{"update.allow": [], "update.aging": null}` to close it in one revision. A rule that the check refuses names its place, such as `update.allow[0].from`. The table `update` is not sent by its own name. A body that names one member twice in one object, or two names of one setting such as `update.allow` and `'update'.allow`, is refused with 400. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `primary_key`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify`, `notify_key` and `transfer.allow`. `notify_key` names the TSIG key that signs the NOTIFY of the zone, and `null` takes it out, so the zone takes `zones.notify_key`, and a member of a secondary catalog zone first the key of its profile or of `member` of its catalog. A secondary zone also takes `primary_key`, the TSIG key of its primaries, and `null` takes it out, so its checks and its transfers go unsigned and it takes a NOTIFY signed or not. A member of a secondary catalog zone takes `primary_key` in its own file too, and `null` there takes it out of the file, so the member takes the key of its first profile or of `member` of its catalog again, or none. It never takes the catalog's own key. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `primary_key` included, which signs its own copy, and `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{"from": [...]}` or `{"key": [...]}`, and `primary_key` and `notify_key`. A table sent whole that leaves out a `primary_key`, a `notify_key`, or a `transfer` with a rule of `key`, that the same table of the file holds, is refused with 422 and the place in `setting`, such as `member.primary_key` or `group[1].transfer`, where 1 is the place of the profile in the body: send the setting with its value to keep it, or as `null` to take it out. A profile is matched by its `name`, wherever it stands in the list. A profile that the list leaves out goes, a profile sent under another `name` is a new profile with the keys that it sends, and a sent `transfer` replaces the rules whole, a rule that keeps `from` and loses `key` included. `taken_out` is no key of a table, and a body that sends it is refused with 400. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -14845,7 +14763,7 @@ export type PatchData = {
 
 export type PatchErrors = {
     /**
-     * The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -15017,7 +14935,7 @@ export type CheckZoneData = {
 
 export type CheckZoneErrors = {
     /**
-     * The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
