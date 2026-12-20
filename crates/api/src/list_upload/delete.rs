@@ -130,7 +130,7 @@ fn without(blocking: &Blocking, id: &SourceId) -> Result<Payload, Problem> {
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the source would not be valid, such as a group of `clients.toml` that names it in `sources`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command in `command`, its outcome is not known: send it again with the same key, or look for the command in `GET /api/revisions`"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The delete did not settle inside the write timeout (`still-writing`), with its command, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The delete did not settle inside the write timeout (`still-writing`), with its command in `command`, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`)"),
     ),
 )]
 pub async fn delete_list_file(

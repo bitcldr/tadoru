@@ -175,6 +175,16 @@ pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str, act: Ac
     }
 }
 
+/// The `503 still-writing` of command `name`, whose write, or whose record of a refusal, had not
+/// settled by the deadline: the `503 still-writing` that every write route gives, here with
+/// `command` set, as [`unsettled`] sets it. Only the list routes call it.
+pub fn still_writing(name: &str) -> Problem {
+    Problem {
+        command: Some(Box::from(name)),
+        ..crate::routes::still_writing(name)
+    }
+}
+
 /// What the submit of the batch of an upload against revision `base` came to, sent as `sent`.
 pub fn applied(
     sent: Sent,

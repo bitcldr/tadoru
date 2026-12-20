@@ -60,8 +60,9 @@ pub struct Problem {
     pub source: Option<Box<str>>,
     /// The id of the command whose outcome is not known: on a `500` of `PUT` and
     /// `DELETE /api/blocking/sources/{id}/list` and of `POST /api/blocking/import` whose write, or
-    /// whose record of a refusal, did not end. Send it again with the same Idempotency-Key, or look
-    /// for this id in `GET /api/revisions`. Absent on every other answer.
+    /// whose record of a refusal, did not end, and on their `503 still-writing`. Send it again with
+    /// the same Idempotency-Key, or look for this id in `GET /api/revisions`. Absent on every other
+    /// answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>)]
     pub command: Option<Box<str>>,

@@ -330,6 +330,9 @@ async fn a_write_past_the_deadline_keeps_its_charge_until_it_lands() {
         "{}",
         refused.detail
     );
+    assert_eq!(refused.command.as_deref(), Some(id.to_string().as_str()));
+    let json = serde_json::to_value(&refused).unwrap();
+    assert_eq!(json["command"], id.to_string(), "{json}");
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(!budgets.large_free());
     release.send(()).unwrap();
@@ -340,6 +343,56 @@ async fn a_write_past_the_deadline_keeps_its_charge_until_it_lands() {
     }
     assert_eq!(current(&manager), base + 1);
     assert!(rows_of(&manager, &id));
+}
+
+/// The record of a keyed refusal that outlasts the deadline answers `503 still-writing` with the
+/// command of the key in `command` and in its words, and the refusal is recorded once it ends.
+/// Break: a `still-writing` with no `command`.
+#[tokio::test]
+async fn a_record_of_a_refusal_past_the_deadline_names_its_command() {
+    let (_dir, state, manager, _token) = crate::testing::served();
+    let identity = identity_of(&asked("a"), &ListText::new(String::from("slow.example\n")));
+    let keyed = headers(&[("idempotency-key", "slow-refusal")]);
+    let ana = caller();
+    let id = crate::routes::keyed_id(&keyed, &identity, &ana)
+        .unwrap()
+        .unwrap();
+    let (act, started, release) = hooks::hold();
+    hooks::on(Kind::Write, id.to_string(), act);
+    let request = Request {
+        state: &state,
+        headers: &keyed,
+        identity: &identity,
+        caller: &ana,
+        base: current(&manager),
+        deadline: Instant::now() + Duration::from_millis(300),
+        act: landing::Act::Upload,
+        summary: None,
+    };
+    let refused = match refuse(&request, "no", "the list holds no rule").await {
+        Err(Refusal::Problem(problem)) => problem,
+        other => panic!("a 503, and not {other:?}"),
+    };
+    assert_eq!(refused.kind, "/problems/still-writing");
+    assert_eq!(refused.command.as_deref(), Some(id.to_string().as_str()));
+    assert!(
+        refused.detail.contains(&id.to_string()),
+        "{}",
+        refused.detail
+    );
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(()).unwrap();
+    let looked = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(Err(problem)) =
+            landing::repeat(&manager, Some(id.clone()), later(), landing::Act::Upload).await
+            && problem.kind == "/problems/already-refused"
+        {
+            break;
+        }
+        assert!(Instant::now() < looked, "the refusal was never recorded");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// The record of a refusal: with no key nothing is recorded and the refusal stands. With a key it
