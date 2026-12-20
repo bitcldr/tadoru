@@ -500,9 +500,8 @@ async fn refused(request: &Request<'_>, refusal: Problem) -> Response {
     let detail = refusal.detail.clone();
     match write::refuse(request, refusal, &detail).await {
         Ok(landed) => answer(landed, None),
-        Err(landing::Refusal::Stands(refusal) | landing::Refusal::Problem(refusal)) => {
-            refusal.into_response()
-        }
+        Err(landing::Refusal::Stands(refusal)) => refusal.into_response(),
+        Err(landing::Refusal::Problem(problem)) => (*problem).into_response(),
     }
 }
 

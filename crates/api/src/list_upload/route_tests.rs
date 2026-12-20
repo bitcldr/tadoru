@@ -341,6 +341,8 @@ async fn each_refusal_is_its_document_and_a_key_keeps_it() {
             "{id}: {repeat}"
         );
         assert_eq!(repeat["detail"], answer["detail"], "{id}");
+        // The repeat keeps the words alone, so it names no other source.
+        assert!(repeat.get("source").is_none(), "{id}: {repeat}");
     }
     let (_, shared) = call(&server.router, put("a", "", &[], TWO)).await;
     assert_eq!(
@@ -353,6 +355,7 @@ async fn each_refusal_is_its_document_and_a_key_keeps_it() {
                        of another source. Upload it under another id, or change path of source b \
                        first",
             "file": "blocklists/a.txt",
+            "source": "b",
         })
     );
     let (_, unusable) = call(&server.router, put("fresh", "", &[], TWO)).await;

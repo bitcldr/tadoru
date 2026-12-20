@@ -130,8 +130,47 @@ fn a_file_that_another_source_reads_is_shared() {
                        of another source. Upload it under another id, or change path of source b \
                        first",
             "file": "blocklists/a.txt",
+            "source": "b",
         })
     );
+}
+
+/// The refusal of a shared file names the other source in `source`, for the upload and the delete,
+/// with the words of each act as they were. A source of the id that reads elsewhere names none.
+/// Breaks: no `source`; a `source` on `source-not-uploaded` too; the id of the request in `source`.
+#[test]
+fn a_shared_file_names_the_other_source_in_its_own_member() {
+    use crate::list_upload::owner::Act;
+    let shared = Unowned::Shared { by: id("reader") };
+    let upload = shared.problem(&id("taken"), Act::Upload);
+    assert_eq!(upload.source.as_deref(), Some("reader"));
+    assert_eq!(
+        upload.detail,
+        "source reader reads blocklists/taken.txt too, and an upload never changes the list of \
+         another source. Upload it under another id, or change path of source reader first"
+    );
+    let delete = shared.problem(&id("taken"), Act::Delete);
+    assert_eq!(delete.source.as_deref(), Some("reader"));
+    assert_eq!(
+        delete.detail,
+        "source reader reads blocklists/taken.txt too, and a delete never removes the list of \
+         another source. Change path of source reader first"
+    );
+    let elsewhere = Unowned::NotUploaded {
+        origin: Origin::Url(String::from("https://lists.example/a.txt")),
+    };
+    for act in [Act::Upload, Act::Delete] {
+        let problem = elsewhere.problem(&id("taken"), act);
+        assert_eq!(problem.kind, "/problems/source-not-uploaded");
+        assert_eq!(problem.source, None, "{act:?}");
+        assert!(
+            serde_json::to_value(&problem)
+                .unwrap()
+                .get("source")
+                .is_none(),
+            "{act:?}"
+        );
+    }
 }
 
 #[test]

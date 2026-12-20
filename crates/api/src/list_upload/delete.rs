@@ -126,7 +126,7 @@ fn without(blocking: &Blocking, id: &SourceId) -> Result<Payload, Problem> {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The id is not an id a source can have, or the revision names no source with it and holds no file at `blocklists/<id>.txt` (`not-found`)"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`). A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`, with that source in `source`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`, with the words of the first refusal alone). A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the source would not be valid, such as a group of `clients.toml` that names it in `sources`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command, its outcome is not known: send it again with the same key"),
@@ -211,7 +211,8 @@ async fn deleted(
             let detail = refusal.detail.clone();
             match write::refuse(&request, refusal, &detail).await {
                 Ok(landed) => Ok(landed),
-                Err(Refusal::Stands(problem) | Refusal::Problem(problem)) => Err(problem),
+                Err(Refusal::Stands(problem)) => Err(problem),
+                Err(Refusal::Problem(problem)) => Err(*problem),
             }
         }
     }

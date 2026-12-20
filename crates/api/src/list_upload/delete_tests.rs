@@ -345,6 +345,7 @@ async fn a_file_that_another_source_reads_is_refused_and_nothing_changes() {
     let (status, body) = call(&server.router, delete("taken", &key)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["type"], "/problems/list-shared", "{body}");
+    assert_eq!(body["source"], "reader", "{body}");
     assert!(
         body["detail"].as_str().unwrap().contains("source reader"),
         "{body}"
@@ -358,6 +359,7 @@ async fn a_file_that_another_source_reads_is_refused_and_nothing_changes() {
     let (status, again) = call(&server.router, delete("taken", &key)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
+    assert!(again.get("source").is_none(), "{again}");
     // Words that the delete built itself, which name no path, stay on the repeat.
     assert!(
         again["detail"]

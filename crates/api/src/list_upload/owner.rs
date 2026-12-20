@@ -68,7 +68,8 @@ pub fn owner_of<'a>(blocking: &'a Blocking, id: &SourceId) -> Result<Owner<'a>, 
 
 impl Unowned {
     /// The `409` of this refusal of `act` on source `id`, with `file` the place of its list. The
-    /// words of the upload are as they were before the delete came.
+    /// words of the upload are as they were before the delete came. A list that another source
+    /// reads names that source in `source` too, so a client reads no id from the words.
     pub fn problem(&self, id: &SourceId, act: Act) -> Problem {
         let place = place_of(id);
         let problem = match self {
@@ -118,8 +119,13 @@ impl Unowned {
                 },
             ),
         };
+        let source = match self {
+            Self::Shared { by } => Some(Box::from(by.as_str())),
+            Self::NotUploaded { .. } => None,
+        };
         Problem {
             file: Some(place.display().to_string()),
+            source,
             ..problem
         }
     }

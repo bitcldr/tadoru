@@ -205,8 +205,9 @@ pub enum Refusal<R> {
     /// that a gate refuses.
     Stands(R),
     /// The write path answers otherwise: the `409` of a moved base, a stale `If-Match`, or a
-    /// failure of the write path.
-    Problem(Problem),
+    /// failure of the write path. Boxed, as `R` can be a type of no size and clippy refuses an
+    /// enum whose variants differ by more than 200 bytes.
+    Problem(Box<Problem>),
 }
 
 /// What the record of `refusal` against revision `base` came to ([`ConfigManager::refuse_on`]):
@@ -221,8 +222,8 @@ pub fn refused<R>(
     match result {
         Ok(()) => Err(Refusal::Stands(refusal)),
         Err(CommandError::AlreadyApplied(first)) => Ok(Landed::Repeat(Repeated { first })),
-        Err(CommandError::Moved { .. }) => Err(Refusal::Problem(moved(base, act))),
-        Err(error) => Err(Refusal::Problem(Problem::from(&error))),
+        Err(CommandError::Moved { .. }) => Err(Refusal::Problem(Box::new(moved(base, act)))),
+        Err(error) => Err(Refusal::Problem(Box::new(Problem::from(&error)))),
     }
 }
 

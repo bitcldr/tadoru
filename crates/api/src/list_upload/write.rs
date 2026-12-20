@@ -315,9 +315,10 @@ pub async fn refuse<R>(
         act,
         summary,
     } = *request;
-    let against = crate::entity_tag::against(headers).map_err(Refusal::Problem)?;
+    let against = crate::entity_tag::against(headers)
+        .map_err(|problem| Refusal::Problem(Box::new(problem)))?;
     let keyed = crate::routes::keyed_id(headers, identity, caller)
-        .map_err(Refusal::Problem)?
+        .map_err(|problem| Refusal::Problem(Box::new(problem)))?
         .map(|id| Command {
             id,
             origin: config::ChangeOrigin::Api {
@@ -327,10 +328,12 @@ pub async fn refuse<R>(
             payload: identity.clone(),
         });
     if Instant::now() >= deadline {
-        return Err(Refusal::Problem(crate::routes::out_of_time()));
+        return Err(Refusal::Problem(Box::new(crate::routes::out_of_time())));
     }
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
-        return Err(Refusal::Problem(crate::routes::too_many_changes()));
+        return Err(Refusal::Problem(
+            Box::new(crate::routes::too_many_changes()),
+        ));
     };
     let config = Arc::clone(&state.config);
     let detail = String::from(detail);
@@ -353,15 +356,15 @@ pub async fn refuse<R>(
         )
     });
     match tokio::time::timeout_at(deadline, recording).await {
-        Err(_) => Err(Refusal::Problem(match named {
+        Err(_) => Err(Refusal::Problem(Box::new(match named {
             Some(name) => crate::routes::still_writing(&name),
             None => crate::routes::out_of_time(),
-        })),
+        }))),
         Ok(Ok(result)) => landing::refused(result, refusal, base, act),
-        Ok(Err(error)) => Err(Refusal::Problem(match &named {
+        Ok(Err(error)) => Err(Refusal::Problem(Box::new(match &named {
             Some(name) => landing::unsettled(&error, "the record of the refusal", name, act),
             None => landing::unjoined(&error, "the record of the refusal", act),
-        })),
+        }))),
     }
 }
 
