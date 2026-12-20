@@ -15,7 +15,7 @@
 # exact pin, unlocked, because another platform has no entry in the lock. Refresh the lock after a
 # change of any pin with `mise lock -p linux-x64,macos-arm64`.
 [tools]
-node = "26.14.0"
+node = "26.15.0"
 pnpm = "12.14.0"
 zig = "0.17.0"
 "aqua:rust-cross/cargo-zigbuild" = "0.24.0"
