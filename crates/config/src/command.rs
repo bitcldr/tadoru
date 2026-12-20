@@ -435,6 +435,7 @@ mod telemetry_place;
 pub mod view;
 mod witness;
 mod zone_files;
+pub use crate::command::journal::book::ChannelTurn;
 pub use crate::command::journal::expiry_sweep::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
@@ -2233,15 +2234,26 @@ impl ConfigManager {
                     snapshot.zones = Arc::new(listed.zones);
                     emptied = listed.emptied;
                 }
+                // A try whose zone this generation asks its primaries another way, or holds no
+                // more, stops at its next send, before the query path takes the generation.
+                let publishing = crate::command::journal::book::Publishing::start(
+                    tried.locked().zone_book(),
+                    self.live.as_deref(),
+                    &snapshot,
+                );
                 match (&self.commit, &self.live) {
                     (commit, Some(live)) => {
                         live.publish_after(snapshot.clone(), |snapshot| {
+                            publishing.enter();
                             if let Some(commit) = commit {
                                 commit.commit(snapshot);
                             }
                         });
                     }
-                    (Some(commit), None) => commit.commit(&snapshot),
+                    (Some(commit), None) => {
+                        publishing.enter();
+                        commit.commit(&snapshot);
+                    }
                     (None, None) => {}
                 }
                 // The lists that started empty, now that the generation serves.
@@ -2254,6 +2266,7 @@ impl ConfigManager {
                 // publish, and a missing journal of a zone still served made again at zero. The
                 // stops and the reasons at the files go the same way.
                 tried.locked().forget_gone_zones(&snapshot);
+                publishing.done();
                 self.note_quiet_zones(before.as_deref(), &snapshot);
                 self.heads
                     .lock()
@@ -3989,6 +4002,10 @@ fn validate(
     let (stubs, stub_rules) =
         crate::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
     let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
+    let encrypted_secondaries = std::sync::Arc::new(crate::zones::encrypted_secondaries_in(
+        &roots.config.path,
+        &zone_parts,
+    )?);
     let secondary_catalogs = crate::zones::secondary_catalogs_in(&roots.config.path, &zone_parts)?;
     let local_root = copies::root::root_part(&zone_parts);
     let catalogs =
@@ -4019,6 +4036,7 @@ fn validate(
         stubs: std::sync::Arc::new(stubs),
         stub_rules,
         secondaries,
+        encrypted_secondaries,
         catalogs,
         secondary_catalogs,
         salted,

@@ -29,6 +29,10 @@ mod catalog;
 mod catalog_reset;
 mod deadline;
 mod downstream;
+// These tests count the transfers of a zone through a helper of the fake primary that a build with
+// debug assertions alone holds.
+#[cfg(debug_assertions)]
+mod encrypted;
 #[cfg(debug_assertions)]
 mod flows;
 mod metrics;

@@ -186,6 +186,8 @@ pub(super) fn local_root_of(
         notify_key,
         notify_from,
         primary_key,
+        primary_pins,
+        primary_client_certificate,
         // The clamps of a secondary, refused through `written_bounds`.
         min_refresh: _,
         max_refresh: _,
@@ -255,6 +257,22 @@ pub(super) fn local_root_of(
             "is a key of a secondary zone, and a local root takes no NOTIFY and asks its sources \
              with no key. Delete it",
         ));
+    }
+    for (key, set) in [
+        ("primary_pins", primary_pins.is_some()),
+        (
+            "primary_client_certificate",
+            primary_client_certificate.is_some(),
+        ),
+    ] {
+        if set {
+            return Err(ConfigError::invalid(
+                meta,
+                key,
+                "is a key of a secondary zone, and a local root asks its sources over plain DNS. \
+                 Delete it",
+            ));
+        }
     }
     if zonemd.is_some() {
         return Err(ConfigError::invalid(

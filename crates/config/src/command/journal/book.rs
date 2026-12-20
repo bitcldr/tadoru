@@ -74,7 +74,45 @@ struct Generations {
     /// moved since. So a try never crosses a change of the key, also one that goes from a key to
     /// another and back, which leaves the name the same.
     turns: std::collections::HashMap<zone::ZoneId, u64>,
+    /// The encrypted primaries of each secondary zone of the last revision noted, `None` for plain
+    /// ones.
+    channels: std::collections::HashMap<zone::ZoneId, Option<crate::zones::EncryptedPrimaries>>,
+    /// The channel turn of each secondary zone: a value that moves at each revision that changes
+    /// how the zone asks its primaries, plain or encrypted with other entries, pins or client
+    /// certificate, and 0 where no noted revision did. A try takes the turn and its cell when it
+    /// starts. The gate of each of its sends compares the cell with the turn, and the lock refuses
+    /// its load and its check where the turn moved, also over a switch and a switch back. Each move
+    /// takes a value that no turn held before ([`Generations::fresh_turn`]), and the cell of a zone
+    /// that leaves moves before it goes, so a try that holds it never matches again.
+    channel_turns: std::collections::HashMap<zone::ZoneId, ChannelTurn>,
+    /// The last value that a channel turn took.
+    last_turn: u64,
+    /// The zones whose turn a publish moved before its activation, until the note after it. A
+    /// publish that unwinds inside its activation leaves them here: the query path may serve the
+    /// new revision while `Live` still holds the one before, so each try of them gets a turn that
+    /// no cell holds until a later note says which revision serves.
+    unsettled: std::collections::HashSet<zone::ZoneId>,
 }
+
+/// The channel turn of one secondary zone, shared with each try that read it: the note of a
+/// revision stores the new turn, and a try reads it with no lock of the applier.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelTurn(Arc<std::sync::atomic::AtomicU64>);
+
+impl ChannelTurn {
+    /// The turn in force now.
+    pub fn now(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn set(&self, turn: u64) {
+        self.0.store(turn, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The turn of a try that the revision in force makes encrypted: no cell ever holds it, so each
+/// send of the try fails its gate.
+pub(in crate::command) const REVOKED: u64 = u64::MAX;
 
 impl Generations {
     /// Note the generation of each secondary zone of `snapshot`: a zone held at the same apex keeps
@@ -83,6 +121,7 @@ impl Generations {
     fn note(&mut self, snapshot: &crate::live::Snapshot) {
         self.written = true;
         self.note_keys(snapshot);
+        self.note_channels(snapshot);
         self.held.retain(|id, _| snapshot.secondaries.contains(id));
         for id in snapshot.secondaries.iter() {
             let Some(apex) = apex_in(snapshot, id) else {
@@ -129,6 +168,144 @@ impl Generations {
                 self.turns.insert(id.clone(), snapshot.revision);
             }
             self.keys.insert(id.clone(), now);
+        }
+    }
+
+    /// Note how each secondary zone of `snapshot` asks its primaries, and move the channel turn
+    /// ([`Generations::channel_turns`]) of each zone whose channel the revision changes. A zone
+    /// noted for the first time keeps the turn 0. The cell of a zone that leaves moves, then goes,
+    /// so a zone made again at the id takes a cell of its own, and a try of the zone before matches
+    /// none.
+    fn note_channels(&mut self, snapshot: &crate::live::Snapshot) {
+        self.revoke_channels(snapshot);
+        self.unsettled.clear();
+        self.channels
+            .retain(|id, _| snapshot.secondaries.contains(id));
+        self.channel_turns
+            .retain(|id, _| snapshot.secondaries.contains(id));
+        for id in snapshot.secondaries.iter() {
+            let now = snapshot.encrypted_secondaries.get(id).cloned();
+            self.channel_turns.entry(id.clone()).or_default();
+            self.channels.insert(id.clone(), now);
+        }
+    }
+
+    /// Move the channel turn of each zone noted whose channel `snapshot` changes, or which
+    /// `snapshot` holds as no secondary, and keep the notes. It runs before the query path takes
+    /// `snapshot`, so no send of a try of the revision before passes its gate once the publish
+    /// starts. It runs again at the note after the publish, in the same hold of the lock of the
+    /// applier, so no try reads a turn between the two moves. The notes change only at that note:
+    /// where the publish never comes, the next revision still compares with the revision in force.
+    /// Gives each zone moved, with its cell and the turn before the move.
+    fn revoke_channels(&mut self, snapshot: &crate::live::Snapshot) -> Vec<Moved> {
+        let moved: Vec<(zone::ZoneId, ChannelTurn)> = self
+            .channel_turns
+            .iter()
+            .filter(|(id, _)| {
+                !snapshot.secondaries.contains(id)
+                    || self.channels.get(*id).is_some_and(|before| {
+                        before.as_ref() != snapshot.encrypted_secondaries.get(id)
+                    })
+            })
+            .map(|(id, cell)| (id.clone(), cell.clone()))
+            .collect();
+        let mut out = Vec::with_capacity(moved.len());
+        for (id, cell) in moved {
+            let (before, turn) = (cell.now(), self.fresh_turn());
+            cell.set(turn);
+            let unsettled = self.unsettled.contains(&id);
+            out.push(Moved {
+                id,
+                cell,
+                before,
+                turn,
+                unsettled,
+            });
+        }
+        out
+    }
+
+    /// Put back the turns of `moved`, a publish that never reached the query path. A zone that this
+    /// publish marked unsettled is settled again: the revision in force is still the one that its
+    /// tries read. A zone that an earlier publish left unsettled stays so, as the query path can
+    /// still serve that publish.
+    fn restore_channels(&mut self, moved: &[Moved]) {
+        for moved in moved {
+            if moved.cell.now() == moved.turn {
+                moved.cell.set(moved.before);
+            }
+            if !moved.unsettled {
+                self.unsettled.remove(&moved.id);
+            }
+        }
+    }
+
+    /// A value that no channel turn held before, counted from 1.
+    fn fresh_turn(&mut self) -> u64 {
+        self.last_turn += 1;
+        self.last_turn
+    }
+}
+
+/// The move of the channel turn of one zone before a publish: the zone, its cell, the turn before
+/// the move, the turn that the move gave, and whether an earlier publish had left the zone
+/// unsettled.
+pub(in crate::command) struct Moved {
+    id: zone::ZoneId,
+    cell: ChannelTurn,
+    before: u64,
+    turn: u64,
+    unsettled: bool,
+}
+
+/// A publish of `revision` after [`ZoneBook::revoke_channels`]: dropped before [`Publishing::done`],
+/// as by a commit hook that panics, it ends the publish with [`ZoneBook::publish_unwound`].
+pub(in crate::command) struct Publishing<'a> {
+    book: &'a ZoneBook,
+    live: Option<&'a crate::Live>,
+    revision: u64,
+    moved: Vec<Moved>,
+    /// Whether the activation started: the commit that gives the revision to the query path.
+    entered: std::cell::Cell<bool>,
+    done: bool,
+}
+
+impl<'a> Publishing<'a> {
+    /// Move the turns of `snapshot` before its activation ([`ZoneBook::revoke_channels`]), and
+    /// watch its publish to `live`.
+    pub(in crate::command) fn start(
+        book: &'a ZoneBook,
+        live: Option<&'a crate::Live>,
+        snapshot: &crate::live::Snapshot,
+    ) -> Self {
+        let in_force = live.map(crate::Live::snapshot);
+        let moved = book.revoke_channels(snapshot, in_force.as_deref());
+        Self {
+            book,
+            live,
+            revision: snapshot.revision,
+            moved,
+            entered: std::cell::Cell::new(false),
+            done: false,
+        }
+    }
+
+    /// The activation starts: from here the query path may take the revision.
+    pub(in crate::command) fn enter(&self) {
+        self.entered.set(true);
+    }
+
+    /// The publish ended, and its note ran.
+    pub(in crate::command) fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Publishing<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.book
+                .publish_unwound(self.live, (self.revision, &self.moved), self.entered.get());
         }
     }
 }
@@ -363,6 +540,82 @@ impl ZoneBook {
             generations.note(published);
         }
         generations.turns.get(id).copied().unwrap_or(0)
+    }
+
+    /// The channel turn of the secondary zone `id` in `published`, the revision in force under the
+    /// lock of the applier, with its cell. It seeds the notes from `published` where no revision
+    /// noted them since the start, as [`ZoneBook::generation_of`] does.
+    pub(in crate::command) fn channel_turn_of(
+        &self,
+        published: &crate::live::Snapshot,
+        id: &zone::ZoneId,
+    ) -> (u64, ChannelTurn) {
+        let mut generations = self.generations_held();
+        if !generations.written {
+            generations.note(published);
+        }
+        let cell = generations
+            .channel_turns
+            .entry(id.clone())
+            .or_default()
+            .clone();
+        (cell.now(), cell)
+    }
+
+    /// Move the channel turn of each secondary zone whose channel `snapshot`, a revision about to
+    /// be published, changes, or which it holds no more ([`Generations::revoke_channels`]), before
+    /// the query path takes it. The zones moved are unsettled until the note after the publish.
+    /// Where no revision was noted since the start, the notes are seeded first from `in_force`, the
+    /// revision that `Live` holds, as [`ZoneBook::channel_turn_of`] seeds them. So a publish that
+    /// unwinds before any read still leaves its zones unsettled.
+    pub(in crate::command) fn revoke_channels(
+        &self,
+        snapshot: &crate::live::Snapshot,
+        in_force: Option<&crate::live::Snapshot>,
+    ) -> Vec<Moved> {
+        let mut generations = self.generations_held();
+        if !generations.written {
+            let Some(in_force) = in_force else {
+                return Vec::new();
+            };
+            generations.note(in_force);
+        }
+        let moved = generations.revoke_channels(snapshot);
+        generations
+            .unsettled
+            .extend(moved.iter().map(|moved| moved.id.clone()));
+        moved
+    }
+
+    /// The end of a publish of `revision` that unwound after [`ZoneBook::revoke_channels`] moved
+    /// `moved`:
+    ///
+    /// - Where `live` holds the revision, it serves, and its note runs as after a publish: the
+    ///   generations, the keys and the channels of its secondaries.
+    /// - Where the activation never `entered`, the query path never took the revision, so the one
+    ///   in force still serves: the turns go back, and a try of it sends again.
+    /// - Else the query path may serve either revision, so the zones moved stay unsettled, and
+    ///   each try of them gets a turn that no cell holds until a later note.
+    pub(in crate::command) fn publish_unwound(
+        &self,
+        live: Option<&crate::Live>,
+        (revision, moved): (u64, &[Moved]),
+        entered: bool,
+    ) {
+        let published = live.map(crate::Live::snapshot);
+        match published {
+            Some(published) if published.revision == revision => {
+                self.generations_held().note(&published);
+            }
+            _ if !entered => self.generations_held().restore_channels(moved),
+            _ => {}
+        }
+    }
+
+    /// Whether a publish that unwound left the secondary zone `id` unsettled
+    /// ([`Generations::unsettled`]).
+    pub(in crate::command) fn channel_unsettled(&self, id: &zone::ZoneId) -> bool {
+        self.generations_held().unsettled.contains(id)
     }
 
     /// Give the secondary zone `id` at `apex` the generation `revision`, a revision just

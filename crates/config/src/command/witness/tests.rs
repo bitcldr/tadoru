@@ -1042,6 +1042,7 @@ mod commands;
 mod converts;
 mod copies;
 mod copy_cells;
+mod copy_channel;
 mod copy_checks;
 #[cfg(debug_assertions)]
 mod copy_commands;

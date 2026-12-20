@@ -1384,6 +1384,16 @@ pub struct Zone {
     /// secondary catalog zone. A member of a secondary catalog zone that names none takes the key
     /// of its first profile or of `[member]`, never the catalog's own.
     pub primary_key: Option<String>,
+    /// The pins of the keys of the encrypted primaries of a secondary: 1 to 8, each the SHA-256 of
+    /// the SubjectPublicKeyInfo of a certificate, in padded standard base64, each once. With them,
+    /// a primary passes where the key of its certificate matches a pin, with no check of its chain,
+    /// its name or its dates. On a secondary whose `primaries` are `tls://` or `quic://` entries
+    /// alone.
+    pub primary_pins: Option<Vec<String>>,
+    /// Whether the secondary shows the client identity of transfers of this node to its primaries,
+    /// for mutual TLS. Off unless set. On a secondary whose `primaries` are `tls://` or `quic://`
+    /// entries alone, which also refuses `false` on plain primaries.
+    pub primary_client_certificate: Option<bool>,
     /// The least time between two checks of the serial of a secondary, in seconds, in place of
     /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
     /// 2147483647. On a secondary or a secondary catalog zone alone.
@@ -1905,6 +1915,10 @@ mod tests {
             notify_key: Some(String::from("notify.example.com")),
             notify_from: Some(vec![String::from("10.0.0.0/24")]),
             primary_key: Some(String::from("xfr.example.com")),
+            primary_pins: Some(vec![String::from(
+                "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=",
+            )]),
+            primary_client_certificate: Some(false),
             min_refresh: Some(300),
             max_refresh: Some(86400),
             min_retry: Some(60),
@@ -2090,7 +2104,34 @@ mod tests {
                     zone::catalog::Epoch::default().value(),
                 ))),
             ),
+            (
+                String::from("primary_client_certificate"),
+                value(toml::Value::Boolean(encrypted_shows_certificate())),
+            ),
         ]
+    }
+
+    /// Whether a secondary with an encrypted primary that leaves `primary_client_certificate` out
+    /// shows the client identity: the default of the key.
+    fn encrypted_shows_certificate() -> bool {
+        let secondary = crate::zones::validate_meta(
+            &Zone {
+                name: Some(String::from("corp.example")),
+                kind: Some(String::from(crate::zones::SECONDARY)),
+                primaries: Some(vec![String::from("tls://192.0.2.53")]),
+                ..Zone::default()
+            },
+            std::path::Path::new("zone.toml"),
+        )
+        .unwrap();
+        let crate::zones::ZoneKind::Secondary(secondary) = secondary.kind() else {
+            panic!("a secondary reads as a secondary");
+        };
+        secondary
+            .channel()
+            .encrypted()
+            .expect("an encrypted primary")
+            .shows_client_certificate()
     }
 
     /// The two defaults a `[[source]]` has, read out of a source that sets neither.

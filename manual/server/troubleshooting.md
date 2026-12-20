@@ -930,6 +930,25 @@ A copy at the same serial with other records is a limit. A secondary of this ser
 old records at that serial keeps them, because its serial does not move. Make the primary move its
 serial past the old one, and the next transfer replaces those records.
 
+## A secondary over TLS or QUIC
+
+A secondary whose `primaries` are `tls://` or `quic://` entries takes no copy in this build yet
+([A secondary over TLS or QUIC](configuration.md#a-secondary-over-tls-or-quic)). Each try ends at
+once, and nothing goes to the primaries. The copy that the zone holds serves until it expires.
+`last_try` of `GET /api/zones/{id}` says:
+
+```
+tls-unserved: the primaries of the zone are encrypted, and this build takes no copy over TLS or QUIC yet, so the try sent nothing
+```
+
+A revision that changes how a secondary asks its primaries, such as from a plain address to
+`tls://` at the same address, stops a try that runs under the revision before. The try sends no
+more query, and `last_try` says `the revision in force no longer asks this primary over plain DNS,
+so nothing more went out`. A check or a copy that the try got before the revision changes nothing,
+and `last_try` says `a revision changed the transport of the primaries of the zone after the try
+started, so the try changes nothing: no copy loads and no deadline moves`. A new try starts at once
+under the revision in force.
+
 ## A zone of yours at `localhost`
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any

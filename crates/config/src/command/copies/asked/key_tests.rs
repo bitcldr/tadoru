@@ -31,6 +31,7 @@ fn ask(key: Option<&str>) -> CopyAsk {
         holds: Box::new(|| AskHolds::Holds),
         key: key.map(|key| dns_proto::Name::from_text(key).expect("a name")),
         key_turn: 7,
+        channel_turn: 0,
     }
 }
 

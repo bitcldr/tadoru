@@ -3220,7 +3220,7 @@ kind = "primary"
 | `name`              |                | A domain name. The root for a local root alone               | What this zone answers for. Required           |
 | `kind`              | `"primary"`    | `primary`, `stub`, `secondary`, `catalog`, `local_root` or `secondary_catalog` | Where the records are |
 | `enabled`           | `true`         | `true` or `false`                                            | Whether the zone is served                     |
-| `primaries`         |                | 1 to 8 addresses, 16 for a local root, port 53 when left out | Where a stub, a secondary, a secondary catalog zone or a local root asks |
+| `primaries`         |                | 1 to 8 addresses, 16 for a local root, port 53 when left out. A secondary also takes `tls://` and `quic://` entries | Where a stub, a secondary, a secondary catalog zone or a local root asks |
 | `dnssec`            | `"validate"`   | `validate` or `insecure`                                     | Whether the answers under a stub are validated |
 | `rebind_protection` | `true`         | `true` or `false`                                            | Whether a stub refuses private addresses       |
 | `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                                      | The lifetime of a record that the API adds     |
@@ -3230,6 +3230,8 @@ kind = "primary"
 | `query_from`        | From `[zones]` | Up to 64 entries                                             | The networks whose clients get answers here    |
 | `notify_from`       | From `[zones]` | Up to 64 entries                                             | Who, beside the primaries, can notify the copy |
 | `primary_key`       |                | The name of a TSIG key                                       | The key of the primaries of a secondary        |
+| `primary_pins`      |                | 1 to 8 pins, each 44 characters of base64                    | The keys that the encrypted primaries of a secondary may show |
+| `primary_client_certificate` | `false` | `true` or `false`                                         | Whether a secondary shows the client identity of this node to its encrypted primaries |
 | `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                                     | The least time between two checks of the copy  |
 | `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds                          | The most time between two checks of the copy   |
 | `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                                     | The least wait after a failed check            |
@@ -3473,6 +3475,65 @@ primary_key = "xfr.corp.example"
   nothing.
 - `DELETE /api/tsig-keys/{name}` refuses a key that a `primary_key` names, with `409
   tsig-key-in-use`.
+
+### A secondary over TLS or QUIC
+
+A secondary can take its copy over DNS over TLS or DNS over QUIC alone, as RFC 9103 describes.
+Then no check of the serial and no transfer of the zone travels in clear text. Write each entry of
+`primaries` with the scheme `tls://` or `quic://`:
+
+```toml
+# zones/corp-example/zone.toml: a copy of corp.example over TLS
+name = "corp.example"
+kind = "secondary"
+primaries = [
+  "tls://ns1.corp.example (10.0.0.53)",       # the certificate holds ns1.corp.example
+  "quic://ns2.corp.example:8853 (10.0.0.54)", # DoQ on another port
+]
+primary_client_certificate = true             # show the client identity of this node
+
+# zones/lab-example/zone.toml: a primary with a certificate that signs itself
+name = "lab.example"
+kind = "secondary"
+primaries = ["tls://192.0.2.53"]
+primary_pins = ["mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="]
+```
+
+- `tls://NAME (ADDRESS)` and `quic://NAME (ADDRESS)` name the host that the certificate of the
+  primary holds, and the one address to connect to. The server never looks a primary up. A port
+  can follow the name, and the port is 853 where the entry names none.
+- `tls://ADDRESS` and `quic://ADDRESS` name the address alone, with a port where it is not 853. An
+  IPv6 address goes in brackets where a port follows, such as `tls://[2001:db8::53]:8853`. The
+  certificate must then list that address, or a pin must match.
+- One entry is one primary, with one address. The limit of 8 entries holds.
+- Port 53 carries plain DNS, so it is refused for both schemes. The wildcard address is refused. A
+  link-local IPv6 address is refused too, because an encrypted entry carries no number of a link.
+- A list that mixes plain and encrypted entries is refused. A plain primary in the list would turn
+  every failure of the others into a plain transfer.
+- The addresses of the entries count as primaries for NOTIFY, so a NOTIFY over UDP from 10.0.0.53
+  starts a try of the zone.
+
+`primary_pins` holds 1 to 8 pins, each the SHA-256 of the SubjectPublicKeyInfo of a certificate in
+padded standard base64, as `openssl x509 -pubkey -noout -in primary.pem | openssl pkey -pubin
+-outform der | openssl dgst -sha256 -binary | base64` prints it. With pins, a primary passes where
+the key of its certificate matches one of them, and the check reads no chain, no name and no
+date. So pins fit a primary whose certificate signs itself, such as this server with
+`tls_self_signed = true`. Write the pin of a backup key beside the pin in use. Without pins, the
+certificate of the primary must chain to a root of the trust store of this machine, and hold the
+name or the address of the entry.
+
+`primary_client_certificate = true` shows the client identity of transfers of this node to the
+primaries, for a primary that asks for a client certificate (mutual TLS). Both keys apply to every
+primary of the zone, as `primary_key` does, and both need encrypted primaries. On a zone with plain
+primaries they are refused, `primary_client_certificate = false` included. A member of a secondary
+catalog zone that writes no `primaries` takes the plain primaries of its catalog in this build, so
+it refuses both keys. A secondary catalog zone, a primary, a stub, a catalog zone and a local root
+refuse both keys and the encrypted entries.
+
+In this build a secondary with encrypted primaries checks and transfers nothing yet. Each try ends
+at once with `tls-unserved` in `last_try`, and nothing goes to the primaries. The copy that the zone
+holds serves until it expires. A revision that makes a zone encrypted while a plain try runs stops
+that try: no later query of the try goes out, and its result changes nothing.
 
 ### ZONEMD of a secondary
 

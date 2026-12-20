@@ -19,6 +19,7 @@ use zone_store::secondary_copies::Checked;
 use super::{
     CheckDone, CheckRefused, Committed, CopyLoad, CopyLoaded, Ended, HeldCopy, LoadRefused,
 };
+use crate::command::journal::book::ChannelTurn;
 use crate::command::{Locked, ZonesHandle};
 use crate::live::Snapshot;
 
@@ -52,6 +53,11 @@ pub struct CopyAsk {
     /// The lock refuses a try whose turn moved since, as [`LoadRefused::KeyChanged`]: a revision
     /// changed the key, also to another and back, or turned the zone off or on with a key.
     pub key_turn: u64,
+    /// The channel turn of the zone that the try read when it started
+    /// ([`SecondaryBook::channel_turn`]). The lock refuses a try whose turn moved since, as
+    /// [`LoadRefused::ChannelChanged`]: a revision changed how the zone asks its primaries, also to
+    /// TLS and back.
+    pub channel_turn: u64,
 }
 
 impl std::fmt::Debug for CopyAsk {
@@ -79,6 +85,15 @@ impl CopyAsk {
                 tried: self.key.clone(),
                 in_force: secondary.primary_key().cloned(),
             }),
+        }
+    }
+
+    /// The refusal where `turn`, the channel turn of the zone in force, is not the one that the try
+    /// read: a plain try that a switch to TLS or QUIC crossed never loads and moves no deadline.
+    pub(super) fn channel_refusal(&self, turn: u64) -> Result<(), LoadRefused> {
+        match turn == self.channel_turn {
+            true => Ok(()),
+            false => Err(LoadRefused::ChannelChanged),
         }
     }
 
@@ -122,6 +137,15 @@ pub struct SecondaryBook {
     /// off or on with a key, and 0 where none did since the start. A try carries it in its
     /// [`CopyAsk::key_turn`], and a change of it starts a try at once.
     pub key_turn: u64,
+    /// The channel turn of the zone: a value that moves at each revision that changes how it asks
+    /// its primaries, and 0 where none did since the start. A try carries it in its
+    /// [`CopyAsk::channel_turn`], and a change of it starts a try at once. Where the revision in
+    /// force makes the zone encrypted, a turn that no cell holds, so no send of the try passes its
+    /// gate, whatever the revision that the caller follows.
+    pub channel_turn: u64,
+    /// The cell of the channel turn, which each later revision moves, for the gate of each send of
+    /// a try ([`ChannelTurn::now`]).
+    pub channel_cell: ChannelTurn,
 }
 
 /// A check of the copy that worked, as the task asks for it: the serial that the primary holds,
@@ -150,6 +174,16 @@ impl ZonesHandle<'_> {
         let published = self.manager.live.as_ref()?.snapshot();
         let (apex, generation) = locked.zone_book().generation_of(&published, id)?;
         let followed = super::served_zone(snapshot, id)?.apex();
+        let (turn, channel_cell) = locked.zone_book().channel_turn_of(&published, id);
+        // A zone that the revision in force makes encrypted takes no plain send, whatever the
+        // revision that the caller follows says, and nor does a zone that a publish which
+        // unwound left unsettled: its try gets a turn that no cell holds.
+        let denied = published.encrypted_secondaries.contains(id)
+            || locked.zone_book().channel_unsettled(id);
+        let channel_turn = match denied {
+            true => crate::command::journal::book::REVOKED,
+            false => turn,
+        };
         if !followed.wire().eq_ignore_ascii_case(apex.wire()) {
             return None;
         }
@@ -157,6 +191,8 @@ impl ZonesHandle<'_> {
             copy: locked.held_copy(id),
             generation,
             key_turn: locked.zone_book().key_turn_of(&published, id),
+            channel_turn,
+            channel_cell,
         })
     }
 

@@ -399,6 +399,7 @@ fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
         zonemd: config::zones::ZonemdPolicy::Off,
         catalog: false,
         key: None,
+        encrypted: false,
     }
 }
 

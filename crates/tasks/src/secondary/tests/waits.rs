@@ -99,10 +99,11 @@ async fn a_zone_off_that_leaves_and_comes_back_unseen_loses_its_files() {
 }
 
 /// A delete and a remake at the same id, apex and primary, both before the task reads, give the
-/// zone another generation in the applier. The first transfer of the zone, with no copy before, is
-/// held across both, and the task is held before it reads, so the incarnation of the try is still
-/// the one in force. The lock refuses the load of the old try for its generation: the applier
-/// holds no copy and the disk none. Break: a lock that compares no generation.
+/// zone another generation in the applier. The first transfer of the zone, with no copy before,
+/// ends and is held before its load across both, and the task is held before it reads, so the
+/// incarnation of the try is still the one in force. A load sends nothing, so the gate of the
+/// channel does not stop it. The lock refuses the load of the old try for its generation: the
+/// applier holds no copy and the disk none. Break: a lock that compares no generation.
 #[tokio::test(start_paused = true)]
 #[allow(clippy::await_holding_lock)]
 async fn the_lock_refuses_a_try_of_another_generation() {
@@ -118,6 +119,12 @@ async fn the_lock_refuses_a_try_of_another_generation() {
             primary.open.load(Ordering::SeqCst) == 1
         })
         .await;
+    let loading = running.shared.hooks.before_load.lock().unwrap();
+    drop(gate);
+    until_stopped("the load before its call of the applier", || {
+        running.shared.hooks.loads.load(Ordering::SeqCst) == 1
+    })
+    .await;
     // The test holds the read of the task across its waits on purpose: the task waits on it on
     // its blocking thread, not on this one.
     let reading = running.shared.hooks.before_read.lock().unwrap();
@@ -130,7 +137,7 @@ async fn the_lock_refuses_a_try_of_another_generation() {
             content: text,
         },
     );
-    drop(gate);
+    drop(loading);
     until_stopped("the refusal of the old load", || {
         running.shared.hooks.asked.load(Ordering::SeqCst) == 1 && !staged(&running, "copy.test")
     })

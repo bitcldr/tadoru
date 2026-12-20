@@ -222,6 +222,14 @@ pub enum LoadRefused {
         tried: Option<Name<'static>>,
         in_force: Option<Name<'static>>,
     },
+    /// A revision changed how the zone asks its primaries after the start of the try: plain to
+    /// TLS or QUIC, other entries, pins or client certificate, also a change and back. The task
+    /// starts a new try at once.
+    #[error(
+        "a revision changed the transport of the primaries of the zone after the try started, so \
+         the try changes nothing: no copy loads and no deadline moves"
+    )]
+    ChannelChanged,
     /// A check, or a load of differences, of a copy that the key in force did not sign: the copy
     /// came unsigned or under another key, or no copy stands. Only a whole transfer signed under
     /// the key replaces such a copy, so the check moves no deadline and the differences do not
@@ -555,6 +563,7 @@ impl ConfigManager {
         }
         if let Some(ask) = ask {
             ask.key_refusal(&secondary, locked.zone_book().key_turn_of(&published, id))?;
+            ask.channel_refusal(locked.zone_book().channel_turn_of(&published, id).0)?;
         }
         // A copy that the key in force did not sign takes only a whole transfer under the key, and
         // the first one that loads may move the serial witness back once: the copy before came

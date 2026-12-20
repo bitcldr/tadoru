@@ -77,6 +77,10 @@ pub struct Snapshot {
     /// alone, so each journal command onto one is refused. Read in one step under the lock of the
     /// applier. Empty unless [`Snapshot::with_secondaries`] gives them.
     pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// Each secondary zone of the revision whose primaries are encrypted, with its pins and its
+    /// client certificate, as its `zone.toml` says. The preflight of the binary and the warnings of
+    /// a revision read it. Empty unless [`Snapshot::with_encrypted_secondaries`] gives them.
+    pub encrypted_secondaries: Arc<crate::zones::EncryptedSecondaries>,
     /// The ids of the catalog zones of the revision, whose records the server builds, so each
     /// journal command onto one is refused, as onto a secondary. Empty unless
     /// [`Snapshot::with_catalogs`] gives them.
@@ -181,6 +185,7 @@ impl Snapshot {
             stubs: Arc::default(),
             stub_rules: Vec::new(),
             secondaries: Arc::default(),
+            encrypted_secondaries: Arc::default(),
             catalogs: Arc::default(),
             salted: Arc::default(),
             catalog_members: Arc::default(),
@@ -198,6 +203,19 @@ impl Snapshot {
     ) -> Self {
         Self {
             secondaries,
+            ..self
+        }
+    }
+
+    /// The same snapshot with `encrypted_secondaries`, its secondary zones with encrypted
+    /// primaries.
+    #[must_use]
+    pub fn with_encrypted_secondaries(
+        self,
+        encrypted_secondaries: Arc<crate::zones::EncryptedSecondaries>,
+    ) -> Self {
+        Self {
+            encrypted_secondaries,
             ..self
         }
     }
@@ -277,6 +295,8 @@ pub struct Unserved {
     pub stub_rules: Vec<tadoru_core::StubRule>,
     /// The ids of the secondary zones of the revision, by the `kind` of each `zone.toml`.
     pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// Each secondary zone of the revision with encrypted primaries, by its `zone.toml`.
+    pub encrypted_secondaries: Arc<crate::zones::EncryptedSecondaries>,
     /// The ids of the catalog zones of the revision, by the `kind` of each `zone.toml`.
     pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
     /// Each secondary catalog zone of the revision, by the `kind` of each `zone.toml`.
@@ -326,6 +346,7 @@ impl Unserved {
         )
         .with_stubs(self.stubs, self.stub_rules)
         .with_secondaries(self.secondaries)
+        .with_encrypted_secondaries(self.encrypted_secondaries)
         .with_catalogs(self.catalogs)
         .with_salted(Arc::new(self.salted))
         .with_catalog_members(Arc::new(catalog_members))
@@ -391,6 +412,9 @@ pub struct Live {
     /// A test's step right after the store of a new revision, before its warnings.
     #[cfg(test)]
     pub(crate) after_store: AfterStore,
+    /// A test's step in a publish right before its activation.
+    #[cfg(test)]
+    pub(crate) before_activate: AfterStore,
 }
 
 /// The warnings of a revision that name no key, as the log of its publish cut them, with the
@@ -409,7 +433,21 @@ struct LoggedWarnings {
     unkeyed: crate::revision_warnings::CappedWarnings,
 }
 
-/// The step of [`Live::after_store`].
+/// The wake of the readers of a revision that [`Live::publish_after`] stored, when it drops: also
+/// where a step after the store unwinds.
+struct Wake<'a> {
+    live: &'a Live,
+    revision: u64,
+}
+
+impl Drop for Wake<'_> {
+    fn drop(&mut self) {
+        let _ = self.live.changed.send(self.revision);
+        self.live.moved_zones();
+    }
+}
+
+/// The step of [`Live::after_store`] and of [`Live::before_activate`].
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct AfterStore(pub(crate) std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
@@ -467,6 +505,8 @@ impl Live {
             reach: ArcSwap::from_pointee(Vec::new()),
             #[cfg(test)]
             after_store: AfterStore::default(),
+            #[cfg(test)]
+            before_activate: AfterStore::default(),
         }
     }
 
@@ -581,6 +621,16 @@ impl Live {
             serving: self.serving_after(&before, &snapshot.zones),
             ..snapshot
         };
+        #[cfg(test)]
+        if let Some(step) = self
+            .before_activate
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut step| step.take())
+        {
+            step();
+        }
         activate(&snapshot);
         // The entries of the zones on the default of `query_from`, with the revision before, kept
         // before the store: a reader of the revision that ran and a reader of this one each find
@@ -595,6 +645,12 @@ impl Live {
         }
         let published = Arc::new(snapshot);
         self.current.store(Arc::clone(&published));
+        // From the store on, the readers of revisions wake, also where a step after it unwinds: the
+        // revision serves, and a reader that slept through it would follow the one before.
+        let wake = Wake {
+            live: self,
+            revision,
+        };
         #[cfg(test)]
         if let Some(step) = self
             .after_store
@@ -611,9 +667,9 @@ impl Live {
         // pointer is published either way.
         //
         // After the lock rather than inside it: whoever wakes up takes the same lock, and waking
-        // them while it is held is a wake-up straight into a wait.
-        let _ = self.changed.send(revision);
-        self.moved_zones();
+        // them while it is held is a wake-up straight into a wait. A step that unwinds before
+        // here wakes them as the lock goes.
+        drop(wake);
         // What the transfers of a new revision do not do, once the revision runs: after the
         // publication, so a line names a revision that serves, and outside the lock, so the walk of
         // the records holds back no other writer. An update of

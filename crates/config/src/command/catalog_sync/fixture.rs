@@ -340,6 +340,7 @@ impl Server {
             holds: Box::new(|| crate::command::copies::AskHolds::Holds),
             key: None,
             key_turn: 0,
+            channel_turn: 0,
         };
         self.manager()
             .zones()
@@ -379,6 +380,7 @@ impl Server {
             holds: Box::new(|| crate::command::copies::AskHolds::Holds),
             key: Some(name(key)),
             key_turn: book.key_turn,
+            channel_turn: book.channel_turn,
         };
         self.manager()
             .zones()

@@ -42,6 +42,7 @@ fn ask(manager: &ConfigManager, live: &Live, key: Option<&str>) -> CopyAsk {
         holds: Box::new(|| AskHolds::Holds),
         key: key.map(name),
         key_turn: book.key_turn,
+        channel_turn: book.channel_turn,
     }
 }
 

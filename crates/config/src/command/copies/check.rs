@@ -152,6 +152,8 @@ impl ZonesHandle<'_> {
         if let Some((ask, _)) = ask {
             ask.key_refusal(&secondary, locked.zone_book().key_turn_of(&published, id))
                 .map_err(CheckRefused::Refused)?;
+            ask.channel_refusal(locked.zone_book().channel_turn_of(&published, id).0)
+                .map_err(CheckRefused::Refused)?;
             if super::unproven(secondary.primary_key(), Some(&held)) {
                 return Err(CheckRefused::Refused(LoadRefused::Unproven));
             }

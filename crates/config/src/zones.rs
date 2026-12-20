@@ -56,6 +56,10 @@ mod consumer_member;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod consumer_member_tests;
+mod encrypted_primaries;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod encrypted_primaries_tests;
 mod local_root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -96,6 +100,8 @@ pub use catalog_standing::{CatalogStanding, catalog_standing_in, catalog_standin
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
 pub(crate) use consumer_member::secondary_catalogs_in;
 use consumer_member::{ConsumerMember, Consumers};
+pub(crate) use encrypted_primaries::encrypted_secondaries_in;
+pub use encrypted_primaries::{EncryptedPrimaries, EncryptedSecondaries, PrimaryChannel};
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };
@@ -203,8 +209,9 @@ pub enum ZoneKind {
     Primary,
     /// The zone is somewhere else, and this server knows its name servers.
     Stub(Stub),
-    /// The records are copied from the primaries of the zone by zone transfer.
-    Secondary(Secondary),
+    /// The records are copied from the primaries of the zone by zone transfer. Boxed, as its keys
+    /// make it the largest kind.
+    Secondary(Box<Secondary>),
     /// A catalog zone: this server builds the records from the zones that name it.
     Catalog,
     /// A copy of the root zone for the walk of this server, which answers no client and has no
@@ -228,6 +235,8 @@ pub struct Secondary {
     /// The TSIG key of the primaries, in lower case, from the file alone: a member whose file
     /// writes no `primaries` keeps it here, and never takes one of its catalog.
     primary_key: Option<dns_proto::Name<'static>>,
+    /// How the zone asks its primaries: over plain DNS, or over TLS or QUIC alone.
+    channel: PrimaryChannel,
     member: Option<ConsumerMember>,
 }
 
@@ -254,6 +263,12 @@ impl Secondary {
     /// names none.
     pub fn primary_key(&self) -> Option<&dns_proto::Name<'static>> {
         self.primary_key.as_ref()
+    }
+
+    /// How the zone asks its primaries, by its file alone: plain, or over TLS or QUIC with the
+    /// pins and the client certificate of its file.
+    pub fn channel(&self) -> &PrimaryChannel {
+        &self.channel
     }
 }
 
@@ -1259,6 +1274,7 @@ pub struct SecondaryZone {
     written_zonemd: Option<ZonemdPolicy>,
     catalog: bool,
     primary_key: Option<Name<'static>>,
+    channel: PrimaryChannel,
 }
 
 impl SecondaryZone {
@@ -1302,6 +1318,12 @@ impl SecondaryZone {
     /// catalog. A member never takes the catalog's own key. `None` where no place names one.
     pub fn primary_key(&self) -> Option<&Name<'static>> {
         self.primary_key.as_ref()
+    }
+
+    /// How the zone asks its primaries, from its own `zone.toml`: a member that takes the
+    /// primaries of its catalog asks them over plain DNS in this build.
+    pub fn channel(&self) -> &PrimaryChannel {
+        &self.channel
     }
 }
 
@@ -1358,6 +1380,10 @@ pub fn secondaries_in(
             written_zonemd: copy.written_zonemd,
             catalog: matches!(checked.kind(), ZoneKind::SecondaryCatalog(_)),
             primary_key,
+            channel: match checked.kind() {
+                ZoneKind::Secondary(secondary) => secondary.channel.clone(),
+                _ => PrimaryChannel::Plain,
+            },
         });
     }
     Ok(secondaries)
@@ -1700,7 +1726,9 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
             refuse_secondary_keys(raw, meta, STUB)?;
             ZoneKind::Stub(stub_of(raw, meta)?)
         }
-        SECONDARY => ZoneKind::Secondary(secondary_of(raw, meta, SECONDARY, "a secondary")?),
+        SECONDARY => {
+            ZoneKind::Secondary(Box::new(secondary_of(raw, meta, SECONDARY, "a secondary")?))
+        }
         SECONDARY_CATALOG => ZoneKind::SecondaryCatalog(Box::new(
             secondary_catalog::secondary_catalog_of(raw, meta)?,
         )),
@@ -1745,6 +1773,11 @@ fn refuse_secondary_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(),
         (&"zonemd", raw.zonemd.is_some()),
         (&"notify_from", raw.notify_from.is_some()),
         (&"primary_key", raw.primary_key.is_some()),
+        (&"primary_pins", raw.primary_pins.is_some()),
+        (
+            &"primary_client_certificate",
+            raw.primary_client_certificate.is_some(),
+        ),
     ]);
     for (key, set) in keys {
         if set {
@@ -1893,8 +1926,8 @@ fn secondary_of(
         SECONDARY => consumer_member::member_of(raw, meta)?,
         _ => None,
     };
-    let primaries = match raw.primaries.as_deref() {
-        None if member.is_some() => None,
+    let (primaries, entries) = match raw.primaries.as_deref() {
+        None if member.is_some() => (None, Vec::new()),
         None => {
             return Err(ConfigError::invalid(
                 meta,
@@ -1911,14 +1944,13 @@ fn secondary_of(
                  names. Write the addresses of its primaries",
             ));
         }
-        Some(written) => Some(primaries_of(
-            written,
-            meta,
-            "primaries",
-            kind,
-            crate::server::Server::MAX_DESTINATIONS,
-        )?),
+        Some(written) => {
+            let (primaries, entries) =
+                encrypted_primaries::primaries_of(written, meta, word, kind)?;
+            (Some(primaries), entries)
+        }
     };
+    let channel = encrypted_primaries::channel_of(raw, meta, word, entries, primaries.is_none())?;
     let bounds = written_bounds(raw);
     // A key that the file leaves out takes the key of `[zones]`, so such a pair is judged beside
     // `server.toml` (the bounds of [`ZoneKind::copy`]).
@@ -1964,6 +1996,7 @@ fn secondary_of(
         notify_from,
         notifiers,
         primary_key,
+        channel,
         member,
     })
 }
@@ -2098,7 +2131,7 @@ fn primaries_of(
                 format!(
                     "{} is a URL, and {kind} asks its primaries over plain DNS. Write the address \
                      of the server",
-                    tadoru_core::redact::shown(text)
+                    crate::server::shown_forwarder(text)
                 ),
             ));
         }
@@ -3018,10 +3051,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A primary of a stub written as a URL is refused with its scheme and host alone, never a
-    /// user, a password, a path or a query, whatever its scheme and the case of it. A plain address
-    /// that does not read keeps its text, which is no URL. Break: a URL of another scheme than tls,
-    /// https and quic left to the check of an address, which quotes it whole.
+    /// A primary of a stub written as a URL is refused with its scheme and host alone where the
+    /// scheme is one that an entry of a forwarder takes, in lower case, and as "the entry" for any
+    /// other text, so a token in the place of a scheme never shows. No user, password, path or
+    /// query shows. A plain address that does not read keeps its text, which is no URL. Breaks: a
+    /// URL of another scheme than tls, https and quic left to the check of an address, which quotes
+    /// it whole; the scheme of any text shown.
     #[test]
     fn a_stub_primary_url_shows_its_scheme_and_host_alone() {
         for (url, shown) in [
@@ -3029,24 +3064,23 @@ pub(crate) mod tests {
                 "tls://user:hunter2@192.0.2.1/hunter2?k=hunter2",
                 "tls://192.0.2.1",
             ),
-            ("TLS://user:hunter2@192.0.2.1/x", "tls://192.0.2.1"),
+            ("TLS://user:hunter2@192.0.2.1/x", "the entry"),
+            ("HTTPS://user:hunter2@ns.example/hunter2", "the entry"),
             (
-                "HTTPS://user:hunter2@ns.example/hunter2",
+                "https://user:hunter2@ns.example/hunter2",
                 "https://ns.example",
             ),
             (
                 "http://user:hunter2@example.test/private?token=hunter2",
-                "http://example.test",
+                "the entry",
             ),
-            ("ftp://example.test/hunter2", "ftp://example.test"),
+            ("ftp://example.test/hunter2", "the entry"),
+            ("hunter2://example.test", "the entry"),
             (
                 "quic://[2001:db8::53]:853/%68unter2",
                 "quic://[2001:db8::53]:853",
             ),
-            (
-                "gopher://exa%6Dple.test/hunter2",
-                "a URL that does not read",
-            ),
+            ("gopher://exa%6Dple.test/hunter2", "the entry"),
         ] {
             let (setting, said) =
                 refusal_of(&format!("kind = \"stub\"\nprimaries = [\"{url}\"]\n"));

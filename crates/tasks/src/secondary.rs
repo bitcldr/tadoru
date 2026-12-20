@@ -261,6 +261,9 @@ struct Definition {
     catalog: bool,
     /// The name of the TSIG key that signs each check and each transfer, from `primary_key`.
     key: Option<Name<'static>>,
+    /// Whether the primaries are encrypted, over TLS or QUIC alone. This build takes no copy over
+    /// either yet, so each try of such a zone ends before it sends anything.
+    encrypted: bool,
 }
 
 impl Definition {
@@ -272,6 +275,7 @@ impl Definition {
             zonemd: secondary.zonemd(),
             catalog: secondary.is_catalog(),
             key: secondary.primary_key().cloned(),
+            encrypted: secondary.channel().encrypted().is_some(),
         }
     }
 }
@@ -436,6 +440,11 @@ struct Hooks {
     hold_end_read: std::sync::Mutex<()>,
     /// Each try holds this at its very end, before it gives its end to the loop.
     hold_try_end: tokio::sync::Mutex<()>,
+    /// Each transfer of a try holds this after its check and before its call of the client, once
+    /// it counted itself in [`Hooks::transfer_calls`].
+    before_transfer: tokio::sync::Mutex<()>,
+    /// The transfers of the tries that reached [`Hooks::before_transfer`].
+    transfer_calls: std::sync::atomic::AtomicUsize,
     /// Each call of the applier to expire a copy holds this first, after its count in
     /// [`Hooks::expiries`].
     hold_expiry: std::sync::Mutex<()>,
@@ -588,6 +597,8 @@ impl Default for Hooks {
             panic_after_commit: std::sync::atomic::AtomicBool::new(false),
             hold_end_read: std::sync::Mutex::new(()),
             hold_try_end: tokio::sync::Mutex::new(()),
+            before_transfer: tokio::sync::Mutex::new(()),
+            transfer_calls: std::sync::atomic::AtomicUsize::new(0),
             hold_expiry: std::sync::Mutex::new(()),
             expiry_answers: std::sync::atomic::AtomicUsize::new(0),
             hold_expiry_answer: std::sync::Mutex::new(()),
@@ -917,6 +928,9 @@ struct Followed {
     /// The key turn of the zone in the applier, which each load and check of a try presents too:
     /// the revision that last changed its key, or turned it off or on with a key.
     key_turn: u64,
+    /// The channel turn of the zone in the applier, with its cell, which each try reads: the
+    /// revision that last changed how the zone asks its primaries.
+    channel: attempt::Channel,
     definition: Definition,
     /// The copy that the applier held at the last look, or `None` where it held none.
     seen: Option<Seen>,
@@ -996,6 +1010,7 @@ impl Followed {
             incarnation,
             generation: 0,
             key_turn: 0,
+            channel: attempt::Channel::default(),
             definition,
             again: worked.is_none() || doubted,
             seen,
@@ -1121,6 +1136,8 @@ struct Read {
     generations: BTreeMap<ZoneId, u64>,
     /// The key turn of each secondary, on or off, from the book of the applier.
     key_turns: BTreeMap<ZoneId, u64>,
+    /// The channel turn of each secondary, on or off, with its cell, from the book of the applier.
+    channels: BTreeMap<ZoneId, attempt::Channel>,
 }
 
 /// Read the secondaries of `snapshot`, and for each, on or off, the copy that the applier holds
@@ -1138,7 +1155,7 @@ async fn read(shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) -> Result<R
             .secondaries(&snapshot)
             .map_err(|refused| Why::Other(refused.to_string()))?;
         let (mut book, mut generations) = (BTreeMap::new(), BTreeMap::new());
-        let mut key_turns = BTreeMap::new();
+        let (mut key_turns, mut channels) = (BTreeMap::new(), BTreeMap::new());
         for secondary in &secondaries {
             let id = secondary.id();
             let Some(held) = manager.zones().secondary_book(&snapshot, id) else {
@@ -1146,6 +1163,13 @@ async fn read(shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) -> Result<R
             };
             generations.insert(id.clone(), held.generation);
             key_turns.insert(id.clone(), held.key_turn);
+            channels.insert(
+                id.clone(),
+                attempt::Channel {
+                    turn: held.channel_turn,
+                    cell: held.channel_cell.clone(),
+                },
+            );
             book.insert(id.clone(), held.copy.as_ref().map(Seen::of));
         }
         Ok(Read {
@@ -1153,6 +1177,7 @@ async fn read(shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) -> Result<R
             book,
             generations,
             key_turns,
+            channels,
         })
     })
     .await?
@@ -1368,6 +1393,13 @@ impl Task {
                         followed.again = true;
                     }
                     followed.key_turn = key_turn;
+                    // A change of the channel starts a try at once too, which meets the channel in
+                    // force: the applier moved the turn at each publish.
+                    let channel = read.channels.get(id).cloned().unwrap_or_default();
+                    if followed.channel.turn != channel.turn {
+                        followed.again = true;
+                    }
+                    followed.channel = channel;
                     followed.definition = definition.clone();
                 }
                 None => {
@@ -1392,6 +1424,7 @@ impl Task {
                     );
                     followed.generation = generation;
                     followed.key_turn = read.key_turns.get(id).copied().unwrap_or(0);
+                    followed.channel = read.channels.get(id).cloned().unwrap_or_default();
                     self.followed.insert(id.clone(), followed);
                 }
             }
@@ -1863,6 +1896,7 @@ impl Task {
         let signing = crate::signing::signing(definition.key.clone(), keys);
         let (incarnation, generation) = (followed.incarnation, followed.generation);
         let key_turn = followed.key_turn;
+        let channel = followed.channel.clone();
         if followed.kind == Kind::Root {
             // The generation of the local root is its token.
             let ask = self
@@ -1906,7 +1940,7 @@ impl Task {
                 shared,
                 client,
                 zone.clone(),
-                (incarnation, generation, key_turn),
+                (incarnation, generation, key_turn, channel),
                 definition,
                 way,
                 signing,

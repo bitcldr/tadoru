@@ -299,6 +299,7 @@ fn definition(apex: &str) -> Definition {
         zonemd: config::zones::ZonemdPolicy::Off,
         catalog: false,
         key: None,
+        encrypted: false,
     }
 }
 

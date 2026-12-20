@@ -207,6 +207,8 @@ fn definition_of(zone: &LocalRootZone) -> Definition {
         zonemd: ZonemdPolicy::Require,
         catalog: false,
         key: None,
+        // A local root asks its sources over plain DNS.
+        encrypted: false,
     }
 }
 

@@ -125,6 +125,9 @@ pub(super) enum Why {
     /// The key of the primaries of the zone, from its `primary_key` or from a table of its
     /// catalog zone, is not in the key set, so the try sent nothing.
     NoKey(Name<'static>),
+    /// The primaries of the zone are encrypted, and this build takes no copy over TLS or QUIC yet,
+    /// so the try sent nothing.
+    Encrypted,
     /// Any other failure, in the words that a viewer of the zone reads.
     Other(String),
 }
@@ -145,6 +148,10 @@ impl fmt::Display for Why {
                  own zone.toml, or from [member] or a [[group]] of its catalog zone. This server \
                  does not hold it, so the try sent nothing",
                 config::transfer::shown_key(key)
+            ),
+            Self::Encrypted => out.write_str(
+                "tls-unserved: the primaries of the zone are encrypted, and this build takes no \
+                 copy over TLS or QUIC yet, so the try sent nothing",
             ),
             Self::Other(words) => out.write_str(words),
         }
@@ -359,6 +366,7 @@ pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         | LoadRefused::Gone(_)
         | LoadRefused::Changed { .. }
         | LoadRefused::KeyChanged { .. }
+        | LoadRefused::ChannelChanged
         | LoadRefused::Unproven => Stop::End(Why::Other(refused.to_string())),
         LoadRefused::SameSerial { serial } => Stop::Next(Why::KeptSerial { serial: *serial }),
         LoadRefused::Behind { serial, witness } => Stop::Next(Why::Behind {
@@ -394,6 +402,7 @@ pub(super) fn load_class(refused: &LoadRefused) -> Ended {
         | LoadRefused::Gone(_)
         | LoadRefused::Changed { .. }
         | LoadRefused::KeyChanged { .. }
+        | LoadRefused::ChannelChanged
         | LoadRefused::Unproven
         | LoadRefused::Source(_)
         | LoadRefused::Check(_)
@@ -454,13 +463,21 @@ impl Turn {
     }
 }
 
+/// The channel turn of a zone that a try read when it started, and its cell, which each later
+/// revision moves.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Channel {
+    pub(super) turn: u64,
+    pub(super) cell: config::ChannelTurn,
+}
+
 /// One try of the zone `id` of `definition`, with `client`, which asks each primary in the `way`
 /// of the try.
 pub(super) async fn attempt(
     shared: Arc<Shared>,
     client: resolver::UpstreamClient,
     id: ZoneId,
-    (incarnation, generation, key_turn): (u64, u64, u64),
+    (incarnation, generation, key_turn, channel): (u64, u64, u64, Channel),
     definition: Definition,
     way: Way,
     signing: Signing,
@@ -474,6 +491,16 @@ pub(super) async fn attempt(
         .swap(false, std::sync::atomic::Ordering::SeqCst)
     {
         panic!("a test panics this try");
+    }
+    // Encrypted primaries end the try before anything goes out: a plain exchange in place of one
+    // over TLS or QUIC is a downgrade, and this build has no client of either yet.
+    if definition.encrypted {
+        let mut tried = Tried::failed(vec![Failure {
+            primary: None,
+            why: Why::Encrypted,
+        }]);
+        tried.key = definition.key.clone();
+        return tried;
     }
     // A key that the set does not hold ends the try before anything goes out: an exchange with
     // no signature in place of a signed one would be a quiet downgrade.
@@ -509,6 +536,12 @@ pub(super) async fn attempt(
         true => Way::Whole,
         false => way,
     };
+    // The gate of each send of the try, one read of its cell: no revision since its start changed
+    // how the zone asks its primaries, or took the zone away. The applier moves the turn before
+    // the query path takes such a revision, and over a change and a change back. A try of a zone
+    // that the revision in force makes encrypted holds a turn that no cell holds.
+    let channel_turn = channel.turn;
+    let gate = move || channel.cell.now() == channel.turn;
     let mut tried = Tried::failed(Vec::new());
     tried.key = definition.key.clone();
     for &primary in &definition.primaries {
@@ -523,10 +556,12 @@ pub(super) async fn attempt(
             incarnation,
             generation,
             key_turn,
+            channel_turn,
             shared: &shared,
             client: &client,
             id: &id,
             definition: &definition,
+            gate: &gate,
             key: key.as_ref(),
             rekey: unproven,
             primary,
@@ -617,10 +652,14 @@ struct With<'a> {
     generation: u64,
     /// The key turn of the zone in the applier that the try started for.
     key_turn: u64,
+    /// The channel turn of the zone in the applier that the try started for.
+    channel_turn: u64,
     shared: &'a Arc<Shared>,
     client: &'a resolver::UpstreamClient,
     id: &'a ZoneId,
     definition: &'a Definition,
+    /// The gate of each send of the try, which the client asks at each poll of a socket.
+    gate: &'a (dyn Fn() -> bool + Send + Sync),
     /// The TSIG key that signs each query of the try, fixed at its start.
     key: Option<&'a Arc<TsigKey>>,
     /// The copy is unproven under the key in force, so a whole copy behind it may load: the
@@ -664,6 +703,7 @@ impl With<'_> {
             }),
             key: self.definition.key.clone(),
             key_turn: self.key_turn,
+            channel_turn: self.channel_turn,
         }
     }
 
@@ -677,10 +717,19 @@ impl With<'_> {
         let full = way == Way::Marked;
         let checked = self
             .client
-            .check_soa(self.primary, &self.definition.apex, self.key, self.until)
+            .check_soa_while(
+                self.primary,
+                &self.definition.apex,
+                self.key,
+                self.until,
+                self.gate,
+            )
             .await
             .map_err(|failed| match failed {
                 CheckFailed::Tsig { fault, .. } => Stop::Next(Why::Tsig(fault)),
+                // A revision changed how the zone asks its primaries: the try ends, and the next
+                // one asks as the revision in force says.
+                failed @ CheckFailed::Withdrawn { .. } => Stop::End(Why::Other(failed.to_string())),
                 failed => Stop::Next(Why::Other(failed.to_string())),
             })?;
         let Some(held) = held else {
@@ -744,14 +793,23 @@ impl With<'_> {
                     true => super::catalog::catalog_limits(),
                     false => limits(),
                 };
+                #[cfg(test)]
+                {
+                    self.shared
+                        .hooks
+                        .transfer_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    drop(self.shared.hooks.before_transfer.lock().await);
+                }
                 self.client
-                    .transfer(
+                    .transfer_while(
                         self.primary,
                         &self.definition.apex,
                         ask,
                         self.key,
                         limits,
                         self.until,
+                        self.gate,
                     )
                     .await
             };
@@ -800,6 +858,12 @@ impl With<'_> {
             }
             Err(TransferFailed::Tsig { fault, .. }) => {
                 return (Turn::Done(Err(Stop::Next(Why::Tsig(fault)))), Ended::Stream);
+            }
+            // A revision changed how the zone asks its primaries: the try ends, with nothing more
+            // sent, and the next one asks as the revision in force says.
+            Err(error @ TransferFailed::Withdrawn { .. }) => {
+                let stop = Stop::End(Why::Other(error.to_string()));
+                return (Turn::Done(Err(stop)), Ended::Local);
             }
             Err(error) => return (Turn::Done(Err(failed(&error))), failure_class(&error)),
         };
