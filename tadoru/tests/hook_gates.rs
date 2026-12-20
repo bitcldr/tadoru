@@ -20,6 +20,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "hook_gates/rules.rs"]
+mod rules;
 #[path = "hook_gates/structure.rs"]
 mod structure;
 
@@ -844,6 +846,11 @@ fn the_gate_of_a_mod_line_reaches_its_file() {
         !checks.test_tree,
         "a file of src is no test source by its place"
     );
+    assert_eq!(
+        found(&files),
+        [('a', 1)],
+        "the plain allow of a file of tests alone"
+    );
 }
 
 /// A `cfg_attr` reads as its gate and the attributes that it puts on, and a silence is an `allow`
@@ -944,6 +951,372 @@ fn a_hook_taken_as_a_value_or_called_through_a_turbofish_is_read() {
                 false,
                 vec![String::from("path.clone()")]
             ),
+        ]
+    );
+}
+
+/// The baseline of the rules of the hooks: one line for each finding, by its rule, file, place and
+/// text with no line number, and the gates of rule (e). The test reads both as multisets, so a new
+/// finding fails even where another of its file goes in the same diff, and so does a finding that
+/// went or a gate with other text, until the file changes in the same diff, where a review reads
+/// it. `TADORU_WRITE_HOOK_BASELINE=1 cargo test -p tadoru --test hook_gates` writes the file
+/// again.
+const BASELINE: &str = "tests/hook_gates/baseline.tsv";
+
+/// Each crate, and whether the rules (a) to (d), (f) and (g) find nothing in it (`true`), or a
+/// line of the baseline holds each finding (`false`). A crate that this list does not name fails,
+/// so a new crate is read from its start.
+const CRATES: &[(&str, bool)] = &[
+    ("crates/acme", false),
+    ("crates/api", false),
+    ("crates/blocklist", false),
+    ("crates/blocklist-sources", false),
+    ("crates/cache", false),
+    ("crates/cert-files", false),
+    ("crates/config", false),
+    ("crates/console-files", true),
+    ("crates/core", false),
+    ("crates/dns-proto", false),
+    ("crates/file-io", true),
+    ("crates/front", false),
+    ("crates/http3-quic", false),
+    ("crates/outbound", true),
+    ("crates/pipeline", false),
+    ("crates/query-log", false),
+    ("crates/resolver", false),
+    ("crates/server", false),
+    ("crates/sqlite-base", false),
+    ("crates/state", false),
+    ("crates/tasks", false),
+    ("crates/zone", false),
+    ("crates/zone-store", false),
+    ("tadoru", false),
+];
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[test]
+fn the_hooks_keep_their_gates_and_the_baseline_holds() {
+    let files = structure::tree(&repository());
+    assert!(files.len() > 100, "found {} files", files.len());
+    let found = rules::baseline(&files);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(BASELINE);
+    if std::env::var_os("TADORU_WRITE_HOOK_BASELINE").is_some() {
+        fs::write(&path, found.join("\n") + "\n").expect("the baseline is written");
+        return;
+    }
+    let held = fs::read_to_string(&path).expect("the baseline of the hooks");
+    let held: Vec<String> = held.lines().map(str::to_owned).collect();
+    let (missing, gone) = rules::differences(&found, &held);
+    let detail: Vec<String> = rules::findings(&files)
+        .into_iter()
+        .filter(|finding| missing.contains(&finding.key()))
+        .map(|finding| {
+            format!(
+                "  ({}) {}:{}: {}",
+                finding.rule, finding.file, finding.line, finding.what
+            )
+        })
+        .collect();
+    assert!(
+        missing.is_empty() && gone.is_empty(),
+        "the hooks differ from {BASELINE}. A new line is a new finding or a new gate, and a line \
+         that went is a finding that went or a gate that changed. Fix the code, or write the file \
+         again with TADORU_WRITE_HOOK_BASELINE=1 where the change is meant, so a review reads it.\n\
+         new:\n{}\ngone:\n{}\nwhere:\n{}",
+        missing
+            .iter()
+            .map(|line| format!("  {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        gone.iter()
+            .map(|line| format!("  {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        detail.join("\n")
+    );
+}
+
+/// Each crate of the tree is in [`CRATES`], and a crate that it marks clean has no count in the
+/// baseline. Break: a crate taken out of the list, or a finding in a clean crate.
+#[test]
+fn every_crate_is_named_and_a_clean_one_has_no_finding() {
+    let files = structure::tree(&repository());
+    let crates: std::collections::BTreeSet<String> =
+        files.iter().map(structure::File::krate).collect();
+    let named: std::collections::BTreeSet<String> =
+        CRATES.iter().map(|(name, _)| (*name).to_owned()).collect();
+    assert_eq!(crates, named, "the crates of the tree and of CRATES");
+    let findings = rules::findings(&files);
+    for (name, clean) in CRATES {
+        let found: Vec<String> = findings
+            .iter()
+            .filter(|finding| finding.file.starts_with(&format!("{name}/")))
+            .map(|finding| {
+                format!(
+                    "({}) {}:{}: {}",
+                    finding.rule, finding.file, finding.line, finding.what
+                )
+            })
+            .collect();
+        if *clean {
+            assert!(
+                found.is_empty(),
+                "{name} is clean, and the rules find:\n{}",
+                found.join("\n")
+            );
+        } else {
+            assert!(
+                !found.is_empty(),
+                "{name} has no finding, so mark it clean in CRATES"
+            );
+        }
+    }
+}
+
+/// A file of `src` for a fixture, with the gates of its `mod` line and the modules above it.
+fn fixture(shown: &str, modules: &[&str], gates: &[&str], source: &str) -> structure::File {
+    structure::File {
+        shown: shown.to_owned(),
+        source: structure::scan(source),
+        gates: gates
+            .iter()
+            .map(|gate| structure::Predicate::parse(gate).expect("a predicate"))
+            .collect(),
+        modules: modules.iter().map(|name| (*name).to_owned()).collect(),
+        test_tree: false,
+    }
+}
+
+/// The rules of each finding of `files`, with the line.
+fn found(files: &[structure::File]) -> Vec<(char, usize)> {
+    rules::findings(files)
+        .into_iter()
+        .map(|finding| (finding.rule, finding.line))
+        .collect()
+}
+
+#[test]
+fn rule_a_finds_each_form_of_a_silence() {
+    let source = "#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]\n\
+                  mod a {}\n\
+                  #[cfg_attr(\n    not(any(test, all(debug_assertions, feature = \"x\"))),\n    \
+                  allow(unused_mut)\n)]\nfn b() {}\n\
+                  #[cfg_attr(not(test), expect(dead_code))]\nfn c() {}\n\
+                  #[cfg(test)]\n#[allow(dead_code)]\nmod d {}\n\
+                  #[cfg(all(not(test), not(debug_assertions), feature = \"x\"))]\n\
+                  #[allow(dead_code)]\nfn e() {}\n\
+                  #[cfg_attr(not(unix), allow(dead_code))]\nfn f() {}\n\
+                  #[cfg(test)]\n#[allow(dead_code)]\nfn helper() {}\n\
+                  struct S {\n    #[cfg(test)]\n    #[expect(dead_code, reason = \"x\")]\n    held: u8,\n}\n\
+                  #[cfg(any(test, feature = \"x\"))]\n#[allow(dead_code)]\nmod testing {}\n\
+                  #[cfg(unix)]\n#[allow(dead_code)]\nfn plain() {}\n\
+                  #[cfg(any(test, feature = \"x\"))]\nmod inline {\n    #![allow(dead_code)]\n}\n";
+    let files = [
+        fixture("crates/x/src/lib.rs", &[], &[], source),
+        fixture(
+            "crates/x/src/testing.rs",
+            &["testing"],
+            &["any(test, feature = \"x\")"],
+            "#![allow(dead_code)]\nfn a() {}\n",
+        ),
+    ];
+    assert_eq!(
+        found(&files),
+        [
+            ('a', 1),
+            ('a', 3),
+            ('a', 8),
+            ('a', 11),
+            ('a', 19),
+            ('a', 23),
+            ('a', 27),
+            ('a', 34),
+            ('b', 24),
+            ('a', 1)
+        ]
+    );
+}
+
+#[test]
+fn rule_b_finds_a_gated_statement_field_and_cfg_outside_hooks() {
+    let source = "fn a() {\n    #[cfg(test)]\n    crash();\n}\n\
+                  struct B {\n    #[cfg(debug_assertions)]\n    held: u8,\n}\n\
+                  const C: usize = if cfg!(test) { 1 } else { 2 };\n\
+                  fn d() {\n    #[cfg(unix)]\n    plain();\n}\n\
+                  #[cfg(any(test, debug_assertions))]\n\
+                  mod hooks {\n    fn e() {\n        #[cfg(test)]\n        inside();\n    }\n}\n\
+                  #[cfg(test)]\nmod tests {\n    fn f() {\n        #[cfg(debug_assertions)]\n        \
+                  t();\n    }\n}\n";
+    let files = [fixture("crates/x/src/lib.rs", &[], &[], source)];
+    assert_eq!(found(&files), [('b', 3), ('b', 7), ('b', 9)]);
+}
+
+#[test]
+fn rule_c_finds_a_cell_outside_hooks() {
+    let source = "thread_local! { static A: u8 = const { 0 }; }\n\
+                  #[cfg(any(test, debug_assertions))]\n\
+                  mod hooks { thread_local! { static B: u8 = const { 0 }; } }\n";
+    let files = [
+        fixture("crates/x/src/lib.rs", &[], &[], source),
+        fixture(
+            "crates/x/src/hooks.rs",
+            &["hooks"],
+            &["test"],
+            "thread_local! { static C: u8 = const { 0 }; }\n",
+        ),
+    ];
+    assert_eq!(found(&files), [('c', 1)]);
+}
+
+#[test]
+fn rule_d_takes_a_fallback_and_a_twin_and_refuses_an_open_hook() {
+    let source = "mod hooks {\n\
+                  #[cfg(test)]\npub fn crash(_: u8) {}\n\
+                  #[cfg(not(test))]\n#[inline(always)]\npub fn crash(_: u8) {}\n\
+                  #[cfg(any(test, all(debug_assertions, feature = \"x\")))]\npub fn set_for_tests() {}\n\
+                  #[cfg(all(not(test), not(debug_assertions), feature = \"x\"))]\n\
+                  #[allow(dead_code)]\nfn set_for_tests() {}\n\
+                  pub fn open() {}\n\
+                  #[cfg(not(debug_assertions))]\npub fn wide() {}\n}\n";
+    let files = [fixture("crates/x/src/lib.rs", &[], &[], source)];
+    assert_eq!(found(&files), [('d', 12), ('d', 14)]);
+}
+
+#[test]
+fn rule_f_takes_lazy_arguments_alone() {
+    for argument in [
+        "|| 1",
+        "move |x| x",
+        "&self.zone",
+        "&mut held",
+        "CrashBefore::Mark",
+        "Step::At(3)",
+        "*pause",
+        "0",
+        "true",
+        "\"name\"",
+        "id",
+    ] {
+        assert!(rules::lazy(argument), "{argument}");
+    }
+    for argument in [
+        "&make_value()",
+        "zone.clone()",
+        "format!(\"{x}\")",
+        "String::from(\"x\")",
+        "id.to_owned()",
+        "Step::At(f())",
+    ] {
+        assert!(!rules::lazy(argument), "{argument}");
+    }
+    let source = "fn a() {\n    hooks::planned(&id);\n    hooks::planned(id.clone());\n    \
+                  hooks::stops::stop_at(name.to_string());\n}\n";
+    let values = "fn b() {\n    spawn(hooks::max_files);\n    \
+                  hooks::free_room::free_of::<P>(path.clone());\n    \
+                  let side = hooks::stops::Side::Before;\n}\n";
+    let files = [
+        fixture("crates/x/src/lib.rs", &[], &[], source),
+        fixture("crates/y/src/lib.rs", &[], &[], values),
+    ];
+    assert_eq!(found(&files), [('f', 3), ('f', 4), ('f', 2), ('f', 3)]);
+}
+
+#[test]
+fn rule_g_finds_a_gated_item_outside_hooks_in_a_crate_of_the_hooks() {
+    let source = "#[cfg(test)]\nfn helper() {}\n\
+                  #[cfg(test)]\nmod tests {}\n\
+                  #[cfg(test)]\nmod hooks;\n\
+                  #[cfg(any(test, all(debug_assertions, feature = \"x\")))]\npub fn set_for_tests() {}\n\
+                  #[cfg(unix)]\nfn plain() {}\n\
+                  #[cfg(all(debug_assertions, feature = \"x\"))]\npub use hooks::stops;\n";
+    let files = [
+        fixture("crates/state/src/lib.rs", &[], &[], source),
+        fixture("crates/other/src/lib.rs", &[], &[], source),
+    ];
+    assert_eq!(found(&files), [('g', 2), ('g', 8)]);
+}
+
+/// Each finding of the rules with its file and line, for a reader who moves a hook:
+/// `cargo test -p tadoru --test hook_gates print_the_findings -- --ignored --nocapture`.
+#[test]
+#[ignore = "it prints the findings for a reader, and checks nothing"]
+fn print_the_findings() {
+    for finding in rules::findings(&structure::tree(&repository())) {
+        println!(
+            "({}) {}:{}: {}",
+            finding.rule, finding.file, finding.line, finding.what
+        );
+    }
+}
+
+/// The baseline holds each finding by its rule, file, place and text, and the test reads it as a
+/// multiset: a finding that comes where another goes in the same file fails, and so does a second
+/// finding equal to one that it holds, and a gated statement of one function that takes the place
+/// of another, by its head. A move of a finding inside its function keeps it. Breaks: the count of
+/// each rule in each file, which the first two cases pass; the text of rule (b) with no head,
+/// which the third passes.
+#[test]
+fn a_finding_that_comes_where_another_goes_differs_from_the_baseline() {
+    let lines = |source: &str| rules::baseline(&[fixture("crates/x/src/lib.rs", &[], &[], source)]);
+    let before = "fn a() {\n    #[cfg(test)]\n    crash();\n}\nfn b() {}\n";
+    let after = "fn a() {}\nfn b() {\n    #[cfg(test)]\n    crash();\n}\n";
+    let (new, gone) = rules::differences(&lines(after), &lines(before));
+    assert_eq!((new.len(), gone.len()), (1, 1), "{new:?} {gone:?}");
+    let twice = "fn a() {\n    #[cfg(test)]\n    crash();\n    #[cfg(test)]\n    crash();\n}\n\
+                 fn b() {}\n";
+    let (new, gone) = rules::differences(&lines(twice), &lines(before));
+    assert_eq!((new.len(), gone.len()), (1, 0), "{new:?} {gone:?}");
+    let swapped = "fn a() {\n    #[cfg(test)]\n    other();\n}\nfn b() {}\n";
+    let (new, gone) = rules::differences(&lines(swapped), &lines(before));
+    assert_eq!((new.len(), gone.len()), (1, 1), "{new:?} {gone:?}");
+    let moved = "fn b() {}\nfn a() {\n    plain();\n    #[cfg(test)]\n    crash();\n}\n";
+    assert_eq!(
+        rules::differences(&lines(moved), &lines(before)),
+        (Vec::new(), Vec::new())
+    );
+}
+
+/// A `use` that names a part of a module `hooks`, in a group too, or the module under another
+/// name, binds a name, and a call through it is a call into the hooks, so the rules (e) and (f)
+/// read it. Such a `use` is a finding of rule (g), so production code calls `hooks::name(..)`,
+/// unless it is a `pub use` that a release build leaves out; a glob through `hooks` is one even
+/// then, and `use super::hooks;` hides nothing. Breaks: the scan without the names of the `use`
+/// lines, which misses the calls of (f); the tree of a `use` read as one path, which misses the
+/// grouped form and the other name; the globs left out of the refusal; every `pub use` let
+/// through.
+#[test]
+fn a_call_through_a_use_of_hooks_is_a_call_into_the_hooks() {
+    let source = "use hooks::stops;\nuse super::hooks::{free_of as room, Side};\n\
+                  pub use hooks::kept;\nuse super::{Message, hooks::grouped};\n\
+                  use super::hooks as h;\nuse super::hooks;\n\
+                  use hooks::stops::*;\nuse super::{Message, hooks::*};\n\
+                  #[cfg(all(debug_assertions, feature = \"x\"))]\npub use hooks::*;\n\
+                  #[cfg(all(debug_assertions, feature = \"x\"))]\npub use hooks::gated;\n\
+                  fn a() {\n    stops::reached(x.clone());\n    room(&path);\n    \
+                  kept::stop(name.to_string());\n    other::stops::reached(x.clone());\n    \
+                  grouped::at(x.clone());\n    h::stops::reached(x.clone());\n    \
+                  hooks::fine(&x);\n}\n\
+                  fn room(_: u8) {}\n\
+                  #[cfg(test)]\nuse hooks::LISTED;\n";
+    let files = [fixture("crates/state/src/lib.rs", &[], &[], source)];
+    assert_eq!(
+        found(&files),
+        [
+            ('g', 1),
+            ('g', 2),
+            ('g', 3),
+            ('g', 4),
+            ('g', 5),
+            ('g', 7),
+            ('g', 8),
+            ('g', 10),
+            ('f', 14),
+            ('f', 16),
+            ('f', 18),
+            ('f', 19)
         ]
     );
 }

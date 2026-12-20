@@ -467,6 +467,21 @@ jobs:
       - name: cargo test -p zone --release
         run: cargo test -p zone --release
 
+      # The fallbacks of the test hooks. A test of a crate builds the crate with `cfg(test)`, so it
+      # runs the real body of each hook and never its fallback. These tests build each crate as a
+      # library with neither `cfg(test)` nor debug assertions, so each fallback runs, and they fail
+      # where a fallback turns a fault on or a real hook reaches a release build. The run of the
+      # three crates together has the feature `test-support` on, which the dev-dependencies of
+      # `config` turn on in `state` and `zone-store`, and the run of each crate alone has it off.
+      # `tadoru/tests/ci_release_steps.rs` fails where this step stops naming them.
+      - name: cargo test --release of the fallbacks of the test hooks
+        run: |
+          cargo test --release -p config -p state -p zone-store --test release_paths
+          cargo test --release -p config --test release_paths
+          cargo test --release -p state --test release_paths
+          cargo test --release -p zone-store --test release_paths
+          cargo test --release -p tadoru --test release_hooks
+
   # Stage 3, on a pull request and on a run by hand. The release check of the benches of the query
   # log, which read its raw modules through the feature `bench-internals`, so the release check of
   # stage 1 passes them over. A run by hand also builds every bench.
