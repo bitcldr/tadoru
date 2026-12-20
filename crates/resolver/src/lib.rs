@@ -67,6 +67,7 @@ pub mod update_forward;
 pub mod upstream;
 pub mod walk;
 pub mod wall;
+pub mod xot;
 pub mod zonemd;
 
 /// The target of the four log lines that report a fault of one resolution: three about an alias
