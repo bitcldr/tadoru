@@ -110,6 +110,15 @@ impl FromIterator<(ZoneId, EncryptedPrimaries)> for EncryptedSecondaries {
     }
 }
 
+/// How a member of a secondary catalog zone takes its primaries in this build, in the words of a
+/// refusal.
+const MEMBER_TAKES: &str = "takes plain primaries in this build, as its catalog does";
+
+/// The way out of an encrypted entry of a member, in the words of its refusal.
+const MEMBER_PLAIN: &str = "a member of a secondary catalog zone takes plain primaries in this \
+                            build, as its catalog does. Delete primaries to take those of the \
+                            catalog, or write plain addresses";
+
 /// The scheme of an entry with `://`, where it is one of the encrypted primaries.
 fn is_encrypted(text: &str) -> bool {
     matches!(text.split_once("://"), Some(("tls" | "quic", _)))
@@ -120,39 +129,47 @@ fn is_encrypted(text: &str) -> bool {
 /// do, and gives no entry. Each entry with `://` and another scheme is refused at its place, by a
 /// secondary also in a list with no encrypted entry. A list that mixes plain and encrypted entries
 /// is refused at `primaries`. A secondary catalog zone refuses each encrypted entry before any
-/// other, and reads a list with no encrypted entry as before. Each refusal shows an entry by its
-/// scheme and host alone.
+/// other, and reads a list with no encrypted entry as before. So does a `member`, a member of a
+/// secondary catalog zone, which takes the plain transport of its catalog in this build: a catalog
+/// that gave it a new label, or removed it and listed it again, would make it again with the plain
+/// primaries of the catalog, and its records would then travel in clear text. Each refusal shows an
+/// entry by its scheme and host alone.
 pub(super) fn primaries_of(
     written: &[String],
     meta: &Path,
     word: &str,
     kind: &str,
+    member: bool,
 ) -> Result<(Primaries, Vec<EncryptedPrimary>), ConfigError> {
     let most = crate::server::Server::MAX_DESTINATIONS;
     let place = |at: usize| format!("primaries[{at}]");
     let shown = crate::server::shown_forwarder;
-    // A secondary catalog zone refuses each encrypted entry first, so it never gets the advice to
-    // write TLS or QUIC, which it refuses too.
-    if word == SECONDARY_CATALOG
+    // A secondary catalog zone and a member refuse each encrypted entry first, so neither gets the
+    // advice to write TLS or QUIC, which both refuse too.
+    let plain_only = word == SECONDARY_CATALOG || member;
+    if plain_only
         && let Some((at, text)) = written
             .iter()
             .enumerate()
             .find(|(_, text)| is_encrypted(text))
     {
+        let why = match member {
+            true => MEMBER_PLAIN,
+            false => {
+                "a secondary catalog zone takes its copy over plain DNS in this build. Write the \
+                 address of the primary"
+            }
+        };
         return Err(ConfigError::invalid(
             meta,
             &place(at),
-            format!(
-                "{} is encrypted, and a secondary catalog zone takes its copy over plain DNS in \
-                 this build. Write the address of the primary",
-                shown(text)
-            ),
+            format!("{} is encrypted, and {why}", shown(text)),
         ));
     }
     // A text of another scheme is no entry of either kind, so a secondary refuses it at its place
     // first, with the schemes that it takes, also where no entry is encrypted.
     let encrypted = written.iter().any(|text| is_encrypted(text));
-    if word != SECONDARY_CATALOG
+    if !plain_only
         && let Some((at, text)) = written
             .iter()
             .enumerate()
@@ -208,17 +225,20 @@ pub(super) fn primaries_of(
 }
 
 /// The channel of a secondary zone of the kind `word`, with the encrypted `entries` of its
-/// `primaries`, which are none for plain primaries or none written. `listless` says that the zone
-/// writes no `primaries` and takes those of its catalog, which are plain in this build.
+/// `primaries`, which are none for plain primaries or none written. A zone that writes no
+/// `primaries` is a member that takes those of its catalog, which are plain in this build.
 /// `primary_pins` reads through [`crate::transfer::pins_of`]. Both keys are refused on plain
 /// primaries, and `primary_client_certificate` whatever it says.
+///
+/// A member writes no encrypted primaries of its own in this build ([`primaries_of`]), so it is
+/// plain here, and its words for the two keys give it no advice to write TLS.
 pub(super) fn channel_of(
     raw: &raw::Zone,
     meta: &Path,
     word: &str,
     entries: Vec<EncryptedPrimary>,
-    listless: bool,
 ) -> Result<PrimaryChannel, ConfigError> {
+    let listless = raw.primaries.is_none();
     let written = [
         ("primary_pins", raw.primary_pins.is_some()),
         (
@@ -238,9 +258,15 @@ pub(super) fn channel_of(
         return Ok(PrimaryChannel::Plain);
     }
     if entries.is_empty() {
-        let member = match listless {
-            true => ", and a member takes the plain primaries of its catalog in this build",
-            false => "",
+        // A member takes plain primaries alone in this build, so it gets no advice to write TLS.
+        let way_out = match (raw.member_of.is_some(), listless) {
+            (true, true) => String::from(
+                ". A member takes the plain primaries of its catalog in this build. Delete it",
+            ),
+            (true, false) => format!(". A member {MEMBER_TAKES}. Delete it"),
+            (false, _) => {
+                String::from(". Write tls:// or quic:// entries in primaries, or delete it")
+            }
         };
         for (key, set) in written {
             if !set {
@@ -255,7 +281,7 @@ pub(super) fn channel_of(
                 key,
                 format!(
                     "needs encrypted primaries, because {why}, and the primaries of this zone are \
-                     plain{member}. Write tls:// or quic:// entries in primaries, or delete it"
+                     plain{way_out}"
                 ),
             ));
         }

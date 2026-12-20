@@ -268,26 +268,155 @@ fn the_client_certificate_needs_encrypted_primaries() {
     );
 }
 
-/// A member that writes no `primaries` takes the plain primaries of its catalog, so both keys are
-/// refused there with words that say so.
+/// A member takes plain primaries alone in this build, so both keys are refused on a member, with
+/// words that give no advice to write TLS: a member that writes no `primaries`, which takes those
+/// of its catalog, and a member with its own plain list. A secondary that no catalog made keeps
+/// the advice. Break: the advice to write tls:// or quic:// entries given to a member.
 #[test]
-fn a_member_with_no_list_refuses_both_keys() {
+fn a_member_refuses_both_keys_with_no_advice_of_tls() {
     let member = "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
                   member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n";
-    for lines in [
-        format!("primary_pins = [{}]\n", pin(1)),
-        String::from("primary_client_certificate = false\n"),
+    let advice = "Write tls:// or quic:// entries";
+    for (lines, ending) in [
+        (
+            format!("primary_pins = [{}]\n", pin(1)),
+            "A member takes the plain primaries of its catalog in this build. Delete it",
+        ),
+        (
+            String::from("primary_client_certificate = false\n"),
+            "A member takes the plain primaries of its catalog in this build. Delete it",
+        ),
+        (
+            format!(
+                "primaries = [\"192.0.2.53\"]\nprimary_pins = [{}]\n",
+                pin(1)
+            ),
+            "A member takes plain primaries in this build, as its catalog does. Delete it",
+        ),
+        (
+            String::from("primaries = [\"192.0.2.53\"]\nprimary_client_certificate = true\n"),
+            "A member takes plain primaries in this build, as its catalog does. Delete it",
+        ),
     ] {
-        let (_, words) = refused(&format!("{member}{lines}"));
-        assert!(
-            words.contains("a member takes the plain primaries of its catalog in this build"),
-            "{words}"
+        let text = format!("{member}{lines}");
+        let (_, words) = refused(&text);
+        assert!(words.ends_with(ending), "{text}: {words}");
+        assert!(!words.contains(advice), "{text}: {words}");
+    }
+    let (_, words) = refused(&secondary(
+        &["192.0.2.53"],
+        &format!("primary_pins = [{}]\n", pin(1)),
+    ));
+    assert!(words.contains(advice), "{words}");
+}
+
+/// A member takes the transport of its catalog, and every catalog takes plain DNS in this build.
+/// So a member that writes encrypted primaries of its own is refused at its first encrypted entry,
+/// before any other check of the list: whatever the form of the entry, with pins and with the
+/// client certificate, also where it is off, and also where the entry names port 53 or the list
+/// mixes plain and encrypted entries, which a secondary that no catalog made is refused with
+/// other words. The read of a set refuses it as the read of its file alone does. The control: a
+/// member with its own plain list is taken, and so is an encrypted list on a secondary that no
+/// catalog made. Breaks: the refusal dropped, so a new label or a removal and an add by the
+/// catalog would make the member again with the plain primaries of the catalog; the refusal after
+/// the other checks of the list.
+#[test]
+fn a_member_refuses_encrypted_primaries_of_its_own() {
+    let member = "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
+                  member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n";
+    let words = |shown: &str| {
+        format!(
+            "{shown} is encrypted, and a member of a secondary catalog zone takes plain primaries \
+             in this build, as its catalog does. Delete primaries to take those of the catalog, \
+             or write plain addresses"
+        )
+    };
+    for (lines, place, shown) in [
+        ("[\"tls://192.0.2.53\"]\n", 0, "tls://192.0.2.53"),
+        (
+            "[\"quic://192.0.2.53:8853\"]\n",
+            0,
+            "quic://192.0.2.53:8853",
+        ),
+        (
+            "[\"tls://ns1.partner.example (192.0.2.53)\"]\n",
+            0,
+            "tls://ns1.partner.example",
+        ),
+        ("[\"tls://192.0.2.53:53\"]\n", 0, "tls://192.0.2.53:53"),
+        (
+            "[\"192.0.2.9\", \"tls://192.0.2.53\"]\n",
+            1,
+            "tls://192.0.2.53",
+        ),
+        (
+            "[\"tls://192.0.2.53\"]\nprimary_pins = [\"AAAA\"]\n",
+            0,
+            "tls://192.0.2.53",
+        ),
+        (
+            "[\"tls://192.0.2.53\"]\nprimary_client_certificate = true\n",
+            0,
+            "tls://192.0.2.53",
+        ),
+        (
+            "[\"tls://192.0.2.53\"]\nenabled = false\n",
+            0,
+            "tls://192.0.2.53",
+        ),
+    ] {
+        let text = format!("{member}primaries = {lines}");
+        assert_eq!(
+            refused(&text),
+            (format!("primaries[{place}]"), words(shown)),
+            "{text}"
         );
     }
-    // A member that writes its own encrypted list keeps it.
-    let own =
-        format!("{member}primaries = [\"tls://192.0.2.53\"]\nprimary_client_certificate = true\n");
-    assert!(matches!(channel(&own), PrimaryChannel::Encrypted(_)));
+    // The same port 53 and the same mix on a secondary that no catalog made get their own words.
+    for list in [
+        &["tls://192.0.2.53:53"][..],
+        &["192.0.2.9", "tls://192.0.2.53"],
+    ] {
+        let (_, said) = refused(&secondary(list, ""));
+        assert!(
+            !said.contains("a member of a secondary catalog zone"),
+            "{said}"
+        );
+    }
+    let plain = format!("{member}primaries = [\"192.0.2.53\"]\n");
+    assert_eq!(channel(&plain), PrimaryChannel::Plain);
+    let alone = secondary(&["tls://192.0.2.53"], "");
+    assert!(matches!(channel(&alone), PrimaryChannel::Encrypted(_)));
+    // The read of a set, as a revision and a start read it, refuses the member at its file too.
+    let catalog = String::from(
+        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+         primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n",
+    );
+    let files = parts(&[
+        ("catalog", catalog),
+        (
+            "shop",
+            format!("{member}primaries = [\"tls://192.0.2.53\"]\n"),
+        ),
+    ]);
+    let refused_at = |error: ConfigError| (error.file.clone(), error.setting.clone());
+    let place = (
+        Path::new(DIR).join("shop").join(META),
+        Some(String::from("primaries[0]")),
+    );
+    let defaults = crate::zone_defaults::ZoneDefaults::default();
+    let read = secondaries_in(Path::new(""), &parts_of(&files), &defaults).unwrap_err();
+    assert_eq!(refused_at(read), place);
+    let set = assemble(
+        Path::new(""),
+        parts_of(&files),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .unwrap_err();
+    assert_eq!(refused_at(set), place);
+    let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files)).unwrap_err();
+    assert_eq!(refused_at(found), place);
 }
 
 /// Each new key is refused on every other kind, and an encrypted entry on a stub, a local root
@@ -382,8 +511,103 @@ fn parts_of(files: &[(String, String)]) -> BTreeMap<ZoneId, Parts<'_>> {
     parts
 }
 
-/// The zone of a set carries the channel of its own file, also a member that writes its own
-/// encrypted list. A member that takes the list of its catalog is plain. Break: every zone plain.
+/// A member with its own encrypted list never comes to be, so a catalog that gives it a new label,
+/// or removes it and lists it again, never makes it again over plain DNS. Each path of a revision
+/// of a server that runs refuses it at the file of the member, and changes nothing:
+///
+/// - a change of the API that writes it
+/// - a hand edit of the config root, through the pass of the watcher, and the read of the root
+/// - the start of a generation that an earlier build stored with it, which `snapshot_of` reads
+///
+/// Once the file is plain again, the pass of a start takes the edit, and the revision runs.
+/// Break: the refusal dropped.
+#[cfg(unix)]
+#[test]
+fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
+    use super::catalog_member_tests::{NOW, roots_in, started, writing};
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    crate::prepare(&roots).unwrap();
+    let (_live, manager) = started(dir.path(), NOW);
+    manager.adopt(NOW).unwrap();
+    let meta = |id: &str| format!("{DIR}/{id}/{META}");
+    let catalog = String::from(
+        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+         primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n",
+    );
+    let member = "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
+                  member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n";
+    let tls = format!("{member}primaries = [\"tls://192.0.2.53\"]\n");
+    let plain = format!("{member}primaries = [\"192.0.2.53\"]\n");
+    let at_the_member = |said: String| {
+        assert!(said.contains(&meta("shop")), "{said}");
+        assert!(said.contains("setting primaries[0]"), "{said}");
+        assert!(
+            said.contains("a member of a secondary catalog zone"),
+            "{said}"
+        );
+    };
+    let current = |manager: &crate::ConfigManager| manager.generations().current().unwrap();
+    // A change of the API.
+    let before = current(&manager);
+    let files = [
+        (meta("catalog"), catalog.clone()),
+        (meta("shop"), tls.clone()),
+    ];
+    let error = manager
+        .submit(writing("api-tls-member", &files, Vec::new()), NOW + 1)
+        .unwrap_err();
+    at_the_member(error.to_string());
+    assert_eq!(current(&manager), before);
+    // A revision with a plain member, whose generation an earlier build stored with the TLS list.
+    let files = [(meta("catalog"), catalog), (meta("shop"), plain.clone())];
+    let applied = manager
+        .submit(writing("api-plain-member", &files, Vec::new()), NOW + 2)
+        .unwrap();
+    let stored = manager
+        .generations()
+        .directory(applied.revision)
+        .join(meta("shop"));
+    let mode = std::fs::metadata(&stored).unwrap().permissions();
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&stored, writable).unwrap();
+    std::fs::write(&stored, &tls).unwrap();
+    at_the_member(
+        manager
+            .snapshot_of(applied.revision)
+            .unwrap_err()
+            .to_string(),
+    );
+    std::fs::write(&stored, &plain).unwrap();
+    std::fs::set_permissions(&stored, mode).unwrap();
+    assert!(manager.snapshot_of(applied.revision).is_ok());
+    // A hand edit of the config root, which the pass of the watcher and of a start reconciles.
+    let by_hand = |text: &str| std::fs::write(roots.config.path.join(meta("shop")), text).unwrap();
+    by_hand(&tls);
+    at_the_member(crate::load(&roots).unwrap_err().to_string());
+    let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
+        .reconcile(NOW + 3)
+        .unwrap();
+    let [(_, said)] = &done.refused[..] else {
+        panic!("one refusal: {:?}", done.refused);
+    };
+    at_the_member(said.clone());
+    assert_eq!(current(&manager), Some(applied.revision));
+    // The root fixed by hand: a start takes it in its pass, and the revision runs.
+    by_hand(&format!("# plain again\n{plain}"));
+    drop(manager);
+    let (_live, manager) = started(dir.path(), NOW + 4);
+    let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
+        .reconcile(NOW + 4)
+        .unwrap();
+    assert!(done.refused.is_empty(), "{:?}", done.refused);
+    let running = current(&manager).unwrap();
+    assert!(running > applied.revision);
+    assert!(manager.snapshot_of(running).is_ok());
+}
+
+/// The zone of a set carries the channel of its own file. A member that takes the list of its
+/// catalog is plain. Break: every zone plain.
 #[test]
 fn the_zone_of_a_set_carries_its_channel() {
     let catalog = String::from(
@@ -399,10 +623,6 @@ fn the_zone_of_a_set_carries_its_channel() {
             secondary(&["tls://ns1.corp.example (10.0.0.53)"], ""),
         ),
         ("plain", secondary(&["10.0.0.53"], "")),
-        (
-            "shop",
-            format!("{member}primaries = [\"tls://192.0.2.53\"]\n"),
-        ),
         (
             "taker",
             member
@@ -425,7 +645,6 @@ fn the_zone_of_a_set_carries_its_channel() {
             .clone()
     };
     assert!(matches!(channel_of("corp"), PrimaryChannel::Encrypted(_)));
-    assert!(matches!(channel_of("shop"), PrimaryChannel::Encrypted(_)));
     assert_eq!(channel_of("plain"), PrimaryChannel::Plain);
     assert_eq!(channel_of("taker"), PrimaryChannel::Plain);
     // The encrypted secondaries of the same set: the two encrypted ones, and a turned-off one too.
@@ -440,7 +659,7 @@ fn the_zone_of_a_set_carries_its_channel() {
     ));
     let set = encrypted_secondaries_in(Path::new(""), &parts_of(&files)).unwrap();
     let ids: Vec<&str> = set.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, ["corp", "off", "shop"]);
+    assert_eq!(ids, ["corp", "off"]);
     assert_eq!(
         set.showing_client_certificate().map(ZoneId::as_str),
         Some("off")
@@ -451,64 +670,10 @@ fn the_zone_of_a_set_carries_its_channel() {
     );
 }
 
-/// A member of a secondary catalog zone that writes its own encrypted primaries keeps its channel
-/// and its entries, and takes the key in force of its first profile, as a plain member does: the
-/// tries and the compiled zone read the same key. Breaks: the channel of a member read from its
-/// catalog; the key of the profile left out for an encrypted member.
-#[test]
-fn an_encrypted_member_takes_the_key_of_its_profile() {
-    let catalog = String::from(
-        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
-         primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n\
-         [[group]]\nname = \"a\"\nprimary_key = \"a.key\"\n",
-    );
-    let member = String::from(
-        "name = \"own.partner.example\"\nkind = \"secondary\"\nmember_of = \"catalog\"\n\
-         member_label = \"own\"\nmember_groups = [\"a\"]\nprimaries = [\"tls://192.0.2.53\"]\n",
-    );
-    let files = parts(&[("catalog", catalog), ("own", member)]);
-    let secondaries = secondaries_in(
-        Path::new(""),
-        &parts_of(&files),
-        &crate::zone_defaults::ZoneDefaults::default(),
-    )
-    .expect("the secondaries");
-    let own = secondaries
-        .iter()
-        .find(|secondary| secondary.id().as_str() == "own")
-        .expect("the member");
-    let encrypted = own.channel().encrypted().expect("an encrypted member");
-    assert_eq!(encrypted.entries().len(), 1);
-    let address: SocketAddr = "192.0.2.53:853".parse().unwrap();
-    assert_eq!(
-        own.primaries().iter().copied().collect::<Vec<_>>(),
-        vec![address]
-    );
-    let key = dns_proto::Name::from_text("a.key").unwrap();
-    assert_eq!(
-        own.primary_key().map(|key| key.wire().to_vec()),
-        Some(key.wire().to_vec())
-    );
-    let set = assemble(
-        Path::new(""),
-        parts_of(&files),
-        Served::Upstream,
-        &Catalogs::default(),
-    )
-    .expect("a set");
-    let compiled = set
-        .iter()
-        .find(|zone| zone.id().as_str() == "own")
-        .and_then(|zone| zone.overrides().notifiers())
-        .and_then(zone::Notifiers::key)
-        .map(|key| key.wire().to_vec());
-    assert_eq!(compiled, Some(key.wire().to_vec()));
-}
-
 /// The compiled zone of a secondary with encrypted primaries marks its notifiers, so the query
-/// path forwards no update of it over plain DNS: a secondary over TLS by name, and a member that
-/// writes its own encrypted primaries. A plain secondary and a member that takes the plain
-/// primaries of its catalog carry no mark. Break: the mark left out of the notifiers.
+/// path forwards no update of it over plain DNS: a secondary over TLS by name. A plain secondary
+/// and a member that takes the plain primaries of its catalog carry no mark. A member writes no
+/// encrypted primaries of its own in this build. Break: the mark left out of the notifiers.
 #[test]
 fn the_notifiers_of_an_encrypted_secondary_carry_the_mark() {
     let catalog = String::from(
@@ -526,10 +691,6 @@ fn the_notifiers_of_an_encrypted_secondary_carry_the_mark() {
         (
             "plain",
             secondary(&["10.0.0.53"], "").replace("corp.example", "plain.example"),
-        ),
-        (
-            "shop",
-            format!("{member}primaries = [\"tls://192.0.2.53\"]\n"),
         ),
         (
             "taker",
@@ -552,7 +713,6 @@ fn the_notifiers_of_an_encrypted_secondary_carry_the_mark() {
             .map(zone::Notifiers::encrypted)
     };
     assert_eq!(marked("corp"), Some(true));
-    assert_eq!(marked("shop"), Some(true));
     assert_eq!(marked("plain"), Some(false));
     assert_eq!(marked("taker"), Some(false));
 }

@@ -1146,8 +1146,9 @@ fn read_entry_with(
         // `[member]` (`Taken::primary_key`), as `secondaries_in` gives it to the tries. A read of
         // one zone alone knows no catalog, so a member there keeps the key of its own file: such a
         // read feeds the checks of one zone, and never a reader of its key.
-        // A member that writes encrypted primaries of its own keeps the mark of them, so no update
-        // of it goes to them over plain DNS.
+        // A member keeps the mark of the channel of its own file, so no update of a zone with
+        // encrypted primaries goes to them over plain DNS. In this build a member writes no
+        // encrypted primaries of its own, so the mark of a member is off.
         let notifiers = match (&taken, checked.kind()) {
             (Some(taken), ZoneKind::Secondary(secondary)) => Some(
                 taken
@@ -1951,11 +1952,11 @@ fn secondary_of(
         }
         Some(written) => {
             let (primaries, entries) =
-                encrypted_primaries::primaries_of(written, meta, word, kind)?;
+                encrypted_primaries::primaries_of(written, meta, word, kind, member.is_some())?;
             (Some(primaries), entries)
         }
     };
-    let channel = encrypted_primaries::channel_of(raw, meta, word, entries, primaries.is_none())?;
+    let channel = encrypted_primaries::channel_of(raw, meta, word, entries)?;
     let bounds = written_bounds(raw);
     // A key that the file leaves out takes the key of `[zones]`, so such a pair is judged beside
     // `server.toml` (the bounds of [`ZoneKind::copy`]).

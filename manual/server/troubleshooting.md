@@ -941,6 +941,20 @@ once, and nothing goes to the primaries. The copy that the zone holds serves unt
 tls-unserved: the primaries of the zone are encrypted, and this build takes no copy over TLS or QUIC yet, so the try sent nothing
 ```
 
+A member of a secondary catalog zone takes plain primaries in this build, as its catalog does. A
+revision whose member writes `tls://` or `quic://` entries in its own `zone.toml` is refused:
+
+```
+zones/<id>/zone.toml, setting primaries[0]: tls://192.0.2.53 is encrypted, and a member of a secondary catalog zone takes plain primaries in this build, as its catalog does. Delete primaries to take those of the catalog, or write plain addresses
+```
+
+Delete `primaries`, `primary_pins` and `primary_client_certificate` from the file of the member, so it
+takes the primaries of its catalog, or write plain addresses in `primaries` and delete the two other
+keys. A member refuses `primary_pins` and `primary_client_certificate` on plain primaries too, with
+`A member takes plain primaries in this build, as its catalog does. Delete it`. An earlier build
+took a member with encrypted primaries of its own, so a node that ran it fixes the file before it
+starts this build.
+
 A revision that changes how a secondary asks its primaries, such as from a plain address to
 `tls://` at the same address, stops a try that runs under the revision before. The try sends no
 more query, and `last_try` says `the revision in force no longer asks this primary over plain DNS,

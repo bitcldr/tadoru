@@ -3527,9 +3527,12 @@ name or the address of the entry.
 primaries, for a primary that asks for a client certificate (mutual TLS). Both keys apply to every
 primary of the zone, as `primary_key` does, and both need encrypted primaries. On a zone with plain
 primaries they are refused, `primary_client_certificate = false` included. A member of a secondary
-catalog zone that writes no `primaries` takes the plain primaries of its catalog in this build, so
-it refuses both keys. A secondary catalog zone, a primary, a stub, a catalog zone and a local root
-refuse both keys and the encrypted entries.
+catalog zone takes the transport of its catalog, and every catalog takes plain DNS in this build.
+So a member refuses `tls://` and `quic://` entries in its own `zone.toml`, at `primaries`. A
+catalog that gave the member a new label, or removed it and listed it again, would make it again
+with the plain primaries of the catalog. A member that writes no `primaries` takes the plain
+primaries of its catalog, so it refuses both keys. A secondary catalog zone, a primary, a stub, a
+catalog zone and a local root refuse both keys and the encrypted entries.
 
 In this build a secondary with encrypted primaries checks and transfers nothing yet. Each try ends
 at once with `tls-unserved` in `last_try`, and nothing goes to the primaries. The copy that the zone
