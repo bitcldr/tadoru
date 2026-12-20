@@ -67,6 +67,9 @@ pub(super) enum Sealed {
     },
     /// Step 4: BADTRUNC, Time Signed `now` and Fudge 300.
     BadTrunc { now: u64 },
+    /// A replay of an update that this server is forwarding for another client: SERVFAIL with the
+    /// Error NOERROR, Time Signed `now` and Fudge 300 ([`TsigRefusal::looped`]).
+    Looped { now: u64 },
 }
 
 impl TsigRefusal {
@@ -82,13 +85,51 @@ impl TsigRefusal {
         }
     }
 
-    /// FORMERR, NOTAUTH, or SERVFAIL for a full book.
+    /// The same refusal as a signed SERVFAIL with the Error NOERROR, where it is a replay that
+    /// the book refused: the answer to a copy of an update that this server is forwarding for
+    /// another client, in place of BADTIME. Every other refusal stays as it is. It still counts as
+    /// `replayed`.
+    #[must_use]
+    pub fn looped(self) -> Self {
+        let Self {
+            id,
+            flags,
+            question,
+            edns,
+            kind,
+        } = self;
+        let kind = match kind {
+            Kind::Sealed {
+                signer,
+                why:
+                    Sealed::Book {
+                        not: NotBooked::Replayed,
+                        now,
+                        ..
+                    },
+            } => Kind::Sealed {
+                signer,
+                why: Sealed::Looped { now },
+            },
+            other => other,
+        };
+        Self {
+            id,
+            flags,
+            question,
+            edns,
+            kind,
+        }
+    }
+
+    /// FORMERR, NOTAUTH, or SERVFAIL for a full book and for a copy in a forward.
     pub fn rcode(&self) -> Rcode {
         match &self.kind {
             Kind::Malformed => Rcode::FORMERR,
             Kind::Unsigned { .. } => Rcode::NOTAUTH,
             Kind::Sealed { why, .. } => match why {
                 Sealed::Book { not, .. } => not.rcode(),
+                Sealed::Looped { .. } => Rcode::SERVFAIL,
                 Sealed::BadTime { .. } | Sealed::BadTrunc { .. } => Rcode::NOTAUTH,
             },
         }
@@ -103,6 +144,7 @@ impl TsigRefusal {
                 Sealed::BadTime { .. } => TsigError::BADTIME,
                 Sealed::Book { not, .. } => not.error(),
                 Sealed::BadTrunc { .. } => TsigError::BADTRUNC,
+                Sealed::Looped { .. } => TsigError::NOERROR,
             },
         })
     }
@@ -135,6 +177,7 @@ impl TsigRefusal {
                 Sealed::BadTime { .. } => "badtime",
                 Sealed::Book { not, .. } => not.word(),
                 Sealed::BadTrunc { .. } => "badtrunc",
+                Sealed::Looped { .. } => NotBooked::Replayed.word(),
             },
         }
     }
@@ -188,6 +231,9 @@ impl TsigRefusal {
                 } => signer.seal(&mut message, now, FUDGE, TsigError::NOERROR, &[])?,
                 Sealed::BadTrunc { now } => {
                     signer.seal(&mut message, now, FUDGE, TsigError::BADTRUNC, &[])?;
+                }
+                Sealed::Looped { now } => {
+                    signer.seal(&mut message, now, FUDGE, TsigError::NOERROR, &[])?;
                 }
             },
         }

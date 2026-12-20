@@ -16,6 +16,10 @@ use crate::{
     Class, Edns, Flags, Header, Name, ProtoError, Question, RData, Record, RecordType, Ttl,
 };
 
+mod reply;
+
+pub use reply::{Echoed, UpdateReply, header_free};
+
 /// An UPDATE message, read from the wire.
 ///
 /// Like [`Message`](crate::Message), it keeps no count: each section is as long as its list. The
@@ -79,7 +83,22 @@ impl<'a> Update<'a> {
     /// `zone` decides it. The opcode is the caller's to read: this reads any message as an update.
     pub fn parse(message: &'a [u8]) -> Result<Self, ProtoError> {
         let header = Header::parse(message)?;
+        Self::parse_counted(message, &header)
+    }
+
+    /// [`Update::parse`] with the ID, the flags and the counts of `header`, which the caller read
+    /// from the message as it came. The octets of the header in `message` are not read, so a copy
+    /// of [`header_free`] reads: every name that points into the header then fails, and every other
+    /// name reads as it does in the message as it came.
+    pub fn parse_counted(message: &'a [u8], header: &Header) -> Result<Self, ProtoError> {
         let mut pos = Header::LEN;
+        if message.len() < Header::LEN {
+            return Err(ProtoError::UnexpectedEnd {
+                offset: 0,
+                needed: Header::LEN,
+                available: message.len(),
+            });
+        }
 
         // One zone, of type SOA (section 3.1.1), read first. A class of ANY or NONE names no zone,
         // and it would leave a record of the zone class with two meanings. Its error is not a

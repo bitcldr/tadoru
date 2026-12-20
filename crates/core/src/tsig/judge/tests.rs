@@ -404,6 +404,42 @@ fn the_book_refuses_a_replayed_transfer_by_transport() {
     assert!(answer_checks(&key, record_of(&update).mac(), &out));
 }
 
+/// A replay of an update that the book refused, turned `looped`, is SERVFAIL, signed, with the
+/// Error 0, Time Signed `now` and Fudge 300, and it still counts `replayed`. Another refusal stays
+/// as it is. Break: keep the BADTIME of the book.
+#[test]
+fn a_looped_replay_is_a_signed_servfail() {
+    let key = key();
+    let keys = set(&[&key]);
+    let replays = Replays::new();
+    let update = Sign::by(&key).of(&request(0x1234, UPDATE, ZONE, SOA));
+    let first = judge(&update, &keys, &replays, Transport::Udp, NOW);
+    assert_eq!(verdict(&first), Verdict::Signed);
+    let again = refusal(judge(&update, &keys, &replays, Transport::Udp, NOW + 2)).looped();
+    assert_eq!(
+        verdict(&Judged::Refused(again)),
+        BOOK_FULL,
+        "SERVFAIL, the Error 0, signed"
+    );
+    let again = refusal(judge(&update, &keys, &replays, Transport::Udp, NOW + 2)).looped();
+    assert_eq!(again.word(), "replayed");
+    let out = written(&again);
+    let record = record_of(&out);
+    assert_eq!(record.time_signed(), NOW + 2);
+    assert_eq!(record.fudge(), 300);
+    assert!(record.other_data().is_empty());
+    assert!(answer_checks(&key, record_of(&update).mac(), &out));
+    let changed = refusal(judge(
+        &mac_changed(&update, 3),
+        &keys,
+        &replays,
+        Transport::Udp,
+        NOW,
+    ))
+    .looped();
+    assert_eq!(verdict(&Judged::Refused(changed)), BADSIG);
+}
+
 /// A MAC that the policy of its key refuses, on a request that the book covers, is BADTRUNC,
 /// signed, and takes no entry. Its record has Time Signed `now`, Fudge 300, the Error 22, no
 /// Other Data, the MAC Size of the output and the Original ID of the request, and the MAC checks.

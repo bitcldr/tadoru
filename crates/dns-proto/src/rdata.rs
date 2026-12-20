@@ -1406,6 +1406,28 @@ fn decompress_legacy(
     Ok((out != original).then_some(out))
 }
 
+/// The payload of a legacy type with its names read, compressed or not, and written in full in
+/// lowercase, and every other field as it came: `None` for a type with no layout. Two payloads that
+/// differ only in how their names are compressed, or in the case of a name, give the same octets.
+/// A payload that does not match its layout is an error.
+pub(crate) fn canonical_legacy(
+    rtype: RecordType,
+    message: &[u8],
+    rdata: &Range<usize>,
+) -> Result<Option<Vec<u8>>, ProtoError> {
+    let Some(layout) = legacy_layout(rtype) else {
+        return Ok(None);
+    };
+    let mut reader = Reader::new(message, rdata.clone())?;
+    let mut out = Vec::with_capacity(rdata.len());
+    walk_legacy(layout, &mut reader, &mut out, |reader, out| {
+        reader.name()?.write_canonical(out);
+        Ok(())
+    })?;
+    reader.finish(rdata.start)?;
+    Ok(Some(out))
+}
+
 /// Walk a legacy payload by its layout: copy each field that holds no name into `out`, and hand
 /// each name to `name`, which reads it and writes it.
 ///

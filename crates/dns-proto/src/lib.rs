@@ -83,5 +83,5 @@ pub use transfer::fuzzing::{transfer_pack_for_fuzzing, transfer_read_for_fuzzing
 #[cfg(fuzzing)]
 pub use tsig::fuzzing::tsig_find_for_fuzzing;
 pub use ttl::Ttl;
-pub use update::{Prerequisite, Update, UpdateRecord};
+pub use update::{Echoed, Prerequisite, Update, UpdateRecord, UpdateReply, header_free};
 pub use zonemd::Zonemd;

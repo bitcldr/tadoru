@@ -334,12 +334,31 @@ impl<'a> Found<'a> {
 /// The TSIG record of `message`, in the order of the module documentation. `None` where the
 /// message holds no TSIG record.
 pub fn find(message: &[u8]) -> Result<Option<Found<'_>>, TsigFault> {
+    let header = Header::parse(message).map_err(TsigFault::Malformed)?;
+    find_counted(message, &header)
+}
+
+/// [`find`] with the counts of `header`, which the caller read from the message as it came. The
+/// octets of the header in `message` are not read, so the copy of
+/// [`header_free`](crate::header_free) reads: a name that points into the header then fails. The
+/// record that it gives is for the reads of its names. The strip of the record and the input of a
+/// MAC read the message as it came, by [`find`].
+pub fn find_counted<'m>(
+    message: &'m [u8],
+    header: &Header,
+) -> Result<Option<Found<'m>>, TsigFault> {
     if message.len() > MAX_MESSAGE_LEN {
         return Err(TsigFault::Malformed(ProtoError::MessageTooLong {
             len: message.len(),
         }));
     }
-    let header = Header::parse(message).map_err(TsigFault::Malformed)?;
+    if message.len() < Header::LEN {
+        return Err(TsigFault::Malformed(ProtoError::UnexpectedEnd {
+            offset: 0,
+            needed: Header::LEN,
+            available: message.len(),
+        }));
+    }
     let answers = usize::from(header.ancount());
     let authorities = usize::from(header.nscount());
     let records = answers + authorities + usize::from(header.arcount());
