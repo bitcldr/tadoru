@@ -29,6 +29,9 @@ mod bounds;
 /// client by its scope and by the port that a proxy names.
 mod replays;
 
+/// A secondary whose primaries are encrypted forwards no update, also one held across a switch.
+mod encrypted;
+
 /// The secret of every key, and the other secret of [`PRIMARY`] in a later key set.
 const SECRET: &[u8] = b"a secret of thirty-two octets!!!";
 const OTHER_SECRET: &[u8] = b"another secret, thirty-two long!";
@@ -85,6 +88,8 @@ struct Secondary {
     primary_key: Option<&'static str>,
     query_from: Option<Vec<&'static str>>,
     enabled: bool,
+    /// Whether the primaries are encrypted, over TLS or QUIC alone.
+    encrypted: bool,
 }
 
 impl Secondary {
@@ -101,14 +106,18 @@ impl Secondary {
             primary_key: Some(PRIMARY),
             query_from: None,
             enabled: true,
+            encrypted: false,
         }
     }
 
     fn zones(&self) -> Arc<zone::Zones> {
         let overrides = Overrides::new(None, None, self.query_from.as_ref().map(|list| nets(list)))
             .with_notifiers(
-                Notifiers::new(self.primaries.clone(), None)
-                    .map(|notifiers| notifiers.with_key(self.primary_key.map(name))),
+                Notifiers::new(self.primaries.clone(), None).map(|notifiers| {
+                    notifiers
+                        .with_key(self.primary_key.map(name))
+                        .with_encrypted(self.encrypted)
+                }),
             )
             .with_update_forward(
                 self.rules

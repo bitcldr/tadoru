@@ -98,6 +98,9 @@ pub struct Notifiers {
     /// The name of the TSIG key that must sign each NOTIFY of the zone, in lower case, or `None`
     /// where the zone names none. Always the key of the zone's own `zone.toml`.
     key: Option<Name<'static>>,
+    /// Whether the zone takes its copy over TLS or QUIC alone, from encrypted primaries. The
+    /// addresses above are theirs, and no update of the zone goes to them over plain DNS.
+    encrypted: bool,
 }
 
 /// Who the sender of a NOTIFY is to a secondary zone ([`Notifiers::sender`]).
@@ -134,7 +137,20 @@ impl Notifiers {
             primaries,
             from,
             key: None,
+            encrypted: false,
         })
+    }
+
+    /// These notifiers with the mark `encrypted`: the primaries are encrypted, over TLS or QUIC
+    /// alone, so no update of the zone is forwarded to them over plain DNS.
+    #[must_use]
+    pub fn with_encrypted(self, encrypted: bool) -> Self {
+        Self { encrypted, ..self }
+    }
+
+    /// Whether the primaries are encrypted ([`Notifiers::with_encrypted`]).
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
     }
 
     /// These notifiers with `key` as the TSIG key that must sign each NOTIFY of the zone, or with

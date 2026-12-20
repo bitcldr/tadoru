@@ -19,6 +19,17 @@
 //! answer, a copy is turned away, and the update takes a permit of the cap of
 //! [`book::MAX_FORWARDS`] and its place in the book. Then the charge of the table of strangers, and
 //! a place of the socket budget. No answer within the deadline of the query is SERVFAIL.
+//!
+//! A secondary whose primaries are encrypted, over TLS or QUIC alone, forwards no update: a forward
+//! over plain DNS would send in clear text what the zone keeps encrypted. Its updates take the
+//! path of a zone with no forward, until a forward over TLS or QUIC comes. Two checks hold it. The
+//! gates read the mark of the primaries ([`forward_primaries`]), so a fresh update of such a zone
+//! never goes. A forward in flight when a revision makes its zone encrypted reads the settings that
+//! the pipeline serves before each primary and before each poll of each send and each write
+//! ([`still_plain`]), so it sends nothing more once the pipeline takes that revision. What stays:
+//! that gate fails when the pipeline takes the revision, inside its commit, a little later than
+//! the cell of the channel turn in the applier, which moves before the commit. And one send or one
+//! write that passed its gate before the switch can still go, as for the tries of a copy.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -384,6 +395,14 @@ impl DnsService {
             way,
             ..
         } = plan;
+        // The gate of the channel of the zone, against the settings in force at each send.
+        let (serving, apex) = (Arc::clone(&self.inner.policy), read.zone().name.clone());
+        let plain = move || still_plain(&serving, &apex);
+        #[cfg(test)]
+        {
+            hooks::wait(&hooks::BEFORE_FORWARD).await;
+            hooks::wait(&hooks::BEFORE_FORWARD).await;
+        }
         let done = tokio::time::timeout_at(
             deadline,
             upstream.forward_update(
@@ -393,7 +412,7 @@ impl DnsService {
                 way,
                 deadline,
                 &delivery,
-                &local,
+                (&local, &plain),
             ),
         )
         .await;
@@ -711,10 +730,27 @@ fn gates(
 }
 
 /// The primaries of a secondary that a forward of its updates goes to, with the key that signs a
-/// held update, or `None` where the zone forwards no update to them. Every gate of the forward reads
-/// the primaries here alone.
+/// held update, or `None` where the zone forwards no update to them: also where they are encrypted,
+/// as no update goes to them over plain DNS. Every gate of the forward reads the primaries here
+/// alone.
 fn forward_primaries(zone: &zone::Zone) -> Option<&zone::Notifiers> {
-    zone.overrides().notifiers()
+    zone.overrides()
+        .notifiers()
+        .filter(|notifiers| !notifiers.encrypted())
+}
+
+/// Whether the settings that the pipeline serves now still forward the updates of the secondary at
+/// `apex` over plain DNS: the zone of an operator at the apex, with primaries that are not
+/// encrypted. The gate of each send of a forward in flight.
+fn still_plain(policy: &arc_swap::ArcSwap<Policy>, apex: &dns_proto::Name<'_>) -> bool {
+    let policy = policy.load();
+    policy
+        .settings
+        .zones
+        .covering_in(apex, Origin::Operator)
+        .filter(|zone| zone.apex() == apex)
+        .and_then(forward_primaries)
+        .is_some()
 }
 
 /// Whether the MAC of the foreign update `wire` is a MAC that a primary may take: 10 octets at
@@ -756,6 +792,9 @@ pub(crate) mod hooks {
     thread_local! {
         pub(crate) static AFTER_STEP: RefCell<Option<Arc<Barrier>>> = const { RefCell::new(None) };
         pub(crate) static AFTER_GATES: RefCell<Option<Arc<Barrier>>> = const { RefCell::new(None) };
+        /// Met twice right before the forward goes to the client: the test hears that the forward
+        /// arrived, makes its change, and lets it go.
+        pub(crate) static BEFORE_FORWARD: RefCell<Option<Arc<Barrier>>> = const { RefCell::new(None) };
     }
 
     pub(super) async fn wait(at: &'static std::thread::LocalKey<RefCell<Option<Arc<Barrier>>>>) {

@@ -128,8 +128,8 @@ pub use tls::TlsClients;
 pub use transfer::fuzzing::transfer_in_for_fuzzing;
 pub use transfer::{Received, TransferAsk, TransferFailed};
 pub use update_forward::{
-    Delivery, ForwardFailed, ForwardRequest, ForwardWay, Forwarded, Listening, SocketReservation,
-    signed_mac_fits,
+    Delivery, ForwardFailed, ForwardRequest, ForwardWay, Forwarded, Listening, Plain,
+    SocketReservation, signed_mac_fits,
 };
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};

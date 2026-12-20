@@ -445,6 +445,7 @@ async fn a_clock_past_48_bits_sends_nothing() {
         until: Instant::now() + Duration::from_millis(300),
         delivery: &delivery,
         local: &local,
+        plain: &|| true,
     };
     let done = client
         .forward_update_at(reservation, held_request(), &leg, || 1 << 48)
@@ -711,6 +712,7 @@ async fn the_delivery_is_marked_before_the_write() {
             until: Instant::now() + Duration::from_secs(10),
             delivery: &delivery,
             local: &local,
+            plain: &|| true,
         };
         let gone = tokio::time::timeout(
             Duration::from_millis(300),

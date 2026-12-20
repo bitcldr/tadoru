@@ -1146,11 +1146,14 @@ fn read_entry_with(
         // `[member]` (`Taken::primary_key`), as `secondaries_in` gives it to the tries. A read of
         // one zone alone knows no catalog, so a member there keeps the key of its own file: such a
         // read feeds the checks of one zone, and never a reader of its key.
+        // A member that writes encrypted primaries of its own keeps the mark of them, so no update
+        // of it goes to them over plain DNS.
         let notifiers = match (&taken, checked.kind()) {
-            (Some(taken), ZoneKind::Secondary(_)) => Some(
+            (Some(taken), ZoneKind::Secondary(secondary)) => Some(
                 taken
                     .notifiers(&meta_path)?
-                    .with_key(taken.primary_key().cloned()),
+                    .with_key(taken.primary_key().cloned())
+                    .with_encrypted(secondary.channel().encrypted().is_some()),
             ),
             (Some(taken), _) => Some(taken.notifiers(&meta_path)?),
             (None, _) => checked
@@ -1978,7 +1981,11 @@ fn secondary_of(
         .as_ref()
         .map(|primaries| {
             zone::Notifiers::new(primaries.iter().copied().collect(), notify_from.clone())
-                .map(|notifiers| notifiers.with_key(primary_key.clone()))
+                .map(|notifiers| {
+                    notifiers
+                        .with_key(primary_key.clone())
+                        .with_encrypted(channel.encrypted().is_some())
+                })
                 .ok_or_else(|| {
                     ConfigError::invalid(
                         meta,

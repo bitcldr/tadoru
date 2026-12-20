@@ -21,6 +21,9 @@ mod exchange;
 /// The guard of each send and write: the deadline, the listeners, and the delivery.
 mod guard;
 
+/// The gate of the channel of the zone: a zone that turns encrypted gets nothing more of a forward.
+mod plain;
+
 thread_local! {
     /// The ID of the next forward, where a test sets one.
     static NEXT_ID: Cell<Option<u16>> = const { Cell::new(None) };
@@ -318,6 +321,24 @@ async fn forward_with(
     (way, deadline): (ForwardWay, Duration),
     local: &Listening<'_>,
 ) -> (Result<Forwarded, ForwardFailed>, bool) {
+    forward_plain(
+        client,
+        primaries,
+        request,
+        (way, deadline),
+        (local, &|| true),
+    )
+    .await
+}
+
+/// [`forward_with`], with `plain` as the gate of the channel of the zone.
+async fn forward_plain(
+    client: &UpstreamClient,
+    primaries: &[SocketAddr],
+    request: ForwardRequest,
+    (way, deadline): (ForwardWay, Duration),
+    (local, plain): (&Listening<'_>, &Plain<'_>),
+) -> (Result<Forwarded, ForwardFailed>, bool) {
     NEXT_ID.with(|next| next.set(Some(ID)));
     let delivery = Delivery::new();
     let reservation = client.reserve_socket().unwrap();
@@ -328,6 +349,7 @@ async fn forward_with(
         until,
         delivery: &delivery,
         local,
+        plain,
     };
     let done = client
         .forward_update_at(reservation, request, &leg, unix_now)

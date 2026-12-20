@@ -505,6 +505,58 @@ fn an_encrypted_member_takes_the_key_of_its_profile() {
     assert_eq!(compiled, Some(key.wire().to_vec()));
 }
 
+/// The compiled zone of a secondary with encrypted primaries marks its notifiers, so the query
+/// path forwards no update of it over plain DNS: a secondary over TLS by name, and a member that
+/// writes its own encrypted primaries. A plain secondary and a member that takes the plain
+/// primaries of its catalog carry no mark. Break: the mark left out of the notifiers.
+#[test]
+fn the_notifiers_of_an_encrypted_secondary_carry_the_mark() {
+    let catalog = String::from(
+        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+         primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n",
+    );
+    let member = "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
+                  member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n";
+    let files = parts(&[
+        ("catalog", catalog),
+        (
+            "corp",
+            secondary(&["tls://ns1.corp.example (10.0.0.53)"], ""),
+        ),
+        (
+            "plain",
+            secondary(&["10.0.0.53"], "").replace("corp.example", "plain.example"),
+        ),
+        (
+            "shop",
+            format!("{member}primaries = [\"tls://192.0.2.53\"]\n"),
+        ),
+        (
+            "taker",
+            member
+                .replace("shop", "take")
+                .replace("xcagvnti", "ycagvnti"),
+        ),
+    ]);
+    let set = assemble(
+        Path::new(""),
+        parts_of(&files),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .expect("a set");
+    let marked = |id: &str| {
+        set.iter()
+            .find(|zone| zone.id().as_str() == id)
+            .and_then(|zone| zone.overrides().notifiers())
+            .map(zone::Notifiers::encrypted)
+    };
+    assert_eq!(marked("corp"), Some(true));
+    assert_eq!(marked("shop"), Some(true));
+    assert_eq!(marked("plain"), Some(false));
+    assert_eq!(marked("taker"), Some(false));
+}
+
 /// `in_force_shows_client_identity` reads the revision that the pointer names: true where a
 /// secondary of it names the key, a turned-off one included, and false without the key, without
 /// a pointer, and where only another revision names it. Where the published snapshot is that

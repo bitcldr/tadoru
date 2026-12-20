@@ -193,6 +193,15 @@ enum Signer {
 /// Whether an address is a listener of this server for a way out, read anew at each call.
 pub type Listening<'a> = dyn Fn(SocketAddr, ForwardWay) -> bool + Sync + 'a;
 
+/// Whether the revision in force still forwards updates of the zone to its primaries over plain
+/// DNS, read anew before each primary and before each poll of each send and each write. It fails
+/// once the zone takes its copy over TLS or QUIC alone.
+pub type Plain<'a> = dyn Fn() -> bool + Sync + 'a;
+
+/// Why no more of a forward went out after its channel turned encrypted.
+const WITHDRAWN: &str =
+    "the revision in force no longer forwards updates of the zone over plain DNS";
+
 /// Where and how one forward goes.
 pub(crate) struct Leg<'a> {
     pub(crate) primaries: &'a [SocketAddr],
@@ -200,6 +209,8 @@ pub(crate) struct Leg<'a> {
     pub(crate) until: Instant,
     pub(crate) delivery: &'a Delivery,
     pub(crate) local: &'a Listening<'a>,
+    /// The gate of the channel of the zone ([`Plain`]).
+    pub(crate) plain: &'a Plain<'a>,
 }
 
 /// What one primary came to.
@@ -223,7 +234,8 @@ impl UpstreamClient {
     ///
     /// `local` says whether an address is a listener of this server for the way out. It runs
     /// before each primary, right before its first send or write, and before each resend over UDP,
-    /// and a primary for which it holds gets nothing. `delivery` turns to "maybe sent" before the first send or write.
+    /// and a primary for which it holds gets nothing. `plain` runs at the same places, and once it
+    /// fails no primary gets anything more of the update. `delivery` turns to "maybe sent" before the first send or write.
     #[allow(clippy::too_many_arguments)]
     pub async fn forward_update(
         &self,
@@ -233,7 +245,7 @@ impl UpstreamClient {
         way: ForwardWay,
         until: Instant,
         delivery: &Delivery,
-        local: &Listening<'_>,
+        (local, plain): (&Listening<'_>, &Plain<'_>),
     ) -> Result<Forwarded, ForwardFailed> {
         let leg = Leg {
             primaries,
@@ -241,6 +253,7 @@ impl UpstreamClient {
             until,
             delivery,
             local,
+            plain,
         };
         self.forward_update_at(reservation, request, &leg, unix_now)
             .await
@@ -259,6 +272,7 @@ impl UpstreamClient {
             way,
             until,
             local,
+            plain,
             ..
         } = *leg;
         let _reservation = reservation;
@@ -267,6 +281,10 @@ impl UpstreamClient {
         for &primary in primaries {
             if Instant::now() >= until {
                 last = "no time left";
+                break;
+            }
+            if !plain() {
+                last = WITHDRAWN;
                 break;
             }
             if local(primary, way) {
@@ -293,7 +311,7 @@ impl UpstreamClient {
         leg: &Leg<'_>,
         clock: fn() -> u64,
     ) -> Try {
-        let (until, delivery, local) = (leg.until, leg.delivery, leg.local);
+        let (until, delivery, local, plain) = (leg.until, leg.delivery, leg.local, leg.plain);
         let Ok(socket) = bind_exact(primary, self.local()).await else {
             return Try::NotReached("no socket of the source rule");
         };
@@ -316,11 +334,17 @@ impl UpstreamClient {
             socket.send(&prepared.wire).await
         };
         // A datagram that did not go has no part at the primary, so the delivery goes back.
-        let stopped = match guarded(until, &listening, send).await {
+        let stopped = match guarded(until, (&listening, plain), send).await {
             Guarded::Done(Ok(_)) => None,
             Guarded::Done(Err(_)) => Some("the first send failed"),
             Guarded::Late => Some("no time left"),
             Guarded::Local => Some("the primary is a listener of this server"),
+            Guarded::Withdrawn => {
+                // The end of the forward: no later primary gets it, also where a later reload
+                // makes the zone plain again.
+                delivery.clear();
+                return Try::Done(Err(ForwardFailed::Unsent(WITHDRAWN)));
+            }
         };
         if let Some(reason) = stopped {
             delivery.clear();
@@ -344,8 +368,8 @@ impl UpstreamClient {
                     // Past the deadline, or to a primary that turned into a listener, no resend
                     // goes, and the arm stops. An error of a send changes nothing: the first went,
                     // and may have arrived.
-                    match guarded(until, &listening, socket.send(&prepared.wire)).await {
-                        Guarded::Late | Guarded::Local => {
+                    match guarded(until, (&listening, plain), socket.send(&prepared.wire)).await {
+                        Guarded::Late | Guarded::Local | Guarded::Withdrawn => {
                             resending = false;
                             continue;
                         }
@@ -385,7 +409,7 @@ impl UpstreamClient {
         leg: &Leg<'_>,
         clock: fn() -> u64,
     ) -> Try {
-        let (until, delivery, local) = (leg.until, leg.delivery, leg.local);
+        let (until, delivery, local, plain) = (leg.until, leg.delivery, leg.local, leg.plain);
         let connect_until = until.min(Instant::now() + self.timeout());
         let Ok(mut stream) = connect_exact(primary, self.local(), connect_until).await else {
             return Try::NotReached("the connection did not open");
@@ -415,7 +439,7 @@ impl UpstreamClient {
                 let rest = tests::short_write(rest, written, until).await;
                 stream.write(rest).await
             };
-            match guarded(until, &listening, write).await {
+            match guarded(until, (&listening, plain), write).await {
                 Guarded::Done(Ok(0)) => return unknown("the connection closed"),
                 Guarded::Done(Ok(went)) => written += went,
                 Guarded::Done(Err(_)) => return unknown("the write failed"),
@@ -427,7 +451,14 @@ impl UpstreamClient {
                     delivery.clear();
                     return Try::NotReached("the primary is a listener of this server");
                 }
+                // The end of the forward: no later primary gets it, also where a later reload makes
+                // the zone plain again.
+                Guarded::Withdrawn if written == 0 => {
+                    delivery.clear();
+                    return Try::Done(Err(ForwardFailed::Unsent(WITHDRAWN)));
+                }
                 Guarded::Late => return unknown("the write did not end"),
+                Guarded::Withdrawn => return unknown(WITHDRAWN),
                 Guarded::Local => {
                     return unknown("the primary turned into a listener of this server");
                 }
@@ -457,11 +488,14 @@ enum Guarded<T> {
     Late,
     /// The primary turned into a listener of this server before it ended.
     Local,
+    /// The channel of the zone turned encrypted before it ended ([`Plain`]).
+    Withdrawn,
 }
 
-/// `future` under two checks before each of its polls: the clock against `until`, and `local`,
-/// whether the primary is a listener of this server now. So a send or a write that waits for its
-/// socket never goes on after the deadline, or to a listener that a reload published meanwhile.
+/// `future` under three checks before each of its polls: the clock against `until`, `local`,
+/// whether the primary is a listener of this server now, and `plain`, the gate of the channel of
+/// the zone. So a send or a write that waits for its socket never goes on after the deadline, to a
+/// listener that a reload published meanwhile, or over plain DNS once the zone turned encrypted.
 ///
 /// A residual window of at most one send or write is accepted: the checks and the poll are not one
 /// step. Where the deadline passes during the read of the listeners, or a reload publishes the
@@ -470,7 +504,7 @@ enum Guarded<T> {
 /// resend or write follows.
 async fn guarded<F: Future>(
     until: Instant,
-    local: &(dyn Fn() -> bool + Sync),
+    (local, plain): (&(dyn Fn() -> bool + Sync), &Plain<'_>),
     future: F,
 ) -> Guarded<F::Output> {
     let mut future = std::pin::pin!(future);
@@ -481,6 +515,9 @@ async fn guarded<F: Future>(
         }
         if local() {
             return Poll::Ready(Guarded::Local);
+        }
+        if !plain() {
+            return Poll::Ready(Guarded::Withdrawn);
         }
         if let Poll::Ready(out) = future.as_mut().poll(cx) {
             return Poll::Ready(Guarded::Done(out));
