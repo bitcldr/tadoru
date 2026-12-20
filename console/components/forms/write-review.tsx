@@ -83,6 +83,9 @@ type WriteReviewProps = {
   // the kind of a zone: the answer of the check, first. A write with no dry
   // run gives none.
   check?: readonly CheckLine[]
+  // The write waits while the page asks the server about an unknown outcome, such as the history
+  // of a command after "Read again". Its button is marked off and takes no click.
+  hold?: boolean
   onSend: () => void
 }
 
@@ -132,7 +135,19 @@ type ViewProps = {
 }
 
 function ReviewView({ review, onBack }: ViewProps) {
-  const { line, facts, notes = [], action, destructive = false, sending, blocked, refusal, notice, onSend } = review
+  const {
+    line,
+    facts,
+    notes = [],
+    action,
+    destructive = false,
+    sending,
+    blocked,
+    refusal,
+    notice,
+    hold,
+    onSend,
+  } = review
   const { check = [] } = review
   const { t } = useTranslation()
   const id = useId()
@@ -229,13 +244,17 @@ function ReviewView({ review, onBack }: ViewProps) {
       </FormDrawerBody>
       <FormDrawerFooter {...reviewFooter(sending)} destructive={destructive} onBack={onBack}>
         <FormDrawerCancel word="back" />
+        {/* While the page asks the server about an unknown outcome (`hold`), the write waits, so
+            a resend never crosses the answer. The button keeps its place and its focus. */}
         <Button
           type="button"
           variant={destructive ? "destructive" : "default"}
+          className="aria-disabled:opacity-50"
           disabled={sending || blocked !== null}
           aria-busy={sending}
+          aria-disabled={hold === true ? true : undefined}
           aria-describedby={blocked ? ids.blocked : undefined}
-          onClick={onSend}
+          onClick={hold === true ? undefined : onSend}
         >
           {sending ? t("settings.saving") : t(action)}
         </Button>

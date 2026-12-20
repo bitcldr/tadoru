@@ -349,4 +349,5 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
     'A file in the config root and a file from this computer are on this server, so "Reach an address inside your network" does not apply to them.',
     "private",
   ],
+  ["problem.commandRefused", "The History page shows that the server refused this change.", "command-check"],
 ]

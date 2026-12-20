@@ -96,6 +96,8 @@ function ImportForm({ open, start, state, link, onReview, onImported }: ImportFo
   const [view, setView] = useState<WriteView>({ kind: "form" })
   const [reviewed, setReviewed] = useState<Reviewed | null>(null)
   const [sent, setSent] = useState<Sent>(null)
+  // "Read again" of an unknown outcome looks for its command in the history.
+  const [checking, setChecking] = useState(false)
   const fileButton = useRef<HTMLButtonElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
   // What takes the focus as the form comes back after "Back".
@@ -137,9 +139,27 @@ function ImportForm({ open, start, state, link, onReview, onImported }: ImportFo
     const { request } = reviewed
     const done = sent?.kind === "saved"
     const summary = importReview(request.into, reviewed.file, request.text, state, i18n.language, t)
+    // "Read again" reads the lists again, and looks for the command of the
+    // import in the history. A command that landed closes the review as a 200
+    // does, and the hook gives its toast. A refused one shows its reason
+    // under the review. Else the line stays.
+    const readAgain = () => {
+      setChecking(true)
+      const found = link.check()
+      link.onReadAgain()
+      void found.then((answer) => {
+        setChecking(false)
+        if (answer.kind === "landed") {
+          setSent({ kind: "saved" })
+          onImported(request.into)
+        } else if (answer.kind === "refused") {
+          setSent({ kind: "refused", refusal: { problem: answer.problem, field: false, phrase: null }, field: false })
+        }
+      })
+    }
     const notice: WriteNotice | null =
       sent?.kind === "unknown"
-        ? { phrase: UNKNOWN_LINE, onReadAgain: link.onReadAgain }
+        ? { phrase: UNKNOWN_LINE, onReadAgain: readAgain, busy: checking }
         : sent?.kind === "stale"
           ? { phrase: STALE_LINE }
           : null
@@ -162,8 +182,9 @@ function ImportForm({ open, start, state, link, onReview, onImported }: ImportFo
         blocked={done ? null : link.waits}
         refusal={sent?.kind === "refused" ? sent.refusal : null}
         notice={notice}
+        hold={checking}
         onSend={() => {
-          if (link.sending || done) return
+          if (link.sending || checking || done) return
           void link.send(request).then((outcome) => {
             if (outcome === null) return
             if (outcome.kind === "saved") {

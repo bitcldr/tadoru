@@ -107,6 +107,8 @@ export function UploadForm({
   // A new review of the same file takes it from the pending upload
   // (acceptOf), and a 422 accept-mismatch drops it (acceptAfter).
   const [accept, setAccept] = useState<string | null>(null)
+  // "Read again" of an unknown outcome looks for its command in the history.
+  const [checking, setChecking] = useState(false)
   const nameInput = useRef<HTMLInputElement>(null)
   const fileButton = useRef<HTMLButtonElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
@@ -187,9 +189,25 @@ export function UploadForm({
     // A new version names what it changes against the newest read.
     const read = kind === "version" ? (link.held.read.find((entry) => entry.id === request.id) ?? before) : null
     const summary = uploadReview(request, reviewed.file, read, i18n.language, t)
+    // "Read again" reads the page again, and looks for the command of the
+    // upload in the history. A command that landed closes the review as a
+    // 200 does, and the hook gives its toast. A refused one shows its reason
+    // under the review. Else the line stays.
+    const readAgain = () => {
+      setChecking(true)
+      const found = link.check()
+      link.onReadAgain()
+      void found.then((answer) => {
+        setChecking(false)
+        if (answer.kind === "landed") {
+          setSent({ kind: "saved" })
+          onUploaded()
+        } else if (answer.kind === "refused") setSent(refusalOf(answer.problem, request, kind))
+      })
+    }
     const notice: WriteNotice | null =
       sent?.kind === "unknown"
-        ? { phrase: UNKNOWN_LINE, onReadAgain: link.onReadAgain }
+        ? { phrase: UNKNOWN_LINE, onReadAgain: readAgain, busy: checking }
         : sent?.kind === "stale"
           ? noticeOf(staleLine(again))
           : null
@@ -209,7 +227,7 @@ export function UploadForm({
     }
     const blocked = done ? null : (link.waits ?? taken ?? gone)
     const sendOf = (next: ReturnType<typeof uploadCheck>) => {
-      if (link.sending || done || next.kind !== "ready") return
+      if (link.sending || checking || done || next.kind !== "ready") return
       void link.send(next.request).then((outcome) => {
         if (outcome === null) return
         if (outcome.kind === "saved") {
@@ -260,6 +278,7 @@ export function UploadForm({
         blocked={blocked}
         refusal={refusal}
         notice={notice}
+        hold={checking}
         onSend={() => sendOf(again)}
       />
     )

@@ -309,7 +309,8 @@ your name and your file. If the server refuses the upload, the review shows its 
 
 - Under the line of the change, for a refusal of the name or of the file. "Back" then shows it
   under that field. For example, "The list ours reads a web address or another file, so it takes no
-  upload. Pick another name.", or "Another list reads the file of this name. Pick another name.".
+  upload. Pick another name.", or "The list tiny reads blocklists/ours.txt too. Pick another
+  name.", which names the other list that reads the file.
   For a list that the server cannot use, the words of the server follow, with the counts of the
   lines, as in "Details" of a row.
 - Above the change, for any other refusal. If the server reads another large file, it says "The
@@ -343,11 +344,27 @@ saved yet.
   The server then asks again, with the button.
 - To keep the list as it is, click "Back", and then "Cancel".
 
-If the server gives no answer, or answers with a fault of its own, the review says "The server did
-not say whether the upload landed. Read the list again before you upload again.", with "Read
-again". Click "Upload and save" again for the same file: the same upload cannot apply twice. It
-goes against the revision that the first try read, so if another change came first, the review
+If the server gives no answer, or says that the upload did not end in time, the review says "The
+server did not say whether the upload landed. Read the list again before you upload again.", with
+"Read again". Click "Upload and save" again for the same file: the same upload cannot apply twice.
+It goes against the revision that the first try read, so if another change came first, the review
 says so, and the upload never replaces a list that the other change added.
+
+If the server named its change in that answer, "Read again" also looks for the change in the
+newest page of the History page:
+
+- If the change runs, or ran, the upload landed. The panel closes, and the message says "ours is
+  saved as revision 12. The server reads it in a moment.", with "Show in History".
+- If the server refused the change, the review says "The History page shows that the server refused
+  this change.", with the reason of the server under it. Fix the cause, then click "Upload and
+  save". The next click is a new upload.
+- Else the review keeps its line, and "Upload and save" sends the same upload again. The change
+  can still run, so click "Read again" a moment later.
+
+While "Read again" asks, "Upload and save" waits.
+
+If the server answers with a fault that names no change, the upload did not land. The review shows
+the words of the server. Click "Upload and save" to try again.
 
 ### The file of a list
 
@@ -394,9 +411,14 @@ the list. For a refusal of `clients.toml`, a link under them says "Open the Devi
 change of `blocking.toml` came first, the page reads the file again, and the review says "Another
 change of blocking.toml came first. Delete again to delete over it.". If another change deleted the
 list already, the panel closes, and a message says "ours is gone already.". If the server gives no
-answer, the review says "The server did not say whether the delete landed. Read the list again
-before you delete again.", with "Read again". Click "Delete list and file" again: the same delete
-cannot apply twice.
+answer, or says that the delete did not end in time, the review says "The server did not say
+whether the delete landed. Read the list again before you delete again.", with "Read again". Click
+"Delete list and file" again: the same delete cannot apply twice. If the server named its change in
+that answer, "Read again" also looks for the change in the newest page of the History page. If the
+delete landed, the panel closes with the message of a delete. If the server refused it, the review
+says "The History page shows that the server refused this change.", with the reason under it, and
+the next click is a new delete. Else the line stays. If the server answers with a fault that names
+no change, the delete did not land, and the review shows the words of the server.
 
 A file of the place of an upload that no list reads blocks nothing, and the page does not list it.
 Such a file stays after a removal through "Save changes". To remove it, send

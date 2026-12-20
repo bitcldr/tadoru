@@ -17,7 +17,7 @@ import type { Phrase } from "@/lib/phrase"
 import { aboutDevices } from "@/features/blocklists/edits"
 import { type Action, actionWords, shownGroups } from "@/features/blocklists/sources"
 import type { Deletes } from "@/features/blocklists/use-delete"
-import { deleteAnswer, deleteReview, type RowItem } from "@/features/blocklists/view"
+import { deleteAnswer, deletedAnswer, deleteReview, type RowItem } from "@/features/blocklists/view"
 
 type RowMenuProps = {
   id: string
@@ -110,7 +110,7 @@ type DeleteProps = {
 }
 
 // What the last send of the review gave.
-type DeleteSent = { kind: "notice"; notice: WriteNotice } | { kind: "refused"; problem: Problem } | null
+type DeleteSent = { kind: "notice"; phrase: Phrase; readAgain: boolean } | { kind: "refused"; problem: Problem } | null
 
 // The review of "Delete" of an uploaded list, in a drawer of its own, with
 // no form before it. It names the list, what it does, its file, what the
@@ -127,6 +127,8 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
   const [wasOpen, setWasOpen] = useState(open)
   const [last, setLast] = useState<Entry>(entry ?? {})
   const [sent, setSent] = useState<DeleteSent>(null)
+  // "Read again" of an unknown outcome looks for its command in the history.
+  const [checking, setChecking] = useState(false)
   if (open !== wasOpen) {
     setWasOpen(open)
     if (entry !== null) {
@@ -141,23 +143,16 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
   const review = deleteReview(shown, shownGroups(open ? id : null, devices))
 
   async function send() {
-    if (deletes.sending) return
+    if (deletes.sending || checking) return
     const outcome = await deletes.send(id)
     if (outcome === null) return
     const answer = deleteAnswer(outcome, id)
-    if (answer.kind === "deleted") {
-      saved(t(answer.phrase.key, answer.phrase.values), {
-        label: t("settings.showInHistory"),
-        onClick: () => void navigate(historyHref(answer.revision)),
-      })
-    } else if (answer.kind === "gone") {
+    if (answer.kind === "deleted") deleted(answer)
+    else if (answer.kind === "gone") {
       info(t(answer.phrase.key, answer.phrase.values))
       onReadAgain()
     } else if (answer.kind === "notice") {
-      setSent({
-        kind: "notice",
-        notice: { phrase: answer.phrase, onReadAgain: answer.readAgain ? onReadAgain : undefined },
-      })
+      setSent({ kind: "notice", phrase: answer.phrase, readAgain: answer.readAgain })
       return
     } else if (answer.kind === "refused") {
       setSent({ kind: "refused", problem: answer.problem })
@@ -166,6 +161,34 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
     onGone()
     onClose()
   }
+
+  function deleted(answer: ReturnType<typeof deletedAnswer>) {
+    saved(t(answer.phrase.key, answer.phrase.values), {
+      label: t("settings.showInHistory"),
+      onClick: () => void navigate(historyHref(answer.revision)),
+    })
+  }
+
+  // "Read again" reads the page again, and looks for the command of the
+  // delete in the history. A command that landed gives the toast of a 200 and
+  // closes the review. A refused one shows its reason. Else the line stays.
+  function readAgain() {
+    setChecking(true)
+    const found = deletes.check()
+    onReadAgain()
+    void found.then((answer) => {
+      setChecking(false)
+      if (answer.kind === "landed") {
+        deleted(deletedAnswer(id, answer.revision))
+        onGone()
+        onClose()
+      } else if (answer.kind === "refused") setSent({ kind: "refused", problem: answer.problem })
+    })
+  }
+  const notice: WriteNotice | null =
+    sent?.kind !== "notice"
+      ? null
+      : { phrase: sent.phrase, ...(sent.readAgain ? { onReadAgain: readAgain, busy: checking } : {}) }
 
   const refusal: WriteRefusal | null =
     sent?.kind !== "refused"
@@ -191,7 +214,8 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
       sending={deletes.sending}
       blocked={waits}
       refusal={refusal}
-      notice={sent?.kind === "notice" ? sent.notice : null}
+      notice={notice}
+      hold={checking}
       onSend={() => void send()}
     />
   )

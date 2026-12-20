@@ -27,8 +27,14 @@ afterEach(() => {
   session.clear()
 })
 
-function problem(status: number, type: string, title: string, detail?: string): Response {
-  return new Response(JSON.stringify({ type, title, status, detail }), {
+function problem(
+  status: number,
+  type: string,
+  title: string,
+  detail?: string,
+  more: Record<string, unknown> = {},
+): Response {
+  return new Response(JSON.stringify({ type, title, status, detail, ...more }), {
     status,
     headers: { "content-type": "application/problem+json" },
   })
@@ -426,8 +432,8 @@ test("each answer of the delete gives its place", async () => {
 
 test("an unknown outcome of the delete sends the same key each time, and the resend keeps the key and the tag", async () => {
   for (const answer of [
-    () => problem(503, "/problems/still-writing", "Still writing"),
-    () => problem(500, "/problems/internal", "Not known", "the command api:1 did not end"),
+    () => problem(503, "/problems/still-writing", "Still writing", undefined, { command: "api:1" }),
+    () => problem(500, "/problems/internal", "Not known", "the command api:1 did not end", { command: "api:1" }),
   ]) {
     const { answer: given, calls } = await deleteWith(answer)
     assert.deepEqual(given, {
@@ -438,6 +444,11 @@ test("an unknown outcome of the delete sends the same key each time, and the res
     const keys = new Set(calls.map((call) => new Headers(call.init.headers).get("idempotency-key")))
     assert.deepEqual([...keys], ["key-1"])
   }
+  // A 500 that names no command has a known outcome, so it is a refusal of the review, and the
+  // key settles.
+  const { answer: plain, calls } = await deleteWith(() => problem(500, "/problems/internal", "Not submitted"))
+  assert.equal(plain.kind, "refused")
+  assert.equal(calls.length, 1)
   // The pending delete covers the same id, so the next click sends its key and its first tag.
   const pending = { key: "key-1", request: { id: "ours" }, etag: '"rev-7"' }
   assert.deepEqual(nextSend(pending, { id: "ours" }, '"rev-8"'), pending)

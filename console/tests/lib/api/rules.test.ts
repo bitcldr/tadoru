@@ -187,11 +187,12 @@ test("a 409 already-refused to the same key is the refusal of a replay", async (
   )
 })
 
-// A 500 of the import can name a command whose write did not end, so its
-// outcome is not known, and the resend keeps the key and the first tag.
-test("a 500 is an unknown outcome, and the resend keeps the key and the tag of the first try", async () => {
+// A 500 of the import that names a command whose write did not end has an
+// outcome that is not known, and the resend keeps the key and the first tag.
+test("a 500 with a command is an unknown outcome, and the resend keeps the key and the tag of the first try", async () => {
   session.set(OPERATOR)
-  const internal = () => problem(500, { type: "/problems/internal", title: "The import did not finish" })
+  const internal = () =>
+    problem(500, { type: "/problems/internal", title: "The import did not finish", command: "api:9" })
   const { sent, send } = server(internal)
   const change = new MutationObserver(makeQueryClient(), importChange(send))
   const request = { into: "regex" as const, text: "^ads\\.\n" }
@@ -199,6 +200,7 @@ test("a 500 is an unknown outcome, and the resend keeps the key and the tag of t
   const outcome = await change.mutate({ ...first, wait: now })
   assert.equal(outcome.kind, "unknown")
   const pending = nextPending(null, first, outcome)
+  assert.equal(pending?.command, "api:9")
   // The page reads blocking.toml again and gets a newer tag.
   const again = nextSend(pending, request, '"8"')
   assert.equal((await change.mutate({ ...again, wait: now })).kind, "saved")

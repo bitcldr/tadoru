@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event"
 import { test, vi } from "vitest"
 
 import { Blocklists } from "@/features/blocklists/page"
+import { keys } from "@/lib/api/keys"
 import { makeQueryClient } from "@/lib/api/query-client"
 
 import { type Call, english, headersOf, json, problem, serverTag } from "../../helpers.ts"
@@ -36,9 +37,13 @@ const SOURCES: Record<string, string>[] = [
 type Server = { source: Record<string, string>[]; revision: number }
 
 // blocking.toml as the server holds it, from SOURCES at revision 3, and the answers of the
-// uploads in order. An answer can change the server, as another session does. Each other call
-// is 404.
-function mount(uploads: ((server: Server) => Response)[] = []) {
+// uploads in order. An answer can change the server, as another session does. `revisions` gives
+// the rows of the newest page of the history. Each other call is 404.
+function mount(
+  uploads: ((server: Server) => Response)[] = [],
+  revisions: () => unknown[] | Promise<unknown[]> = () => [],
+  client = makeQueryClient(),
+) {
   address.reset()
   toasts.length = 0
   const server: Server = { source: [...SOURCES], revision: 3 }
@@ -48,6 +53,10 @@ function mount(uploads: ((server: Server) => Response)[] = []) {
       return json(body, 200, { etag: serverTag(server.revision) })
     }
     if (method === "GET" && url === "/api/blocking/sources") return json([])
+    if (method === "GET" && url.startsWith("/api/revisions")) {
+      // A test can hold the read of the history, so the answer is a promise of the stub.
+      return Promise.resolve(revisions()).then((rows) => json(rows)) as unknown as Response
+    }
     if (method === "PUT" && url.startsWith("/api/blocking/sources/")) {
       const answer = uploads.shift()
       if (answer) return answer(server)
@@ -55,7 +64,7 @@ function mount(uploads: ((server: Server) => Response)[] = []) {
     return problem(404, { type: "about:blank", title: "Not Found" })
   })
   render(
-    <QueryClientProvider client={makeQueryClient()}>
+    <QueryClientProvider client={client}>
       <Blocklists />
     </QueryClientProvider>,
   )
@@ -170,7 +179,7 @@ test("a resend after Upload it anyway keeps its accept and its key", async () =>
   const user = userEvent.setup()
   const checksum = "b".repeat(64)
   const shrinks = { type: "/problems/list-shrinks", title: "The list shrinks", status: 409, checksum }
-  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500 }
+  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500, command: COMMAND }
   const calls = mount([() => problem(409, shrinks), () => problem(500, internal), () => json({ revision: 4 })])
   const drawer = await openUpload(user)
   await review(user, drawer, "mine")
@@ -189,7 +198,7 @@ test("a resend after Upload it anyway keeps its accept and its key", async () =>
 
 test("the page keeps the key of an upload with an unknown outcome after the drawer closes", async () => {
   const user = userEvent.setup()
-  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500 }
+  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500, command: COMMAND }
   const calls = mount([() => problem(500, internal), () => json({ revision: 4 })])
   let drawer = await openUpload(user)
   await review(user, drawer, "mine")
@@ -288,4 +297,162 @@ test("a file with a byte order mark goes as its text alone", async () => {
   await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
   await waitFor(() => assert.equal(puts(calls).length, 1))
   assert.deepEqual(sent, [[...new TextEncoder().encode("ads.example\n")]])
+})
+
+// The command that the 500 and the 503 of an unknown outcome name, and its row in the history.
+const COMMAND = "api:2644e6b680cedf4d73fba923"
+const unsettled = { type: "/problems/internal", title: "The upload did not finish", status: 500, command: COMMAND }
+const historyRow = (state: string, problem?: string) => ({
+  revision: 4,
+  command: COMMAND,
+  state,
+  at: 1_789_137_416,
+  origin: "api",
+  restorable: false,
+  running: state === "activated",
+  summary: "upload of mine",
+  ...(problem === undefined ? {} : { problem }),
+})
+const gets = (calls: Call[], path: string) =>
+  calls.filter((call) => call.init.method === "GET" && call.url.startsWith(path))
+
+// Sends the upload of "mine", which gets the answers of the test, up to the line of an unknown
+// outcome.
+async function unknownUpload(user: User) {
+  const drawer = await openUpload(user)
+  await review(user, drawer, "mine")
+  await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
+  await within(drawer).findByText(word("blocklists.upload.unknown"))
+  return drawer
+}
+
+test("Read again after an unknown outcome finds the command as activated, and the upload is saved", async () => {
+  const user = userEvent.setup()
+  let rows: unknown[] = []
+  const client = makeQueryClient()
+  // A landed upload runs the actions of a 200 on the cache, such as a new read of the health.
+  const marked: unknown[] = []
+  const invalidate = client.invalidateQueries.bind(client)
+  vi.spyOn(client, "invalidateQueries").mockImplementation((filters, options) => {
+    marked.push(filters?.queryKey)
+    return invalidate(filters, options)
+  })
+  const calls = mount([() => problem(500, unsettled), () => json({ revision: 5 })], () => rows, client)
+  const drawer = await unknownUpload(user)
+  rows = [historyRow("activated")]
+  await user.click(within(drawer).getByRole("button", { name: word("settings.readAgain") }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the drawer closed"))
+  assert.deepEqual(toasts, [["saved", word("blocklists.upload.saved", { id: "mine", revision: "4" })]])
+  assert.equal(gets(calls, "/api/revisions")[0]?.url, "/api/revisions?limit=200")
+  await waitFor(() =>
+    assert.equal(
+      marked.some((key) => JSON.stringify(key) === JSON.stringify(keys.health)),
+      true,
+    ),
+  )
+  // The key settled, so a new upload of the same file is a new change, with a new key.
+  const again = await openUpload(user)
+  await review(user, again, "mine")
+  await user.click(within(again).getByRole("button", { name: "Upload and save" }))
+  await waitFor(() => assert.equal(puts(calls).length, 2))
+  const [first, second] = puts(calls).map((call) => headersOf(call).get("idempotency-key"))
+  assert.notEqual(second, first)
+})
+
+test("while Read again asks the history, the send is held, and a click sends nothing", async () => {
+  const user = userEvent.setup()
+  let release: (rows: unknown[]) => void = () => undefined
+  const held = new Promise<unknown[]>((resolve) => (release = resolve))
+  const calls = mount([() => problem(500, unsettled), () => json({ revision: 4 })], () => held)
+  const drawer = await unknownUpload(user)
+  const readAgain = within(drawer).getByRole("button", { name: word("settings.readAgain") })
+  await user.click(readAgain)
+  await waitFor(() => assert.equal(readAgain.getAttribute("aria-disabled"), "true"))
+  const send = within(drawer).getByRole("button", { name: "Upload and save" })
+  assert.equal(send.getAttribute("aria-disabled"), "true")
+  await user.click(send)
+  assert.equal(puts(calls).length, 1, "the held send sends nothing")
+  release([])
+  await waitFor(() => assert.equal(readAgain.getAttribute("aria-disabled"), null))
+  assert.equal(send.getAttribute("aria-disabled"), null)
+  await user.click(send)
+  await waitFor(() => assert.equal(puts(calls).length, 2))
+})
+
+test("Read again after a 503 still-writing finds the command as failed, and the review shows its reason", async () => {
+  const user = userEvent.setup()
+  const still = { type: "/problems/still-writing", title: "Still writing", status: 503, command: COMMAND }
+  const reason = "another source reads blocklists/mine.txt"
+  const calls = mount(
+    [() => problem(503, still), () => problem(503, still), () => problem(503, still), () => json({ revision: 5 })],
+    () => [historyRow("failed", reason)],
+  )
+  const drawer = await unknownUpload(user)
+  await user.click(within(drawer).getByRole("button", { name: word("settings.readAgain") }))
+  await within(drawer).findByText(word("problem.commandRefused"))
+  assert.ok(within(drawer).getByText(reason))
+  assert.equal(within(drawer).queryByText(word("blocklists.upload.unknown")), null)
+  assert.deepEqual(toasts, [])
+  // The key settled, so the next send of the same file takes a new key.
+  await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
+  await waitFor(() => assert.equal(puts(calls).length, 4))
+  const keys = puts(calls).map((call) => headersOf(call).get("idempotency-key"))
+  assert.notEqual(keys[3], keys[0])
+})
+
+for (const [what, rows] of [
+  ["a row of a change that still runs", [historyRow("staged")]],
+  ["no row of the command on the newest page", [{ ...historyRow("activated"), command: "api:other" }]],
+] as const) {
+  test(`Read again with ${what} keeps the line of an unknown outcome and the key`, async () => {
+    const user = userEvent.setup()
+    const calls = mount([() => problem(500, unsettled), () => json({ revision: 4 })], () => [...rows])
+    const drawer = await unknownUpload(user)
+    await user.click(within(drawer).getByRole("button", { name: word("settings.readAgain") }))
+    await waitFor(() => assert.equal(gets(calls, "/api/revisions").length, 1))
+    await waitFor(() =>
+      assert.equal(
+        within(drawer)
+          .getByRole("button", { name: word("settings.readAgain") })
+          .getAttribute("aria-disabled"),
+        null,
+      ),
+    )
+    assert.ok(within(drawer).getByText(word("blocklists.upload.unknown")))
+    await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
+    await waitFor(() => assert.equal(puts(calls).length, 2))
+    const [first, second] = puts(calls).map((call) => headersOf(call).get("idempotency-key"))
+    assert.equal(second, first, "the resend keeps the key")
+  })
+}
+
+test("a 500 that names no command shows the words of the server, and the next send takes a new key", async () => {
+  const user = userEvent.setup()
+  const plain = { type: "/problems/internal", title: "The upload did not start", status: 500 }
+  const calls = mount([() => problem(500, plain), () => json({ revision: 4 })])
+  const drawer = await openUpload(user)
+  await review(user, drawer, "mine")
+  await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
+  await within(drawer).findByText("The upload did not start")
+  assert.equal(within(drawer).queryByText(word("blocklists.upload.unknown")), null)
+  await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
+  await waitFor(() => assert.equal(puts(calls).length, 2))
+  const [first, second] = puts(calls).map((call) => headersOf(call).get("idempotency-key"))
+  assert.notEqual(second, first)
+})
+
+test("a 409 list-shared names the other source under Name, from its member source", async () => {
+  const user = userEvent.setup()
+  const shared = {
+    type: "/problems/list-shared",
+    title: "Another source reads this file",
+    status: 409,
+    detail: "the source tiny reads blocklists/mine.txt too",
+    source: "tiny",
+  }
+  mount([() => problem(409, shared)])
+  const drawer = await openUpload(user)
+  await review(user, drawer, "mine")
+  await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
+  await within(drawer).findByText(word("blocklists.upload.shared", { other: "tiny", id: "mine" }))
 })

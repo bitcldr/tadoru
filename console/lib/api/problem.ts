@@ -72,6 +72,9 @@ export const NETWORK_PROBLEM_TYPE = "console/network"
 export const BAD_BODY_PROBLEM_TYPE = "console/bad-body"
 export const UNKNOWN_ROLE_PROBLEM_TYPE = "console/unknown-role"
 export const SUPERSEDED_PROBLEM_TYPE = "console/superseded"
+// - Command refused: the history says that the server refused a write whose
+//   outcome was not known at its answer. The detail is the reason of its row.
+export const COMMAND_REFUSED_PROBLEM_TYPE = "console/command-refused"
 
 // The server refuses a change with this type and the status 403 when the
 // forgery token is missing or wrong. The console sends the token of its
@@ -96,12 +99,14 @@ export type ConsoleProblemType =
   | typeof BAD_BODY_PROBLEM_TYPE
   | typeof UNKNOWN_ROLE_PROBLEM_TYPE
   | typeof SUPERSEDED_PROBLEM_TYPE
+  | typeof COMMAND_REFUSED_PROBLEM_TYPE
 
 const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [NETWORK_PROBLEM_TYPE]: "Network failure",
   [BAD_BODY_PROBLEM_TYPE]: "Unreadable answer",
   [UNKNOWN_ROLE_PROBLEM_TYPE]: "Unknown role",
   [SUPERSEDED_PROBLEM_TYPE]: "Superseded",
+  [COMMAND_REFUSED_PROBLEM_TYPE]: "Refused",
 }
 
 // A problem of the console. Its status is 0, so no caller takes it for a

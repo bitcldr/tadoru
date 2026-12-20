@@ -92,7 +92,12 @@ type Server = { settings: Record<string, unknown>; revision: number; delete?: ()
 // blocking.toml as `settings` holds it, with the tag of its revision, the reports of REPORTS, the
 // known lists, and the answer of a delete and of a save where a test gives one. Each other call is
 // 404.
-function mount(settings: Record<string, unknown> = {}, remove?: () => Response, patch?: () => Response) {
+function mount(
+  settings: Record<string, unknown> = {},
+  remove?: () => Response,
+  patch?: () => Response,
+  revisions: () => unknown[] = () => [],
+) {
   address.reset()
   const server: Server = { settings: { source: SOURCES, block: [], allow: [], regex: [], ...settings }, revision: 3 }
   const calls = serve(({ method, url }) => {
@@ -101,6 +106,7 @@ function mount(settings: Record<string, unknown> = {}, remove?: () => Response, 
     if (method === "GET" && url === "/api/blocking/sources") return json(REPORTS)
     if (method === "GET" && url === "/api/blocking/catalog") return json(KNOWN)
     if (method === "GET" && url === "/api/clients") return json({ clients: [], file: {}, groups: [] })
+    if (method === "GET" && url.startsWith("/api/revisions")) return json(revisions())
     if (method === "DELETE" && remove) return remove()
     if (method === "PATCH" && url === "/api/blocking" && patch) return patch()
     return problem(404, { type: "about:blank", title: "Not Found" })
@@ -204,7 +210,7 @@ test("the form of a known list reads a web address, and goes back to the picker 
 
 test("a delete with an unknown outcome sends its key again, and a read with a new tag gives a new key", async () => {
   const user = userEvent.setup()
-  const internal = { type: "/problems/internal", title: "The delete did not finish", status: 500 }
+  const internal = { type: "/problems/internal", title: "The delete did not finish", status: 500, command: "api:7" }
   const { calls, server } = mount({}, () => problem(500, internal))
   const deletes = () => calls.filter((call) => call.init.method === "DELETE")
   const review = async () => {
@@ -231,6 +237,73 @@ test("a delete with an unknown outcome sends its key again, and a read with a ne
   await waitFor(() => assert.equal(deletes().length, 3))
   assert.notEqual(headersOf(deletes()[2]).get("idempotency-key"), first, "a new read takes a new key")
   assert.equal(headersOf(deletes()[2]).get("if-match"), serverTag(4))
+})
+
+test("Read again after an unknown outcome of a delete finds its command in the history, and the review closes", async () => {
+  const user = userEvent.setup()
+  const internal = { type: "/problems/internal", title: "The delete did not finish", status: 500, command: "api:7" }
+  let rows: unknown[] = []
+  const { calls } = mount(
+    {},
+    () => problem(500, internal),
+    undefined,
+    () => rows,
+  )
+  await user.click(await screen.findByRole("button", { name: "Actions of ours" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
+  const drawer = await screen.findByRole("dialog")
+  await user.click(within(drawer).getByRole("button", { name: "Delete list and file" }))
+  await within(drawer).findByText(String(english("blocklists.deleteUnknown")))
+  // A row of another command keeps the line.
+  rows = [
+    {
+      revision: 4,
+      command: "api:other",
+      state: "activated",
+      at: AT,
+      origin: "api",
+      restorable: false,
+      running: true,
+      summary: "",
+    },
+  ]
+  await user.click(within(drawer).getByRole("button", { name: "Read again" }))
+  await waitFor(() => assert.equal(calls.filter((call) => call.url.startsWith("/api/revisions")).length, 1))
+  assert.ok(await within(drawer).findByText(String(english("blocklists.deleteUnknown"))))
+  rows = [{ ...(rows[0] as object), command: "api:7" }]
+  await waitFor(() =>
+    assert.equal(within(drawer).getByRole("button", { name: "Read again" }).getAttribute("aria-disabled"), null),
+  )
+  await user.click(within(drawer).getByRole("button", { name: "Read again" }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the review closed"))
+  assert.equal(calls.filter((call) => call.init.method === "DELETE").length, 1)
+})
+
+test("Read again that finds a delete refused shows the reason, and the next delete takes a new key", async () => {
+  const user = userEvent.setup()
+  const internal = { type: "/problems/internal", title: "The delete did not finish", status: 500, command: "api:7" }
+  const reason = "a group names the list ours"
+  const answers = [() => problem(500, internal), () => json({ revision: 5 })]
+  const row = { revision: 4, command: "api:7", state: "failed", problem: reason, at: AT, origin: "api" }
+  const { calls } = mount(
+    {},
+    () => (answers.shift() ?? answers[0]!)(),
+    undefined,
+    () => [{ ...row, restorable: false, running: false, summary: "" }],
+  )
+  await user.click(await screen.findByRole("button", { name: "Actions of ours" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
+  const drawer = await screen.findByRole("dialog")
+  await user.click(within(drawer).getByRole("button", { name: "Delete list and file" }))
+  await within(drawer).findByText(String(english("blocklists.deleteUnknown")))
+  await user.click(within(drawer).getByRole("button", { name: "Read again" }))
+  await within(drawer).findByText(reason)
+  assert.ok(within(drawer).getByText(String(english("problem.commandRefused"))))
+  await user.click(within(drawer).getByRole("button", { name: "Delete list and file" }))
+  const deletes = () => calls.filter((call) => call.init.method === "DELETE")
+  await waitFor(() => assert.equal(deletes().length, 2))
+  const [first, second] = deletes().map((call) => headersOf(call).get("idempotency-key"))
+  assert.notEqual(second, first, "a refused delete settles its key")
 })
 
 // The pairs of the list of places of a refusal, as label and value.

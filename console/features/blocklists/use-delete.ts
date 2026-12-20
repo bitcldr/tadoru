@@ -1,11 +1,13 @@
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 
+import { startChange } from "@/lib/api/keys"
+import { FIRST_PAGE, readRevisions } from "@/lib/api/revisions"
 import type { Applied } from "@/lib/api/settings"
 import type { Entry } from "@/lib/drafts/list-changes"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { deleteChange } from "@/features/blocklists/reads"
-import { nextPending, nextSend, type PendingSend } from "@/lib/drafts/write"
+import { type CommandCheck, checkCommand, nextPending, nextSend, type PendingSend, settled } from "@/lib/drafts/write"
 import { deleteKept } from "@/features/blocklists/view"
 
 export type Deletes = {
@@ -15,6 +17,10 @@ export type Deletes = {
   // Sends the delete of `id` with the tag of the read. It gives the outcome,
   // or null where the page has no read to send against.
   send: (id: string) => Promise<SentOutcome<Applied> | null>
+  // Looks for the command of the pending delete in the history, after an
+  // unknown outcome that named it. A landed or a refused command settles
+  // the key. The review gives the toast.
+  check: () => Promise<CommandCheck>
 }
 
 // The delete of an uploaded list on the Blocklists page. As for the upload,
@@ -31,6 +37,7 @@ export function useDelete(
   const [pending, setPending] = useState<PendingSend<{ id: string }> | null>(null)
   const kept = deleteKept(pending, read)
   if (kept !== pending) setPending(kept)
+  const client = useQueryClient()
   const { mutateAsync, isPending } = useMutation(deleteChange())
 
   async function send(id: string) {
@@ -42,5 +49,17 @@ export function useDelete(
     return outcome
   }
 
-  return { pending: kept, sending: isPending, send }
+  // The pending delete is that of this render, before "Read again" reads
+  // blocking.toml: a read that moved drops the key, and the command with it.
+  async function check(): Promise<CommandCheck> {
+    const asked = kept
+    // A change that lands runs the actions of a 200 on the cache, in the session of its start.
+    const apply = startChange(client)
+    const found = await checkCommand(asked, () => readRevisions(FIRST_PAGE))
+    if (asked !== null && found.kind !== "unknown") setPending((current) => settled(current, asked))
+    if (found.kind === "landed") void apply({ kind: "settings", file: "blocking" })
+    return found
+  }
+
+  return { pending: kept, sending: isPending, send, check }
 }

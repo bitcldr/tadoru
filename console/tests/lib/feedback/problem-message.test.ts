@@ -6,6 +6,8 @@ import {
   NETWORK_PROBLEM_TYPE,
   type Problem,
   SUPERSEDED_PROBLEM_TYPE,
+  COMMAND_REFUSED_PROBLEM_TYPE,
+  consoleProblem,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "../../../lib/api/problem.ts"
 import { grantPhrases, problemMessage, problemText } from "../../../lib/feedback/problem-message.ts"
@@ -106,6 +108,17 @@ test("a problem type such as toString or __proto__ gives the title of the server
 test("a superseded request gives its own message", () => {
   const problem: Problem = { type: SUPERSEDED_PROBLEM_TYPE, title: "Superseded", status: 0 }
   assert.deepEqual(problemMessage(problem, t), { title: "problem.superseded" })
+})
+
+test("a command that the history shows as refused gives its own message, with the reason of its row", () => {
+  const problem = consoleProblem(COMMAND_REFUSED_PROBLEM_TYPE, "another source reads blocklists/ours.txt")
+  assert.deepEqual(problemMessage(problem, t), {
+    title: "problem.commandRefused",
+    detail: "another source reads blocklists/ours.txt",
+  })
+  assert.deepEqual(problemMessage(consoleProblem(COMMAND_REFUSED_PROBLEM_TYPE, ""), t), {
+    title: "problem.commandRefused",
+  })
 })
 
 test("problemText gives the detail, or the title when there is no detail", () => {

@@ -335,15 +335,20 @@ test("the resend after an unknown outcome sends the first If-Match and the first
   for (const each of sent) assert.deepEqual(each, { tag: '"7"', key: first.key })
 })
 
-// A 500 of the upload can name a command whose write did not end, so the page takes it as an
-// unknown outcome and keeps the key.
-test("a 500 of the upload is an unknown outcome", async () => {
-  const internal = () => problem(500, { type: "/problems/internal", title: "The upload did not finish", status: 500 })
-  const { urls, send } = server(internal)
-  session.set(OPERATOR)
-  const upload = new MutationObserver(makeQueryClient(), uploadChange(send))
-  const request = { id: "ours", action: "block" as const, text: "a\n" }
-  const outcome = await upload.mutate({ ...nextSend(null, request, '"7"'), wait: () => Promise.resolve() })
-  assert.equal(outcome.kind, "unknown")
-  assert.deepEqual(urls, ["PUT /api/blocking/sources/ours/list"])
+// A 500 of the upload that names a command whose write did not end is an unknown outcome, and
+// the page keeps the key. A 500 that names no command has a known outcome, so it is a failure.
+test("a 500 of the upload with a command is an unknown outcome, and one with none a failure", async () => {
+  for (const [command, kind] of [
+    ["api:2644e6b680cedf4d73fba923", "unknown"],
+    [undefined, "failed"],
+  ] as const) {
+    const body = { type: "/problems/internal", title: "The upload did not finish", status: 500, command }
+    const { urls, send } = server(() => problem(500, body))
+    session.set(OPERATOR)
+    const upload = new MutationObserver(makeQueryClient(), uploadChange(send))
+    const request = { id: "ours", action: "block" as const, text: "a\n" }
+    const outcome = await upload.mutate({ ...nextSend(null, request, '"7"'), wait: () => Promise.resolve() })
+    assert.equal(outcome.kind, kind)
+    assert.deepEqual(urls, ["PUT /api/blocking/sources/ours/list"])
+  }
 })

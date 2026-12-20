@@ -210,6 +210,11 @@ holds every entry of this file already. Nothing changed.".
 - If the server did not answer, the review says "The server did not say whether the import landed.
   Read the lists again before you import again.". Click "Read again". A second click on "Import and
   save" sends the same import, so the server never adds the file twice.
+- If the server named its change in that answer, "Read again" also looks for the change in the
+  newest page of the History page. If the import landed, the panel closes, and the message names
+  its revision. If the server refused it, the review says "The History page shows that the server
+  refused this change.", with the reason under it. Else the line stays. While "Read again" asks,
+  "Import and save" waits.
 
 ## Export the names
 

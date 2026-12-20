@@ -2,6 +2,7 @@
 // as a parameter, so a test gives a stub and Node never loads i18next.
 import {
   BAD_BODY_PROBLEM_TYPE,
+  COMMAND_REFUSED_PROBLEM_TYPE,
   NETWORK_PROBLEM_TYPE,
   type Problem,
   SUPERSEDED_PROBLEM_TYPE,
@@ -29,6 +30,7 @@ const CONSOLE_PROBLEMS = new Map<string, string>([
   [BAD_BODY_PROBLEM_TYPE, "problem.badBody"],
   [UNKNOWN_ROLE_PROBLEM_TYPE, "problem.unknownRole"],
   [SUPERSEDED_PROBLEM_TYPE, "problem.superseded"],
+  [COMMAND_REFUSED_PROBLEM_TYPE, "problem.commandRefused"],
 ])
 
 // A problem document of the server gives its title and detail as they are.

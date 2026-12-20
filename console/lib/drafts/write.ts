@@ -3,6 +3,9 @@
 // Each shows a review in the drawer before it sends, and each keeps its key
 // only while the outcome is unknown.
 
+import type { Result } from "../api/client.ts"
+import { COMMAND_REFUSED_PROBLEM_TYPE, consoleProblem, type Problem } from "../api/problem.ts"
+import type { Revision } from "../api/revisions.ts"
 import { newKey, type Random } from "./key.ts"
 import type { SentOutcome } from "./save.ts"
 import { sameValue } from "./values.ts"
@@ -47,8 +50,10 @@ export function writeView(view: WriteView, event: WriteEvent): WriteView {
 // the command by. For the upload, that is the id of the path, the action
 // and `accept` with the text of the file. For the delete, it is the id.
 // For the import, it is the list and the text. The page keeps it, not the
-// drawer, so a close of the drawer keeps the key.
-export type PendingWrite<Request> = { key: string; request: Request }
+// drawer, so a close of the drawer keeps the key. `command` is the id of the
+// command that an unknown outcome named, so "Read again" can look for it in
+// the history.
+export type PendingWrite<Request> = { key: string; request: Request; command?: string }
 
 // The key of the pending write while its request is the same as this one.
 // Else a new key. So a change of any part of the request, such as a new name
@@ -114,24 +119,89 @@ export function nextSend<Request>(
 }
 
 // The pending key of the page after the outcome of the send `sent`. An
-// unknown outcome keeps the send, so the resend gets the first answer.
-// A known outcome settles it, and clears it where it is still the
-// pending key.
+// unknown outcome keeps the send, so the resend gets the first answer, with
+// the command that the outcome names. The same key names the same command,
+// so an unknown outcome that names none, such as a network problem, keeps
+// the command of an earlier try. A known outcome settles it, and clears it
+// where it is still the pending key.
 export function nextPending<Pending extends PendingWrite<unknown>>(
   pending: Pending | null,
   sent: Pending,
   outcome: SentOutcome<unknown>,
 ): Pending | null {
-  if (!keySettles(outcome)) return sent
+  if (!keySettles(outcome)) {
+    const command = outcome.kind === "unknown" ? commandOf(outcome.problem) : null
+    return command === null || command === sent.command ? sent : { ...sent, command }
+  }
+  return settled(pending, sent)
+}
+
+// The pending key once the outcome of `sent` is known: none where `sent`
+// is still the pending key, else the pending key as it is.
+export function settled<Pending extends PendingWrite<unknown>>(
+  pending: Pending | null,
+  sent: PendingWrite<unknown>,
+): Pending | null {
   return pending?.key === sent.key ? null : pending
 }
 
 // The outcome of an upload, of a delete of an uploaded list and of an
-// import, as the page takes it. A 500 of the route can name a command whose write did not
-// end, so its outcome is not known. The problem names the command in its detail alone,
-// which the console does not read, so every 500 counts as unknown, and the key stays. The
-// other 500 of the route recorded nothing, so the resend with the same key is a new try.
+// import, as the page takes it. A 500 that names a command in `command` is
+// a write or a record of a refusal that did not end, so its outcome is not
+// known, and the key stays. Any other 500 of the route has a known outcome:
+// nothing ran, or the applier answered a failure. So it is a failure, and the
+// key settles.
 export function writeOutcome<T>(outcome: SentOutcome<T>): SentOutcome<T> {
-  if (outcome.kind === "failed" && outcome.problem.status === 500) return { kind: "unknown", problem: outcome.problem }
+  if (outcome.kind === "failed" && outcome.problem.status === 500 && commandOf(outcome.problem) !== null) {
+    return { kind: "unknown", problem: outcome.problem }
+  }
   return outcome
+}
+
+// The command that a problem names, or null.
+function commandOf(problem: Problem): string | null {
+  return typeof problem.command === "string" && problem.command !== "" ? problem.command : null
+}
+
+// What the history says of a command whose outcome was not known. `landed`:
+// the change runs as its revision, or ran. `refused`: the server refused it,
+// and the problem carries the reason of the row. `unknown`: no row of the
+// newest page names the command, or the row says that the change still runs
+// or that a crash stopped it, or the history did not read.
+export type CommandCheck =
+  { kind: "landed"; revision: number } | { kind: "refused"; revision: number; problem: Problem } | { kind: "unknown" }
+
+// The row of `command` on a page of the history, newest first. A row of a
+// change that runs, or that ran, is `activated`. A row of a refused change is
+// `failed`. `staged` and `received` are a change that still runs, such as after
+// a 503 still-writing, or that a crash stopped. So the outcome stays unknown,
+// and so does a command that the page does not hold.
+export function commandCheck(
+  rows: readonly Pick<Revision, "command" | "revision" | "state" | "problem">[],
+  command: string,
+): CommandCheck {
+  const row = rows.find((each) => each.command === command)
+  if (row?.state === "activated") return { kind: "landed", revision: row.revision }
+  if (row?.state === "failed") {
+    return {
+      kind: "refused",
+      revision: row.revision,
+      problem: consoleProblem(COMMAND_REFUSED_PROBLEM_TYPE, row.problem ?? ""),
+    }
+  }
+  return { kind: "unknown" }
+}
+
+// Looks for the command of a pending write on the newest page of the
+// history, with `read`, which reads that page. A pending write with no
+// command, and a read that fails, give `unknown`, so the line of an unknown
+// outcome and the key stay.
+export async function checkCommand(
+  pending: PendingWrite<unknown> | null,
+  read: () => Promise<Result<Revision[]>>,
+): Promise<CommandCheck> {
+  const command = pending?.command
+  if (command === undefined) return { kind: "unknown" }
+  const result = await read()
+  return result.ok ? commandCheck(result.data, command) : { kind: "unknown" }
 }

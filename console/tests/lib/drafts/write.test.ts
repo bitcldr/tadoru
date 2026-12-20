@@ -2,15 +2,25 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Result } from "../../../lib/api/client.ts"
-import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
+import {
+  COMMAND_REFUSED_PROBLEM_TYPE,
+  consoleProblem,
+  NETWORK_PROBLEM_TYPE,
+  type Problem,
+} from "../../../lib/api/problem.ts"
+import type { Revision } from "../../../lib/api/revisions.ts"
 import type { Guard } from "../../../lib/api/settings.ts"
 import { type SaveOptions, sendKeyed, type SentOutcome } from "../../../lib/drafts/save.ts"
 import {
+  checkCommand,
+  commandCheck,
   keySettles,
+  nextPending,
   pendingFor,
   type PendingWrite,
   type WriteEvent,
   type WriteView,
+  settled,
   writeKey,
   writeView,
 } from "../../../lib/drafts/write.ts"
@@ -253,4 +263,89 @@ test("pendingFor covers no request of the same id that gets a new key", () => {
     assert.equal(pendingFor(pending, request), false, JSON.stringify(request))
     assert.notEqual(writeKey(pending, request, counter()), FIRST)
   }
+})
+
+// One row of the history, as GET /api/revisions gives it.
+function row(revision: number, command: string, state: Revision["state"], problem?: string): Revision {
+  return {
+    revision,
+    command,
+    state,
+    at: 1_789_137_416,
+    origin: "api",
+    restorable: false,
+    running: false,
+    summary: "upload of ours",
+    ...(problem === undefined ? {} : { problem }),
+  }
+}
+
+const COMMAND = "api:2644e6b680cedf4d73fba923"
+const PENDING: PendingWrite<Upload> = { key: FIRST, request: UPLOAD, command: COMMAND }
+const STILL_WRITING: Problem = {
+  type: "/problems/still-writing",
+  title: "Still writing",
+  status: 503,
+  command: COMMAND,
+}
+
+test("an unknown outcome keeps the command that it names, and a later one that names none keeps it", () => {
+  const sent: PendingWrite<Upload> = { key: FIRST, request: UPLOAD }
+  const named = nextPending(null, sent, { kind: "unknown", problem: STILL_WRITING })
+  assert.deepEqual(named, PENDING)
+  const network = consoleProblem(NETWORK_PROBLEM_TYPE, "offline")
+  assert.deepEqual(nextPending(named, PENDING, { kind: "unknown", problem: network }), PENDING)
+  assert.equal(nextPending(null, sent, { kind: "unknown", problem: network })?.command, undefined)
+  assert.equal(nextPending(PENDING, PENDING, { kind: "saved", answer: {} }), null)
+})
+
+test("settled clears the pending write of the send alone", () => {
+  assert.equal(settled(PENDING, PENDING), null)
+  const other: PendingWrite<Upload> = { key: "other-key", request: UPLOAD }
+  assert.deepEqual(settled(other, PENDING), other)
+  assert.equal(settled(null, PENDING), null)
+})
+
+test("commandCheck: an activated row landed, and a failed row was refused with its reason", () => {
+  const rows = [row(13, "api:other", "activated"), row(12, COMMAND, "activated")]
+  assert.deepEqual(commandCheck(rows, COMMAND), { kind: "landed", revision: 12 })
+  const refused = commandCheck([row(12, COMMAND, "failed", "another source reads blocklists/ours.txt")], COMMAND)
+  assert.deepEqual(refused, {
+    kind: "refused",
+    revision: 12,
+    problem: consoleProblem(COMMAND_REFUSED_PROBLEM_TYPE, "another source reads blocklists/ours.txt"),
+  })
+  const plain = commandCheck([row(12, COMMAND, "failed")], COMMAND)
+  assert.equal(plain.kind === "refused" && plain.problem.type, COMMAND_REFUSED_PROBLEM_TYPE)
+  assert.equal(plain.kind === "refused" && plain.problem.detail, "")
+})
+
+test("commandCheck: a row of a change that still runs or that a crash stopped, and a command that no row names, stay unknown", () => {
+  assert.deepEqual(commandCheck([row(12, COMMAND, "staged")], COMMAND), { kind: "unknown" })
+  assert.deepEqual(commandCheck([row(12, COMMAND, "received")], COMMAND), { kind: "unknown" })
+  // The newest page holds 200 rows. A command older than the page is not on it.
+  const newest = Array.from({ length: 200 }, (_, at) => row(400 - at, `api:${at}`, "activated"))
+  assert.deepEqual(commandCheck(newest, COMMAND), { kind: "unknown" })
+  assert.deepEqual(commandCheck([], COMMAND), { kind: "unknown" })
+})
+
+test("checkCommand reads the newest page only for a pending write with a command", async () => {
+  let reads = 0
+  const answer = (rows: Revision[]) => async (): Promise<Result<Revision[]>> => {
+    reads += 1
+    return { ok: true, data: rows, etag: undefined }
+  }
+  assert.deepEqual(await checkCommand(PENDING, answer([row(12, COMMAND, "activated")])), {
+    kind: "landed",
+    revision: 12,
+  })
+  assert.equal(reads, 1)
+  assert.deepEqual(await checkCommand({ key: FIRST, request: UPLOAD }, answer([])), { kind: "unknown" })
+  assert.deepEqual(await checkCommand(null, answer([])), { kind: "unknown" })
+  assert.equal(reads, 1)
+  const failed = async (): Promise<Result<Revision[]>> => ({
+    ok: false,
+    problem: { type: "/problems/storage", title: "Storage", status: 500 },
+  })
+  assert.deepEqual(await checkCommand(PENDING, failed), { kind: "unknown" })
 })

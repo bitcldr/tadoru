@@ -184,14 +184,16 @@ export type DeleteAnswer =
   | { kind: "refused"; problem: Problem }
   | { kind: "aborted" }
 
+// The answer of a delete of `id` that landed as `revision`: by its 200, or by
+// the row of its command in the history after an unknown outcome.
+export function deletedAnswer(id: string, revision: number): DeleteAnswer & { kind: "deleted" } {
+  return { kind: "deleted", phrase: { key: "blocklists.deleted", values: { id } }, revision }
+}
+
 export function deleteAnswer(outcome: SentOutcome<Applied>, id: string): DeleteAnswer {
   switch (outcome.kind) {
     case "saved":
-      return {
-        kind: "deleted",
-        phrase: { key: "blocklists.deleted", values: { id } },
-        revision: outcome.answer.revision,
-      }
+      return deletedAnswer(id, outcome.answer.revision)
     case "conflict":
       return { kind: "notice", phrase: { key: "blocklists.deleteStale", values: {} }, readAgain: false }
     case "unknown":

@@ -478,7 +478,7 @@ test("after an unknown outcome and a read that holds the id, the same request ke
   assert.equal(idError(uploadCheck(other, after, pending)), "blocklists.dialog.idTaken")
   // A known outcome settles the key of the send, and only that key.
   assert.equal(nextPending(pending, sent, SAVED), null)
-  const newer = { key: "k2", request: { ...request, action: "allow" as const } }
+  const newer: PendingWrite<UploadRequest> = { key: "k2", request: { ...request, action: "allow" } }
   assert.deepEqual(nextPending(newer, sent, SAVED), newer)
 })
 
@@ -501,9 +501,15 @@ test("nextSend keeps the key and the first tag for the request that the pending 
   }
 })
 
-test("writeOutcome takes a 500 as an unknown outcome and keeps every other outcome", () => {
-  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500 }
+test("writeOutcome takes a 500 that names a command as an unknown outcome and keeps every other outcome", () => {
+  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500, command: "api:1" }
   assert.deepEqual(writeOutcome({ kind: "failed", problem: internal }), { kind: "unknown", problem: internal })
+  // A 500 that names no command, or an empty one, has a known outcome: nothing ran, or the
+  // applier answered a failure.
+  for (const command of [undefined, ""]) {
+    const plain = { ...internal, command }
+    assert.deepEqual(writeOutcome({ kind: "failed", problem: plain }), { kind: "failed", problem: plain })
+  }
   const busy = { type: "/problems/busy", title: "Busy", status: 503 }
   assert.deepEqual(writeOutcome({ kind: "failed", problem: busy }), { kind: "failed", problem: busy })
   assert.deepEqual(writeOutcome(SAVED), SAVED)
