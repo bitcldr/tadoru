@@ -366,27 +366,6 @@ fn whole(file: &std::fs::File, path: &Path, length: u64) -> Result<Vec<u8>, Unre
     Ok(bytes)
 }
 
-/// The seam of a test between the look at a journal and its open, where a test swaps the file.
-mod hooks {
-    #[cfg(test)]
-    thread_local! {
-        /// What a test of this thread does between the look at a journal and its open.
-        pub(super) static LOOKED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    /// The look at a journal is done, and its open comes next.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(super) fn looked() {
-        #[cfg(test)]
-        LOOKED.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook();
-            }
-        });
-    }
-}
-
 #[cfg(unix)]
 mod os {
     use std::ffi::OsStr;
@@ -643,3 +622,31 @@ mod os {
 
 #[cfg(test)]
 mod tests;
+
+/// Outside the tests of this crate, nothing runs between the look at a journal and its open.
+#[cfg(not(test))]
+mod hooks {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    #[inline(always)]
+    pub(super) fn looked() {}
+}
+
+/// The seam of a test between the look at a journal and its open, where a test swaps the file.
+#[cfg(test)]
+mod hooks {
+    thread_local! {
+        /// What a test of this thread does between the look at a journal and its open.
+        pub(super) static LOOKED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The look at a journal is done, and its open comes next.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn looked() {
+        LOOKED.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook();
+            }
+        });
+    }
+}

@@ -18,6 +18,8 @@
 
 mod boot;
 mod file;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
 mod shared;
 
 use std::path::{Path, PathBuf};
@@ -145,9 +147,9 @@ pub struct ZoneClock {
     /// Where the last write that this clock meant failed, until a later write takes: the write that
     /// `failed` makes at once to keep the hold does not clear it.
     last_failed: Option<Failed>,
-    /// The state of the last good write. Only the tests read it, to hold the disk to it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    published: Option<Stored>,
+    /// The state of the last good write. Only the tests read it, to hold the disk to it, so a build
+    /// that is no test of this crate keeps nothing here.
+    published: hooks::Published,
     file_time: Option<SystemTime>,
     /// The start of the outage of the stopped server: the time of the file at the start, where the
     /// clock began later. Each write keeps it as the time of the file until the outage ends, so a
@@ -348,7 +350,7 @@ impl ZoneClock {
             written_at: at.boot,
             unwritten: false,
             last_failed: None,
-            published: stored,
+            published: hooks::published(stored),
             file_time,
             // The outage of the stopped server: from the time of the file to the start.
             outage: file_time.filter(|time| *time < begins),
@@ -526,12 +528,6 @@ impl ZoneClock {
         self.outage
     }
 
-    /// The state of the last good write.
-    #[cfg(test)]
-    fn published(&self) -> Option<&Stored> {
-        self.published.as_ref()
-    }
-
     /// Hold the clock for a quiet hour from `at`, or start the quiet hour of a hold again, and
     /// add `forward` to its steps.
     fn hold_quiet(&mut self, at: Reading, forward: Duration) {
@@ -576,7 +572,7 @@ impl ZoneClock {
             return Ok(());
         }
         write(&self.state_root, &stored)?;
-        self.published = Some(stored);
+        hooks::publish(&mut self.published, stored);
         self.written_at = at.boot;
         self.unwritten = false;
         self.last_failed = None;
@@ -609,37 +605,6 @@ impl ZoneClock {
             .set(f64::from(u8::from(self.hold.is_some())));
     }
 }
-
-/// The next write of the zone clock in `state_root` fails at the sync of its directory, on any
-/// thread, for a test of a route. Never in a build without debug assertions.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_next_directory_sync_for_tests(state_root: &Path) {
-    file::by_root::arm(state_root, file::WriteStep::SyncDirectory);
-}
-
-/// The next write of the zone clock in `state_root` fails before its rename, at its first step, on
-/// any thread, so the file stays as it was.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_next_write_for_tests(state_root: &Path) {
-    file::by_root::arm(state_root, file::WriteStep::Write);
-}
-
-/// The failures of a test in `state_root` that no write met yet.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn clock_failures_left_for_tests(state_root: &Path) -> usize {
-    file::by_root::left(state_root)
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn fail_next_directory_sync_for_tests() {}
-
-/// The twin of [`fail_next_write_for_tests`], for the same gate.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn fail_next_write_for_tests() {}
 
 /// The step that a change of `change` signed nanoseconds is, where it is more than
 /// [`ZoneClock::STEP`].
@@ -679,6 +644,31 @@ fn nanos_since_1970(at: SystemTime) -> i128 {
 
 fn nanos(duration: Duration) -> i128 {
     i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)
+}
+
+/// The faults of a write of the clock in a state root, for the tests of other crates.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use hooks::{
+    clock_failures_left_for_tests, fail_next_directory_sync_for_tests, fail_next_write_for_tests,
+};
+
+/// A build without the hooks of the tests has their fallbacks: a clock keeps no state of its last
+/// good write for a test.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use super::Stored;
+
+    /// The state of the last good write, of which a build without the hooks keeps nothing.
+    #[derive(Debug)]
+    pub(super) struct Published;
+
+    #[inline(always)]
+    pub(super) fn published(_: Option<Stored>) -> Published {
+        Published
+    }
+
+    #[inline(always)]
+    pub(super) fn publish(_: &mut Published, _: Stored) {}
 }
 
 #[cfg(test)]

@@ -37,6 +37,8 @@ use file_io::file_error::FileError;
 use zone::ZoneId;
 use zone::copy::{Copy, CopyHeader, CopyMark, CopyReadError, RootRecords};
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
 mod place;
 
 pub use place::PlaceError;
@@ -754,13 +756,13 @@ pub fn set_aside(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
     if !directory.stands(COPY) {
         return Ok(false);
     }
-    aside_step(&directory, AsideStep::Check)?;
+    hooks::aside_step(&directory, hooks::AsideStep::Check)?;
     without_check(&directory)?;
     cleared(&directory, DAMAGED)?;
-    aside_step(&directory, AsideStep::Rename)?;
+    hooks::aside_step(&directory, hooks::AsideStep::Rename)?;
     match directory.rename(COPY, DAMAGED) {
         Ok(()) => {
-            aside_step(&directory, AsideStep::Sync)?;
+            hooks::aside_step(&directory, hooks::AsideStep::Sync)?;
             directory.sync().map(|()| true)
         }
         Err(PlaceError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -768,57 +770,6 @@ pub fn set_aside(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
         }
         Err(error) => Err(error),
     }
-}
-
-/// A step of [`set_aside`] that a test makes fail once on its thread, before the step does
-/// anything: the deletion of `secondary.checked`, the rename of the copy, and the sync after it.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AsideStep {
-    Check,
-    Rename,
-    Sync,
-}
-
-/// The steps of [`set_aside`] in a build with no hook.
-#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-#[derive(Debug, Clone, Copy)]
-enum AsideStep {
-    Check,
-    Rename,
-    Sync,
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// The step of the next move aside of this thread that fails.
-    static FAIL_ASIDE: std::cell::Cell<Option<AsideStep>> = const { std::cell::Cell::new(None) };
-}
-
-/// Make `step` of the next move aside of this thread fail once ([`set_aside`]).
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_next_set_aside_at(step: AsideStep) {
-    FAIL_ASIDE.with(|fail| fail.set(Some(step)));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-pub(crate) fn fail_next_set_aside_at() {}
-
-/// `step` of a move aside in `directory` comes next. It fails where a test asked for it.
-fn aside_step(directory: &place::Directory, step: AsideStep) -> Result<(), PlaceError> {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    if FAIL_ASIDE.with(std::cell::Cell::get) == Some(step) {
-        FAIL_ASIDE.with(|fail| fail.set(None));
-        return Err(PlaceError::Io {
-            path: directory.path_of(COPY),
-            source: std::io::Error::other(format!("{step:?} of the move aside failed in a test")),
-        });
-    }
-    let _ = (directory, step);
-    Ok(())
 }
 
 /// Delete `secondary.checked` from `directory`, or move a directory at its name aside, and sync it
@@ -1056,7 +1007,7 @@ pub fn remove_for_restore(
     let mut gone = Vec::new();
     for (directory, names) in restore_files(&zones)? {
         for name in names {
-            restore_fault(&directory, &name, RestoreFault::Unlink)?;
+            hooks::restore_fault(&directory, &name, hooks::RestoreFault::Unlink)?;
             match directory.holds_directory(&name) {
                 true => aside_unsynced(&directory, &name)?,
                 false => match directory.remove(&name) {
@@ -1066,70 +1017,12 @@ pub fn remove_for_restore(
                 },
             }
             gone.push(directory.path_of(&name));
-            restore_fault(&directory, &name, RestoreFault::StopAfterOne)?;
+            hooks::restore_fault(&directory, &name, hooks::RestoreFault::StopAfterOne)?;
         }
-        restore_fault(&directory, "", RestoreFault::Sync)?;
+        hooks::restore_fault(&directory, "", hooks::RestoreFault::Sync)?;
         directory.sync()?;
     }
     Ok(gone)
-}
-
-/// A point of [`remove_for_restore`] that a test makes fail once on its thread: the deletion of a
-/// file before it runs, a stop after the first file went with no sync, as a crash there leaves
-/// it, and the sync of a directory of a zone.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RestoreFault {
-    Unlink,
-    StopAfterOne,
-    Sync,
-}
-
-/// The points of [`remove_for_restore`] in a build with no hook.
-#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-#[derive(Debug, Clone, Copy)]
-enum RestoreFault {
-    Unlink,
-    StopAfterOne,
-    Sync,
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// The point of the next delete of a restore of this thread that fails.
-    static FAIL_RESTORE: std::cell::Cell<Option<RestoreFault>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Make `fault` of the next delete of a restore of this thread fail once ([`remove_for_restore`]).
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_next_restore_delete_at(fault: RestoreFault) {
-    FAIL_RESTORE.with(|fail| fail.set(Some(fault)));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-pub(crate) fn fail_next_restore_delete_at() {}
-
-/// `fault` of a delete of a restore at `name` in `directory` comes next. It fails where a test
-/// asked for it.
-fn restore_fault(
-    directory: &place::Directory,
-    name: &str,
-    fault: RestoreFault,
-) -> Result<(), PlaceError> {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    if FAIL_RESTORE.with(std::cell::Cell::get) == Some(fault) {
-        FAIL_RESTORE.with(|fail| fail.set(None));
-        return Err(PlaceError::Io {
-            path: directory.path_of(name),
-            source: std::io::Error::other(format!("{fault:?} of the delete failed in a test")),
-        });
-    }
-    let _ = (directory, name, fault);
-    Ok(())
 }
 
 /// Whether `name` is a temporary file of `secondary.zone` or of `secondary.checked`, as
@@ -1167,4 +1060,41 @@ fn whole(at: SystemTime) -> SystemTime {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+/// The faults of a move aside and of a delete of a restore, for the tests of this crate and of
+/// `config`.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use hooks::{AsideStep, RestoreFault, fail_next_restore_delete_at, fail_next_set_aside_at};
+
+/// A build without the hooks of the tests has their fallbacks: no step of a move aside and no
+/// point of a delete of a restore fails.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use super::PlaceError;
+    use super::place::Directory;
+
+    /// The steps of a move aside, of which none fails in a build without the hooks.
+    pub(super) enum AsideStep {
+        Check,
+        Rename,
+        Sync,
+    }
+
+    /// The points of a delete of a restore, of which none fails in a build without the hooks.
+    pub(super) enum RestoreFault {
+        Unlink,
+        StopAfterOne,
+        Sync,
+    }
+
+    #[inline(always)]
+    pub(super) fn aside_step(_: &Directory, _: AsideStep) -> Result<(), PlaceError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn restore_fault(_: &Directory, _: &str, _: RestoreFault) -> Result<(), PlaceError> {
+        Ok(())
+    }
 }

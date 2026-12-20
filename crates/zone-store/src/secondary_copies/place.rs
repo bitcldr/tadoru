@@ -241,12 +241,6 @@ pub(super) fn zone(state_root: &Path, id: &ZoneId) -> Result<Option<Directory>, 
     }
 }
 
-/// [`zone_to_write`] for a write with no fallback, in the tests of this module.
-#[cfg(test)]
-pub(super) fn made_zone(state_root: &Path, id: &ZoneId) -> Result<Directory, PlaceError> {
-    zone_to_write(state_root, id, None)
-}
-
 /// The directory of the zone `id`, with `zones` and the directory of the zone made where they are
 /// missing, each with a sync of the directory that holds it, so a crash after a write keeps the
 /// name of each. The state root must be there. The directory of the zone opens as
@@ -311,13 +305,10 @@ impl Directory {
     /// [`PlaceError::MountPoint`], so nothing of it goes. `None` where it is not there.
     pub(super) fn beneath(&self, name: &str) -> Result<Option<Self>, PlaceError> {
         let path = self.path_of(name);
-        #[cfg(test)]
         let opened = match hooks::beneath(name) {
             Some(errno) => Err(errno),
             None => open_beneath(&self.held, name),
         };
-        #[cfg(not(test))]
-        let opened = open_beneath(&self.held, name);
         match opened {
             Ok(held) => Ok(Some(Self { held, path })),
             Err(Errno::NOENT) => Ok(None),
@@ -635,12 +626,54 @@ fn io(path: PathBuf, errno: Errno) -> PlaceError {
     }
 }
 
+/// Outside the tests of this crate, no look or open runs a hook, no open beneath gives an errno of
+/// a test, and no write, rename or sync of a directory fails for a test.
+#[cfg(not(test))]
+mod hooks {
+    use std::path::Path;
+
+    #[inline(always)]
+    pub(super) fn beneath(_: &str) -> Option<rustix::io::Errno> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn looked() {}
+
+    #[inline(always)]
+    pub(super) fn opened() {}
+
+    #[inline(always)]
+    pub(super) fn write(_: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn rename(_: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn sync(_: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`zone_to_write`] for a write with no fallback, in the tests of this module.
+#[cfg(test)]
+pub(super) use hooks::made_zone;
+
 /// The seams of the tests of this module and of its parent: a look that a file is swapped after,
-/// an open that a file grows after, and a write, a rename or a sync of a directory that fails.
+/// an open that a file grows after, an open beneath that gives an errno, and a write, a rename or
+/// a sync of a directory that fails.
+#[cfg(test)]
 pub(super) mod hooks {
     use std::path::Path;
 
-    #[cfg(test)]
+    use zone::ZoneId;
+
+    use super::{Directory, PlaceError};
+
     thread_local! {
         /// What a test of this thread does once, between the next look at a file and its open.
         pub(in super::super) static LOOKED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
@@ -658,8 +691,15 @@ pub(super) mod hooks {
             const { std::cell::RefCell::new(None) };
     }
 
+    /// [`super::zone_to_write`] for a write with no fallback, in the tests of this module.
+    pub(in super::super) fn made_zone(
+        state_root: &Path,
+        id: &ZoneId,
+    ) -> Result<Directory, PlaceError> {
+        super::zone_to_write(state_root, id, None)
+    }
+
     /// The errno that a test gave the next open beneath of `name`, taken.
-    #[cfg(test)]
     pub(super) fn beneath(name: &str) -> Option<rustix::io::Errno> {
         BENEATH.with(|next| {
             let mut next = next.borrow_mut();
@@ -675,7 +715,6 @@ pub(super) mod hooks {
     }
 
     /// A step of a write that a test makes fail once.
-    #[cfg(test)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(in super::super) enum Fail {
         Write,
@@ -683,7 +722,6 @@ pub(super) mod hooks {
         Sync,
     }
 
-    #[cfg(test)]
     fn failing(step: Fail) -> std::io::Result<()> {
         FAIL.with(|fail| {
             let mut fail = fail.borrow_mut();
@@ -699,7 +737,6 @@ pub(super) mod hooks {
 
     /// The look at a file is done, and its open comes next.
     pub(super) fn looked() {
-        #[cfg(test)]
         if let Some(mut hook) = LOOKED.with(|hook| hook.borrow_mut().take()) {
             hook();
         }
@@ -707,7 +744,6 @@ pub(super) mod hooks {
 
     /// The length of an open file is known, and its read comes next.
     pub(super) fn opened() {
-        #[cfg(test)]
         if let Some(mut hook) = OPENED.with(|hook| hook.borrow_mut().take()) {
             hook();
         }
@@ -715,22 +751,16 @@ pub(super) mod hooks {
 
     /// The write of the temporary file `_path` comes next.
     pub(super) fn write(_path: &Path) -> std::io::Result<()> {
-        #[cfg(test)]
-        failing(Fail::Write)?;
-        Ok(())
+        failing(Fail::Write)
     }
 
     /// The rename onto `_path` comes next.
     pub(super) fn rename(_path: &Path) -> std::io::Result<()> {
-        #[cfg(test)]
-        failing(Fail::Rename)?;
-        Ok(())
+        failing(Fail::Rename)
     }
 
     /// The sync of the directory `_path` comes next.
     pub(super) fn sync(_path: &Path) -> std::io::Result<()> {
-        #[cfg(test)]
-        failing(Fail::Sync)?;
-        Ok(())
+        failing(Fail::Sync)
     }
 }

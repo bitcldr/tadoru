@@ -167,10 +167,6 @@ finding	a	crates/sqlite-base/src/open.rs	-	#[cfg_attr( not(test), allow(dead_cod
 finding	a	crates/tasks/src/record_prune/tests/rounds.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 finding	a	crates/tasks/src/secondary.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code))]
 finding	a	crates/tasks/src/updates.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
-finding	a	crates/zone-store/src/journal.rs	-	#[cfg_attr(not(test), allow(dead_code))]
-finding	a	crates/zone-store/src/journal.rs	-	#[cfg_attr(not(test), allow(dead_code))]
-finding	a	crates/zone-store/src/zone_clock.rs	-	#[cfg_attr(not(test), allow(dead_code))]
-finding	a	crates/zone-store/src/zone_clock/shared.rs	-	#[cfg_attr(not(test), allow(dead_code))]
 finding	a	tadoru/src/challenges.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 finding	a	tadoru/src/cli.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 finding	a	tadoru/src/cli/tests/acme.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -1281,38 +1277,6 @@ finding	b	crates/tasks/src/secondary/root/follow.rs	withdraw	a statement under c
 finding	b	crates/tasks/src/snapshots.rs	stop	a statement under cfg(all(debug_assertions, feature = "test-support")): held_after_stop
 finding	b	crates/tasks/src/snapshots.rs	write	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): held::at_encoded
 finding	b	crates/tasks/src/snapshots.rs	write	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): let _ended
-finding	b	crates/zone-store/src/journal.rs	fail_for_a_test	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): -
-finding	b	crates/zone-store/src/journal.rs	fail_for_a_test	a statement under cfg(not(any(test, all(debug_assertions, feature = "test-support")))): -
-finding	b	crates/zone-store/src/journal.rs	keep_tail_for_a_test	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): -
-finding	b	crates/zone-store/src/journal.rs	keep_tail_for_a_test	a statement under cfg(not(any(test, all(debug_assertions, feature = "test-support")))): -
-finding	b	crates/zone-store/src/journal.rs	new_journal_fails_for_a_test	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): -
-finding	b	crates/zone-store/src/journal.rs	new_journal_fails_for_a_test	a statement under cfg(not(any(test, all(debug_assertions, feature = "test-support")))): -
-finding	b	crates/zone-store/src/journal.rs	sync_fails_for_a_test	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): -
-finding	b	crates/zone-store/src/journal.rs	sync_fails_for_a_test	a statement under cfg(not(any(test, all(debug_assertions, feature = "test-support")))): -
-finding	b	crates/zone-store/src/journal.rs	tear_for_a_test	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): -
-finding	b	crates/zone-store/src/journal.rs	tear_for_a_test	a statement under cfg(not(any(test, all(debug_assertions, feature = "test-support")))): -
-finding	b	crates/zone-store/src/journal/copy.rs	write_kept	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
-finding	b	crates/zone-store/src/journal/rewrite.rs	append	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if fails
-finding	b	crates/zone-store/src/journal/rewrite.rs	append	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): note_read
-finding	b	crates/zone-store/src/journal/rewrite.rs	check	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
-finding	b	crates/zone-store/src/journal/rewrite.rs	check	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): note_read
-finding	b	crates/zone-store/src/journal/rewrite.rs	check_renamed	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
-finding	b	crates/zone-store/src/journal/rewrite.rs	check_renamed	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
-finding	b	crates/zone-store/src/journal/rewrite.rs	delta_within	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
-finding	b	crates/zone-store/src/journal/rewrite.rs	delta_within	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): note_read
-finding	b	crates/zone-store/src/journal/rewrite.rs	make	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): MADE.with
-finding	b	crates/zone-store/src/journal/rewrite.rs	make	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if fails
-finding	b	crates/zone-store/src/journal/rewrite.rs	make	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
-finding	b	crates/zone-store/src/journal/rewrite.rs	rename	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if fails
-finding	b	crates/zone-store/src/journal/rewrite.rs	rename	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if fails
-finding	b	crates/zone-store/src/journal/rewrite.rs	rename	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if fails
-finding	b	crates/zone-store/src/secondary_copies.rs	aside_step	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if FAIL_ASIDE.with
-finding	b	crates/zone-store/src/secondary_copies.rs	restore_fault	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if FAIL_RESTORE.with
-finding	b	crates/zone-store/src/secondary_copies/place.rs	beneath	a statement under cfg(not(test)): let opened
-finding	b	crates/zone-store/src/secondary_copies/place.rs	beneath	a statement under cfg(test): let opened
-finding	b	crates/zone-store/src/zone_clock/shared.rs	-	a field under cfg(test): before_lock: Option<Box<dyn Fn
-finding	b	crates/zone-store/src/zone_clock/shared.rs	new	a statement under cfg(test): before_lock: None
-finding	b	crates/zone-store/src/zone_clock/shared.rs	resume	a statement under cfg(test): if let Some
 finding	b	crates/zone/src/difference.rs	owner_work	a statement under cfg(test): OWNER_WORK.with
 finding	b	crates/zone/src/differences.rs	without_oldest	a statement under cfg(test): REBUILDS.with
 finding	b	crates/zone/src/journal.rs	record	a statement under cfg(test): SCRATCH_HELD.with
@@ -1575,15 +1539,6 @@ finding	c	crates/resolver/src/dns_client/h3.rs	-	thread_local!
 finding	c	crates/sqlite-base/src/open.rs	-	thread_local!
 finding	c	crates/sqlite-base/src/open.rs	seen	thread_local!
 finding	c	crates/sqlite-base/src/write.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal/copy.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal/copy.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal/rewrite.rs	-	thread_local!
-finding	c	crates/zone-store/src/journal/rewrite.rs	-	thread_local!
-finding	c	crates/zone-store/src/secondary_copies.rs	-	thread_local!
-finding	c	crates/zone-store/src/secondary_copies.rs	-	thread_local!
 finding	c	crates/zone/src/difference.rs	-	thread_local!
 finding	c	crates/zone/src/differences.rs	-	thread_local!
 finding	c	crates/zone/src/journal.rs	-	thread_local!
@@ -1611,13 +1566,6 @@ finding	c	tadoru/src/main.rs	-	thread_local!
 finding	c	tadoru/src/main.rs	-	thread_local!
 finding	c	tadoru/src/socket/held.rs	-	thread_local!
 finding	d	crates/config/src/command/hooks.rs	-	fn max_files in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/journal/held.rs	hooks	fn looked in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/secondary_copies/place.rs	hooks	fn looked in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/secondary_copies/place.rs	hooks	fn opened in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/secondary_copies/place.rs	hooks	fn rename in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/secondary_copies/place.rs	hooks	fn sync in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/secondary_copies/place.rs	hooks	fn write in a module hooks can be in a release build: all()
-finding	d	crates/zone-store/src/secondary_copies/place.rs	hooks	use std in a module hooks can be in a release build: all()
 finding	f	crates/api/src/guard.rs	role	hooks::proving(.. request.headers() ..)
 finding	f	crates/api/src/guard.rs	role	hooks::proving(.. request.uri().path() ..)
 finding	f	crates/api/src/list_upload/check.rs	check	hooks::exit(.. hold.as_ref() ..)
@@ -1804,38 +1752,6 @@ finding	g	crates/config/src/walk.rs	-	fn hook under test outside a module hooks
 finding	g	crates/config/src/walk.rs	-	impl Drop under test outside a module hooks
 finding	g	crates/config/src/walk.rs	-	struct Hooked under test outside a module hooks
 finding	g	crates/config/src/walk.rs	-	type Hook under test outside a module hooks
-finding	g	crates/zone-store/src/journal.rs	-	fn create under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/journal.rs	-	fn create under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal.rs	-	fn fail_next_new_journal_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/journal.rs	-	fn fail_next_new_journal_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal.rs	-	fn open_reading under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/journal.rs	-	fn open_reading under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal/rewrite.rs	-	enum Fail under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal/rewrite.rs	-	fn fails under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal/rewrite.rs	-	fn note_read under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal/rewrite.rs	-	fn test_failure under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/journal/rewrite.rs	-	type OnFile under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	enum AsideStep under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	enum AsideStep under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	enum RestoreFault under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	enum RestoreFault under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	fn fail_next_restore_delete_at under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	fn fail_next_restore_delete_at under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	fn fail_next_set_aside_at under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies.rs	-	fn fail_next_set_aside_at under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/secondary_copies/place.rs	-	fn made_zone under test outside a module hooks
-finding	g	crates/zone-store/src/zone_clock.rs	-	fn clock_failures_left_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock.rs	-	fn fail_next_directory_sync_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/zone_clock.rs	-	fn fail_next_directory_sync_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock.rs	-	fn fail_next_write_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/zone_clock.rs	-	fn fail_next_write_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock.rs	-	fn published under test outside a module hooks
-finding	g	crates/zone-store/src/zone_clock/file.rs	-	mod by_root under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock/file.rs	-	mod by_root under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock/file.rs	-	mod hook under not(test) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock/shared.rs	-	fn locked under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
-finding	g	crates/zone-store/src/zone_clock/shared.rs	-	fn locked under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/zone-store/src/zone_clock/shared.rs	-	fn with_before_lock under test outside a module hooks
 call	crates/config/src/command.rs	admit_files	max_files	-
 call	crates/config/src/command.rs	admit_restored	max_files	-
 call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	refused	any(test, all(debug_assertions, feature = "test-support"))
@@ -1972,15 +1888,54 @@ call	crates/state/src/witness.rs	write_batch	fails_next_write	any(test, all(feat
 call	crates/state/src/witness/applied.rs	settle_applied	fails_next_settle	any(test, all(feature = "test-support", debug_assertions)) | not(any(test, all(feature = "test-support", debug_assertions)))
 call	crates/state/src/witness/merge.rs	merge_copy	commit_fails	any(test, all(feature = "test-support", debug_assertions)) | not(any(test, all(feature = "test-support", debug_assertions)))
 call	crates/state/src/witness/merge.rs	merge_copy	fails_next_write	any(test, all(feature = "test-support", debug_assertions)) | not(any(test, all(feature = "test-support", debug_assertions)))
-call	crates/zone-store/src/journal/held.rs	os::open	looked	-
-call	crates/zone-store/src/secondary_copies/place.rs	beneath	beneath	unknown
-call	crates/zone-store/src/secondary_copies/place.rs	open_regular	looked	-
-call	crates/zone-store/src/secondary_copies/place.rs	overwrite	write	-
-call	crates/zone-store/src/secondary_copies/place.rs	read	opened	-
-call	crates/zone-store/src/secondary_copies/place.rs	read_prefix	opened	-
-call	crates/zone-store/src/secondary_copies/place.rs	rename	rename	-
-call	crates/zone-store/src/secondary_copies/place.rs	sync	sync	-
-call	crates/zone-store/src/secondary_copies/place.rs	write_temporary	write	-
+call	crates/zone-store/src/journal.rs	append_encoded	append_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal.rs	append_encoded	append_tears	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal.rs	append_encoded	keeps_the_tail	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal.rs	append_encoded	sync_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal.rs	create_named	new_journal_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/copy.rs	write_kept	after_copy	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/held.rs	os::open	looked	not(test)
+call	crates/zone-store/src/journal/rewrite.rs	append	failure	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	append	note_read	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	check	before_check	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	check	note_read	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	check_renamed	after_rename	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	check_renamed	after_renamed_open	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	delta_within	during_delta	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	delta_within	note_read	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	make	during_copy	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	make	failure	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	make	made_a_copy	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	rename	failure	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	rename	failure	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/rewrite.rs	rename	failure	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies.rs	remove_for_restore	restore_fault	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies.rs	remove_for_restore	restore_fault	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies.rs	remove_for_restore	restore_fault	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies.rs	set_aside	aside_step	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies.rs	set_aside	aside_step	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies.rs	set_aside	aside_step	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/secondary_copies/place.rs	beneath	beneath	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	open_regular	looked	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	overwrite	write	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	read	opened	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	read_prefix	opened	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	rename	rename	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	sync	sync	not(test)
+call	crates/zone-store/src/secondary_copies/place.rs	write_temporary	write	not(test)
+call	crates/zone-store/src/zone_clock.rs	publish	publish	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock.rs	start	published	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	set_aside	after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	set_aside	after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	stage	after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	stage	after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	step	by_root	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	step	io	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	write	after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	write	after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/file.rs	write	crashed	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/shared.rs	new	no_wait	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock/shared.rs	resume	before_lock	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 gated	crates/config/src/atomic.rs	atomic::write_bytes	fn	any(test, not(unix))
 gated	crates/config/src/blocking.rs	blocking::skipped_paths_taken	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/blocking.rs	blocking::skipped_paths_taken	fn	not(any(test, all(debug_assertions, feature = "test-support")))
@@ -2194,41 +2149,24 @@ gated	crates/state/src/witness/hooks.rs	witness::hooks::check_schema	fn	all(any(
 gated	crates/state/src/witness/hooks.rs	witness::hooks::fails_next_undo	fn	all(any(test, all(feature = "test-support", debug_assertions)), test)
 gated	crates/state/src/witness/hooks.rs	witness::hooks::pruned_a_batch	fn	all(any(test, all(feature = "test-support", debug_assertions)), test)
 gated	crates/state/src/witness/hooks.rs	witness::hooks::write_began	fn	all(any(test, all(feature = "test-support", debug_assertions)), test)
-gated	crates/zone-store/src/journal.rs	journal::create	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/journal.rs	journal::create	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal.rs	journal::fail_next_new_journal_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/journal.rs	journal::fail_next_new_journal_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal.rs	journal::open_reading	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/journal.rs	journal::open_reading	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal/rewrite.rs	journal::rewrite::Fail	enum	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal/rewrite.rs	journal::rewrite::OnFile	type	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal/rewrite.rs	journal::rewrite::fails	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal/rewrite.rs	journal::rewrite::note_read	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/journal/rewrite.rs	journal::rewrite::test_failure	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::AsideStep	enum	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::AsideStep	enum	not(any(test, all(debug_assertions, feature = "test-support")))
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::RestoreFault	enum	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::RestoreFault	enum	not(any(test, all(debug_assertions, feature = "test-support")))
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::fail_next_restore_delete_at	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::fail_next_restore_delete_at	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::fail_next_set_aside_at	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/secondary_copies.rs	secondary_copies::fail_next_set_aside_at	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::Fail	enum	test
-gated	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::beneath	fn	test
-gated	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::failing	fn	test
-gated	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::made_zone	fn	test
-gated	crates/zone-store/src/zone_clock.rs	zone_clock::clock_failures_left_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/zone_clock.rs	zone_clock::fail_next_directory_sync_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/zone_clock.rs	zone_clock::fail_next_directory_sync_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/zone_clock.rs	zone_clock::fail_next_write_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/zone_clock.rs	zone_clock::fail_next_write_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/zone_clock.rs	zone_clock::published	fn	test
-gated	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::by_root	mod	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::by_root	mod	not(any(test, all(debug_assertions, feature = "test-support")))
-gated	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hook	mod	not(test)
-gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::locked	fn	all(not(test), not(debug_assertions), feature = "test-support")
-gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::locked	fn	any(test, all(debug_assertions, feature = "test-support"))
-gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::with_before_lock	fn	test
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::after	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::crash_after	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::crash_after_skipping	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::crashed	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::fail	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::fail_after	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::fails_left	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::io	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::refused	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::revive	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::Published	struct	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::publish	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::published	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::super	impl	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::BeforeLock	struct	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::before_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::no_wait	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::with_before_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::REFUSED	static	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::UNREAD	static	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::crate	use	any(test, all(debug_assertions, feature = "test-support"))
@@ -2611,10 +2549,109 @@ item	crates/state/src/witness/hooks.rs	witness::hooks::whole_set_write	fn	any(te
 item	crates/state/src/witness/hooks.rs	witness::hooks::whole_set_writes_for_tests	fn	all(any(test, all(feature = "test-support", debug_assertions)), any(test, all(feature = "test-support", debug_assertions)))
 item	crates/state/src/witness/hooks.rs	witness::hooks::write_began	fn	all(any(test, all(feature = "test-support", debug_assertions)), not(test))
 item	crates/state/src/witness/hooks.rs	witness::hooks::write_row_as_is	fn	all(any(test, all(feature = "test-support", debug_assertions)), any(test, all(feature = "test-support", debug_assertions)))
-item	crates/zone-store/src/journal/held.rs	journal::held::hooks::looked	fn	-
-item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::looked	fn	-
-item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::opened	fn	-
-item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::rename	fn	-
-item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::std	use	-
-item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::sync	fn	-
-item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::write	fn	-
+item	crates/zone-store/src/journal.rs	journal::hooks::Fail	enum	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::after_copy	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::after_rename	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::after_renamed_open	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::append_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::append_tears	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::before_check	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::during_copy	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::during_delta	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::failure	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::keeps_the_tail	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::made_a_copy	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::new_journal_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::note_read	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::std	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::sync_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal/held.rs	journal::held::hooks::looked	fn	not(test)
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::Fail	enum	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::Journal	impl	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::OnFile	type	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::after_copy	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::after_rename	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::after_renamed_open	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::append_fails	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::append_tears	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::before_check	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::create	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::during_copy	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::during_delta	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::ends	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::fail_next_new_journal_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::failure	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::keeps_the_tail	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::made_a_copy	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::new_journal_fails	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::note_read	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::open_reading	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::sync_fails	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::zone	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::zone	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies.rs	secondary_copies::hooks::AsideStep	enum	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies.rs	secondary_copies::hooks::RestoreFault	enum	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies.rs	secondary_copies::hooks::aside_step	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies.rs	secondary_copies::hooks::restore_fault	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies.rs	secondary_copies::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies.rs	secondary_copies::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::AsideStep	enum	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::RestoreFault	enum	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::aside_step	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::fail_next_restore_delete_at	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::fail_next_set_aside_at	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::restore_fault	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/hooks.rs	secondary_copies::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::beneath	fn	not(test)
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::looked	fn	not(test)
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::opened	fn	not(test)
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::rename	fn	not(test)
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::std	use	not(test)
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::sync	fn	not(test)
+item	crates/zone-store/src/secondary_copies/place.rs	secondary_copies::place::hooks::write	fn	not(test)
+item	crates/zone-store/src/zone_clock.rs	zone_clock::hooks::Published	struct	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock.rs	zone_clock::hooks::publish	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock.rs	zone_clock::hooks::published	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock.rs	zone_clock::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::after	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::by_root	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::crashed	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::file_io	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::io	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::std	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file.rs	zone_clock::file::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::FAILS	static	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::after	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::arm	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::by_root	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::crashed	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::file_io	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::io	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::left	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/file/hooks.rs	zone_clock::file::hooks::take	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::Published	struct	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::clock_failures_left_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::fail_next_directory_sync_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::fail_next_write_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::publish	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::published	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/hooks.rs	zone_clock::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::BeforeLock	struct	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::BeforeLock	struct	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::SharedClock	impl	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::before_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::before_lock	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::locked	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::no_wait	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::no_wait	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::hooks as hook;
 use super::*;
 
 /// 2026-11-11T15:00:00Z.

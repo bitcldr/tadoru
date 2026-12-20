@@ -282,10 +282,10 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
         step(WriteStep::Rename, state_root)
             .and_then(|()| std::fs::rename(&new, &path))
             .map_err(|error| FileError::unwritable(&path, &error))?;
-        hook::after(WriteStep::Rename, &path)
+        hooks::after(WriteStep::Rename, &path)
     });
     if let Err(error) = staged {
-        if !hook::crashed() {
+        if !hooks::crashed() {
             let _ = std::fs::remove_file(&new);
         }
         return Err(Unwritten::new(Failed::BeforeRename, error));
@@ -299,7 +299,7 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
             );
             FileError::unwritable(state_root, &std::io::Error::new(error.kind(), why))
         })
-        .and_then(|()| hook::after(WriteStep::SyncDirectory, state_root))
+        .and_then(|()| hooks::after(WriteStep::SyncDirectory, state_root))
         .map_err(|error| Unwritten::new(Failed::DirectorySync, error))
 }
 
@@ -439,11 +439,11 @@ fn stage(state_root: &Path, new: &Path, bytes: &[u8]) -> Result<(), FileError> {
             Ok(file)
         })
         .map_err(unwritable)?;
-    hook::after(WriteStep::Write, new)?;
+    hooks::after(WriteStep::Write, new)?;
     step(WriteStep::Sync, state_root)
         .and_then(|()| file.sync_all())
         .map_err(unwritable)?;
-    hook::after(WriteStep::Sync, new)
+    hooks::after(WriteStep::Sync, new)
 }
 
 /// Move a file that did not read to `aging.clock.damaged`, replacing an older copy, and sync the
@@ -471,7 +471,7 @@ pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
                 FileError::unwritable(named, &error),
             ))
         })?;
-    hook::after(WriteStep::Aside, &path)
+    hooks::after(WriteStep::Aside, &path)
         .map_err(|error| Aside::Unsynced(Unwritten::new(Failed::AsideSync, error)))?;
     step(WriteStep::AsideSync, state_root)
         .and_then(|()| File::open(state_root)?.sync_all())
@@ -485,7 +485,7 @@ pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
                 FileError::unwritable(state_root, &std::io::Error::new(error.kind(), why)),
             ))
         })?;
-    hook::after(WriteStep::AsideSync, state_root)
+    hooks::after(WriteStep::AsideSync, state_root)
         .map_err(|error| Aside::Unsynced(Unwritten::new(Failed::AsideSync, error)))
 }
 
@@ -532,191 +532,47 @@ fn steps_up(steps: Duration) -> u64 {
 /// The result of `step` of a write in `state_root`, where a hook of a test fails it, in place of
 /// the result of the system.
 fn step(step: WriteStep, state_root: &Path) -> std::io::Result<()> {
-    hook::io(step)?;
-    match by_root::take(state_root, step) {
-        true => Err(std::io::Error::other("a step failed in a test")),
-        false => Ok(()),
-    }
+    hooks::io(step)?;
+    hooks::by_root(state_root, step)
 }
 
 /// The failures of a test that hold for one state root alone, so a write on another thread, such
 /// as the blocking pool of a route, meets them, and a test beside it does not.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub(super) mod by_root {
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-
-    use super::WriteStep;
-
-    static FAILS: Mutex<Vec<(PathBuf, WriteStep)>> = Mutex::new(Vec::new());
-
-    /// The next write in `state_root` that reaches `step` fails there.
-    pub(in crate::zone_clock) fn arm(state_root: &Path, step: WriteStep) {
-        if let Ok(mut fails) = FAILS.lock() {
-            fails.push((state_root.to_path_buf(), step));
-        }
-    }
-
-    /// Whether a failure of `state_root` waits at `step`, and takes it.
-    pub(super) fn take(state_root: &Path, step: WriteStep) -> bool {
-        let Ok(mut fails) = FAILS.lock() else {
-            return false;
-        };
-        let Some(at) = fails.iter().position(|(root, _)| root == state_root) else {
-            return false;
-        };
-        let fails_here = fails.get(at).is_some_and(|(_, waiting)| *waiting == step);
-        if fails_here {
-            fails.remove(at);
-        }
-        fails_here
-    }
-
-    /// The failures of `state_root` that no write met.
-    pub(in crate::zone_clock) fn left(state_root: &Path) -> usize {
-        FAILS.lock().map_or(0, |fails| {
-            fails.iter().filter(|(root, _)| root == state_root).count()
-        })
-    }
-}
-
+/// A build without the hooks of the tests has their fallbacks: no step of a write fails or stops
+/// for a test.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-mod by_root {
+mod hooks {
     use std::path::Path;
 
-    use super::WriteStep;
-
-    pub(super) fn take(_: &Path, _: WriteStep) -> bool {
-        false
-    }
-}
-
-/// The hooks that make a step of a write fail, or stop a write as a crash stops it. Nothing in a
-/// build that is not a test.
-#[cfg(test)]
-pub(crate) mod hook {
-    use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
-    use std::path::Path;
-
-    use super::WriteStep;
     use file_io::file_error::FileError;
 
-    thread_local! {
-        static FAIL: RefCell<VecDeque<WriteStep>> = const { RefCell::new(VecDeque::new()) };
-        static STOP: Cell<Option<WriteStep>> = const { Cell::new(None) };
-        static SKIP: Cell<u32> = const { Cell::new(0) };
-        static PASS: Cell<u32> = const { Cell::new(0) };
-        static PASSING: Cell<bool> = const { Cell::new(false) };
-        static DEAD: Cell<bool> = const { Cell::new(false) };
-    }
-
-    /// The next writes fail, one for each step of `steps`, each at its step.
-    pub(crate) fn fail(steps: &[WriteStep]) {
-        FAIL.with(|fail| fail.borrow_mut().extend(steps));
-    }
-
-    /// The next write stops after `step`, and no write touches the disk after it, as after a
-    /// crash, until [`revive`].
-    pub(crate) fn crash_after(step: WriteStep) {
-        crash_after_skipping(step, 0);
-    }
-
-    /// The crash of [`crash_after`], at the write that comes after `skip` writes that reach `step`.
-    pub(crate) fn crash_after_skipping(step: WriteStep, skip: u32) {
-        SKIP.with(|left| left.set(skip));
-        STOP.with(|stop| stop.set(Some(step)));
-    }
-
-    /// The failures of [`fail`], for the writes that come after `writes` writes that pass.
-    pub(crate) fn fail_after(writes: u32, steps: &[WriteStep]) {
-        PASS.with(|pass| pass.set(writes));
-        fail(steps);
-    }
-
-    /// The failures that no write has met yet.
-    pub(crate) fn fails_left() -> usize {
-        FAIL.with(|fail| fail.borrow().len())
-    }
-
-    /// The process lives again, for the start after a crash.
-    pub(crate) fn revive() {
-        STOP.with(|stop| stop.set(None));
-        DEAD.with(|dead| dead.set(false));
-    }
-
-    pub(crate) fn crashed() -> bool {
-        DEAD.with(Cell::get)
-    }
-
-    fn refused(path: &Path, why: &str) -> FileError {
-        FileError::unwritable(path, &std::io::Error::other(why.to_owned()))
-    }
-
-    /// The result of `step` where a test fails it, in place of the result of the system.
-    pub(super) fn io(step: WriteStep) -> std::io::Result<()> {
-        if crashed() {
-            return Err(std::io::Error::other("the process crashed in a test"));
-        }
-        // Each write starts at the step `Write`, and a move aside at `Aside`.
-        match step {
-            WriteStep::Write => {
-                let passes = PASS.with(|pass| pass.replace(pass.get().saturating_sub(1))) > 0;
-                PASSING.with(|passing| passing.set(passes));
-            }
-            WriteStep::Aside => PASSING.with(|passing| passing.set(false)),
-            _ => {}
-        }
-        if PASSING.with(Cell::get) {
-            return Ok(());
-        }
-        let fails = FAIL.with(|fail| {
-            let mut fail = fail.borrow_mut();
-            let fails = fail.front() == Some(&step);
-            if fails {
-                fail.pop_front();
-            }
-            fails
-        });
-        match fails {
-            true => Err(std::io::Error::other("a step failed in a test")),
-            false => Ok(()),
-        }
-    }
-
-    pub(super) fn after(step: WriteStep, path: &Path) -> Result<(), FileError> {
-        if STOP.with(Cell::get) == Some(step)
-            && SKIP.with(|left| left.replace(left.get().saturating_sub(1))) > 0
-        {
-            return Ok(());
-        }
-        if STOP.with(Cell::get) == Some(step) {
-            DEAD.with(|dead| dead.set(true));
-            return Err(refused(path, "the process crashed in a test"));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(not(test))]
-mod hook {
-    use std::path::Path;
-
     use super::WriteStep;
-    use file_io::file_error::FileError;
 
+    #[inline(always)]
     pub(super) fn io(_: WriteStep) -> std::io::Result<()> {
         Ok(())
     }
 
+    #[inline(always)]
+    pub(super) fn by_root(_: &Path, _: WriteStep) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
     pub(super) fn after(_: WriteStep, _: &Path) -> Result<(), FileError> {
         Ok(())
     }
 
+    #[inline(always)]
     pub(super) fn crashed() -> bool {
         false
     }
 }
+
+/// The hooks of the tests in a write of the clock, which only a test build and a debug build with
+/// the feature `test-support` hold.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(super) mod hooks;
 
 #[cfg(test)]
 mod tests;

@@ -13,20 +13,9 @@ use super::{FILE, Journal, JournalFileError, held, io, offset, sync_directory};
 /// The octets that the read-back of a copy compares at a time.
 const CHUNK: usize = 64 * 1024;
 
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Set by a test to run once on the copy of a cut after its sync, before it is read back.
-    pub(crate) static AFTER_COPY: std::cell::RefCell<Option<super::rewrite::OnFile>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-// A build without debug assertions holds no hook above. A twin of its name makes such a build
-// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-thread_local! {
-    #[allow(dead_code)]
-    static AFTER_COPY: () = const {};
-}
+/// The hook of a test after the sync of the copy of a cut, for the tests of this crate.
+#[cfg(test)]
+pub(crate) use super::hooks::AFTER_COPY;
 
 impl Journal {
     /// Write the cut that `header` names to `updates.jnl.new`, from `source`, the octets of the
@@ -70,10 +59,7 @@ impl Journal {
             .and_then(|_| self.file.write_all(kept))
             .and_then(|()| self.file.sync_all())
             .map_err(|source| io(path, "write the frames of a cut", source))?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        if let Some(after) = AFTER_COPY.with(|hook| hook.borrow_mut().take()) {
-            after(path);
-        }
+        super::hooks::after_copy(path);
         read_back(zones, header, path, kept)
     }
 }

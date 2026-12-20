@@ -33,9 +33,9 @@ pub struct SharedClock {
     /// What the clock says after the last call that held its lock, which a reader takes with no
     /// lock.
     snapshot: arc_swap::ArcSwap<ClockSnapshot>,
-    /// A test waits here, right before the lock of a resume.
-    #[cfg(test)]
-    before_lock: Option<Box<dyn Fn() + Send + Sync>>,
+    /// A test waits here, right before the lock of a resume. A build that is no test of this crate
+    /// holds nothing here.
+    before_lock: hooks::BeforeLock,
 }
 
 /// Why a call found no clock to act on.
@@ -71,35 +71,9 @@ impl SharedClock {
             judge: Box::new(judge),
             changes: tokio::sync::watch::Sender::new(0),
             snapshot,
-            #[cfg(test)]
-            before_lock: None,
+            before_lock: hooks::no_wait(),
         }
     }
-
-    /// The same, where a test waits in `before_lock` right before the lock of each resume.
-    #[cfg(test)]
-    fn with_before_lock(mut self, before_lock: impl Fn() + Send + Sync + 'static) -> Self {
-        self.before_lock = Some(Box::new(before_lock));
-        self
-    }
-
-    /// Whether a call holds the lock of the clock now, for a test whose sampler or gate checks
-    /// that it runs under the lock. A call of the same thread sees its own lock.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    // Only a test of the witness calls it, from outside this module.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn locked(&self) -> bool {
-        matches!(
-            self.clock.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
-    }
-
-    /// A build without debug assertions holds no probe above. A twin of its name makes such a
-    /// build fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    pub(crate) fn locked() {}
 
     /// The count of the calls that can change the clock: each tick, each resume, refused or not,
     /// and the stop. It goes up once the call lets the lock go, a call that panicked included, so a
@@ -128,10 +102,7 @@ impl SharedClock {
 
     /// The resume, sampled and judged under the lock, after any call that came first.
     pub fn resume(&self) -> Result<Resumed, ResumeRefused> {
-        #[cfg(test)]
-        if let Some(before_lock) = &self.before_lock {
-            before_lock();
-        }
+        hooks::before_lock(&self.before_lock);
         let _changed = Changed(&self.changes, &self.snapshot);
         let mut clock = self.clock.lock().map_err(|_| ResumeRefused::Poisoned)?;
         let clock = clock.as_mut().ok_or(ResumeRefused::Stopped)?;
@@ -307,3 +278,80 @@ pub fn resume_stopped(
 
 #[cfg(test)]
 mod tests;
+
+/// A build without the hooks of the tests has their fallbacks: no resume waits for a test before
+/// its lock.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    /// What a test waits on before the lock of a resume, of which a build without the hooks holds
+    /// nothing.
+    pub(super) struct BeforeLock;
+
+    #[inline(always)]
+    pub(super) fn no_wait() -> BeforeLock {
+        BeforeLock
+    }
+
+    #[inline(always)]
+    pub(super) fn before_lock(_: &BeforeLock) {}
+}
+
+/// The hooks of the shared clock: the wait of a test before the lock of a resume, and the probe of
+/// a test of whether a call holds the lock. Only a test build and a debug build with the feature
+/// `test-support` hold them.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks {
+    use super::SharedClock;
+
+    /// What a test waits on before the lock of a resume.
+    #[cfg(test)]
+    pub(super) struct BeforeLock(Option<Box<dyn Fn() + Send + Sync>>);
+
+    /// Outside the tests of this crate, nothing waits before the lock of a resume.
+    #[cfg(not(test))]
+    pub(super) struct BeforeLock;
+
+    #[cfg(test)]
+    pub(super) fn no_wait() -> BeforeLock {
+        BeforeLock(None)
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn no_wait() -> BeforeLock {
+        BeforeLock
+    }
+
+    /// A resume is about to take the lock: a test waits here where it asked to.
+    #[cfg(test)]
+    pub(super) fn before_lock(before_lock: &BeforeLock) {
+        if let Some(before_lock) = &before_lock.0 {
+            before_lock();
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn before_lock(_: &BeforeLock) {}
+
+    impl SharedClock {
+        /// The same, where a test waits in `before_lock` right before the lock of each resume.
+        #[cfg(test)]
+        pub(super) fn with_before_lock(
+            mut self,
+            before_lock: impl Fn() + Send + Sync + 'static,
+        ) -> Self {
+            self.before_lock = BeforeLock(Some(Box::new(before_lock)));
+            self
+        }
+
+        /// Whether a call holds the lock of the clock now, for a test whose sampler or gate checks
+        /// that it runs under the lock. A call of the same thread sees its own lock.
+        pub fn locked(&self) -> bool {
+            matches!(
+                self.clock.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        }
+    }
+}

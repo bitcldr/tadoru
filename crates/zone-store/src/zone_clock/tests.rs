@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::file::{WriteStep, hook};
+use super::file::{WriteStep, hooks as hook};
 use super::*;
 use tadoru_core::Clock::{Assumed, Synchronized, Unconfirmed, Wrong};
 

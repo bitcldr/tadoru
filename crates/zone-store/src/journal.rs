@@ -19,6 +19,8 @@ use zone::journal::{
 pub mod chain;
 mod copy;
 pub mod held;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
 pub mod lost;
 pub mod prune;
 pub mod rewrite;
@@ -383,34 +385,6 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// Create the journal of the zone that `header` names in place, for a test. The applier writes
-    /// `updates.jnl.new` and moves it into place instead (`Journal::write_new`, `Journal::place`).
-    /// The file goes in the directory of the zone under `zones`, which is `STATE_ROOT/zones`. Each
-    /// of the two directories, made or found, gets the mode of a directory of this server, and the
-    /// directory above it is synced. Something other than a directory in their place is an error,
-    /// and keeps its mode. The file, the directory of the zone and `zones` are synced before this
-    /// returns, so the first update that the zone answers never sits in a file whose name the disk
-    /// did not keep. An existing journal is an error, because only the start makes one again. A
-    /// create that fails takes its file away again where it can.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    // Only tests call it. They are the tests of `config` now, and from the move to `zone-store` they
-    // reach it across the crate line, which the feature `test-support` opens.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
-        Self::create_named(zones, header, FILE)
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    pub(crate) fn create() {}
-
-    /// A twin of [`Journal::open_reading`], as for `create`.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    pub(crate) fn open_reading() {}
-
     /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its zone,
     /// with no frame, as `Journal::create` writes a journal, synced with both directories: step 1
     /// of the order of a new journal, which the applier, a cut and a remake all take: the new file,
@@ -477,7 +451,7 @@ impl Journal {
         header.write(&mut bytes);
         let written = file_mode(&file, &path)
             .and_then(|()| {
-                if new_journal_fails_for_a_test() {
+                if hooks::new_journal_fails() {
                     return Err(io(
                         &path,
                         "write the header",
@@ -527,26 +501,6 @@ impl Journal {
             (&outline.header, outline.sequence(), &outline.end)
         }
         Self::opened(zones, zone, zone::journal::decode, ends)
-    }
-
-    /// [`Journal::open`], with the reading that keeps every record, for a test that takes records.
-    /// A test that takes the records of a journal reads them here, so a reader of `open` that takes
-    /// less does not change it.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    // Only tests call it. They are the tests of `config` now, and from the move to `zone-store` they
-    // reach it across the crate line, which the feature `test-support` opens.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn open_reading(
-        zones: &Path,
-        zone: &ZoneId,
-    ) -> Result<(Self, zone::journal::Reading), JournalFileError> {
-        fn ends(reading: &zone::journal::Reading) -> (&Header, u64, &End) {
-            let last = reading.transactions.last();
-            let sequence =
-                last.map_or(reading.header.base, |(transaction, _)| transaction.sequence);
-            (&reading.header, sequence, &reading.end)
-        }
-        Self::opened(zones, zone, zone::journal::read, ends)
     }
 
     /// [`Journal::open`], where `read` reads the octets of the file, and `ends` gives the header,
@@ -711,12 +665,12 @@ impl Journal {
         // length to find the data (fdatasync(2)). The write and the sync fail apart, and the error
         // names which: a sync that failed can leave a frame that a later
         // read finds in the cache and not on the disk.
-        let written = if fail_for_a_test() {
+        let written = if hooks::append_fails() {
             Err((
                 AppendStage::Write,
                 std::io::Error::other("a write that fails for a test"),
             ))
-        } else if tear_for_a_test() {
+        } else if hooks::append_tears() {
             // Half of the group reaches the file, and the write fails, as a full disk can.
             self.file
                 .seek(SeekFrom::Start(self.end))
@@ -735,7 +689,7 @@ impl Journal {
                 .and_then(|_| self.file.write_all(&group.bytes))
                 .map_err(|source| (AppendStage::Write, source))
                 .and_then(|()| {
-                    if sync_fails_for_a_test() {
+                    if hooks::sync_fails() {
                         return Err((
                             AppendStage::Sync,
                             std::io::Error::other("a sync that fails for a test"),
@@ -749,7 +703,7 @@ impl Journal {
         if let Err((stage, source)) = written {
             self.tail = Tail::Unknown;
             // A test keeps the tail as a crash right after the failure keeps it.
-            if !keep_tail_for_a_test() {
+            if !hooks::keeps_the_tail() {
                 let _ = self
                     .file
                     .set_len(self.end)
@@ -800,120 +754,6 @@ impl AppendStage {
             AppendStage::Write => "write a transaction",
             AppendStage::Sync => "sync a transaction",
         }
-    }
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Set by a test to make the next append of this thread fail as a write to the disk fails,
-    /// which no test can make the disk do.
-    pub static FAIL_NEXT_APPEND: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-    /// Set by a test to make the sync of the next append of this thread fail, after its write.
-    pub static FAIL_NEXT_SYNC: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-    /// Set by a test to make the next append of this thread write half of its frames, synced,
-    /// and then fail as a write to the disk fails.
-    pub static TEAR_NEXT_APPEND: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-    /// Set by a test to make the next failed append of this thread leave what it wrote, as a
-    /// crash right after the failure leaves it, with no cut back to the last whole transaction.
-    pub static KEEP_NEXT_TAIL: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
-// A build without debug assertions holds no hook above. A twin of its name makes such a build
-// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-thread_local! {
-    #[allow(dead_code)]
-    static FAIL_NEXT_APPEND: () = const {};
-    #[allow(dead_code)]
-    static FAIL_NEXT_SYNC: () = const {};
-    #[allow(dead_code)]
-    static TEAR_NEXT_APPEND: () = const {};
-    #[allow(dead_code)]
-    static KEEP_NEXT_TAIL: () = const {};
-}
-
-/// Whether a test asked the next append to tear. Never in a build that is not a test.
-fn tear_for_a_test() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    {
-        TEAR_NEXT_APPEND.with(|tear| tear.replace(false))
-    }
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    {
-        false
-    }
-}
-
-/// Whether a test asked the next failed append to keep its tail. Never in a build that is not a
-/// test.
-fn keep_tail_for_a_test() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    {
-        KEEP_NEXT_TAIL.with(|keep| keep.replace(false))
-    }
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    {
-        false
-    }
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Set by a test to make the next new journal of this thread fail at the write of its header.
-    static FAIL_NEXT_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Make the next new journal of this thread fail at the write of its header, as a full disk does,
-/// for a test of the binary, which cannot fill a disk: the step 1 of the order of a new journal
-/// that records nothing.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_next_new_journal_for_tests() {
-    FAIL_NEXT_NEW.with(|fail| fail.set(true));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn fail_next_new_journal_for_tests() {}
-
-/// Whether a test asked the next new journal to fail. Never in a build without the hook.
-fn new_journal_fails_for_a_test() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    {
-        FAIL_NEXT_NEW.with(|fail| fail.replace(false))
-    }
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    {
-        false
-    }
-}
-
-/// Whether a test asked the sync of the next append to fail. Never in a build that is not a test.
-fn sync_fails_for_a_test() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    {
-        FAIL_NEXT_SYNC.with(|fail| fail.replace(false))
-    }
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    {
-        false
-    }
-}
-
-/// Whether a test asked the next append to fail. Never in a build that is not a test.
-fn fail_for_a_test() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    {
-        FAIL_NEXT_APPEND.with(|fail| fail.replace(false))
-    }
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    {
-        false
     }
 }
 
@@ -1034,6 +874,83 @@ pub fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u
     hasher.update(checksum);
     *hasher.finalize().as_bytes()
 }
+
+/// A build without the hooks of the tests has their fallbacks: no append fails, tears or keeps its
+/// tail for a test, no new journal fails, no step of a prune fails, and no point of a prune or of a
+/// cut runs a hook or counts.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::path::Path;
+
+    #[inline(always)]
+    pub(super) fn append_fails() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn append_tears() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn sync_fails() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn keeps_the_tail() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn new_journal_fails() -> bool {
+        false
+    }
+
+    /// The steps of the file side of a prune, of which none fails in a build without the hooks.
+    pub(super) enum Fail {
+        CopySync,
+        Append,
+        SyncBeforeRename,
+        Rename,
+        SyncAfterRename,
+    }
+
+    #[inline(always)]
+    pub(super) fn failure(_: Fail, _: &Path, _: &'static str) -> Option<super::JournalFileError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn made_a_copy() {}
+
+    #[inline(always)]
+    pub(super) fn during_copy() {}
+
+    #[inline(always)]
+    pub(super) fn during_delta() {}
+
+    #[inline(always)]
+    pub(super) fn note_read(_: impl FnOnce() -> u64) {}
+
+    #[inline(always)]
+    pub(super) fn before_check(_: &usize, _: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn after_rename(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn after_renamed_open(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn after_copy(_: &Path) {}
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use hooks::{
+    FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL, TEAR_NEXT_APPEND,
+    fail_next_new_journal_for_tests,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

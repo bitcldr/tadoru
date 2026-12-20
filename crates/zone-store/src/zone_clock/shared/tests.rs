@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use metrics_exporter_prometheus::PrometheusBuilder;
 use tadoru_core::Clock::{Assumed, Synchronized, Unconfirmed, Wrong};
 
-use super::super::file::{WriteStep, hook};
+use super::super::file::{WriteStep, hooks as hook};
 use super::super::{ClockFile, FILE, Found, HoldEnd, Reading, Stored, read};
 use super::*;
 

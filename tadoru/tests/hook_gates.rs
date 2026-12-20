@@ -989,7 +989,7 @@ const CRATES: &[(&str, bool)] = &[
     ("crates/state", true),
     ("crates/tasks", false),
     ("crates/zone", false),
-    ("crates/zone-store", false),
+    ("crates/zone-store", true),
     ("tadoru", false),
 ];
 

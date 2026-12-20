@@ -61,12 +61,6 @@ const ALLOWED: &[Allowed] = &[
     ),
     (
         "crates/zone-store/src/journal.rs",
-        "create",
-        &[("create_named", 1)],
-        "a test hook that makes a new journal through create_named",
-    ),
-    (
-        "crates/zone-store/src/journal.rs",
         "write_new",
         &[("create_named", 1)],
         "makes updates.jnl.new through create_named",
