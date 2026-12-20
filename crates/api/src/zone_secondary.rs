@@ -190,8 +190,10 @@ pub struct SecondaryRow {
     /// The primaries, in the order of `zone.toml`, each an address with its port, such as
     /// `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not
     /// read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4
-    /// address. A member of a secondary catalog zone shows the primaries in force: its own, else
-    /// those of its profile, of `[member]` or of its catalog.
+    /// address. A zone that takes its copy over TLS or QUIC shows each entry in its written form,
+    /// such as `tls://ns1.corp.example (10.0.0.53)` or `quic://[2001:db8::53]:8853`, also where
+    /// its `zone.toml` did not read. A member of a secondary catalog zone shows the primaries in
+    /// force: its own, else those of its profile, of `[member]` or of its catalog.
     pub primaries: Vec<String>,
     /// The `notify_from` of `zone.toml`: the networks that can notify the zone beside its
     /// primaries. `null` where the file names none, so the zone takes `zones.notify_from` of
@@ -436,21 +438,32 @@ pub(crate) async fn settings_of(
 }
 
 /// The object `secondary` of `zone`, a secondary zone, with `settings`, its `zone.toml` where that
-/// read, and `tries`, the report of the refresh task where one reports, read at `now`.
+/// read, `encrypted`, its encrypted primaries in the snapshot of the request, and `tries`, the
+/// report of the refresh task where one reports, read at `now`.
+///
+/// An encrypted zone lists each primary in its written form, such as
+/// `tls://ns1.corp.example (10.0.0.53)`, from the snapshot, also where the settings did not read.
+/// So a client that sends the list back makes the same zone, never a plain one at port 853.
 pub(crate) fn row_of(
     zone: &zone::Zone,
     settings: Option<&config::zones::SecondaryZone>,
+    encrypted: Option<&config::zones::EncryptedPrimaries>,
     tries: Option<&CopyTries>,
     now: SystemTime,
 ) -> SecondaryRow {
     let notifiers = zone.overrides().notifiers();
-    let primaries = match settings {
-        Some(settings) => settings
+    let primaries = match (encrypted, settings) {
+        (Some(encrypted), _) => encrypted
+            .entries()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        (None, Some(settings)) => settings
             .primaries()
             .iter()
             .map(ToString::to_string)
             .collect(),
-        None => notifiers
+        (None, None) => notifiers
             .map(|notifiers| {
                 notifiers
                     .primaries()

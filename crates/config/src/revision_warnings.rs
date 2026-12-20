@@ -98,6 +98,8 @@ pub enum WarningCode {
     /// A transfer rule of the zone needs TLS or QUIC, names no client certificate, and not both an
     /// address and a key.
     TransferUnprovenClient,
+    /// A secondary zone takes its copy over TLS or QUIC, and a transfer rule of it takes plain TCP.
+    TransferPlainCopy,
     /// A transfer rule of the zone needs TLS or QUIC, and this node has no TLS or QUIC listener.
     TransferNoEncryptedListener,
     /// Zones of the operator take the default of `query_from`, which holds the private and local
@@ -142,6 +144,7 @@ impl WarningCode {
         Self::ForwardHeldKey,
         Self::TransferMixedChannels,
         Self::TransferUnprovenClient,
+        Self::TransferPlainCopy,
         Self::TransferNoEncryptedListener,
         Self::ZoneReachDefault,
         Self::ZoneReachUncovered,
@@ -223,9 +226,14 @@ pub fn unkeyed_revision_warnings(
     let transfers = crate::transfer::warnings(defaults, &snapshot.zones)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
-    let channels = crate::transfer::channel_warnings(defaults, &snapshot.node, &snapshot.zones)
-        .into_iter()
-        .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
+    let channels = crate::transfer::channel_warnings(
+        defaults,
+        &snapshot.node,
+        &snapshot.zones,
+        &snapshot.encrypted_secondaries,
+    )
+    .into_iter()
+    .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
     let catalogs = crate::transfer::catalog_warnings(snapshot, before)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));

@@ -1048,6 +1048,8 @@ mod copy_checks;
 mod copy_commands;
 mod copy_committed;
 mod copy_converts;
+#[cfg(debug_assertions)]
+mod copy_encrypted;
 mod copy_journals;
 #[cfg(debug_assertions)]
 mod copy_lists;

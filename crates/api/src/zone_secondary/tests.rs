@@ -1006,6 +1006,7 @@ fn the_values_of_a_secondary_are_named_by_literal() {
     );
 }
 
+mod encrypted;
 mod forward;
 mod stamp;
 mod zonemd;

@@ -96,6 +96,13 @@ pub enum ChannelWarning {
          for a client certificate, or an address and a key"
     )]
     Unproven { id: ZoneId },
+    /// A secondary that takes its copy over TLS or QUIC and has a rule that takes plain TCP: the
+    /// weak link of RFC 9103 section 11.
+    #[error(
+        "zone {id} is configured to take its copy over TLS or QUIC, and its transfer rules allow \
+         plain TCP"
+    )]
+    PlainCopy { id: ZoneId },
     /// A rule that needs TLS or QUIC on a node with no listener of either.
     #[error(
         "zone {id} has a transfer rule that needs TLS or QUIC, and this node has no TLS or QUIC \
@@ -110,6 +117,7 @@ impl ChannelWarning {
         match self {
             Self::Mixed { .. } => WarningCode::TransferMixedChannels,
             Self::Unproven { .. } => WarningCode::TransferUnprovenClient,
+            Self::PlainCopy { .. } => WarningCode::TransferPlainCopy,
             Self::NoListener { .. } => WarningCode::TransferNoEncryptedListener,
         }
     }
@@ -117,13 +125,15 @@ impl ChannelWarning {
 
 /// The warnings about the channel of the transfers of the zones of `zones` on the node `node`, each
 /// with the file it is about, in the order of the set: for each zone, the mix, then the rule that
-/// proves no client, then the listener. The zones are those of [`super::warnings`]: an operator's
-/// zone that is turned on and has a rule. The file of the first two is the one of the rules,
-/// `zones/<id>/zone.toml` or `server.toml`, and the file of the third is `node.toml`.
+/// proves no client, then a secondary of `copies`, whose copy comes over TLS or QUIC, with a rule that takes plain TCP, then the
+/// listener. The zones are those of [`super::warnings`]: an operator's zone that is turned on and
+/// has a rule. The file of the first three is the one of the rules, `zones/<id>/zone.toml` or
+/// `server.toml`, and the file of the last is `node.toml`.
 pub fn channel_warnings(
     defaults: &ZoneDefaults,
     node: &Node,
     zones: &Zones,
+    copies: &crate::zones::EncryptedSecondaries,
 ) -> Vec<(PathBuf, ChannelWarning)> {
     let listens = !node.tls_listen().is_empty() || !node.quic_listen().is_empty();
     let mut out = Vec::new();
@@ -156,7 +166,10 @@ pub fn channel_warnings(
                 && (rule.networks().is_empty() || rule.keys().is_empty())
         };
         if rules.iter().any(unproven) {
-            out.push((path, ChannelWarning::Unproven { id: id.clone() }));
+            out.push((path.clone(), ChannelWarning::Unproven { id: id.clone() }));
+        }
+        if copies.contains(id) && !rules.iter().all(TransferRule::encrypted_only) {
+            out.push((path, ChannelWarning::PlainCopy { id: id.clone() }));
         }
         if encrypted && !listens {
             out.push((

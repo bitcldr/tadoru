@@ -343,6 +343,7 @@ const CODE_WORDS: &[(WarningCode, &str)] = &[
         WarningCode::TransferUnprovenClient,
         "transfer_unproven_client",
     ),
+    (WarningCode::TransferPlainCopy, "transfer_plain_copy"),
     (
         WarningCode::TransferNoEncryptedListener,
         "transfer_no_encrypted_listener",

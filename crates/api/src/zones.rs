@@ -861,6 +861,7 @@ pub async fn one(
                     crate::zone_secondary::row_of(
                         zone,
                         settings.as_ref(),
+                        view.snapshot.encrypted_secondaries.get(&id),
                         tries.as_deref().map(|tries| &**tries),
                         std::time::SystemTime::now(),
                     )

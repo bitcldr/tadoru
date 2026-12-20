@@ -31,9 +31,8 @@ pub(in crate::command) struct SecondaryAtHead {
     pub apex: Name<'static>,
     /// Whether `zone.toml` turns the zone on.
     pub enabled: bool,
-    /// The primaries of its `zone.toml`, for the words of a way out. Empty where its settings do
-    /// not read.
-    pub primaries: Vec<SocketAddr>,
+    /// How to read the serial of its first primary, for the words of a way out.
+    pub primary: PrimaryRead,
     /// Its copy, or why it has none that the start would serve, as words that follow "secondary
     /// zone <id>".
     pub copy: Result<CopyAtHead, String>,
@@ -155,10 +154,11 @@ impl ConfigManager {
                 Ok(None) => Err(String::from("has no definition in the running revision")),
                 Err(error) => Err(format!("has settings that do not read: {error}")),
             };
-            let primaries = settings
-                .as_ref()
-                .map(|secondary| secondary.primaries().iter().copied().collect())
-                .unwrap_or_default();
+            // The transport from the revision, which read whole, also where the settings did not.
+            let primary = PrimaryRead::of(
+                snapshot.encrypted_secondaries.get(id),
+                settings.as_ref().ok(),
+            );
             let copy = settings.and_then(|secondary| {
                 copy_at_head(&self.roots.state.path, &secondary, served, now)
             });
@@ -166,7 +166,7 @@ impl ConfigManager {
                 id: id.clone(),
                 apex: served.apex().clone(),
                 enabled: served.enabled(),
-                primaries,
+                primary,
                 copy,
             });
         }
@@ -177,7 +177,7 @@ impl ConfigManager {
                     id: root.id().clone(),
                     apex,
                     enabled: root.enabled(),
-                    primaries: root.sources().iter().copied().collect(),
+                    primary: PrimaryRead::Plain(root.sources().iter().next().copied()),
                     copy: root_at_head(&self.roots.state.path, root),
                 });
             }
@@ -265,17 +265,99 @@ fn copy_at_head(
     })
 }
 
-/// The words of the way out of a secondary with no copy at the apex `apex`, whose primaries are
-/// `primaries`: a `raise` to the serial that its primary serves, with the largest EXPIRE.
-pub(in crate::command) fn raise_way(apex: &str, primaries: &[SocketAddr]) -> String {
-    let read = match primaries.first() {
-        Some(primary) => format!("`dig soa @{} {apex}`", primary.ip()),
-        None => format!("`dig soa @<primary> {apex}`"),
+/// How the way out of a secondary reads the serial of its first primary: over plain DNS, at its
+/// address where the settings of the zone read, or over the encrypted transport that the zone
+/// names. The transport comes from the revision, never from the settings alone, so a zone whose
+/// settings do not read never gets the words of a plain query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrimaryRead {
+    /// Plain DNS, at the address of the first primary where it is known.
+    Plain(Option<SocketAddr>),
+    /// TLS or QUIC alone, with the first primary, and whether the zone checks it by a pin.
+    Encrypted {
+        entry: tadoru_core::EncryptedPrimary,
+        pinned: bool,
+    },
+}
+
+impl PrimaryRead {
+    /// The read of a secondary with `encrypted`, its encrypted primaries in the revision, and
+    /// `settings`, its settings where they read.
+    pub(in crate::command) fn of(
+        encrypted: Option<&crate::zones::EncryptedPrimaries>,
+        settings: Option<&SecondaryZone>,
+    ) -> Self {
+        if let Some(encrypted) = encrypted
+            && let Some(entry) = encrypted.entries().first()
+        {
+            return Self::Encrypted {
+                entry: entry.clone(),
+                pinned: !encrypted.pins().is_empty(),
+            };
+        }
+        Self::Plain(settings.and_then(|settings| settings.primaries().iter().next().copied()))
+    }
+}
+
+/// The entry of `entry` as `tadoru dig --server` takes it: a name with its address, or an
+/// address with itself as its list.
+fn dig_server(entry: &tadoru_core::EncryptedPrimary) -> String {
+    match entry.name() {
+        tadoru_core::PeerName::Host(_) => entry.to_string(),
+        tadoru_core::PeerName::Address(_) => {
+            let address = entry.address();
+            let host = match address {
+                SocketAddr::V6(six) => format!("[{}]", six.ip()),
+                SocketAddr::V4(four) => four.ip().to_string(),
+            };
+            let port = match address.port() {
+                853 => String::new(),
+                port => format!(":{port}"),
+            };
+            format!(
+                "{}://{host}{port} ({})",
+                entry.protocol().scheme(),
+                address.ip()
+            )
+        }
+    }
+}
+
+/// The words of the way out of a secondary with no copy at the apex `apex`, whose first primary
+/// reads as `primary`: a `raise` to the serial that its primary serves, with the largest EXPIRE.
+pub(in crate::command) fn raise_way(apex: &str, primary: &PrimaryRead) -> String {
+    let (read, after) = match primary {
+        PrimaryRead::Plain(Some(primary)) => (
+            format!("with `dig soa @{} {apex}`", primary.ip()),
+            String::new(),
+        ),
+        PrimaryRead::Plain(None) => (format!("with `dig soa @<primary> {apex}`"), String::new()),
+        PrimaryRead::Encrypted { entry, pinned } => {
+            let word = entry.protocol().word();
+            let pins = match pinned {
+                true => {
+                    " Use a client that checks a pin of primary_pins: tadoru dig checks the \
+                     certificate against the trust store of this machine."
+                }
+                false => "",
+            };
+            (
+                format!(
+                    "over DNS over {word} from {entry}, as the zone takes its copy, such as with \
+                     `tadoru dig --server '{}' {apex} SOA`",
+                    dig_server(entry)
+                ),
+                format!(
+                    " The zone takes its copy over TLS or QUIC alone, so ask no primary of it over \
+                     plain DNS.{pins}"
+                ),
+            )
+        }
     };
     format!(
         "Run `tadoru zone witness raise {apex} <serial> --max-expire <seconds>` with the serial that \
-         its primary serves now, read with {read}. As <seconds>, give the largest SOA EXPIRE that a \
-         secondary of this node can hold for {apex}: the EXPIRE of that SOA, or the refresh plus \
+         its primary serves now, read {read}.{after} As <seconds>, give the largest SOA EXPIRE that \
+         a secondary of this node can hold for {apex}: the EXPIRE of that SOA, or the refresh plus \
          the retry of this node where that is longer"
     )
 }

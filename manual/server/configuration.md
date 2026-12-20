@@ -2478,6 +2478,7 @@ a record, also where a file that it includes holds the record.
 | A rule names a key that the server does not hold, which allows nobody | `zone home names the key xfr.example.com, which this server does not hold`            |
 | A rule needs TLS or QUIC, and another takes plain TCP, which permits transfers in clear text, subject to the other checks of a transfer | `zone home has a transfer rule that needs TLS or QUIC and a transfer rule that takes ...` |
 | A rule needs TLS or QUIC, with no pin and not both `from` and `key`  | `zone home has a transfer rule that needs TLS or QUIC and proves no client: ...`        |
+| A secondary takes its copy over TLS or QUIC, and a rule of it takes plain TCP, which sends in clear text what came encrypted | `zone home is configured to take its copy over TLS or QUIC, and its transfer rules allow ...` |
 | A rule needs TLS or QUIC, and the node has no `tls_listen` or `quic_listen` | `zone home has a transfer rule that needs TLS or QUIC, and this node has no TLS ...` |
 | The rules together hold the whole family                            | `zone home can be transferred by every address of IPv4`                                 |
 | One network holds more than a `/8` of IPv4, or a `/16` of IPv6      | `zone home can be transferred by 10.0.0.0/7, a network wider than a /8 of IPv4`         |
@@ -3534,6 +3535,9 @@ In this build a secondary with encrypted primaries checks and transfers nothing 
 at once with `tls-unserved` in `last_try`, and nothing goes to the primaries. The copy that the zone
 holds serves until it expires. A revision that makes a zone encrypted while a plain try runs stops
 that try: no later query of the try goes out, and its result changes nothing.
+
+`GET /api/zones/{id}` shows each encrypted primary in `secondary.primaries` as it is written, such
+as `tls://ns1.corp.example (10.0.0.53)`.
 
 ### ZONEMD of a secondary
 

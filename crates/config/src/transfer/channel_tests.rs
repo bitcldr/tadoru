@@ -142,7 +142,7 @@ fn channel(
     node: &Node,
     zones: &Zones,
 ) -> Vec<(String, WarningCode, String)> {
-    channel_warnings(defaults, node, zones)
+    channel_warnings(defaults, node, zones, &Default::default())
         .into_iter()
         .map(|(file, warning)| {
             (
@@ -695,4 +695,112 @@ fn the_server_read_holds_both_keys_and_reads_back() {
     );
     let again = toml::to_string(&crate::raw::Server::from(&server)).unwrap();
     assert_eq!(read(&again).zone_defaults(), server.zone_defaults());
+}
+
+/// The encrypted secondaries `ids`, each with one primary over TLS, as a revision carries them.
+fn copies(ids: &[&str]) -> crate::zones::EncryptedSecondaries {
+    ids.iter()
+        .map(|id| {
+            let raw: crate::raw::Zone = toml::from_str(
+                "name = \"x.example\"\nkind = \"secondary\"\nprimaries = [\"tls://192.0.2.53\"]\n",
+            )
+            .unwrap();
+            let checked = crate::zones::validate_meta(&raw, Path::new("zone.toml")).unwrap();
+            let crate::zones::ZoneKind::Secondary(secondary) = checked.kind() else {
+                panic!("a secondary");
+            };
+            let crate::zones::PrimaryChannel::Encrypted(encrypted) = secondary.channel().clone()
+            else {
+                panic!("encrypted");
+            };
+            (ZoneId::new(id).unwrap(), *encrypted)
+        })
+        .collect()
+}
+
+/// [`channel`] with the encrypted secondaries `ids`.
+fn channel_of_copies(
+    defaults: &ZoneDefaults,
+    node: &Node,
+    zones: &Zones,
+    ids: &[&str],
+) -> Vec<Said> {
+    channel_warnings(defaults, node, zones, &copies(ids))
+        .into_iter()
+        .map(|(file, warning)| {
+            (
+                file.display().to_string(),
+                warning.code(),
+                warning.to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The words of the third warning for `id`.
+fn plain_copy(id: &str) -> String {
+    format!(
+        "zone {id} is configured to take its copy over TLS or QUIC, and its transfer rules allow \
+         plain TCP"
+    )
+}
+
+/// A secondary whose copy comes over TLS or QUIC and whose rules take plain TCP warns, at the file
+/// of its rules. Controls: the same zone with every rule encrypted, and a plain secondary with the
+/// plain rule. Breaks: the warning never; the warning with every rule encrypted.
+#[test]
+fn a_copy_over_tls_with_a_plain_rule_warns() {
+    let node = node("tls_listen = [\"192.0.2.1:853\"]\n");
+    let plain = ["from = [\"192.0.2.0/24\"]\n"];
+    let encrypted = ["from = [\"192.0.2.0/24\"]\nkey = [\"xfr.example.\"]\nencrypted = true\n"];
+    let zones = set(vec![zone("home", Some(&plain), None)]);
+    let said = channel_of_copies(&defaults(&[]), &node, &zones, &["home"]);
+    assert_eq!(
+        said,
+        [(
+            String::from("zones/home/zone.toml"),
+            WarningCode::TransferPlainCopy,
+            plain_copy("home"),
+        )]
+    );
+    let zones = set(vec![zone("home", Some(&encrypted), None)]);
+    assert!(
+        channel_of_copies(&defaults(&[]), &node, &zones, &["home"]).is_empty(),
+        "every rule encrypted"
+    );
+    let zones = set(vec![zone("home", Some(&plain), None)]);
+    assert!(
+        channel_of_copies(&defaults(&[]), &node, &zones, &[]).is_empty(),
+        "a plain secondary"
+    );
+    // The rules of `[zones]` give the file `server.toml`.
+    let zones = set(vec![zone("home", None, None)]);
+    let said = channel_of_copies(&defaults(&plain), &node, &zones, &["home"]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "server.toml");
+    assert_eq!(said[0].1, WarningCode::TransferPlainCopy);
+}
+
+/// In one zone the four warnings come in the order of the table: the mix, the rule that proves no
+/// client, the copy, then the listener.
+#[test]
+fn the_four_warnings_of_one_zone_come_in_order() {
+    let rules = [
+        "from = [\"192.0.2.0/24\"]\nencrypted = true\n",
+        "from = [\"198.51.100.0/24\"]\n",
+    ];
+    let zones = set(vec![zone("home", Some(&rules), None)]);
+    let codes: Vec<WarningCode> = channel_of_copies(&defaults(&[]), &node(""), &zones, &["home"])
+        .into_iter()
+        .map(|(_, code, _)| code)
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            WarningCode::TransferMixedChannels,
+            WarningCode::TransferUnprovenClient,
+            WarningCode::TransferPlainCopy,
+            WarningCode::TransferNoEncryptedListener,
+        ]
+    );
 }

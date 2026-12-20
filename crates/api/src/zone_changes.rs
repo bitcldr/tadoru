@@ -67,9 +67,11 @@ pub struct NewZone {
     pub addresses: Option<Vec<std::net::IpAddr>>,
     /// The primaries of a stub that learns its servers from them, or of a secondary zone that
     /// copies its records from them, as `primaries` of `zone.toml` takes them: an address, with a
-    /// port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`,
-    /// not both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty
-    /// list.
+    /// port after it or without one for 53. One to eight. A secondary zone also takes encrypted
+    /// entries, every entry or none: `tls://NAME[:PORT] (ADDRESS)` or `tls://ADDRESS[:PORT]`, and
+    /// the same with `quic://`, at port 853 where the entry names none. A stub takes `primaries`
+    /// or `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not
+    /// even an empty list.
     #[serde(default)]
     #[schema(example = json!(["10.0.0.53"]))]
     pub primaries: Option<Vec<String>>,
@@ -1811,3 +1813,8 @@ mod local_root_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_changes/transfer_channel_tests.rs"]
 mod transfer_channel_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/transfer_plain_copy_tests.rs"]
+mod transfer_plain_copy_tests;

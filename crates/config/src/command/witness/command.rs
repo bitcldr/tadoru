@@ -21,7 +21,7 @@ use super::super::ConfigManager;
 use super::WitnessStartError;
 use crate::command::WitnessHandle;
 
-mod secondaries;
+pub(in crate::command) mod secondaries;
 
 use secondaries::secondaries_in_generation;
 use secondaries::{AtHead, SecondaryAtHead, raise_way};
@@ -171,8 +171,8 @@ pub struct CopyCleanup {
     pub deleted: CopyDeleted,
     /// Whether the store holds the mark of a lost history, so that the next copy waits for a raise.
     pub lost: bool,
-    /// The primaries of the secondary, for the words of a raise. Empty where they do not read.
-    pub primaries: Vec<std::net::SocketAddr>,
+    /// How to read the serial of the first primary of the secondary, for the words of a raise.
+    pub primary: secondaries::PrimaryRead,
 }
 
 /// What came of the delete of the copy of a secondary after a reset.
@@ -217,7 +217,7 @@ impl CopyCleanup {
         if self.lost {
             line.push_str(&format!(
                 ". The serial witness was lost, so a copy of {apex} loads only once a row stands. {}",
-                secondaries::raise_way(apex, &self.primaries)
+                secondaries::raise_way(apex, &self.primary)
             ));
         }
         line
@@ -770,9 +770,9 @@ impl WitnessHandle<'_> {
             || rows.past_bound.iter().any(|row| row.apex == wire);
         if !held {
             let mut primaries_of_secondary = None;
-            if let Some((zone, primaries)) = secondary {
-                let copy = self.manager.copy_cleanup(zone, &name, primaries, lost);
-                primaries_of_secondary = Some(copy.primaries.clone());
+            if let Some((zone, primary)) = secondary {
+                let copy = self.manager.copy_cleanup(zone, &name, primary, lost);
+                primaries_of_secondary = Some(copy.primary.clone());
                 // The quarantine row that a reset keeps: a reset again after one whose delete
                 // failed finds no copy, and its sync made the deletes durable, so it ends there.
                 let reset_before = rows.quarantine.iter().any(|row| row.apex == wire);
@@ -796,10 +796,10 @@ impl WitnessHandle<'_> {
             }
             let raise = match (lost, primaries_of_secondary) {
                 // A secondary with no copy holds no EXPIRE, so its raise names one.
-                (true, Some(primaries)) => format!(
+                (true, Some(primary)) => format!(
                     ". The serial witness was lost, and {name} is served by a secondary zone with \
                      no copy on the disk. {}",
-                    secondaries::raise_way(&name.to_string(), &primaries)
+                    secondaries::raise_way(&name.to_string(), &primary)
                 ),
                 (true, None) => format!(
                     ". The serial witness was lost, so run `tadoru zone witness raise {name} \
@@ -819,14 +819,14 @@ impl WitnessHandle<'_> {
         let done = self
             .manager
             .audited(opened, WitnessCommandKind::Reset, &[write], actor, now);
-        let Some((zone, primaries)) = secondary else {
+        let Some((zone, primary)) = secondary else {
             return done;
         };
         match done {
             Ok(mut done) => {
                 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
                 crash_here(WitnessCommandStop::BeforeCopyCleanup)?;
-                done.copy = Some(self.manager.copy_cleanup(zone, &name, primaries, lost));
+                done.copy = Some(self.manager.copy_cleanup(zone, &name, primary, lost));
                 Ok(done)
             }
             // The rows landed, though step 2 reported a failure: the copy goes as after a step 2
@@ -839,7 +839,7 @@ impl WitnessHandle<'_> {
                 error,
                 settled: Some(AuditState::Applied),
                 copy: Some(Box::new(
-                    self.manager.copy_cleanup(zone, &name, primaries, lost),
+                    self.manager.copy_cleanup(zone, &name, primary, lost),
                 )),
             }),
             // No row changed: the row stands, and a reset again forgets it and deletes the copy.
@@ -860,7 +860,7 @@ impl WitnessHandle<'_> {
                         apex: name.to_string(),
                         deleted: CopyDeleted::Owed,
                         lost,
-                        primaries,
+                        primary,
                     })),
                 })
             }
@@ -881,7 +881,7 @@ impl ConfigManager {
     fn secondary_holding(
         &self,
         wire: &[u8],
-    ) -> Result<Option<(zone::ZoneId, Vec<std::net::SocketAddr>)>, WitnessCommandError> {
+    ) -> Result<Option<(zone::ZoneId, secondaries::PrimaryRead)>, WitnessCommandError> {
         let refused = |error: String| WitnessCommandError::Refused(error);
         let Some(revision) = self
             .generations
@@ -899,8 +899,8 @@ impl ConfigManager {
             .as_ref()
             .filter(|_| dns_proto::Name::root().wire().eq_ignore_ascii_case(wire))
         {
-            let sources = root.sources().iter().copied().collect();
-            return Ok(Some((root.id().clone(), sources)));
+            let source = secondaries::PrimaryRead::Plain(root.sources().iter().next().copied());
+            return Ok(Some((root.id().clone(), source)));
         }
         let Some(zone) = unserved
             .zones
@@ -910,14 +910,17 @@ impl ConfigManager {
         else {
             return Ok(None);
         };
-        let primaries = self
+        // The transport from the validated revision, which needs no read of the heads.
+        let settings = self
             .heads_of_revision()
             .ok()
             .flatten()
-            .and_then(|(_, snapshot)| self.secondary_of(&snapshot, &zone).ok().flatten())
-            .map(|secondary| secondary.primaries().iter().copied().collect())
-            .unwrap_or_default();
-        Ok(Some((zone, primaries)))
+            .and_then(|(_, snapshot)| self.secondary_of(&snapshot, &zone).ok().flatten());
+        let primary = secondaries::PrimaryRead::of(
+            unserved.encrypted_secondaries.get(&zone),
+            settings.as_ref(),
+        );
+        Ok(Some((zone, primary)))
     }
 
     /// Delete `secondary.zone` and `secondary.checked` of the secondary `zone` at `apex`, whose row
@@ -927,7 +930,7 @@ impl ConfigManager {
         &self,
         zone: zone::ZoneId,
         apex: &dns_proto::Name<'_>,
-        primaries: Vec<std::net::SocketAddr>,
+        primary: secondaries::PrimaryRead,
         lost: bool,
     ) -> CopyCleanup {
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
@@ -948,7 +951,7 @@ impl ConfigManager {
             apex: apex.to_string(),
             deleted,
             lost,
-            primaries,
+            primary,
         }
     }
 }
@@ -1319,7 +1322,7 @@ impl WitnessHandle<'_> {
                 format!(
                     "secondary zone {} {why}, so accept has nothing to lift. {}",
                     secondary.id,
-                    raise_way(&apex, &secondary.primaries)
+                    raise_way(&apex, &secondary.primary)
                 ),
             ));
         }
