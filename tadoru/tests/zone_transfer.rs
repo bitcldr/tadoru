@@ -454,7 +454,7 @@ fn no_page_says_that_every_transfer_is_refused() {
     let mut texts = vec![
         (
             String::from("the default server.toml"),
-            config::ConfigFile::Server.default_text().to_owned(),
+            settings::ConfigFile::Server.default_text().to_owned(),
         ),
         (
             String::from("README.md"),

@@ -128,7 +128,7 @@ fn closed_port() -> u16 {
 /// A config root in a new directory, whose `node.toml` holds `text`.
 fn config_root(text: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(config::node::FILE), text).unwrap();
+    std::fs::write(dir.path().join(settings::node::FILE), text).unwrap();
     dir
 }
 
@@ -954,7 +954,7 @@ fn a_bootstrap_file_never_stops_the_default_server() {
     let config = data.path().join("config");
     std::fs::create_dir(&config).unwrap();
     std::fs::write(
-        config.join(config::node::FILE),
+        config.join(settings::node::FILE),
         "listen = [\"[::1]:5354\"]\n",
     )
     .unwrap();

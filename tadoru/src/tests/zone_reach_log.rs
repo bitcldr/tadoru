@@ -20,18 +20,18 @@ fn a_written_default_list_taken_out_logs_no_line_and_answers_the_entry() {
     let node = zone_reach::tests::node("");
     let zones = Arc::new(zone_reach::tests::zones(None));
     let revision = |revision: u64, server: &str| {
-        let raw: config::raw::Server = toml::from_str(server).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(server).unwrap();
+        settings::Snapshot::new(
             revision,
             node.clone(),
-            config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
-            config::Blocking::default(),
+            settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::clone(&zones),
         )
     };
-    let infos = |reload: &Reload, snapshot: &config::Snapshot| {
+    let infos = |reload: &Reload, snapshot: &settings::Snapshot| {
         let before = kept.text().len();
         tracing::subscriber::with_default(kept.subscriber(tracing::Level::INFO), || {
             reload.commit(snapshot);
@@ -57,10 +57,10 @@ fn a_written_default_list_taken_out_logs_no_line_and_answers_the_entry() {
         0,
         "the log counts by the list in force"
     );
-    let entries = config::zone_reach::reach_warnings(Some(&first), &second);
+    let entries = settings::zone_reach::reach_warnings(Some(&first), &second);
     assert_eq!(
         entries.iter().map(|entry| entry.code).collect::<Vec<_>>(),
-        [config::revision_warnings::WarningCode::ZoneReachDefault],
+        [settings::revision_warnings::WarningCode::ZoneReachDefault],
         "the answer counts by the revision before"
     );
     drop(reload);

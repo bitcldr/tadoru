@@ -5,7 +5,7 @@
 
 use std::sync::{Condvar, Mutex};
 
-use config::{LogFormat, LogLevel};
+use settings::{LogFormat, LogLevel};
 use tracing::Dispatch;
 use tracing_subscriber::EnvFilter;
 

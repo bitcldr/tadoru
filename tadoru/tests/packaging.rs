@@ -224,7 +224,7 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     // One listening address at its worst: the connections, the listening socket
     // itself, and one socket per UDP worker at the top of the configured range. Each of those
     // sockets has a handle, so they count twice.
-    let workers = usize::try_from(config::Node::WORKERS.1).expect("the worker range fits");
+    let workers = usize::try_from(settings::Node::WORKERS.1).expect("the worker range fits");
     let plain = server::tcp::MAX_CONNECTIONS + 2 * (1 + workers);
     // A TLS, HTTPS or HTTP address, or `doh.sock`: the connections, the listening socket and its
     // handle. The three TCP kinds accept through the loop of `tcp.rs`, and the socket holds the
@@ -2040,7 +2040,7 @@ fn the_compose_file_uses_the_deployment_that_answers() {
 #[test]
 fn the_compose_file_mounts_the_witness_of_the_default() {
     let file = packaged("compose.yaml");
-    let witness = config::Node::default()
+    let witness = settings::Node::default()
         .clock_synchronized_file()
         .expect("the default names a witness file")
         .to_path_buf();

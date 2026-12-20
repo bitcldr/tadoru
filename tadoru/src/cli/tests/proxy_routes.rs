@@ -39,14 +39,14 @@ fn manager_of(roots: &Roots) -> ConfigManager {
 /// the `node.toml` of the config root: one there that does not read changes nothing. A named entry
 /// on the routes of the defaults keeps the refusal of today, and a file but `server.toml` never
 /// reads the routes. Break: read the config root where a generation is active, or check
-/// `server.toml` with `config::check_file`.
+/// `server.toml` with `settings::check_file`.
 #[test]
 fn the_check_with_the_server_stopped_takes_the_routes_of_the_active_generation() {
     let (_dir, roots) = adopted();
     std::fs::write(roots.config.path.join("node.toml"), "outbound_proxy = [").unwrap();
     let manager = manager_of(&roots);
     let node = node_in_force(&manager, &roots.config.path).expect("the active generation");
-    assert_eq!(node.routes(), config::Node::default().routes());
+    assert_eq!(node.routes(), settings::Node::default().routes());
     let error = check_file_stopped(&manager, &roots, Path::new("server.toml"), NAMED).unwrap_err();
     assert!(error.contains("names no addresses"), "{error}");
     check_file_stopped(&manager, &roots, Path::new("blocking.toml"), "").unwrap();
@@ -66,7 +66,7 @@ fn with_no_generation_the_routes_come_from_the_config_root() {
         node_in_force(&manager, &roots.config.path)
             .unwrap()
             .routes(),
-        config::Node::default().routes()
+        settings::Node::default().routes()
     );
     std::fs::write(&node, "outbound_proxy_for = [\"acme\", \"acme\"]\n").unwrap();
     let error = node_in_force(&manager, &roots.config.path).unwrap_err();

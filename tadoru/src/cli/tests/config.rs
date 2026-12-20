@@ -353,7 +353,7 @@ fn shown(roots: &Roots, setting: &str) -> String {
     let (stem, key) = setting.split_once('.').unwrap();
     let name = format!("{stem}.toml");
     let (contents, _) = files.get(&PathBuf::from(&name)).unwrap();
-    config::setting_of(&name, &String::from_utf8_lossy(contents), key).unwrap()
+    settings::setting_of(&name, &String::from_utf8_lossy(contents), key).unwrap()
 }
 
 /// A setting nobody wrote still prints the value the server is using, because
@@ -441,7 +441,7 @@ fn apply_goes_through_the_write_path() {
 /// it, after the command line had already said the change went through. Review found that.
 ///
 /// This drives `apply`, so it proves the preflight is installed rather than that the check
-/// works. `config::cross_file` is where the check itself is tested.
+/// works. `settings::cross_file` is where the check itself is tested.
 #[test]
 fn an_offline_apply_refuses_a_forward_that_points_at_this_node() {
     let (dir, roots) = adopted();
@@ -655,11 +655,11 @@ fn the_readers_of_a_running_file_refuse_a_damaged_one() {
     );
 
     let (_dir, roots) = adopted();
-    damage_running(&roots, config::node::FILE);
+    damage_running(&roots, settings::node::FILE);
     damaged(&running_node(&open(&roots).unwrap(), &roots).expect_err("node.toml"));
 
     let (_dir, roots) = adopted();
-    damage_running(&roots, config::blocking::FILE);
+    damage_running(&roots, settings::blocking::FILE);
     damaged(&configured_in(&open(&roots).unwrap(), &roots).expect_err("blocking.toml"));
 }
 

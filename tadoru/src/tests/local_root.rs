@@ -139,7 +139,7 @@ struct Servers {
 struct Rig {
     dir: tempfile::TempDir,
     manager: Arc<config::ConfigManager>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     reload: Arc<Reload>,
     gate: Arc<ClockGate>,
     anchors: Arc<resolver::Anchors>,
@@ -247,7 +247,7 @@ impl Rig {
         start: Start,
     ) -> Self {
         let roots = roots_of(&dir);
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         let manager = config::ConfigManager::open(&roots)
             .unwrap()
             .with_live(Arc::clone(&live));
@@ -342,7 +342,7 @@ impl Rig {
     fn serve_snapshot(
         &self,
         runtime: &tokio::runtime::Runtime,
-        snapshot: &config::Snapshot,
+        snapshot: &settings::Snapshot,
     ) -> bool {
         let _entered = runtime.enter();
         let mut settings = self.reload.settings_for(snapshot);
@@ -650,7 +650,7 @@ fn only_a_walk_of_a_usable_local_root_reads_the_copy() {
         );
         rig.live.snapshot()
     };
-    let none = config::Snapshot {
+    let none = settings::Snapshot {
         local_root: None,
         ..(*usable).clone()
     };
@@ -661,10 +661,10 @@ fn only_a_walk_of_a_usable_local_root_reads_the_copy() {
         "a walk of a revision with no local root read the copy"
     );
     let server_of = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
     };
-    let not_validating = config::Snapshot {
+    let not_validating = settings::Snapshot {
         server: server_of(&format!("{SERVER}dnssec_validation = false\n")),
         ..(*usable).clone()
     };
@@ -673,7 +673,7 @@ fn only_a_walk_of_a_usable_local_root_reads_the_copy() {
     assert!(root > 0, "a walk with no validator read the copy");
 
     // A server that forwards walks from no root.
-    let forwarding = config::Snapshot {
+    let forwarding = settings::Snapshot {
         server: server_of("forwarders = [\"192.0.2.99\"]\n"),
         ..(*usable).clone()
     };

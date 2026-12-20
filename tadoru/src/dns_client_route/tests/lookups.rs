@@ -120,7 +120,7 @@ fn counted() -> (
 /// deadline of a resolution is far, so the cut of a lookup is its `timeout_ms`.
 fn start<L, LFut, F, Fut>(
     listeners: Vec<DnsListener>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     transports: Transports,
     lookup: L,
     network: F,
@@ -137,7 +137,7 @@ where
 /// The same, with the deadline of a resolution that `resolving` gives.
 fn start_on<L, LFut, D, F, Fut>(
     listeners: Vec<DnsListener>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     transports: Transports,
     lookup: L,
     resolving: D,
@@ -178,8 +178,8 @@ fn budget() -> Transports {
     Transports::new(resolver::SocketBudget::new(8))
 }
 
-fn starting() -> Arc<config::Live> {
-    Arc::new(config::Live::starting())
+fn starting() -> Arc<settings::Live> {
+    Arc::new(settings::Live::starting())
 }
 
 fn listener(address: SocketAddr, transport: Transport) -> DnsListener {
@@ -869,7 +869,7 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
     let (to, _, _) = upstream(vec![a_record("dns.example.test", [10, 0, 0, 1])], None).await;
     let service = service_to(to);
     reloaded(&service, true, false);
-    let live = Arc::new(config::Live::new(live_with(false)));
+    let live = Arc::new(settings::Live::new(live_with(false)));
     let (network, _, _) = counted();
     let (lookup, resolving) = real(&service);
     let (control, _publish) = start_on(Vec::new(), live, budget(), lookup, resolving, network);
@@ -894,7 +894,7 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
     )
     .await;
     let service = service_to(to);
-    let live = Arc::new(config::Live::new(live_with(true)));
+    let live = Arc::new(settings::Live::new(live_with(true)));
     let (network, _, _) = counted();
     let (lookup, resolving) = real(&service);
     let (control, _publish) = start_on(
@@ -944,7 +944,7 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
     let (to, _, _) = upstream(vec![alias("dns.example.com", "inner.home.test")], None).await;
     let service = service_to(to).with_zones(zones);
     reloaded(&service, true, false);
-    let live = Arc::new(config::Live::new(live_with(false)));
+    let live = Arc::new(settings::Live::new(live_with(false)));
     let (network, _, _) = counted();
     let (lookup, resolving) = real(&service);
     let (control, _publish) = start_on(Vec::new(), live, budget(), lookup, resolving, network);
@@ -970,7 +970,7 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
 #[tokio::test]
 async fn the_line_of_a_refused_host_name_holds_its_addresses() {
     for store_names in [true, false] {
-        let live = Arc::new(config::Live::new(live_with(store_names)));
+        let live = Arc::new(settings::Live::new(live_with(store_names)));
         let (lookup, _) = table(Vec::new(), vec!["169.254.169.254"]);
         let (network, _, _) = counted();
         let (control, _publish) = start(Vec::new(), live, budget(), lookup, network);
@@ -1413,7 +1413,7 @@ async fn the_case_warning_of_a_lookup_holds_no_host_name() {
     });
     let service = forwarding_to(Upstream::udp([local]), Duration::from_secs(2), true);
     reloaded(&service, true, true);
-    let live = Arc::new(config::Live::new(live_with(true)));
+    let live = Arc::new(settings::Live::new(live_with(true)));
     let (network, _, _) = counted();
     let (lookup, resolving) = real(&service);
     let (control, _publish) = start_on(

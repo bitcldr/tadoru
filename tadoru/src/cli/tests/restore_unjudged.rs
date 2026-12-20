@@ -389,7 +389,7 @@ fn a_dry_run_names_no_unjudged_stub_where_none_can_refuse() {
             "a name that is no zone id" => {
                 let folder = zones.join("Not A Zone");
                 std::fs::create_dir(&folder).unwrap();
-                std::fs::write(folder.join(config::zones::META), STUB).unwrap();
+                std::fs::write(folder.join(settings::zones::META), STUB).unwrap();
             }
             _ => {}
         }
@@ -439,7 +439,7 @@ fn a_dry_run_names_the_unjudged_stubs_where_the_files_do_not_say() {
         let running = generations.current().unwrap().unwrap();
         let generation = generations.directory(running);
         let zone = generation.join(zone_store::zones::DIR).join("home-arpa");
-        let meta = zone.join(config::zones::META);
+        let meta = zone.join(settings::zones::META);
         match case {
             "no zone.toml" => std::fs::remove_file(&meta).unwrap(),
             "no generation" => std::fs::remove_dir_all(&generation).unwrap(),
@@ -464,7 +464,7 @@ fn a_dry_run_names_the_unjudged_stubs_where_the_files_do_not_say() {
             "a zone.toml that does not parse" => std::fs::write(&meta, "kind = [\n").unwrap(),
             _ => {
                 let mut text = String::from("name = \"home.arpa\"\nkind = \"primary\"\n");
-                let past = usize::try_from(config::MAX_FILE_BYTES).unwrap() + 1;
+                let past = usize::try_from(settings::MAX_FILE_BYTES).unwrap() + 1;
                 text.push_str(&"#".repeat(past));
                 std::fs::write(&meta, text).unwrap();
             }
@@ -538,7 +538,7 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
         match case {
             "a journal file" => corp_trace(&roots),
             "a zone.toml that does not read" => {
-                let meta = generation().join("zones/corp").join(config::zones::META);
+                let meta = generation().join("zones/corp").join(settings::zones::META);
                 std::fs::write(meta, "kind = [\n").unwrap();
                 corp_trace(&roots);
             }

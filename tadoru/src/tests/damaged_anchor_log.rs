@@ -13,7 +13,7 @@ fn today() -> SystemTime {
 /// is there, so the capture reads it. Break: the message of the parser kept.
 #[test]
 fn a_damaged_anchor_file_is_logged_by_its_line_alone() {
-    for format in [config::LogFormat::Text, config::LogFormat::Json] {
+    for format in [settings::LogFormat::Text, settings::LogFormat::Json] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(anchors::FILE), "deleted = \"hunter2\"\n").unwrap();
         let said = crate::logging::logged_as(format, || {

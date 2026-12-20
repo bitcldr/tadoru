@@ -76,12 +76,12 @@ fn notifying(id: &str, serial: u32, targets: &[SocketAddr]) -> Zone {
 }
 
 /// The revision `revision` of `node`, with `zones`.
-fn on_node(revision: u64, node: config::Node, zones: Vec<Zone>) -> config::Snapshot {
-    config::Snapshot::new(
+fn on_node(revision: u64, node: settings::Node, zones: Vec<Zone>) -> settings::Snapshot {
+    settings::Snapshot::new(
         revision,
         node,
-        config::Server::default(),
-        config::Blocking::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
         Default::default(),
         BTreeMap::new(),
         Arc::new(Zones::new(zones, zone::Served::Upstream).unwrap()),
@@ -90,10 +90,10 @@ fn on_node(revision: u64, node: config::Node, zones: Vec<Zone>) -> config::Snaps
 
 /// A `node.toml` whose `outbound_addresses` names `source`.
 #[cfg(target_os = "linux")]
-fn sourced(source: &str) -> config::Node {
-    let raw: config::raw::Node =
+fn sourced(source: &str) -> settings::Node {
+    let raw: settings::raw::Node =
         toml::from_str(&format!("outbound_addresses = [\"{source}\"]\n")).unwrap();
-    config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+    settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
 }
 
 /// A beat of 10 milliseconds. A paused clock jumps to the next timer whenever the runtime waits,
@@ -123,7 +123,7 @@ async fn a_revision_moves_the_source_of_the_next_round() {
     let mut secondary = Secondary::new(true).await;
     let to = [secondary.address];
     let first = vec![notifying("example", 1, &to)];
-    let live = Arc::new(config::Live::new(on_node(1, sourced("127.0.0.2"), first)));
+    let live = Arc::new(settings::Live::new(on_node(1, sourced("127.0.0.2"), first)));
     let made = clients(resolver::SocketBudget::default(), Arc::default());
     let _task = tasks::notify::task::start(pipeline::DnsService::new(), &live, made);
     pass(5).await;
@@ -164,9 +164,9 @@ async fn the_rounds_of_every_revision_share_the_sockets_of_the_run() {
         if second > 0 {
             zones_of.push(notifying("other", second, &[to]));
         }
-        on_node(revision, config::Node::default(), zones_of)
+        on_node(revision, settings::Node::default(), zones_of)
     };
-    let live = Arc::new(config::Live::new(with(1, 0)));
+    let live = Arc::new(settings::Live::new(with(1, 0)));
     let made = clients(resolver::SocketBudget::new(1), Arc::default());
     let _task = tasks::notify::task::start(pipeline::DnsService::new(), &live, made);
     pass(5).await;

@@ -504,7 +504,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
         origin: config::ChangeOrigin::Filesystem,
         revision: None,
         payload: Payload::Set {
-            path: PathBuf::from(config::node::FILE),
+            path: PathBuf::from(settings::node::FILE),
             setting: String::from("proxy_protocol_from"),
             value: String::from(list),
         },
@@ -516,7 +516,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let earlier = {
         let manager = open(&roots).unwrap();
-        let earlier = config::without_whole_family_refusal(|| manager.submit(set(wide), 100))
+        let earlier = settings::without_whole_family_refusal(|| manager.submit(set(wide), 100))
             .unwrap()
             .revision;
         manager.submit(set(named), 200).unwrap();
@@ -532,11 +532,11 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
         let manager = open(roots).unwrap();
         let revision = manager.generations().current().unwrap().unwrap();
         let text = manager
-            .file_of(revision, Path::new(config::node::FILE))
+            .file_of(revision, Path::new(settings::node::FILE))
             .unwrap()
             .unwrap();
-        config::setting_value_of(
-            config::node::FILE,
+        settings::setting_value_of(
+            settings::node::FILE,
             &String::from_utf8(text).unwrap(),
             "proxy_protocol_from",
         )
@@ -557,7 +557,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     let active = {
         let manager = open(&roots).unwrap();
         manager.submit(set(named), 100).unwrap();
-        config::without_whole_family_refusal(|| manager.submit(set(wide), 200))
+        settings::without_whole_family_refusal(|| manager.submit(set(wide), 200))
             .unwrap()
             .revision
     };
@@ -567,7 +567,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
         usable_staged(&staged).expect_err("the running list trusts every allocated address");
     let named_file = Path::new("generations")
         .join(active.to_string())
-        .join(config::node::FILE);
+        .join(settings::node::FILE);
     assert!(
         refused.contains(&named_file.display().to_string())
             && refused.contains("proxy_protocol_from")
@@ -588,7 +588,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
         origin: config::ChangeOrigin::Filesystem,
         revision: None,
         payload: Payload::ReplaceFile {
-            path: PathBuf::from(config::blocking::FILE),
+            path: PathBuf::from(settings::blocking::FILE),
             content: String::from(text),
         },
     };
@@ -598,7 +598,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     let earlier = {
         let manager = open(&roots).unwrap();
         let earlier =
-            config::without_list_path_refusals(|| manager.submit(set("before", skipped), 100))
+            settings::without_list_path_refusals(|| manager.submit(set("before", skipped), 100))
                 .unwrap()
                 .revision;
         manager.submit(set("after", ""), 200).unwrap();
@@ -624,7 +624,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let active = {
         let manager = open(&roots).unwrap();
-        config::without_list_path_refusals(|| manager.submit(set("active", skipped), 100))
+        settings::without_list_path_refusals(|| manager.submit(set("active", skipped), 100))
             .unwrap()
             .revision
     };
@@ -633,7 +633,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     let refused = usable_staged(&staged).expect_err("the running source names a skipped path");
     let named = Path::new("generations")
         .join(active.to_string())
-        .join(config::blocking::FILE);
+        .join(settings::blocking::FILE);
     assert!(
         refused.contains(&named.display().to_string())
             && refused.contains("source home names .local-list"),
@@ -653,7 +653,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
         revision: None,
         payload: Payload::Batch(vec![
             Payload::ReplaceFile {
-                path: PathBuf::from(config::blocking::FILE),
+                path: PathBuf::from(settings::blocking::FILE),
                 content: String::from(
                     "[[source]]\nid = \"home\"\npath = \"blocklists/Home.txt\"\n",
                 ),
@@ -669,7 +669,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
         origin: config::ChangeOrigin::Filesystem,
         revision: None,
         payload: Payload::ReplaceFile {
-            path: PathBuf::from(config::blocking::FILE),
+            path: PathBuf::from(settings::blocking::FILE),
             content: String::new(),
         },
     };
@@ -679,7 +679,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let active = {
         let manager = open(&roots).unwrap();
-        config::without_list_path_refusals(|| manager.submit(alias("active"), 100))
+        settings::without_list_path_refusals(|| manager.submit(alias("active"), 100))
             .unwrap()
             .revision
     };
@@ -689,7 +689,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
         usable_staged(&staged).expect_err("the running source names its file in another case");
     let named = Path::new("generations")
         .join(active.to_string())
-        .join(config::blocking::FILE);
+        .join(settings::blocking::FILE);
     assert!(
         refused.contains(&named.display().to_string())
             && refused.contains("a name in another case")
@@ -712,9 +712,10 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let earlier = {
         let manager = open(&roots).unwrap();
-        let earlier = config::without_list_path_refusals(|| manager.submit(alias("earlier"), 100))
-            .unwrap()
-            .revision;
+        let earlier =
+            settings::without_list_path_refusals(|| manager.submit(alias("earlier"), 100))
+                .unwrap()
+                .revision;
         manager.submit(cleared, 200).unwrap();
         earlier
     };
@@ -1246,14 +1247,14 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
         origin: config::ChangeOrigin::Filesystem,
         revision: None,
         payload: Payload::Set {
-            path: PathBuf::from(config::node::FILE),
+            path: PathBuf::from(settings::node::FILE),
             setting: String::from("http_trust"),
             value: String::from(list),
         },
     };
     let wide = {
         let manager = open(&roots).unwrap();
-        let wide = config::without_whole_family_refusal(|| {
+        let wide = settings::without_whole_family_refusal(|| {
             manager.submit(trust("wide", r#"["0.0.0.0/0"]"#), 100)
         })
         .unwrap()
@@ -1275,12 +1276,12 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
             .path()
             .join("state")
             .join(&earlier)
-            .join(config::node::FILE),
+            .join(settings::node::FILE),
         "http_trust = [\"0.0.0.0/0\", \"proxy.lan\"]\n",
     )
     .unwrap();
     let refused = usable_staged(&staged).expect_err("a node.toml that does not read");
-    let named = earlier.join(config::node::FILE);
+    let named = earlier.join(settings::node::FILE);
     assert!(refused.contains(&named.display().to_string()), "{refused}");
     drop(staged);
 
@@ -1295,11 +1296,11 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
     );
     let manager = open(&roots).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let shown = config::setting_value_of(
-        config::node::FILE,
+    let shown = settings::setting_value_of(
+        settings::node::FILE,
         &String::from_utf8(
             manager
-                .file_of(running, Path::new(config::node::FILE))
+                .file_of(running, Path::new(settings::node::FILE))
                 .unwrap()
                 .unwrap(),
         )
@@ -1319,7 +1320,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
     {
-        let live = std::sync::Arc::new(config::Live::starting());
+        let live = std::sync::Arc::new(settings::Live::starting());
         let manager = open(&roots).unwrap().with_live(live);
         let file = |path: &str, content: &str| Payload::CreateFile {
             path: PathBuf::from(path),
@@ -1410,7 +1411,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
     std::fs::remove_dir_all(&roots.state.path).unwrap();
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
 
-    let live = std::sync::Arc::new(config::Live::starting());
+    let live = std::sync::Arc::new(settings::Live::starting());
     let manager = open(&roots)
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));

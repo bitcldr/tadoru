@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::logging::file::Day;
-use config::{LogFormat, LogLevel};
+use settings::{LogFormat, LogLevel};
 
 /// A writer that keeps what the log writes.
 #[derive(Clone, Default)]
@@ -56,9 +56,9 @@ fn log_in(
 }
 
 /// A node with `log_local_time` as given.
-fn node(local: bool) -> config::Node {
-    let raw: config::raw::Node = toml::from_str(&format!("log_local_time = {local}\n")).unwrap();
-    config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+fn node(local: bool) -> settings::Node {
+    let raw: settings::raw::Node = toml::from_str(&format!("log_local_time = {local}\n")).unwrap();
+    settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
 }
 
 /// The moment that a stamp names, in seconds and microseconds since the epoch, read back from its

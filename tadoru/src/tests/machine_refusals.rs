@@ -11,15 +11,15 @@ use super::*;
 
 /// The snapshot of revision 2 with `node` as the text of `node.toml` and `server` as that of
 /// `server.toml`.
-fn snapshot_of(node: &str, server: &str) -> config::Snapshot {
-    let node: config::raw::Node = toml::from_str(node).unwrap();
-    let server: config::raw::Server = toml::from_str(server).unwrap();
-    config::Snapshot::new(
+fn snapshot_of(node: &str, server: &str) -> settings::Snapshot {
+    let node: settings::raw::Node = toml::from_str(node).unwrap();
+    let server: settings::raw::Server = toml::from_str(server).unwrap();
+    settings::Snapshot::new(
         2,
-        config::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
-        config::Server::validate(server, std::path::Path::new("server.toml")).unwrap(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
+        settings::Server::validate(server, std::path::Path::new("server.toml")).unwrap(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -203,7 +203,9 @@ fn writing(id: &str, path: &str, content: String) -> config::Command {
 }
 
 /// The refusal of the configuration in `answer`.
-fn invalid_of<T: std::fmt::Debug>(answer: Result<T, config::CommandError>) -> config::ConfigError {
+fn invalid_of<T: std::fmt::Debug>(
+    answer: Result<T, config::CommandError>,
+) -> settings::ConfigError {
     match answer {
         Err(config::CommandError::Invalid(invalid)) => invalid,
         other => panic!("not a refusal of the configuration: {other:?}"),

@@ -104,7 +104,7 @@ fn real_task(
     let (control, asks) = DnsClientControl::channel();
     let (publish, reader) = watch::channel(Arc::<[DnsListener]>::from(listeners));
     let asking = Asking {
-        live: Arc::new(config::Live::starting()),
+        live: Arc::new(settings::Live::starting()),
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(8)).with_tls(clients),
     };
