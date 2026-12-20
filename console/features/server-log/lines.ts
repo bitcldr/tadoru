@@ -21,12 +21,16 @@ export function logRead(filters: ServerLogFilters, before: string | null, now: n
   return before === null ? filterRead(filters, now) : { ...filterRead(filters, now), before }
 }
 
-// The filters of a read, which a page and a count share: the level, `since` and the size.
-function filterRead({ level, range, size }: ServerLogFilters, now: number): LogFilter {
+// The filters of a read, which a page and a count share: the level, `since`, the size, the text
+// and the source. A count sends the text and the source too, so it counts only the lines that the
+// page can show.
+function filterRead({ level, range, size, text, source }: ServerLogFilters, now: number): LogFilter {
   const read: LogFilter = { level }
   const length = SERVER_LOG_RANGE_MS[range]
   if (length !== null) read.since = Math.floor((now - length) / 1000)
   read.limit = size
+  if (text !== undefined && text !== "") read.text = text
+  if (source !== undefined && source !== "") read.source = source
   return read
 }
 

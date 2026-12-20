@@ -74,6 +74,27 @@ test("an older page sends its before with the filters of the walk", () => {
   })
 })
 
+test("a text and a source go with each read, a page and a count, and an empty one stays out", () => {
+  const filters: ServerLogFilters = { ...ALL, text: "refused ", source: "tadoru::api" }
+  assert.deepEqual(logRead(filters, null, NOW), { level: "info", limit: 200, text: "refused ", source: "tadoru::api" })
+  assert.deepEqual(logRead(filters, "e-42", NOW), {
+    level: "info",
+    limit: 200,
+    text: "refused ",
+    source: "tadoru::api",
+    before: "e-42",
+  })
+  const plan = pollPlan(page({ newer: "e-9" }), filters, { newest: false, atTop: true }, NOW)
+  assert.equal(plan.kind, "count")
+  if (plan.kind === "count") {
+    assert.equal(plan.step.ask.text, "refused ")
+    assert.equal(plan.step.ask.source, "tadoru::api")
+  }
+  const read = logRead({ ...ALL, text: "", source: "" }, null, NOW)
+  assert.equal("text" in read, false)
+  assert.equal("source" in read, false)
+})
+
 test("the first page keeps the cursors, the notes and an empty count", () => {
   const first = firstPage(
     answer({ lines: [line(9)], older: "e-9", lost: 3, stopped: true, reset: true, newer: "e-9", oldest_at_ms: 5 }),

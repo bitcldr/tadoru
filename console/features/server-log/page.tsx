@@ -46,6 +46,7 @@ import {
   SERVER_LOG_SIZES,
   type ServerLogFilters,
   serverLogHref,
+  textFilters,
   type ServerLogLevel,
   type ServerLogSize,
 } from "@/lib/polling/server-log-filters"
@@ -87,7 +88,7 @@ function ServerLog() {
           and the walk, the pause and the note of a restart start again. The poll bar belongs to
           the poll, so the panel puts it in the place that the filters keep for it. */}
       <LogPanel
-        key={`${filters.level} ${filters.range} ${filters.size}`}
+        key={JSON.stringify([filters.level, filters.range, filters.size, filters.text ?? "", filters.source ?? ""])}
         filters={filters}
         pollPlace={pollPlace}
         sizing={sizing}
@@ -232,7 +233,7 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
         {parts === "rows" ? (
           <LineTable lines={data.lines} range={filters.range} box={box} run={run} fold={{ open: unfolded, onFold }} />
         ) : parts === "empty" ? (
-          <EmptyLines level={filters.level} />
+          <EmptyLines level={filters.level} filtered={textFilters(filters)} />
         ) : (
           <Empty title={t(PART_KEYS[parts])} />
         )}
@@ -286,10 +287,11 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
 // The words of a page with no line, other than the newest page with no line of the level.
 const PART_KEYS = { none: "serverLog.none", gone: "serverLog.gone", endRange: "serverLog.endRange" } as const
 
-// The newest page with no line of the level. A quieter level can show more, except under Trace.
-function EmptyLines({ level }: { level: ServerLogLevel }) {
+// The newest page with no line of the level, or with no line that matches the text and the
+// source. A quieter level can show more, except under Trace.
+function EmptyLines({ level, filtered }: { level: ServerLogLevel; filtered: { text: boolean; source: boolean } }) {
   const { t } = useTranslation()
-  const { title, description } = emptyText(level)
+  const { title, description } = emptyText(level, filtered)
   return <Empty title={t(title)} description={description === null ? undefined : t(description)} />
 }
 

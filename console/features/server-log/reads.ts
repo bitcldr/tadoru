@@ -51,8 +51,20 @@ export function shownProblem(problem: Problem, t: Translate): Problem {
 }
 
 // The keys of the newest page with no line of the level. A quieter level can show more lines,
-// except under Trace, the quietest.
-export function emptyText(level: ServerLogLevel): { title: string; description: string | null } {
+// except under Trace, the quietest. Under a text or a source, the page says which of them no line
+// matches, and another text or source can show more lines at every level.
+export function emptyText(
+  level: ServerLogLevel,
+  filtered: { text: boolean; source: boolean } = { text: false, source: false },
+): { title: string; description: string | null } {
+  if (filtered.text || filtered.source) {
+    const title = !filtered.source
+      ? "serverLog.emptyByText"
+      : !filtered.text
+        ? "serverLog.emptyBySource"
+        : "serverLog.emptyByBoth"
+    return { title, description: level === "trace" ? "serverLog.emptyOther" : "serverLog.emptyOtherQuieter" }
+  }
   return { title: "serverLog.empty", description: level === "trace" ? null : "serverLog.emptyQuieter" }
 }
 

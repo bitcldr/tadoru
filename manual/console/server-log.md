@@ -14,8 +14,8 @@ The server keeps the lines in memory: the last 10,000 lines, or 4 MiB of them, s
 start. A restart of the server empties them. The page shows only these lines. The journal or the
 output of the container keeps the whole log on the machine.
 
-From top to bottom, the page shows the time range, the level, the line about the log level, the
-lines and the pager. The poll bar is at the right end of the row of the level. On a narrow
+From top to bottom, the page shows the time range, the level, the text and the source, the line
+about the log level, the lines and the pager. The poll bar is at the right end of the row of the level. On a narrow
 screen, such as a phone, it goes under the level.
 
 ## Choose the time range
@@ -37,8 +37,25 @@ sets them, unless the environment variable `TADORU_LOG` of the server sets them.
 is "Info", the list gives no more lines at "Debug" or "Trace". The link "Log level on This node"
 opens that setting.
 
-The address of the page keeps the range and the level, for example `/logs/?level=warn&range=1h`.
-A link or a bookmark to that address opens the same lines.
+## Find lines by text or by source
+
+Under the level are two fields:
+
+- "Text": the page shows only the lines that hold this text. The server searches the whole line as
+  the log wrote it, so the time, the level and the source in the line match too. The letters A to
+  Z match in either case, and every other character matches only itself. Spaces count.
+- "Source": the page shows only the lines of one part of the server, the source of the line, such
+  as `tadoru::listeners`. The source keeps the parts under it too: `tadoru` shows the lines of
+  `tadoru::listeners` and of `tadoru::api`, but not of `tadoru_core`. The case of the letters
+  counts.
+
+Type in one field or in both, then click "Apply" or press Enter. The focus stays on the field or the button that you used. After "Clear text and source", it goes to "Text". The text and the source go with
+the level and the time range, and the pages and the new lines follow them. To show every line
+again, click "Clear text and source", or empty both fields and click "Apply".
+
+The address of the page keeps the range, the level, the text and the source, for example
+`/logs/?level=warn&range=1h&source=tadoru%3A%3Alisteners`, where `%3A` is the `:` of the source. A link or a bookmark to that address opens
+the same lines.
 
 ## Read the lines
 
@@ -63,8 +80,8 @@ level of a line to see what it means.
 
 The browser's own find, such as Ctrl+F, searches the lines that show. A recent Chrome or Firefox
 searches the folded parts too, and a find in a folded part opens its line. In other browsers,
-such as an older Safari, unfold the line first. The page has no filter by text, and no filter by
-the part of the server that wrote a line.
+such as an older Safari, unfold the line first. To find lines that the page does not show, use
+"Text" and "Source".
 
 ## Notes above the lines
 
@@ -152,6 +169,10 @@ later in its run than the line that the page showed. Its lines then show as new 
 
 - "No lines of this level in this time range.": no line matches. A quieter level, such as
   "Debug", can show more lines, where the log writes them.
+- "No lines of this level match the text in this time range.", "No lines of this level match the
+  source in this time range." or "No lines of this level match the text and the source in this time
+  range.": no line matches the filter that you applied. Another text or source, or a quieter level,
+  can show more lines.
 - "The server has no recent lines yet.": the server keeps no line now, such as just after a
   start.
 - "The server no longer keeps these lines.": on an older page under "Everything", the server

@@ -273,6 +273,31 @@ test("an empty newest page offers a quieter level, except under Trace", () => {
   assert.deepEqual(emptyText("trace"), { title: "serverLog.empty", description: null })
 })
 
+test("an empty newest page under a text or a source names the filter that no line matches", () => {
+  const cases = [
+    [{ text: true, source: false }, "serverLog.emptyByText"],
+    [{ text: false, source: true }, "serverLog.emptyBySource"],
+    [{ text: true, source: true }, "serverLog.emptyByBoth"],
+  ] as const
+  for (const [filtered, title] of cases) {
+    for (const level of ["error", "warn", "info", "debug"] as const) {
+      assert.deepEqual(emptyText(level, filtered), { title, description: "serverLog.emptyOtherQuieter" }, level)
+    }
+    assert.deepEqual(emptyText("trace", filtered), { title, description: "serverLog.emptyOther" })
+  }
+  assert.deepEqual(emptyText("info", { text: false, source: false }), {
+    title: "serverLog.empty",
+    description: "serverLog.emptyQuieter",
+  })
+})
+
+test("the key of a page holds the text and the source, so each filter has its own pages", () => {
+  assert.deepEqual(pageQuery({ ...ALL, text: "refused", source: "tadoru" }, null).queryKey, [
+    "logs",
+    { level: "info", range: "all", size: 200, text: "refused", source: "tadoru", before: null },
+  ])
+})
+
 // Each new read of the newest page, the poll at the top and "Back to newest", says whether its
 // newest line comes from a new run of the server: a seq below the one that the page held. A
 // higher seq is the same run.

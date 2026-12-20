@@ -37,6 +37,15 @@ test("an after and an until go as given, and a before stays out where it is not 
   assert.equal(calls[0]?.url, "/api/logs?until=1760000000&after=0123456789abcdef-7&limit=100")
 })
 
+test("a text and a source go as given, encoded", async () => {
+  const { calls, send } = stubFetch(() => json(ANSWER))
+  await readLogs({ level: "warn", text: "not found & 50%", source: "tadoru::api" }, undefined, send)
+  const url = new URL(calls[0]?.url ?? "", "http://localhost")
+  assert.equal(url.searchParams.get("text"), "not found & 50%")
+  assert.equal(url.searchParams.get("source"), "tadoru::api")
+  assert.equal(url.searchParams.get("level"), "warn")
+})
+
 // The server refuses before with after (400), so the type of a read
 // takes one of them at most. pnpm type-check fails if the type takes
 // both.
