@@ -78,6 +78,7 @@ pub fn left_in(place: &Place, prefix: &str) -> Result<Vec<PathBuf>, StoreError> 
 /// The staging folder of a restore in `place`, where it has room for `bytes`, the files that the
 /// archive unpacks to, with [`SLACK`] to spare.
 pub(in crate::backup) fn for_restore(place: &Place, bytes: u64) -> Result<Folder, StoreError> {
+    crate::backup::hooks::staging_asked(bytes);
     place.room(
         bytes.saturating_add(SLACK),
         "the staged archive of the restore",

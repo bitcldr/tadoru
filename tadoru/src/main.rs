@@ -365,6 +365,10 @@ enum Command {
         /// carries is checked all the same.
         #[arg(long)]
         without_mac: bool,
+        /// Leave out each older revision of the archive whose names clash in case, so the restore
+        /// takes the rest. A rollback to such a revision is refused after the restore.
+        #[arg(long)]
+        leave_out_clashing_revisions: bool,
     },
     /// Rewrite the state file whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
@@ -745,11 +749,13 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             passphrase_file,
             yes,
             without_mac,
+            leave_out_clashing_revisions,
         } => Some(cli::ArchiveCommand::Restore {
             archive,
             passphrase_file,
             yes,
             without_mac,
+            leave_out_clashing_revisions,
         }),
     }
 }

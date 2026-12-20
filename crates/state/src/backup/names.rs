@@ -148,7 +148,7 @@ fn by_parts(one: &Path, other: &Path, order: impl Fn(&[u8], &[u8]) -> Ordering) 
 
 /// The canonical number of the revision of `path`, where its first part is `generations` and its
 /// second the number as the generation store writes it, with more parts below it.
-fn revision_of(path: &Path) -> Option<u64> {
+pub(super) fn revision_of(path: &Path) -> Option<u64> {
     let mut parts = parts(path);
     if parts.next()? != b"generations" {
         return None;

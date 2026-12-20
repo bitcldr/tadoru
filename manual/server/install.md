@@ -543,17 +543,20 @@ stamp. [A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-grow
 An upgrade replaces the binary and keeps the files you wrote. The steps are the same for the three
 ways, apart from how the new binary arrives.
 
-1. Take a backup first, with the command of your way below. [Backup and restore](backup.md) says
+1. Where `restore-unfinished` stands in the state root, finish that restore with the old build
+   first. This build can refuse an archive that the old build began to restore, such as one with
+   two names that differ in case alone, and then it cannot finish that restore.
+2. Take a backup first, with the command of your way below. [Backup and restore](backup.md) says
    what it holds. A new build can change the schema of a database, and an older build does not
    open it again. Do this before you replace the binary.
-2. With the old build stopped, delete `owner.sqlite` in the state root, where it is there. A build
+3. With the old build stopped, delete `owner.sqlite` in the state root, where it is there. A build
    before the lock file `owner.lock` used it as the lock of the state root, and this build refuses
    to start while it stands ([The lock of the state root](cli.md#the-lock-of-the-state-root)).
-3. Put the new binary in place and start it, as below.
-4. Watch the log. A first start of a new build can bring each database up to its schema. Wait for
+4. Put the new binary in place and start it, as below.
+5. Watch the log. A first start of a new build can bring each database up to its schema. Wait for
    the `migrated` line after each `migrating` line, and do not stop the server in between
    ([The first start](#the-first-start) says how long that can take).
-5. Check with the health command of your way below.
+6. Check with the health command of your way below.
 
 The server follows no symbolic link at `zones` in the state root or at the folder of a zone under
 it. Where one of them is a link, make it the directory itself, or a bind mount, before you start

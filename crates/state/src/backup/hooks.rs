@@ -30,6 +30,9 @@ pub(in crate::backup) mod sweep {
 
     #[inline(always)]
     pub(in crate::backup) fn after_generations() {}
+
+    #[inline(always)]
+    pub(in crate::backup) fn staging_asked(_: u64) {}
 }
 
 /// The points where a test of another crate stops the files of a restore, as a crash would there:
@@ -239,6 +242,16 @@ pub(crate) mod sweep {
 
     #[cfg(not(debug_assertions))]
     pub(in crate::backup) fn after_generations() {}
+
+    thread_local! {
+        /// The bytes that the last staging folder of a restore on this thread asked room for,
+        /// where one was made, for the tests that count the makes and the room.
+        pub(crate) static ASKED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(in crate::backup) fn staging_asked(bytes: u64) {
+        ASKED.with(|asked| asked.set(Some(bytes)));
+    }
 }
 
 /// The switch of the check of the names for the tests: the next check on this thread folds whole

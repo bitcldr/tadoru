@@ -667,7 +667,10 @@ refusal names the two paths, where they meet, and the version that wrote the arc
   several builds, so check that build first with a preview of the restore. Then rename one of the
   two in its config root, back up, and restore that backup with this build.
 
-A pair in an older revision of the archive refuses the restore too.
+A pair in an older revision of the archive refuses the restore too, and the refusal names
+`--leave-out-clashing-revisions`. With that flag, the restore leaves such a revision out: it
+writes no file of it, says so on a line, and removes that revision here. A rollback to it is
+refused after the restore. The flag takes no pair of the revision that the archive restores.
 
 Where a restore that did not finish left its mark, each of these refusals also names the archive of
 that mark. The mark holds the path as its first run showed it, so check that it is that archive:
@@ -776,8 +779,8 @@ the thaw of another machine, take one of these ways:
 An older build did not check this. Its restore stopped after its files, with its mark, saying
 `the files are restored and the revision could not be recorded`. Keep that server stopped, and do
 not delete `restore-unfinished` by hand: a start would then take the configuration files from
-before the restore as edits. A run of the same archive with this build says the same and changes
-nothing more. A later build adds a way to finish such a restore.
+before the restore as edits. This build does not take the state root of such a build, which holds
+`owner.sqlite` and the files of the stores of that build. It has no way to finish such a restore.
 
 A restore also compares the files of one generation against each other. A group that names a source
 that `blocking.toml` does not define is refused here too, and nothing in your state root is

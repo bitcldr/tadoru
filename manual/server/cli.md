@@ -2219,10 +2219,10 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
   --passphrase-file ./passphrase --yes
 ```
 
-| Command             | Argument   | Options                                                          |
-| ------------------- | ---------- | ---------------------------------------------------------------- |
-| `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH` |
-| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`               |
+| Command             | Argument   | Options                                                                                    |
+| ------------------- | ---------- | ------------------------------------------------------------------------------------------ |
+| `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH`                           |
+| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`       |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. It refuses a state root with no `state.sqlite` until the
@@ -2243,6 +2243,14 @@ an archive is one written without a passphrase, one that a version before the MA
 whose MAC somebody removed. `--without-mac` restores such an archive. Use it only for an archive
 whose origin you know. A MAC that the archive carries is checked all the same, and [The
 passphrase](backup.md#the-passphrase) says what the MAC proves.
+
+`--leave-out-clashing-revisions` leaves out each older revision of the archive in which two names
+differ in ASCII case alone at one part of their paths, or a name is a file and a directory in two
+cases. A restore refuses such an archive without it, on every volume, and its refusal names the
+flag. With it, the restore writes no file of such a revision, says on a line which revision it
+leaves out, and removes that revision here. A rollback to it is refused after the restore. It
+takes no pair in the revision that the archive restores: no restore takes that archive. A backup of
+this build leaves such a revision out by itself.
 
 `restore` without `--yes` lists the files it replaces and the files it deletes, and replaces
 nothing. That is the preview, and reading it is the point of having one. It does make the three

@@ -162,13 +162,13 @@ fn each_older_revision_with_a_clash_is_left_out() {
     assert!(said.contains("version 0.9.0"), "{said}");
 }
 
-/// Two spellings of a directory with a deeper prefix of four parts and another spelling
-/// between them in the input are found. Break: a comparison of the first four parts alone, which
-/// keeps them apart.
+/// Two spellings of a directory below a prefix of four parts are found, where the exact bytes put
+/// a third name between them. Break: a comparison of the first four parts alone, which then sorts
+/// by the exact bytes, `X`, `Y`, `x`, and keeps the two spellings apart.
 #[test]
 fn a_clash_past_the_fourth_part_is_found() {
     assert_eq!(
-        kinds(&["a/b/c/d/X/1", "a/b/c/d/y/2", "a/b/c/d/x/3"]),
+        kinds(&["a/b/c/d/x/1", "a/b/c/d/Y/2", "a/b/c/d/X/3"]),
         [Kind::CaseDirectories]
     );
 }

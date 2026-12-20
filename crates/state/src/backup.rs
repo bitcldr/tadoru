@@ -846,9 +846,9 @@ fn head_of(archive: &Path) -> Result<Head, StoreError> {
     Head::read(flate2::read::GzDecoder::new(file))
 }
 
-/// A refusal of [`stage_in`], with the fingerprint of the manifest that the stage read, where it
-/// read one: the words of a refusal under the mark of a restore tell the archive of that mark from
-/// another by it, with no second read of the archive.
+/// A refusal of [`stage_in`] or [`stage_leaving_out`], with the fingerprint of the manifest that
+/// the stage read, where it read one: the words of a refusal under the mark of a restore tell the
+/// archive of that mark from another by it, with no second read of the archive.
 #[derive(Debug)]
 pub struct StageRefused {
     pub error: StoreError,
@@ -877,6 +877,9 @@ pub struct Staged {
     held_back: Vec<PathBuf>,
     /// Whether [`plan_query_log`] left the query log of the archive out.
     log_held_back: bool,
+    /// The older revisions that the restore leaves out, by their canonical numbers, under
+    /// `--leave-out-clashing-revisions` ([`stage_leaving_out`]).
+    left_out: names::LeftOut,
 }
 
 impl Staged {
@@ -912,10 +915,23 @@ impl Staged {
         tree::placed(self)
     }
 
-    /// Whether the restore leaves `path` in the archive: sealed, or held back.
+    /// Whether the restore leaves `path` in the archive: sealed, held back, or of a revision that
+    /// it leaves out.
     fn left_in_archive(&self, path: &Path) -> bool {
         self.sealed.iter().any(|sealed| sealed == path)
             || self.held_back.iter().any(|held| held == path)
+            || self.omitted(path)
+    }
+
+    /// The older revisions that the restore leaves out, by their canonical numbers.
+    pub fn left_out(&self) -> &names::LeftOut {
+        &self.left_out
+    }
+
+    /// Whether `path` lies in a revision that the restore leaves out: the sweep takes such a path
+    /// as one that the archive does not carry, so the node's own file there goes.
+    fn omitted(&self, path: &Path) -> bool {
+        names::revision_of(path).is_some_and(|revision| self.left_out.contains(&revision))
     }
 
     /// The staged database of the part `auth`, `parts/auth.sqlite`, for the copy of the part into
@@ -990,7 +1006,13 @@ pub fn stage_with(
     passphrase: Option<&tadoru_core::Secret>,
     without_mac: WithoutMac,
 ) -> Result<Staged, StoreError> {
-    staged_at(None, archive, version, passphrase, (without_mac, &mut None))
+    staged_at(
+        None,
+        archive,
+        version,
+        passphrase,
+        (without_mac, names::Leave::Refuse, &mut None),
+    )
 }
 
 /// [`stage_with`] for a restore into `root`: in a folder of the state root, which must be a safe
@@ -1008,7 +1030,32 @@ pub fn stage_in(
         archive,
         version,
         passphrase,
-        (without_mac, &mut read),
+        (without_mac, names::Leave::Refuse, &mut read),
+    )
+    .map_err(|error| StageRefused {
+        error,
+        fingerprint: read,
+    })
+}
+
+/// [`stage_in`], where `leave` says what the restore does with an older revision whose names clash
+/// in case: refuse the archive, or leave that revision out, `--leave-out-clashing-revisions`. A
+/// revision left out is in [`Staged::left_out`]: no entry of it is written, and no file of it is
+/// placed.
+pub fn stage_leaving_out(
+    root: &PinnedRoot,
+    archive: &Path,
+    version: &str,
+    passphrase: Option<&tadoru_core::Secret>,
+    (without_mac, leave): (WithoutMac, names::Leave),
+) -> Result<Staged, StageRefused> {
+    let mut read = None;
+    staged_at(
+        Some(root),
+        archive,
+        version,
+        passphrase,
+        (without_mac, leave, &mut read),
     )
     .map_err(|error| StageRefused {
         error,
@@ -1022,7 +1069,7 @@ fn staged_at(
     archive: &Path,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
-    (without_mac, read): (WithoutMac, &mut Option<String>),
+    (without_mac, leave, read): (WithoutMac, names::Leave, &mut Option<String>),
 ) -> Result<Staged, StoreError> {
     let head = head_of(archive)?;
     *read = Some(fingerprint(&head.manifest));
@@ -1086,7 +1133,17 @@ fn staged_at(
     // its own names; this is the second mapping, which does not. Found by review, and it was the
     // worst defect in this file. The names of an archive that a volume that ignores case takes
     // for one entry refuse here too, so such an archive changes nothing past the claim.
-    let _left_out = names::checked(&manifest, names::Leave::Refuse)?;
+    let left_out = names::checked(&manifest, leave)?;
+    // The bytes of the entries of the revisions that the restore leaves out, which it writes
+    // nowhere, so its place needs no room for them.
+    let left_out_bytes: u64 = manifest
+        .entries
+        .iter()
+        .filter(|entry| {
+            names::revision_of(&entry.path).is_some_and(|revision| left_out.contains(&revision))
+        })
+        .map(|entry| entry.bytes)
+        .fold(0, u64::saturating_add);
 
     // An archive unpacks to no more than it says it holds. Compressed bytes say nothing
     // about how many come out: a kilobyte of zeros is a gigabyte of zeros, and without a
@@ -1127,7 +1184,8 @@ fn staged_at(
         Some(root) => staging::Place::state_root(root)?,
         None => staging::Place::temporary()?,
     };
-    let directory = staging::for_restore(&place, allowed)?;
+    let room = allowed.saturating_sub(left_out_bytes);
+    let directory = staging::for_restore(&place, room)?;
     let file = std::fs::File::open(archive)
         .map_err(|error| StoreError::failed("opening the archive", &error))?;
     let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file).take(allowed));
@@ -1140,50 +1198,36 @@ fn staged_at(
             )),
         )
     };
-    // Entry by entry, so a kind that no backup writes is refused before `tar` writes it. The
-    // bound above counts the bytes that the archive stores, and a sparse entry stores a few and
-    // unpacks to as many as its header says. A backup writes plain files alone, so a
-    // link of either kind is refused here too: a hard link in place of one of two equal listed
-    // files passes their sizes and checksums, a link that a later entry overwrites leaves no
-    // trace for the walk below, and a symbolic link can point out of the staging directory.
-    for entry in reading.entries().map_err(unpacking)? {
-        let mut entry = entry.map_err(unpacking)?;
-        let kind = entry.header().entry_type();
-        let what = match kind {
-            _ if kind.is_file() || kind.is_dir() => None,
-            _ if kind.is_symlink() => Some(String::from("a link")),
-            _ if kind.is_hard_link() => Some(String::from("a hard link")),
-            _ => Some(format!("an entry of the kind {kind:?}")),
-        };
-        if let Some(what) = what {
-            // Named inside the state root, as the walk below names a path, and never by where a
-            // link points.
-            let name = entry.path().map_or_else(
-                |_| String::from("an entry"),
-                |path| match path.strip_prefix("state") {
-                    Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
-                    _ => path.display().to_string(),
-                },
-            );
-            return Err(StoreError::failed(
-                "checking the archive",
-                &Message(format!(
-                    "{name} is {what}, which no backup writes, so this archive is not one to \
-                     unpack"
-                )),
-            ));
-        }
-        entry.unpack_in(directory.path()).map_err(unpacking)?;
-    }
+    // Entry by entry, so a path or a kind that no backup writes is refused before `tar` writes it,
+    // and an entry of a revision that the restore leaves out is checked as it streams past and
+    // written nowhere ([`stream::unpacked`]).
+    let selection = stream::Selection {
+        manifest: &manifest,
+        left_out: &left_out,
+        budget: room,
+    };
+    stream::unpacked(
+        reading.entries().map_err(unpacking)?,
+        directory.path(),
+        &selection,
+        unpacking,
+    )?;
 
     // The entries of the archive itself, beside the paths of its manifest: an entry that the
     // manifest does not list is unpacked all the same, so the refusals of the reserved names and of
     // the side files of a database read the staged state root too, before any staged database
     // opens.
-    unpacked_entries(directory.path(), &manifest, mac.is_some())?;
+    unpacked_entries(directory.path(), &manifest, (mac.is_some(), &left_out))?;
 
     let mut sealed = Vec::new();
-    for entry in &manifest.entries {
+    let omitted =
+        |path: &Path| names::revision_of(path).is_some_and(|revision| left_out.contains(&revision));
+    // An entry of a left-out revision was checked as it streamed past, and is not here.
+    for entry in manifest
+        .entries
+        .iter()
+        .filter(|entry| !omitted(&entry.path))
+    {
         let staged = directory.path().join(inside(&entry.path));
         // A plain file, not a link that points somewhere else.
         if staged.symlink_metadata().is_ok_and(|kind| !kind.is_file()) {
@@ -1248,6 +1292,7 @@ fn staged_at(
         checked,
         held_back,
         log_held_back: false,
+        left_out,
     })
 }
 
@@ -1519,6 +1564,7 @@ fn carried_paths(staged: &Staged, state_root: &Path) -> std::collections::BTreeS
         .manifest
         .entries
         .iter()
+        .filter(|entry| !staged.omitted(&entry.path))
         .map(|entry| state_root.join(&entry.path))
         .collect()
 }
@@ -1993,6 +2039,7 @@ impl Sweep {
                 .manifest
                 .entries
                 .iter()
+                .filter(|entry| !staged.omitted(&entry.path))
                 .map(|entry| entry.path.clone())
                 .collect(),
             root: state_root.to_path_buf(),
@@ -2992,6 +3039,9 @@ pub mod names;
 #[cfg(test)]
 mod names_tests;
 mod node_witness;
+mod stream;
+#[cfg(test)]
+mod stream_tests;
 pub use node_witness::{
     marked_node_witness, publish_restore, unfinished_archive, unfinished_fingerprint,
 };

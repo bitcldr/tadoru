@@ -28,7 +28,7 @@ use super::{
 pub(super) fn unpacked_entries(
     staging: &Path,
     manifest: &Manifest,
-    mac: bool,
+    (mac, left_out): (bool, &super::names::LeftOut),
 ) -> Result<(), StoreError> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     let refused = |name: &Path, why: &str| {
@@ -91,10 +91,15 @@ pub(super) fn unpacked_entries(
     let Some(state) = state else {
         return Ok(());
     };
+    // The entries of a revision that the restore leaves out are not written, so one in the stage is
+    // one that no listed entry put there.
     let listed: std::collections::BTreeSet<&Path> = manifest
         .entries
         .iter()
         .map(|entry| entry.path.as_path())
+        .filter(|path| {
+            super::names::revision_of(path).is_none_or(|revision| !left_out.contains(&revision))
+        })
         .collect();
     let holding: std::collections::BTreeSet<&Path> = listed
         .iter()

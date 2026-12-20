@@ -42,6 +42,10 @@ pub enum ArchiveCommand {
         /// archive carries is checked all the same.
         #[arg(long)]
         without_mac: bool,
+        /// Leave out each older revision of the archive whose names clash in case, so the restore
+        /// takes the rest. A rollback to such a revision is refused after the restore.
+        #[arg(long)]
+        leave_out_clashing_revisions: bool,
     },
 }
 
@@ -67,16 +71,23 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
             passphrase_file,
             yes,
             without_mac,
+            leave_out_clashing_revisions,
         } => restore_checking(
             roots,
             &archive,
             passphrase_file.as_deref(),
             yes,
             version,
-            match without_mac {
-                true => state::backup::WithoutMac::Accept,
-                false => state::backup::WithoutMac::Refuse,
-            },
+            (
+                match without_mac {
+                    true => state::backup::WithoutMac::Accept,
+                    false => state::backup::WithoutMac::Refuse,
+                },
+                match leave_out_clashing_revisions {
+                    true => state::backup::names::Leave::Clashing,
+                    false => state::backup::names::Leave::Refuse,
+                },
+            ),
             &mut std::io::stdout(),
         )
         .into(),

@@ -288,3 +288,70 @@ fn a_dry_run_over_two_blockers_prints_them_in_the_order_of_the_plan() {
     let (out, err) = streams(&dry, dir.path());
     assert_eq!((out, err), (lines(TWO_BLOCKED), vec![]));
 }
+
+/// The built binary takes `--leave-out-clashing-revisions`: `--help` names it, and a preview with
+/// it over an archive whose older revision holds two spellings of a directory names the revision
+/// that it leaves out, where the same preview with no flag refuses and names the flag. Break: the
+/// flag not passed from the command line to the restore.
+#[cfg(debug_assertions)]
+#[test]
+fn the_binary_takes_the_flag_that_leaves_out_a_clashing_revision() {
+    let help = std::process::Command::new(BINARY)
+        .args(["restore", "--help"])
+        .output()
+        .expect("the help runs");
+    let help = String::from_utf8_lossy(&help.stdout).into_owned();
+    assert!(help.contains("--leave-out-clashing-revisions"), "{help}");
+
+    let (dir, archive) = backed_up();
+    let crafted = dir.path().join("crafted.tar.gz");
+    state::backup::older_archive::rewritten(&archive, &crafted, None, |state, manifest| {
+        let entry = manifest.entries[0].clone();
+        for name in ["Notes/a.md", "notes/b.md"] {
+            let path = std::path::PathBuf::from(format!("generations/9/{name}"));
+            std::fs::create_dir_all(state.join(&path).parent().expect("a parent")).expect("a dir");
+            std::fs::write(state.join(&path), "a note\n").expect("a file");
+            let mut added = entry.clone();
+            added.path = path;
+            added.encrypted = false;
+            manifest.entries.push(added);
+        }
+    });
+    let path = crafted.to_str().expect("a path");
+    let refused = command(dir.path(), &["restore", path]);
+    assert!(!refused.status.success());
+    assert!(
+        said(&refused).contains("--leave-out-clashing-revisions"),
+        "{}",
+        said(&refused)
+    );
+    // The node's own copy of revision 9, which the restore removes since the archive leaves it out:
+    // a file that the archive does not hold, and one at a path of the left-out revision that it
+    // holds, which the archive does not carry for that.
+    let own = dir.path().join("state/generations/9");
+    std::fs::create_dir_all(own.join("Notes")).expect("a directory");
+    std::fs::write(own.join("server.toml"), "max_retries = 4\n").expect("a file");
+    std::fs::write(own.join("Notes/a.md"), "the node's note\n").expect("a file");
+    let previewed = command(
+        dir.path(),
+        &["restore", path, "--leave-out-clashing-revisions"],
+    );
+    let listed = String::from_utf8_lossy(&previewed.stdout).into_owned();
+    let deleted = listed
+        .split_once("this deletes")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    for file in [own.join("server.toml"), own.join("Notes/a.md")] {
+        assert!(
+            deleted.contains(&file.display().to_string()),
+            "the preview lists no removal of {} of the node's own revision 9: {listed}",
+            file.display()
+        );
+    }
+    assert!(previewed.status.success(), "{}", said(&previewed));
+    assert!(
+        said(&previewed).contains("revision 9 of this archive is left out"),
+        "{}",
+        said(&previewed)
+    );
+}

@@ -54,13 +54,14 @@ pub(super) fn restore_reporting(
         passphrase_file,
         yes,
         version,
-        refuse,
+        (refuse, state::backup::names::Leave::Refuse),
         report,
     )
 }
 
 /// [`restore_reporting`], where `without_mac` says whether a passphrase takes an archive that
-/// carries no MAC: `tadoru restore --without-mac`.
+/// carries no MAC, `tadoru restore --without-mac`, and `leave` whether the restore leaves out an
+/// older revision whose names clash in case, `--leave-out-clashing-revisions`.
 ///
 /// It runs its steps in order, each named for what it leaves done. A dry run stops at the dry run
 /// of the serial witness, and a run with `--yes` goes on to the mark, the files and the revision.
@@ -70,7 +71,7 @@ pub(super) fn restore_checking(
     passphrase_file: Option<&Path>,
     yes: bool,
     version: &str,
-    without_mac: state::backup::WithoutMac,
+    choices: (state::backup::WithoutMac, state::backup::names::Leave),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
@@ -79,7 +80,7 @@ pub(super) fn restore_checking(
         (archive, &claimed.pinned, yes),
         passphrase_file,
         version,
-        without_mac,
+        choices,
         report,
     )?;
     let (retry, line) = mark_checked(&claimed.pinned, &staged, roots)?;
@@ -461,7 +462,7 @@ fn staged_archive(
     (archive, pinned, yes): (&Path, &state::backup::PinnedRoot, bool),
     passphrase_file: Option<&Path>,
     version: &str,
-    without_mac: state::backup::WithoutMac,
+    choices: (state::backup::WithoutMac, state::backup::names::Leave),
     report: &mut dyn std::io::Write,
 ) -> Result<state::backup::Staged, String> {
     let passphrase = read_passphrase(passphrase_file)?;
@@ -492,7 +493,7 @@ fn staged_archive(
     // build gives on every volume, so where the mark of an earlier run stands it names the way out
     // of that run.
     let staged =
-        state::backup::stage_in(pinned, archive, version, passphrase.as_ref(), without_mac)
+        state::backup::stage_leaving_out(pinned, archive, version, passphrase.as_ref(), choices)
             .map_err(
                 |refused| match state::backup::names::unrestorable(&refused.error) {
                     true => {
@@ -504,6 +505,17 @@ fn staged_archive(
                     false => refused.error.to_string(),
                 },
             )?;
+    // Each older revision that the restore leaves out, before its mark and in its preview.
+    for revision in staged.left_out() {
+        reported(
+            report,
+            &format!(
+                "revision {revision} of this archive is left out, as \
+                 --leave-out-clashing-revisions asks: two of its names clash in case, so it is not \
+                 restored, and a rollback to it is refused after this restore"
+            ),
+        )?;
+    }
     #[cfg(test)]
     STAGE_IN_HOOK.with(|hook| {
         if let Some(run) = hook.borrow_mut().take() {

@@ -39,7 +39,7 @@ fn restored(
         passphrase,
         yes,
         "0.1.0",
-        without_mac,
+        (without_mac, state::backup::names::Leave::Refuse),
         &mut report,
     );
     (result, String::from_utf8(report).unwrap())

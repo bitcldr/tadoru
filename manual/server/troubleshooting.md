@@ -4371,7 +4371,8 @@ that a refusal wrote comes first.
 | `zone Z is frozen at serial H by its journal here, and the serial witness holds serial S ... too far past it` | Thaw the zone first with `tadoru zone thaw Z`, then restore. Where its journal holds a damaged frame after the freeze, the refusal names the cut, the statement of the freeze, a start and the thaw. Where `Z` runs here as a stub zone, or is not a zone of this server, no thaw, cut or statement takes its journal, and the refusal says so: restore an archive that does not hold `Z`, or start the server and make `Z` here as a primary zone first, after the deletion of the stub, which takes the journal back. Then stop the server and restore again: the refusal then names the way out of a primary |
 | `zone Z: revision N of this archive thaws the zone, and its journal here does not hold that thaw yet` | Start the server first, so that it appends the thaw, then restore |
 | `zone Z: revision N of this archive thaws the zone, and the journal of the zone here does not hold that thaw, and a start here cannot append it` | Restore an archive of a revision made after that thaw, or of one from before it. A machine that holds no journal of the zone, such as a new one, takes this archive |
-| `zone Z: revision N, which this restore puts back, thaws the zone`    | A restore of an older build stopped after its files. Keep the server stopped, and do not delete `restore-unfinished` by hand: a start would take the configuration files from before the restore as edits. A later build adds a way to finish it |
+| `zone Z: revision N, which this restore puts back, thaws the zone`    | A restore of an older build stopped after its files. Keep the server stopped, and do not delete `restore-unfinished` by hand: a start would take the configuration files from before the restore as edits. This build has no way to finish such a restore |
+| `... in two cases, and a volume that ignores case takes them for one` | Two names of the archive differ in ASCII case alone. In an older revision, restore with `--leave-out-clashing-revisions`, which leaves that revision out. In the revision that the archive restores, the refusal names its way out: another archive, or a build of the version that wrote it on a volume that tells case apart. At a backup, rename one of the two in the config root, and back up again |
 | `the journal of zone Z here does not say whether the zone is frozen`   | With the server stopped, cut or remake the journal where it does not read, state its freeze state with `tadoru zone journal settle-freeze Z`, and restore |
 
 The check of the frozen journals reads only where a witness stands after the restore. It holds a
@@ -4539,7 +4540,9 @@ one installation and part another. A server that runs on that mixture is worse t
 that does not start. The message names the mark it found.
 
 Run the same archive again to finish the job. A backup is refused for the same reason until
-it is finished. A start reads the mark again after it takes the lock of the state root, so a
+it is finished. A run of the same archive that this build refuses for a pair of names, a
+path or a pointer names the archive of the mark. Where a build of before an upgrade began that
+restore, finish it with that build, as [Backup and restore](backup.md#what-a-restore-does) says. A start reads the mark again after it takes the lock of the state root, so a
 restore that began a moment before the start is caught too.
 
 A run that finishes another run must open at least what that run opened. A first run with a

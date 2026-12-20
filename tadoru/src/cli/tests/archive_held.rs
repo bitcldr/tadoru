@@ -222,15 +222,25 @@ fn a_backup_reads_whole_the_installation_of_a_restore_before_its_share() {
 }
 
 /// A backup beside a running server with no `prune.lock` refuses before it reads anything, with
-/// the words of the missing file, and writes no archive. Break: a share that goes on with no hold.
+/// the words of the missing file: the manager never opens, and no archive is written. Break: a
+/// share that goes on with no hold, which the copy then refuses only after the reads.
 #[test]
 fn a_backup_beside_a_server_refuses_a_missing_lock_of_the_prune() {
     let (dir, roots, _claim) = running();
     std::fs::remove_file(roots.state.path.join(state::prune_lock::FILE)).unwrap();
+    let manager = Arc::new(AtomicBool::new(false));
+    set(&hooks::BEFORE_THE_MANAGER, {
+        let manager = Arc::clone(&manager);
+        move || manager.store(true, Ordering::SeqCst)
+    });
     let archive = dir.path().join("backup.tar.gz");
     let (backed, _) = backed_beside(&roots, &archive);
     let refused = backed.expect_err("no lock of the prune");
     assert!(refused.contains("is missing"), "{refused}");
+    assert!(
+        !manager.load(Ordering::SeqCst),
+        "the backup read the state root with no hold"
+    );
     assert!(!archive.exists());
 }
 

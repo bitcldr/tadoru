@@ -356,7 +356,7 @@ fn a_name_beside_the_state_root_is_refused() {
         assert_eq!(
             refusal(&error),
             format!(
-                "checking the archive: {top} is beside the state root in the archive, where a \
+                "checking the names of the archive: {top} is beside the state root in the archive, where a \
                  backup writes nothing but its manifest, so this archive is not one to unpack"
             ),
             "{name}"
