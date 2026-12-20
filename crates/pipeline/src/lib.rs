@@ -1996,7 +1996,7 @@ impl DnsService {
     /// The body of both entry points.
     ///
     /// A list of named steps. The timed resolution of a question stays here, and the branch of an
-    /// update, with its ask, is `DnsService::updated`. Each step before or after
+    /// update, with its ask and its forward, is `DnsService::updated`. Each step before or after
     /// them is synchronous. The TSIG step comes
     /// after the rate limit, and every later step reads the request without its TSIG record where
     /// it was signed.
@@ -2063,7 +2063,7 @@ impl DnsService {
             Ok(verdict) => verdict,
             Err(response) => return Streamed::Once(response),
         };
-        if let tsig::Verdict::Signed(signed) = &verdict {
+        if let tsig::Verdict::Signed { signed, .. } = &verdict {
             *signer = Some(Arc::clone(signed));
         }
         let (wire, query) = (query, verdict.request(query));

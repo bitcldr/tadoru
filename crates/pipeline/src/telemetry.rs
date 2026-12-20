@@ -25,7 +25,7 @@ pub const RESPONSES: &str = "dns_responses_total";
 pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
 
 /// Dynamic updates, one that did not read included, labelled by `result`: `applied`, `unchanged`,
-/// `refused` or `failed`.
+/// `refused`, `failed`, or `forwarded` for an update that a secondary sent on to a primary.
 ///
 /// The label says what the server did with the update, and the query log says what the client
 /// was told. An update that the applier applies after the deadline of its query counts `applied`
@@ -33,6 +33,13 @@ pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
 /// applier answered it, or `failed`. An update that the rate limit stops counts in
 /// `dns_rate_limited_total` alone, because the limit answers before anything reads the message.
 pub const UPDATES: &str = "dns_updates_total";
+
+/// The forwards of signed updates by a secondary, each once, by `outcome`: `answered` where a
+/// primary gave the answer, `unknown` where the update may have reached a primary and no answer
+/// came, `unsent` where nothing went out, `full` past the cap of the forwards in flight,
+/// `duplicate` for a resend of a client whose update is in flight, which gets no answer, and
+/// `looped` for another copy of an update in flight.
+pub const UPDATE_FORWARDS: &str = "dns_update_forwards_total";
 
 /// Packets we cannot read, which get no answer, and updates that do not read, which get the
 /// header alone. Labelled by transport.
@@ -185,8 +192,9 @@ pub const NOTIFY_RECEIVED: &str = "dns_notify_received_total";
 
 /// Requests with a TSIG record, each once, by `outcome`: `valid` where every check passed, the
 /// word of the check that refused it (`malformed`, `badkey`, `badsig`, `badtime`, `badtrunc`), the
-/// word of the replay book (`replayed`, `book_full`), or `dropped` for a refusal over UDP that came
-/// out longer than its request.
+/// word of the replay book (`replayed`, `book_full`), `dropped` for a refusal over UDP that came
+/// out longer than its request, or `forwarded` for an update of a key that this server does not
+/// hold, which a secondary sent on to a primary.
 pub const TSIG_REQUESTS: &str = "dns_tsig_requests_total";
 
 /// The TSIG keys that the key set holds, set at each publish of the set.
@@ -479,6 +487,7 @@ mod tests {
         RESPONSES,
         QUERY_DURATION,
         UPDATES,
+        UPDATE_FORWARDS,
         MALFORMED,
         TRUNCATED,
         PADDED,
@@ -554,6 +563,7 @@ mod tests {
         QUERIES,
         RESPONSES,
         UPDATES,
+        UPDATE_FORWARDS,
         MALFORMED,
         TRUNCATED,
         PADDED,

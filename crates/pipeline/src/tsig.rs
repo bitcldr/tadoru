@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use dns_proto::{Header, Message, Opcode, ProtoError, RecordType};
+use dns_proto::{Header, Message, Name, Opcode, ProtoError, RecordType};
 use metrics::{counter, gauge};
 use tadoru_core::TsigKeys;
 use tadoru_core::tsig::{Judged, Replays, Signed, StreamSigner, TsigRefusal, judge};
@@ -71,19 +71,28 @@ pub(crate) enum Verdict {
     /// No TSIG record: the request goes on as it came.
     Unsigned,
     /// Every check passed. The request goes on as [`Signed::request`], and the context carries the
-    /// same signer.
-    Signed(Arc<Signed>),
+    /// same signer. `keys` is the key set that the step read, which the forward of an update reads
+    /// too, so a set published after the step does not reach a request in flight.
+    Signed {
+        signed: Arc<Signed>,
+        keys: Arc<TsigKeys>,
+        /// What the gates of a forward made of a held update: a forward, with its place in the
+        /// book of admissions until the path of an update admits it or lets it go, or no forward.
+        /// Boxed, so the future of the query stays small.
+        decided: Option<Box<update::forward::Decided>>,
+    },
     /// A NOTIFY that a check refused, for the rules of the NOTIFY path. Boxed, so a request that
     /// carries none keeps the future of the query small.
     Refused(Box<TsigRefusal>),
     /// An update signed by a key that this server does not hold, for the path of an update, which
-    /// answers `refusal`, the BADKEY of the step.
+    /// forwards it or answers `refusal`, the BADKEY of today.
     Foreign(Box<Foreign>),
 }
 
-/// An update of a key that the set does not hold: the BADKEY that answers it, and the key set
-/// that the step read.
+/// An update of a key that the set does not hold: the name that it claims, the BADKEY that answers
+/// it where it does not forward, and the key set that the step read.
 pub(crate) struct Foreign {
+    pub(crate) claimed: Name<'static>,
     pub(crate) refusal: TsigRefusal,
     pub(crate) keys: Arc<TsigKeys>,
 }
@@ -93,7 +102,7 @@ impl Verdict {
     /// was signed, and as it came otherwise.
     pub(crate) fn request<'q>(&'q self, query: &'q [u8]) -> &'q [u8] {
         match self {
-            Self::Signed(signed) => signed.request(),
+            Self::Signed { signed, .. } => signed.request(),
             Self::Unsigned | Self::Refused(_) | Self::Foreign(_) => query,
         }
     }
@@ -125,7 +134,43 @@ impl DnsService {
     ) -> Result<Verdict, Response> {
         let state = &self.inner.tsig;
         let keys = state.keys.load_full();
+        // The check of a signed update and its place in the book of admissions of the forwards
+        // are one step under the lock of that book. So a replay that the book of replays refuses
+        // meets the request that passed from the moment the book of replays took it: a resend
+        // of its client gets no answer, and a copy from another client a signed SERVFAIL. Only
+        // the check of a replay reads that book. The gates of a held update run before the lock,
+        // and the counts come after it.
+        let forwards = &self.inner.forwards;
+        let entry = update::is_update(query)
+            .then(|| forwards.entry_of_signed(query, ctx))
+            .flatten();
+        let gate = entry.as_ref().and_then(|entry| {
+            update::forward::gate_of_held(forwards, query, &keys, (ctx, policy), entry.clone())
+        });
+        #[cfg(test)]
+        forwards
+            .holds
+            .hold(update::forward::hooks::Point::BeforeJudge, query);
+        let mut step = entry.as_ref().map(|_| forwards.step());
         let judged = judge(query, &keys, &state.replays, ctx.transport(), unix_now());
+        #[cfg(test)]
+        forwards
+            .holds
+            .hold(update::forward::hooks::Point::InStep, query);
+        // In the same step: the place of an update that passed and can forward, or what a replay
+        // meets. An update that cannot forward takes no place, so a replay of it gets the BADTIME
+        // of the book of replays.
+        let (decided, met) = match (&judged, step.as_mut(), entry.as_ref()) {
+            (Judged::Signed(_), Some(step), _) => (
+                gate.map(|gate| Box::new(update::forward::Decided::new(step, gate))),
+                None,
+            ),
+            (Judged::Refused(refusal), Some(step), Some(entry)) if refusal.word() == REPLAYED => {
+                (None, Some(step.replay_met(entry)))
+            }
+            _ => (None, None),
+        };
+        drop(step);
         let refusal = match judged {
             Judged::Unsigned => return Ok(Verdict::Unsigned),
             Judged::Response => {
@@ -141,12 +186,32 @@ impl DnsService {
                 count(VALID);
                 let signed = Arc::new(signed);
                 ctx.set_signed(Arc::clone(&signed));
-                return Ok(Verdict::Signed(signed));
+                return Ok(Verdict::Signed {
+                    signed,
+                    keys,
+                    decided,
+                });
+            }
+            // A copy of a held update meets the replay book, which refuses it with a signed
+            // BADTIME. A resend of a client whose first copy is still in its admission or on its
+            // way to a primary gets no answer at all, since the first can still apply. A copy from
+            // another client of an update in flight gets a signed SERVFAIL, as a copy at the
+            // admission does.
+            Judged::Refused(refusal) if refusal.word() == REPLAYED => {
+                match met.map(update::book::counted) {
+                    Some(update::book::Met::Resend) => {
+                        count(REPLAYED);
+                        return Err(Response::Drop);
+                    }
+                    Some(update::book::Met::Copy) => refusal.looped(),
+                    Some(update::book::Met::Nothing) | None => refusal,
+                }
             }
             Judged::Refused(refusal) => refusal,
-            // The path of an update answers this BADKEY.
+            // The path of an update forwards it, or answers this BADKEY.
             Judged::Foreign(foreign) if update::is_update(query) => {
                 return Ok(Verdict::Foreign(Box::new(Foreign {
+                    claimed: foreign.name().clone(),
                     refusal: foreign.into_refusal(),
                     keys,
                 })));
@@ -371,11 +436,20 @@ impl Drop for FixedNow {
 /// The outcome of a request that passed every check.
 const VALID: &str = "valid";
 
+/// The word of a refusal of the replay book.
+const REPLAYED: &str = "replayed";
+
+/// The outcome of a foreign update that went to a primary.
+pub(crate) const FORWARDED: &str = "forwarded";
+
+/// The outcome of a key that the set does not hold.
+pub(crate) const BADKEY: &str = "badkey";
+
 /// The outcome of a refusal over UDP that came out longer than its request.
 const DROPPED: &str = "dropped";
 
 /// One count of a request with a TSIG record.
-fn count(outcome: &'static str) {
+pub(crate) fn count(outcome: &'static str) {
     counter!(telemetry::TSIG_REQUESTS, "outcome" => outcome).increment(1);
 }
 

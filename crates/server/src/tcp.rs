@@ -415,8 +415,9 @@ impl Admission {
 pub(crate) struct Relayed {
     /// The transport read a PROXY header from the peer.
     pub(crate) proxy_header: bool,
-    /// The client the header named, or `None` without a header and for `Header::Local`.
-    pub(crate) client_address: Option<std::net::IpAddr>,
+    /// The client the header named, with its port, or `None` without a header and for
+    /// `Header::Local`.
+    pub(crate) client_address: Option<std::net::SocketAddr>,
 }
 
 /// How long a load balancer has to send its PROXY header: the 10 seconds of the TLS handshake, which
@@ -559,7 +560,7 @@ pub(crate) async fn relay<S: AsyncRead + Unpin>(
             }
             Some(Relayed {
                 proxy_header: true,
-                client_address: Some(source.ip()),
+                client_address: Some(source),
             })
         }
     }
@@ -1105,11 +1106,11 @@ async fn answer_query(task: QueryTask) {
     }
     // The reader refused a source that no client rule can name, so this holds. A dropped
     // slot is silence.
-    if let Some(address) = relayed.client_address {
-        let Some(claimed) = context.with_client_address(address) else {
+    if let Some(source) = relayed.client_address {
+        let Some(claimed) = context.with_client_address(source.ip()) else {
             return;
         };
-        context = claimed;
+        context = claimed.with_client_port(source.port());
     }
 
     let mut answer = Vec::with_capacity(512);

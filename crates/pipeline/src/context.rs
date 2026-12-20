@@ -75,6 +75,8 @@ pub struct QueryContext {
     /// `None` where nobody claimed one, and then `client` is the client. Only
     /// [`QueryContext::with_client_address`] sets it, so it is in its clean form.
     client_address: Option<IpAddr>,
+    /// The port of the client behind a trusted proxy, where its header named one.
+    client_port: Option<u16>,
     /// The claims the transport acted on, so that `handle` can check them against the policy that
     /// admits this query.
     relays: Relays,
@@ -144,6 +146,7 @@ impl QueryContext {
             max_udp_payload,
             received_at: Instant::now(),
             client_address: None,
+            client_port: None,
             relays,
             gate: None,
             signed: None,
@@ -193,6 +196,13 @@ impl QueryContext {
         }
         self.client_address = Some(address);
         Some(self)
+    }
+
+    /// The same, with the port of the client that a trusted proxy named with its address.
+    #[must_use]
+    pub const fn with_client_port(mut self, port: u16) -> Self {
+        self.client_port = Some(port);
+        self
     }
 
     /// The same, received at `at`, for a test of the time a query took.
@@ -293,6 +303,16 @@ impl QueryContext {
     #[must_use]
     pub const fn client_address(&self) -> Option<IpAddr> {
         self.client_address
+    }
+
+    /// The endpoint of the client, from one source: the address and port that a trusted proxy
+    /// named, with port 0 where it named no port, or else the peer as its socket gave it, with
+    /// its scope.
+    pub(crate) fn client_endpoint(&self) -> SocketAddr {
+        match self.client_address {
+            Some(address) => SocketAddr::new(address, self.client_port.unwrap_or(0)),
+            None => self.client.socket(),
+        }
     }
 
     /// The claims the transport acted on.

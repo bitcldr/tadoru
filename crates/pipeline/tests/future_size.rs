@@ -4,8 +4,9 @@
 //! `DnsService::handle` until the query is answered. Everything the future keeps across an await
 //! is in its size, so a plain query reserves, and zeroes, the room that the rare arms need. The
 //! chase of a name across routes is boxed, so it costs its room only when it runs. An update waits
-//! inline: boxing it gained nothing. A zone transfer has no await here: it comes back as a
-//! stream. This test measures the future and fails above `BUDGET`, so a
+//! inline for the applier: boxing it gained nothing. The forward of an update is boxed. A zone
+//! transfer has no await here: it comes back as a stream. This test measures the future and fails
+//! above `BUDGET`, so a
 //! large local kept across an await in the common path shows up here before it shows up as memory
 //! of a busy server.
 //!
@@ -18,9 +19,9 @@ use std::net::SocketAddr;
 
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Transport};
 
-/// The bytes that each future may take. `handle` and `handle_stream` measure 3,416 bytes each, with
-/// the TSIG step, the slot of the signer of a signed answer and the `Arc` of the TLS session of a
-/// context, the same in a test build and a release build. Inline, the session made them 3,488. Before the boxes they measured 6,928 and 6,920. The budget is about 2 percent
+/// The bytes that each future may take. `handle` and `handle_stream` measure 3,432 bytes each, with
+/// the TSIG step, the slot of the signer of a signed answer, the `Arc` of the TLS session of a
+/// context and the box of the forward of an update, the same in a test build and a release build. Inline, the session made them 3,488. Before the boxes they measured 6,928 and 6,920. The budget is about 2 percent
 /// above the measure: room for a field, and none for a value of a kilobyte kept across an await. A change that lowers the size lowers this number in the same
 /// commit.
 const BUDGET: usize = 3_472;

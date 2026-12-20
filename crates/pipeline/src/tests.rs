@@ -4,6 +4,8 @@ mod bare_denial;
 #[cfg(debug_assertions)]
 mod declared_network;
 mod fallback;
+/// The forward of a signed update by a secondary to its primaries.
+mod forward_updates;
 /// What a client's read of the cache counts, claims and marks.
 mod lookup_counts;
 mod memory;

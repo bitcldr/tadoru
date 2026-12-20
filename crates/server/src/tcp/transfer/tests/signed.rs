@@ -385,7 +385,7 @@ async fn a_signed_axfr_through_a_relay_charges_the_client_it_names() {
         plain(crate::tcp::Waits::DEFAULT),
         Relayed {
             proxy_header: true,
-            client_address: Some(claimed),
+            client_address: Some(std::net::SocketAddr::new(claimed, 4000)),
         },
     ));
     let (query, asked) = signing(asked(0x6501, RecordType::AXFR));

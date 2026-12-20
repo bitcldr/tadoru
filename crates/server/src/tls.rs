@@ -419,7 +419,9 @@ pub(crate) async fn serve_handshake<S>(
     };
     // The sessions of a relayed connection count against the client the header named, so the
     // clients behind one load balancer do not share the quota of its address.
-    let holder = relayed.client_address.unwrap_or(client.ip());
+    let holder = relayed
+        .client_address
+        .map_or(client.ip(), |source| source.ip());
     let Some(handshaken) =
         accept_tls(stream, &certificate, &challenges, client, holder, deadline).await
     else {

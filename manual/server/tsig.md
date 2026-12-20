@@ -93,7 +93,7 @@ the key in the key file are apart.
 | `key` of `[[update.allow]]`                      | An update signed by the key is allowed                      | [Updates](configuration.md#updates-updateallow)                    |
 | `notify_key`, `zones.notify_key`                 | The key signs each NOTIFY that the zone sends               | [NOTIFY](configuration.md#notify-notify)                           |
 | `primary_key`                                    | The key signs the checks and the transfers of a secondary, and each NOTIFY that it takes | [The TSIG key of the primaries](configuration.md#the-tsig-key-of-the-primaries) |
-| `key` of `[[update.forward]]`                    | This build reads and checks the rule, and forwards nothing | [Forwarding updates](configuration.md#forwarding-updates-updateforward) |
+| `key` of `[[update.forward]]`                    | A secondary forwards an update signed by the key to its primaries: signed again by `primary_key` where the server holds the key, and as it came where it does not | [Forwarding updates](configuration.md#forwarding-updates-updateforward) |
 
 Three rules hold for each of them:
 
@@ -142,6 +142,10 @@ The checks run in this order, and the first that fails gives the answer:
 | An AXFR, an IXFR off UDP or an update that came before, inside its window    | NOTAUTH, BADTIME   | Yes    |
 | Such a request, while the book of replays is full                            | SERVFAIL           | Yes    |
 | The MAC is shorter than the MAC of the key                                   | NOTAUTH, BADTRUNC  | Yes    |
+
+An update of a secondary that a rule of `[[update.forward]]` forwards gets the answer of the
+primary in place of BADKEY, where the server does not hold its key. The primary checks the key,
+and the client checks the answer ([Forwarding updates](configuration.md#forwarding-updates-updateforward)).
 
 An unsigned refusal carries the TSIG record of the request with the error and no MAC. Over UDP, an
 unsigned refusal that comes out longer than its request gets no answer. A NOTIFY over UDP gets no

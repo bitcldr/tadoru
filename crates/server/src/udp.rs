@@ -394,7 +394,7 @@ fn unwrap_relay<'a>(
             };
             counter!(telemetry::PROXY_HEADERS, "version" => version).increment(1);
             let client_address = match header {
-                crate::proxy::Header::Proxied { source, .. } => Some(source.ip()),
+                crate::proxy::Header::Proxied { source, .. } => Some(source),
                 crate::proxy::Header::Local => None,
             };
             let relayed = crate::tcp::Relayed {
@@ -539,12 +539,12 @@ async fn worker(
             },
         );
         // The reader refused a source that no client rule can name, so this holds.
-        if let Some(address) = relayed.client_address {
-            let Some(claimed) = context.with_client_address(address) else {
+        if let Some(source) = relayed.client_address {
+            let Some(claimed) = context.with_client_address(source.ip()) else {
                 counters.proxy_header.increment(1);
                 continue;
             };
-            context = claimed;
+            context = claimed.with_client_port(source.port());
         }
 
         // The query is copied because the task outlives this iteration and the

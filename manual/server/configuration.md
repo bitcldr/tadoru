@@ -3526,18 +3526,67 @@ section 6). Each `[[update.forward]]` is one rule: the networks a client comes f
 that sign its updates, or both. Every condition of a rule must match, and one rule that matches is
 enough. An unsigned update never forwards.
 
-This release reads and checks the rules, and does not forward yet. Until a later release forwards,
-each update of a secondary keeps its answer. A sender inside the `query_from` of the zone gets
+An update that no rule forwards keeps its answer. A sender inside the `query_from` of the zone gets
 REFUSED for the apex, with Extended DNS Error 18 over TCP or an encrypted transport and with no
 such code over UDP, and NOTAUTH for a name below the apex. A sender outside `query_from` gets a
 plain REFUSED, at the apex and below it. The answer is signed where a key of this server signed
 the update. An update signed by a key that this server does not hold gets BADKEY.
+
+An update forwards only where it names the apex of the zone, comes from inside `query_from`, and a
+rule lets it through. It goes to the primaries in their order, over UDP where the client used UDP
+and over TCP otherwise. A client over DNS over TLS or DNS over QUIC is forwarded over plain TCP,
+so the encryption ends at the secondary, and TSIG signs the hop to the primary. An update over DNS
+over HTTPS never forwards. An update of a key that this server does not hold never forwards over
+UDP at a listener with a global address, or behind a PROXY header over UDP, because its source can
+be forged there.
+
+- The next primary gets the update only where none of it reached the one before: a primary with no
+  source address of its family, a UDP socket that did not bind or connect or whose first send
+  failed, or a TCP connection that was refused or did not open within `upstream_timeout_ms`. ICMP,
+  silence and a reset do not move the update on.
+- Over TCP, a write that fails or a connection that the primary closes ends the forward at once
+  with SERVFAIL. The update can have reached the primary. In every other case the server waits on
+  that primary until the deadline of the query. The server reads the clock before each send and
+  each write, so no resend and no further write goes after the deadline.
+- Over UDP the same datagram goes again to the same primary after each `upstream_timeout_ms` with no
+  answer. Once a reply of the exchange comes, even one that fails its check, nothing more goes out,
+  and the server waits for a valid reply until the deadline.
+- No answer within the deadline of the query is SERVFAIL. The update can still have applied at the
+  primary. A primary with no book of replays can apply a resend twice. A client that sends the same
+  update again, from the same endpoint, signed by the same key, with the same ID, while its first
+  copy is on its way, gets no answer to the copy. The endpoint is the address and port of the
+  client, with the scope of an address of a link. Behind a trusted proxy, it is the address and
+  port that the PROXY header names.
+- The answer to an update of a key that this server holds is signed by that key, with the code of
+  the primary. The answer to an update of a key that this server does not hold is the answer of the
+  primary, which the client checks. A SERVFAIL of this server to such an update is not signed, so a
+  client that checks TSIG drops it and waits until its own time runs out. BIND 9 as the primary
+  signs its answer with the ID of the forward as its Original ID. A client that wants the ID of its
+  own request there refuses such an answer. A Tadoru server as a client is one of them.
+- At most 64 forwards wait at once. Another one gets SERVFAIL, or BADKEY for a key that this server
+  does not hold. A primary that is a listener of this server gets nothing. The server compares the
+  address, the port and the protocol of the socket, so a listener of DNS over TLS counts for TCP,
+  and one of DNS over QUIC for UDP. A listener on a device binds its address of a link with no
+  scope, so it counts for every scope of that address. The server reads its listeners again before
+  each send and each write. The primaries must not form a loop: two secondaries that forward to
+  each other can keep an update going between them.
+- One send can still go in a short window. Where the deadline passes while the server reads its
+  listeners, or a reload makes the primary a listener of this server right after that read, the
+  send or write that the read let through goes. It is one datagram or one write at most: the next
+  read lets no second send, resend or write go.
+- Two clients that send the same update at once have it forwarded once. The second gets SERVFAIL,
+  signed, or BADKEY for a key that this server does not hold, and counts as `looped`. So does the
+  same signed message from another endpoint. Two clients behind one address are two clients where
+  their ports or their keys differ.
+- `dns_update_forwards_total` counts each forward by its outcome
+  ([Observability](observability.md)).
 
 ```toml
 # zones/corp-example/zone.toml
 name = "corp.example"
 kind = "secondary"
 primaries = ["10.0.0.53"]
+primary_key = "xfr.corp.example"    # signs the forward of an update of a key of this server
 
 [[update.forward]]
 from = ["10.0.1.0/24"]             # DHCP servers with keys of their own, which the primary holds
@@ -3559,7 +3608,8 @@ key = ["admin.corp.example"]       # a key of this server, from any address
   and its `from` where it has one. It goes to the primary signed by the key of the primaries in
   place of the key of the client. So the primary sees every such client as one, and its policy for
   that key is the policy of all of them. The revision warns of each such key. Give each client that
-  needs its own policy on the primary a key that this server does not hold.
+  needs its own policy on the primary a key that this server does not hold. A zone
+  with no `primary_key` forwards no such update, which gets the REFUSED of a secondary.
 - A rule of `key` alone whose key the server does not hold forwards nobody, and the revision warns.
 - A refusal names its place, such as `update.forward[1].key[0]`. A rule with neither `from` nor
   `key`, `from = []` and `key = []` are refused. `forward = []` under `[update]` names no rule.

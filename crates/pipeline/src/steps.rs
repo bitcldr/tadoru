@@ -1,8 +1,8 @@
 //! The named steps of `DnsService::answer` and of `DnsService::decide`.
 //!
 //! The methods come first, in the order `answer` calls them, and then the free steps and their
-//! types. Each step is synchronous: the timed resolution stays in `answer`, and the ask of an
-//! update in `update::forward`. A tracing event here names the target `pipeline`, the target it had in `lib.rs`.
+//! types. Each step is synchronous: the timed resolution stays in `answer`, and the ask and the
+//! forward of an update in `update::forward`. A tracing event here names the target `pipeline`, the target it had in `lib.rs`.
 
 use std::sync::Arc;
 use std::time::Instant;

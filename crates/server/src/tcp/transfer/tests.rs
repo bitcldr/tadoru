@@ -1613,7 +1613,7 @@ fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
                     plain(crate::tcp::Waits::DEFAULT),
                     Relayed {
                         proxy_header: true,
-                        client_address: Some(claimed),
+                        client_address: Some(std::net::SocketAddr::new(claimed, 4000)),
                     },
                 ));
                 let (mut reading, writing) = tokio::io::split(client);

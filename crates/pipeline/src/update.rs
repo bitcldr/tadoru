@@ -45,8 +45,10 @@ pub enum UpdateResult {
     /// the zones.
     Refused,
     /// The update could not be applied: a stopped or unsettled zone, a journal that cannot be
-    /// written, a full queue or a deadline.
+    /// written, a full queue or a deadline. A forward that sent nothing counts here too.
     Failed,
+    /// A secondary sent the update on to a primary, whatever came back.
+    Forwarded,
 }
 
 impl UpdateResult {
@@ -57,6 +59,7 @@ impl UpdateResult {
             Self::Unchanged => "unchanged",
             Self::Refused => "refused",
             Self::Failed => "failed",
+            Self::Forwarded => "forwarded",
         }
     }
 }
@@ -83,7 +86,7 @@ pub enum UpdateExtended {
 
 impl UpdateAnswer {
     /// The SERVFAIL of an update that got no answer from the applier.
-    const fn failed() -> Self {
+    pub(crate) const fn failed() -> Self {
         Self {
             rcode: Rcode::SERVFAIL,
             result: UpdateResult::Failed,
@@ -230,9 +233,20 @@ impl Pending {
         }
     }
 
+    /// What the row of a forward of `update` holds before its answer: the row of
+    /// [`Pending::new`] with the source `forwarded`.
+    pub(crate) fn forwarded(
+        log: Option<query_log::QueryLog>,
+        update: &Update<'_>,
+        ctx: &crate::QueryContext,
+        settings: &crate::Settings,
+    ) -> Self {
+        Self::of(log, update, ctx, settings, query_log::Source::Forwarded)
+    }
+
     /// Count the update, and write its row, with the answer that it came to: each where it is
     /// still to be done.
-    fn record(self, answer: UpdateAnswer) {
+    pub(crate) fn record(self, answer: UpdateAnswer) {
         if self.count {
             counter!(crate::telemetry::UPDATES, "result" => answer.result.label()).increment(1);
         }
@@ -242,7 +256,7 @@ impl Pending {
     }
 
     /// The row of the arrival, where it is still to be written, for the query path to write.
-    fn into_row(self) -> Option<query_log::QueryRow> {
+    pub(crate) fn into_row(self) -> Option<query_log::QueryRow> {
         self.row.map(|(_, row)| row)
     }
 }
