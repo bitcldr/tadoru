@@ -43,6 +43,7 @@ fn staged_into(target: &Path, archive: &Path, what: &What) -> Result<Staged, Sto
         what.passphrase.as_ref(),
         WithoutMac::Refuse,
     )
+    .map_err(|refused| refused.error)
 }
 
 /// The files below `folder`, by their paths from it, with no link followed.

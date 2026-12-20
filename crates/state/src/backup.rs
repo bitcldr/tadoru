@@ -219,9 +219,11 @@ const SECRET_DIRECTORY_MODE: u32 = 0o700;
 
 /// Whether this path is inside a directory of secrets, one of [`SECRET_DIRECTORIES`].
 fn in_secret_directory(path: &Path) -> bool {
-    let folded = folded(path);
-    let first = folded.split('/').next().unwrap_or_default();
-    SECRET_DIRECTORIES.contains(&first)
+    let raw = path.as_os_str().as_encoded_bytes();
+    let first = raw.split(|byte| *byte == b'/').next().unwrap_or_default();
+    SECRET_DIRECTORIES
+        .iter()
+        .any(|directory| directory.as_bytes().eq_ignore_ascii_case(first))
 }
 
 /// Whether this path is one of the SQLite databases. No database opens under `generations/`, whose
@@ -792,6 +794,21 @@ fn head_of(archive: &Path) -> Result<Head, StoreError> {
     Head::read(flate2::read::GzDecoder::new(file))
 }
 
+/// A refusal of [`stage_in`], with the fingerprint of the manifest that the stage read, where it
+/// read one: the words of a refusal under the mark of a restore tell the archive of that mark from
+/// another by it, with no second read of the archive.
+#[derive(Debug)]
+pub struct StageRefused {
+    pub error: StoreError,
+    pub fingerprint: Option<String>,
+}
+
+impl std::fmt::Display for StageRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(formatter)
+    }
+}
+
 /// What a staged restore holds, before anything is put in place.
 #[derive(Debug)]
 pub struct Staged {
@@ -921,7 +938,7 @@ pub fn stage_with(
     passphrase: Option<&tadoru_core::Secret>,
     without_mac: WithoutMac,
 ) -> Result<Staged, StoreError> {
-    staged_at(None, archive, version, passphrase, without_mac)
+    staged_at(None, archive, version, passphrase, (without_mac, &mut None))
 }
 
 /// [`stage_with`] for a restore into `root`: in a folder of the state root, which must be a safe
@@ -932,8 +949,19 @@ pub fn stage_in(
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
     without_mac: WithoutMac,
-) -> Result<Staged, StoreError> {
-    staged_at(Some(root), archive, version, passphrase, without_mac)
+) -> Result<Staged, StageRefused> {
+    let mut read = None;
+    staged_at(
+        Some(root),
+        archive,
+        version,
+        passphrase,
+        (without_mac, &mut read),
+    )
+    .map_err(|error| StageRefused {
+        error,
+        fingerprint: read,
+    })
 }
 
 /// The stage of [`stage_with`], in the state root `root` where one is given, else in `TMPDIR`.
@@ -942,9 +970,10 @@ fn staged_at(
     archive: &Path,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
-    without_mac: WithoutMac,
+    (without_mac, read): (WithoutMac, &mut Option<String>),
 ) -> Result<Staged, StoreError> {
     let head = head_of(archive)?;
+    *read = Some(fingerprint(&head.manifest));
     let manifest_bytes = u64::try_from(head.text.len()).unwrap_or(u64::MAX);
 
     // A backup from a newer server is refused, the same way a newer schema is: an
@@ -998,6 +1027,14 @@ fn staged_at(
         _ => (None, Checked::NoMac),
     };
     let Head { manifest, mac, .. } = head;
+
+    // Every path in the manifest, checked before it is joined onto anything and before the staging
+    // folder is made: a manifest is a file somebody can write, and `../../etc/thing` joined onto
+    // the state root writes outside it. The archive's own entries go through `tar`, which checks
+    // its own names; this is the second mapping, which does not. Found by review, and it was the
+    // worst defect in this file. The names of an archive that a volume that ignores case takes
+    // for one entry refuse here too, so such an archive changes nothing past the claim.
+    let _left_out = names::checked(&manifest, names::Leave::Refuse)?;
 
     // An archive unpacks to no more than it says it holds. Compressed bytes say nothing
     // about how many come out: a kilobyte of zeros is a gigabyte of zeros, and without a
@@ -1085,49 +1122,6 @@ fn staged_at(
             ));
         }
         entry.unpack_in(directory.path()).map_err(unpacking)?;
-    }
-
-    // Every path in the manifest, checked before it is joined onto anything. A
-    // manifest is a file somebody can write, and `../../etc/thing` joined onto the
-    // state root writes outside it. The archive's own entries go through `tar`, which
-    // checks its own names; this is the second mapping, which does not. Found by
-    // review, and it was the worst defect in this file.
-    let mut seen = std::collections::BTreeSet::new();
-    for entry in &manifest.entries {
-        // The parts of the state file that a backup of this build writes, and no file of the
-        // accounts, of the ledger or of the part of the query log of an older build. First, so the
-        // file of an older build under the tree of the query log is refused with those words.
-        written_part(&entry.path)?;
-        check_path(&entry.path)?;
-        // The flag says how the file is held in the archive, and the layout says which files are
-        // secrets. A secret marked as plain would be restored as it stands, and a plain file marked
-        // as sealed would stay in the archive. The part `auth` is either, by whether the backup had
-        // a passphrase. Review found the mode of a restored secret taken from the flag.
-        let secret = in_secret_directory(&entry.path);
-        if entry.encrypted != secret && entry.path != accounts_entry() {
-            let (said, is) = match secret {
-                true => ("plain", "a secret"),
-                false => ("encrypted", "no secret"),
-            };
-            return Err(StoreError::failed(
-                "checking the archive",
-                &Message(format!(
-                    "{} is {is} by the layout of a state root, and the manifest says it is \
-                     {said}, so the archive is not one that a backup writes",
-                    entry.path.display()
-                )),
-            ));
-        }
-        if !seen.insert(folded(&entry.path)) {
-            return Err(StoreError::failed(
-                "checking the archive",
-                &Message(format!(
-                    "{} is in the manifest twice, so what it holds depends on the \
-                     order it is read in",
-                    entry.path.display()
-                )),
-            ));
-        }
     }
 
     // The entries of the archive itself, beside the paths of its manifest: an entry that the
@@ -2182,8 +2176,12 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
             "names `.` or an empty part in its path, which no backup writes",
         ));
     }
-    let first = folded(path);
-    let first = first.split('/').next().unwrap_or_default();
+    // The first part folded to lowercase, in a buffer on the stack: no check of an entry copies its
+    // path. The part is ASCII, by the check above. A part longer than the buffer keeps its first
+    // bytes, which is enough: each name of the checks below is shorter, and is compared whole or
+    // as a prefix.
+    let mut buffer = [0u8; FIRST_PART_BYTES];
+    let first = folded_first(first_raw, &mut buffer);
 
     // A first part that only a node writes, which no archive holds ([`reserved`]), and any path
     // below the name of the old query log, which an archive holds as one file at most.
@@ -2253,11 +2251,14 @@ const OUTSIDE_ASCII_REFUSAL: &str =
 /// Whether `name`, one part of a path, is the name of a side file of a database, in any case: a
 /// name that ends with `.sqlite` and one of [`SIDE_FILES`].
 fn side_file(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    SIDE_FILES.iter().any(|side| {
-        name.strip_suffix(side)
-            .is_some_and(|database| database.ends_with(".sqlite"))
-    })
+    let ends = |bytes: &[u8], end: &str| {
+        bytes.len() >= end.len()
+            && bytes[bytes.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+    };
+    let name = name.as_bytes();
+    SIDE_FILES
+        .iter()
+        .any(|side| ends(name, side) && ends(&name[..name.len() - side.len()], ".sqlite"))
 }
 
 /// Why `first`, the first part of a path in an archive folded to lowercase, names a file or a
@@ -2358,154 +2359,6 @@ fn reserved(first: &str) -> Option<&'static str> {
 /// The directory of the log files of a node, at the root of the state root.
 const LOGS: &str = "logs";
 
-/// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
-/// staged database opens:
-///
-/// - at the top of `staging`, any name but `manifest.json`, a regular file, `manifest.mac`, a
-///   regular file where `mac` says that the head held one, and `state`, a directory that is no
-///   link. The restore makes the scratch stores of the serial witness beside `state`, so a planted
-///   directory there would hold a side file of one;
-/// - in `state`, walked through directory handles that follow no link: a first part under a name
-///   that [`reserved`] gives; outside `generations/`, a name outside ASCII or the name of a side
-///   file of a database; any link, which would take the checks and the opens of a file that the
-///   manifest lists to another place, under any spelling on a volume that ignores case; and any
-///   entry that `manifest` does not list, or a directory that holds none that it lists. A check of
-///   the staged files reads them by the directory, so such an entry would change what it checks
-///   with no change to the MAC.
-///
-/// Each refusal names the path inside the archive, never where a link points.
-fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<(), StoreError> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    let refused = |name: &Path, why: &str| {
-        StoreError::failed(
-            "checking the archive",
-            &Message(format!(
-                "{} {why}, so this archive is not one to unpack",
-                name.display()
-            )),
-        )
-    };
-    let unread = |name: &Path, error: rustix::io::Errno| {
-        StoreError::failed(
-            "checking the archive",
-            &Message(format!(
-                "{} could not be read in the staging directory: {}",
-                name.display(),
-                std::io::Error::from(error)
-            )),
-        )
-    };
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let kind_of = |directory: &OwnedFd, name: &std::ffi::CStr, shown: &Path| {
-        rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
-            .map(|stat| FileType::from_raw_mode(stat.st_mode))
-            .map_err(|error| unread(shown, error))
-    };
-
-    // The top of the staging directory.
-    let top = rustix::fs::openat(rustix::fs::CWD, staging, flags, Mode::empty())
-        .map_err(|error| unread(Path::new("."), error))?;
-    let mut state = None;
-    for entry in rustix::fs::Dir::read_from(&top).map_err(|error| unread(Path::new("."), error))? {
-        let entry = entry.map_err(|error| unread(Path::new("."), error))?;
-        let bytes = entry.file_name().to_bytes();
-        if bytes == b"." || bytes == b".." {
-            continue;
-        }
-        let shown = PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
-        let kind = kind_of(&top, entry.file_name(), &shown)?;
-        match (bytes, kind) {
-            (b"manifest.json", FileType::RegularFile) => {}
-            (b"manifest.mac", FileType::RegularFile) if mac => {}
-            (b"state", FileType::Directory) => {
-                state = Some(
-                    rustix::fs::openat(&top, entry.file_name(), flags, Mode::empty())
-                        .map_err(|error| unread(&shown, error))?,
-                );
-            }
-            (b"state", _) => return Err(refused(&shown, "is no directory, or is a link")),
-            _ => {
-                return Err(refused(
-                    &shown,
-                    "is beside the state root in the archive, where a backup writes nothing but \
-                     its manifest",
-                ));
-            }
-        }
-    }
-    let Some(state) = state else {
-        return Ok(());
-    };
-    let listed: std::collections::BTreeSet<&Path> = manifest
-        .entries
-        .iter()
-        .map(|entry| entry.path.as_path())
-        .collect();
-    let holding: std::collections::BTreeSet<&Path> = listed
-        .iter()
-        .flat_map(|path| path.ancestors().skip(1))
-        .filter(|path| !path.as_os_str().is_empty())
-        .collect();
-    // The first entry that the manifest does not list, refused after the walk, so a refusal of
-    // its own above, such as a side file in an unlisted directory, keeps its words.
-    let mut unlisted = None;
-
-    let mut directories = vec![(state, PathBuf::new())];
-    while let Some((directory, relative)) = directories.pop() {
-        let shown_directory = Path::new("state").join(&relative);
-        let listing = rustix::fs::Dir::read_from(&directory)
-            .map_err(|error| unread(&shown_directory, error))?;
-        for entry in listing {
-            let entry = entry.map_err(|error| unread(&shown_directory, error))?;
-            let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." {
-                continue;
-            }
-            let text = String::from_utf8_lossy(bytes).into_owned();
-            let inside = relative.join(&text);
-            let kind = kind_of(&directory, entry.file_name(), &inside)?;
-            if relative.as_os_str().is_empty()
-                && let Some(why) =
-                    reserved(&text.to_ascii_lowercase()).or(query_log::old_log_kind(&text, kind))
-            {
-                return Err(refused(&inside, why));
-            }
-            if database_place(&inside) {
-                if !bytes.is_ascii() {
-                    return Err(refused(&inside, OUTSIDE_ASCII_REFUSAL));
-                }
-                if side_file(&text) {
-                    return Err(refused(&inside, SIDE_FILE_REFUSAL));
-                }
-            }
-            match kind {
-                // No backup writes a link, and a link under any spelling can stand for a directory
-                // or a file that the manifest names, on a volume that ignores case too.
-                FileType::Symlink => {
-                    return Err(refused(&inside, "is a link, which no backup writes"));
-                }
-                FileType::Directory => {
-                    if !holding.contains(inside.as_path()) {
-                        unlisted.get_or_insert_with(|| inside.clone());
-                    }
-                    let opened =
-                        rustix::fs::openat(&directory, entry.file_name(), flags, Mode::empty())
-                            .map_err(|error| unread(&inside, error))?;
-                    directories.push((opened, inside));
-                }
-                FileType::RegularFile if listed.contains(inside.as_path()) => {}
-                _ => {
-                    unlisted.get_or_insert(inside);
-                }
-            }
-        }
-    }
-    match unlisted {
-        Some(inside) => Err(refused(&inside, UNLISTED_REFUSAL)),
-        None => Ok(()),
-    }
-}
-
 /// The side files of each database that a restore puts in place, as they stand in the state root
 /// of `root`, where one is no file and no link: a directory, say, which the restore cannot remove
 /// before it renames the database in. Read before the mark, so such a name refuses the restore
@@ -2605,10 +2458,18 @@ const ROOT_NAMES: &[&str] = &[
     ::query_log::backup::TREE,
 ];
 
-/// The one identity of an archive path for its checks: the path as text, with ASCII folded to
-/// lowercase, so two spellings that a volume that ignores case takes as one file are one path.
-fn folded(path: &Path) -> String {
-    path.to_string_lossy().to_ascii_lowercase()
+/// The bytes of the first part of a path that [`check_path`] folds: more than the longest name that
+/// it compares.
+const FIRST_PART_BYTES: usize = 256;
+
+/// The first part `first` of a path, an ASCII part, folded to lowercase into `buffer`, and cut at
+/// the size of the buffer.
+fn folded_first<'a>(first: &[u8], buffer: &'a mut [u8; FIRST_PART_BYTES]) -> &'a str {
+    let length = first.len().min(FIRST_PART_BYTES);
+    for (to, from) in buffer.iter_mut().zip(&first[..length]) {
+        *to = from.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buffer[..length]).unwrap_or_default()
 }
 
 /// Whether the first version is newer than the second.
@@ -3067,16 +2928,23 @@ mod clock;
 mod hooks;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use hooks::stops;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use hooks::{names as names_testing, older_archive};
 pub mod kept_list;
 mod mac;
 pub use clock::{now, stamp};
 pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
 };
+pub mod names;
+#[cfg(test)]
+mod names_tests;
 mod node_witness;
-pub use node_witness::{marked_node_witness, publish_restore};
+pub use node_witness::{
+    marked_node_witness, publish_restore, unfinished_archive, unfinished_fingerprint,
+};
 mod parts;
-use parts::{PARTS_DIRECTORY, under_parts, witness_entry, written_part};
+use parts::{PARTS_DIRECTORY, accounts_entry_is, under_parts, witness_entry};
 pub use parts::{accounts_entry, ledger_entry, query_log_entry};
 mod query_log;
 mod safe_path;
@@ -3084,6 +2952,8 @@ pub mod self_signed;
 pub mod staging;
 pub use staging::{Report, Stale, restore_staging_swept, room_before_mark};
 mod tree;
+mod unpacked;
+use unpacked::unpacked_entries;
 mod written;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
 pub use written::write_with;

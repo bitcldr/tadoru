@@ -47,12 +47,19 @@ fn serve(store: &Store, order: &str) -> String {
     serial
 }
 
-/// What a backup beside a running server copies, with no revision to carry.
+/// What a backup beside a running server copies, with its running revision 1 of one file, which a
+/// backup carries before its rename.
 fn what(root: &Path) -> state::backup::What {
     state::prune_lock::PruneLock::make(root).expect("the lock of the prune");
+    std::fs::create_dir_all(root.join("generations/1")).expect("a generation");
+    std::fs::write(root.join("generations/1/server.toml"), "max_retries = 4\n")
+        .expect("a file of the generation");
     state::backup::What {
         state_root: root.to_path_buf(),
-        carry: state::backup::Carry::These(Vec::new()),
+        carry: state::backup::Carry::These(vec![state::backup::Wanted {
+            revision: Revision::new(1),
+            files: vec![std::path::PathBuf::from("server.toml")],
+        }]),
         telemetry: false,
         passphrase: Some(tadoru_core::Secret::new(PASSPHRASE)),
         revision: Revision::new(1),

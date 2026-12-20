@@ -192,6 +192,10 @@ mod restore_journal_place;
 mod restore_ledger;
 /// A restore and the MAC of its archive.
 mod restore_mac;
+/// The names and the pointer of an archive at a restore, and their way out under a mark. Its
+/// archives are made by a fixture of `state` that only a build with debug assertions has.
+#[cfg(debug_assertions)]
+mod restore_names;
 /// The notes of records and the zone clock over a backup and a restore.
 mod restore_notes;
 /// The restore of an archive with a forwarder under onion that an older build took.

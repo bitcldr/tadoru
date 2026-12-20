@@ -21,6 +21,21 @@ pub fn ledger_entry() -> PathBuf {
     Path::new(PARTS_DIRECTORY).join(crate::state_file::LEDGER_ENTRY_NAME)
 }
 
+/// Whether `path` names exactly the parts `names`, compared as [`Path`] compares, with no copy.
+fn named(path: &Path, names: &[&str]) -> bool {
+    path.components()
+        .map(|part| part.as_os_str())
+        .eq(names.iter().map(std::ffi::OsStr::new))
+}
+
+/// Whether `path` is the manifest path of the part `auth`, [`accounts_entry`], with no copy.
+pub(super) fn accounts_entry_is(path: &Path) -> bool {
+    named(
+        path,
+        &[PARTS_DIRECTORY, crate::state_file::ACCOUNTS_ENTRY_NAME],
+    )
+}
+
 /// The manifest path of the part `serials`, the serial witness: `parts/serials.sqlite`.
 pub fn witness_entry() -> PathBuf {
     Path::new(PARTS_DIRECTORY).join(crate::state_file::WITNESS_ENTRY_NAME)
@@ -71,16 +86,10 @@ impl super::Staged {
     }
 }
 
-/// The manifest path of the part of the query log that an older build wrote, which kept it in a
-/// file of its own in the tree of the log.
-fn older_query_log_part() -> PathBuf {
-    Path::new(::query_log::backup::TREE).join(sqlite_base::part::FILE)
-}
-
-/// The manifest path of the copy of the serial witness that an older build wrote, which kept the
-/// witness in a file of its own.
-fn older_witness_copy() -> PathBuf {
-    Path::new("witness-copy").join(crate::older_build::SERIALS)
+/// Whether `path` is the manifest path of the part of the query log that an older build wrote, which
+/// kept it in a file of its own in the tree of the log, with no copy.
+fn older_query_log_part(path: &Path) -> bool {
+    named(path, &[::query_log::backup::TREE, sqlite_base::part::FILE])
 }
 
 /// Whether the manifest path `path` lies under the directory of the parts of the state file.
@@ -94,7 +103,7 @@ pub(super) fn under_parts(path: &Path) -> bool {
 /// in its tree of an older build, which kept each in a file of its own: no code of this build reads
 /// an archive of such a build.
 pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
-    if path == older_query_log_part() {
+    if older_query_log_part(path) {
         return Err(StoreError::failed(
             "checking the archive",
             &Message(format!(
@@ -106,7 +115,7 @@ pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
             )),
         ));
     }
-    if path == older_witness_copy() {
+    if named(path, &["witness-copy", crate::older_build::SERIALS]) {
         return Err(StoreError::failed(
             "checking the archive",
             &Message(format!(
@@ -117,7 +126,7 @@ pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
             )),
         ));
     }
-    if path == Path::new(crate::older_build::AUTH) {
+    if named(path, &[crate::older_build::AUTH]) {
         return Err(StoreError::failed(
             "checking the archive",
             &Message(format!(
@@ -128,7 +137,7 @@ pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
             )),
         ));
     }
-    if path == Path::new(crate::older_build::CONTROL) {
+    if named(path, &[crate::older_build::CONTROL]) {
         return Err(StoreError::failed(
             "checking the archive",
             &Message(format!(
@@ -139,11 +148,12 @@ pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
             )),
         ));
     }
+    let part = |name: &str| named(path, &[PARTS_DIRECTORY, name]);
     if !under_parts(path)
-        || path == accounts_entry()
-        || path == ledger_entry()
-        || path == witness_entry()
-        || path == query_log_entry()
+        || part(crate::state_file::ACCOUNTS_ENTRY_NAME)
+        || part(crate::state_file::LEDGER_ENTRY_NAME)
+        || part(crate::state_file::WITNESS_ENTRY_NAME)
+        || part(crate::state_file::QUERY_LOG_ENTRY_NAME)
     {
         return Ok(());
     }

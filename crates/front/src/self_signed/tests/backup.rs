@@ -11,12 +11,18 @@ fn passphrase() -> tadoru_core::Secret {
     tadoru_core::Secret::new("a long enough passphrase")
 }
 
-/// Back the state root `root` up into `archive`, as `tadoru backup` does beside a running server.
+/// Back the state root `root` up into `archive`, as `tadoru backup` does beside a running server,
+/// with its running revision 1 of one file, which a backup carries before its rename.
 fn back_up(root: &Path, archive: &Path) -> Result<state::backup::Backed, state::StoreError> {
     state::prune_lock::PruneLock::make(root).unwrap();
+    std::fs::create_dir_all(root.join("generations/1")).unwrap();
+    std::fs::write(root.join("generations/1/server.toml"), "max_retries = 4\n").unwrap();
     let what = state::backup::What {
         state_root: root.to_path_buf(),
-        carry: state::backup::Carry::These(Vec::new()),
+        carry: state::backup::Carry::These(vec![state::backup::Wanted {
+            revision: Revision::new(1),
+            files: vec![std::path::PathBuf::from("server.toml")],
+        }]),
         telemetry: false,
         passphrase: Some(passphrase()),
         revision: Revision::new(1),

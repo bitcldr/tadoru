@@ -440,9 +440,22 @@ fn staged_archive(
         reported(report, &line)?;
     }
     drop(place);
+    // A refusal of the names, the pointer or the path of an entry of the archive is one that this
+    // build gives on every volume, so where the mark of an earlier run stands it names the way out
+    // of that run.
     let staged =
         state::backup::stage_in(pinned, archive, version, passphrase.as_ref(), without_mac)
-            .map_err(|error| error.to_string())?;
+            .map_err(
+                |refused| match state::backup::names::unrestorable(&refused.error) {
+                    true => {
+                        let restored_clash =
+                            state::backup::names::in_restored_revision(&refused.error);
+                        let read = refused.fingerprint.as_deref();
+                        under_a_mark(refused.error.to_string(), (read, restored_clash), pinned)
+                    }
+                    false => refused.error.to_string(),
+                },
+            )?;
     #[cfg(test)]
     STAGE_IN_HOOK.with(|hook| {
         if let Some(run) = hook.borrow_mut().take() {
@@ -450,6 +463,10 @@ fn staged_archive(
         }
     });
     archive_ledger_staged(&staged)?;
+    super::restore_usable::pointer_checked(&staged).map_err(|refusal| {
+        let read = state::backup::fingerprint(&staged.manifest);
+        under_a_mark(refusal, (Some(read.as_str()), false), pinned)
+    })?;
 
     println!(
         "{} holds revision {}, written by version {}",
@@ -472,6 +489,62 @@ fn staged_archive(
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
     }
     Ok(staged)
+}
+
+/// `refusal`, of an archive that no restore of this build takes as it is, with the way out of the
+/// restore that did not finish where its mark stands in `pinned`, chosen once. `read` is the
+/// fingerprint of the manifest that gave the refusal, where the stage read one. Where the mark is
+/// of another archive, or of one that the words cannot tell, the way out is to finish the restore
+/// of the mark first, and it comes before the refusal, whose own advice is for a run with no mark.
+/// Where it is of this archive and the clash is in its restored revision (`restored_clash`), only
+/// the build of before an upgrade, which began it, can finish it, and this build has no way yet.
+/// Else the refusal and its advice stand, with a run again with the flags of the first run. The
+/// words name the archive of the mark as a hint, since the first run wrote the path as it showed
+/// it.
+fn under_a_mark(
+    refusal: String,
+    (read, restored_clash): (Option<&str>, bool),
+    pinned: &state::backup::PinnedRoot,
+) -> String {
+    if !state::backup::unfinished(pinned.path()) {
+        return refusal;
+    }
+    let mark = state::backup::unfinished_path(pinned.path());
+    let named = match state::backup::unfinished_archive(pinned) {
+        Some(marked) => format!(
+            "Its mark {} names the archive {}: check that it is the archive of the first run",
+            mark.display(),
+            marked.display()
+        ),
+        None => format!("Its mark is {}", mark.display()),
+    };
+    let marked = state::backup::unfinished_fingerprint(pinned);
+    let same = marked.is_some() && marked.as_deref() == read;
+    let keep = format!(
+        "Keep the server stopped, and do not delete {} by hand",
+        mark.display()
+    );
+    match (same, restored_clash) {
+        (true, true) => format!(
+            "{refusal}. A restore of this archive started here and did not finish. {named}. \
+             Where the build of before an upgrade began it, finish it with that build, with the \
+             roots and the passphrase file of its first run, on a volume that tells case apart. \
+             Else this build has no way to finish it yet. {keep}"
+        ),
+        (true, false) => format!(
+            "{refusal}. A restore of this archive started here and did not finish. {named}. Run \
+             it again with the flags of its first run, as the words above say. Where the build of \
+             before an upgrade began it, finish it with that build, with the roots and the \
+             passphrase file of its first run. {keep}"
+        ),
+        (false, _) => format!(
+            "A restore of another archive started here and did not finish, so this one cannot \
+             run. Finish that restore first: {named}. Run its archive again with the roots, the \
+             passphrase file and the flags of its first run, with this build, or with the build \
+             of before an upgrade where that build began it. {keep}. This archive is refused as \
+             well, for what it holds: {refusal}"
+        ),
+    }
 }
 
 /// The mark of an unfinished restore here, held to the archive, and whether the mark that stands

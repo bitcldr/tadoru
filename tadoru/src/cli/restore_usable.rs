@@ -4,6 +4,43 @@
 use super::restore::carries_ledger;
 use super::{Path, PathBuf};
 
+/// The pointer of a staged archive, `generations/current`, held to its manifest: it must read as a
+/// revision number, and name the revision that the manifest restores. The thaws, the witness and
+/// the stubs of a restore judge `Manifest::revision`, and the start serves the revision of the
+/// pointer, so the two must be one. An archive whose manifest lists no pointer is refused here
+/// too, with the words of [`usable`] and the version that wrote it. Read after the checksums, so
+/// it reads the bytes of the archive.
+pub(super) fn pointer_checked(staged: &state::backup::Staged) -> Result<(), String> {
+    let pointer = Path::new("generations").join("current");
+    if !staged
+        .manifest
+        .entries
+        .iter()
+        .any(|entry| entry.path == pointer)
+    {
+        return Err(format!(
+            "this archive names no active configuration, generations/current, so there would be \
+             nothing to serve after it replaced this state root. The server it came from had \
+             adopted none. Nothing was written. This archive was written by version {}",
+            staged.manifest.version
+        ));
+    }
+    let restored = staged.manifest.revision.value();
+    let found = config::Generations::new(&staged.directory.path().join("state")).current();
+    let why = match found {
+        Ok(Some(revision)) if revision == restored => return Ok(()),
+        Ok(Some(revision)) => format!("names revision {revision}"),
+        Ok(None) => String::from("is not in the archive"),
+        Err(error) => format!("does not read: {error}"),
+    };
+    Err(format!(
+        "the pointer of this archive, generations/current, {why}, and its manifest says \
+         revision {restored}, so a restore would serve another revision than the one that it \
+         judges. Nothing was replaced. This archive was written by version {}",
+        staged.manifest.version
+    ))
+}
+
 /// Check that a staged restore is one this server can run on.
 ///
 /// The configuration files go through the same reader the write path uses, and each

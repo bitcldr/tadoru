@@ -263,12 +263,9 @@ pub fn write_query_log_place(plan: &QueryLogPlan, root: &PinnedRoot) -> Result<(
 /// restore put a directory at the name of the file of the node.
 pub(super) fn below_old_log(path: &Path) -> Option<&'static str> {
     let mut parts = path.components();
-    let first = parts
-        .next()?
-        .as_os_str()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    (first == ::query_log::FILE && parts.next().is_some()).then_some(super::OLD_LOG_REFUSAL)
+    let first = parts.next()?.as_os_str().as_encoded_bytes();
+    (first.eq_ignore_ascii_case(::query_log::FILE.as_bytes()) && parts.next().is_some())
+        .then_some(super::OLD_LOG_REFUSAL)
 }
 
 /// Why an entry that `tar` unpacked at the top of the state root, `name` of the kind `kind`, is

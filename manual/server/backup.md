@@ -228,6 +228,10 @@ These rules hold for the names in an archive:
 - Outside `generations/`, every name in an archive is ASCII.
 - Beside its state root, an archive holds its manifest and nothing else.
 - A restore refuses an archive that holds a link, since no backup writes one.
+- No two names differ in ASCII case alone at any part of their paths, and no name is a file and a
+  directory at once. A volume that ignores case takes such a pair for one entry: `Zones/a.md`
+  beside `zones/b.md` names one directory, and `notes` beside `NOTES/a.md` names a file and a
+  directory at one place.
 
 The restore unpacks the archive into a folder of the state root, `.restore-stage-` and 16 hex
 digits, with mode 0700, whatever modes the archive gives. So it needs room in the state root for
@@ -589,10 +593,46 @@ and in the shell's history.
 
 ## What a restore does
 
-A restore checks the MAC of the archive first, where it has the passphrase. It then stages the
-archive and checks every checksum. It reads the configuration inside the archive's generations
+A restore checks the MAC of the archive first, where it has the passphrase. It then checks the
+names of the archive, as the rules above say, before it makes its staging folder. Before that
+check, it changes the disk only in these ways:
+
+- It makes a missing root, the default one or one of `--data-dir` with its missing parents, and
+  narrows the mode of each root that stands.
+- It makes a missing lock file under a temporary name, which it links onto the name, and gives a
+  lock file of its user mode 0644, whether that widens or narrows it.
+- With `--yes`, it removes the staging folders that a restore which stopped left in the state
+  root, and a file or a link of that prefix too. The preview names them and removes none.
+
+It then stages the archive and checks every checksum. The pointer `generations/current` must read as
+the revision that the manifest of the archive restores, and that revision must hold a file below its
+directory. It reads the configuration inside the archive's generations
 with the server's own reader, and it opens the control database and the credentials database. So a
 configuration or a schema that this build cannot read is refused before anything is replaced.
+
+A pair of names in the revision that the archive restores refuses the restore on every volume. The
+refusal names the two paths, where they meet, and the version that wrote the archive:
+
+- Two files in two cases, as `A.md` beside `a.md`, are a pair that no build takes. Restore another
+  archive.
+- Two spellings of a directory, or a file and a directory in two cases, are a pair that a build of
+  the version that wrote the archive takes, on a volume that tells case apart. One version names
+  several builds, so check that build first with a preview of the restore. Then rename one of the
+  two in its config root, back up, and restore that backup with this build.
+
+A pair in an older revision of the archive refuses the restore too.
+
+Where a restore that did not finish left its mark, each of these refusals also names the archive of
+that mark. The mark holds the path as its first run showed it, so check that it is that archive:
+
+- Where the refused archive is another one, finish the restore of the mark first. Run its archive
+  again with the roots, the passphrase file and the flags of its first run.
+- Where it is the archive of the mark, run it again with the flags of its first run, such as
+  `--leave-out-clashing-revisions`.
+- Where the pair is in the revision that the archive of the mark restores, a build of before an
+  upgrade can have begun that restore on a volume that tells case apart. Finish it with that build,
+  with the roots and the passphrase file of its first run. This build has no way to finish it yet.
+  So finish every restore before an upgrade.
 
 A zone frozen on this machine refuses the restore with the name of the zone and
 `tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while

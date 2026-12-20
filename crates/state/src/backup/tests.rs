@@ -796,7 +796,7 @@ fn a_path_is_checked_by_one_identity_whatever_its_case() {
         (
             "generations/1/SERVER.TOML",
             "generations/1/server.toml",
-            "twice",
+            "name one file in two cases",
         ),
     ] {
         let mut planted = entry_of(from);

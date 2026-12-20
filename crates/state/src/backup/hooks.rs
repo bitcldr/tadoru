@@ -240,3 +240,89 @@ pub(crate) mod sweep {
     #[cfg(not(debug_assertions))]
     pub(in crate::backup) fn after_generations() {}
 }
+
+/// The switch of the check of the names for the tests: the next check on this thread folds whole
+/// paths alone, as a build before that check did, so a test can make the archive and the mark that
+/// such a build makes. A build with neither has the fallback, which never folds whole paths.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub mod names {
+    use std::cell::Cell;
+
+    thread_local! {
+        static WHOLE_PATH_ONCE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Make the next check of the names on this thread fold whole paths alone.
+    pub fn whole_path_once() {
+        WHOLE_PATH_ONCE.with(|once| once.set(true));
+    }
+
+    /// Whether a test asked for the check of whole paths, which this takes.
+    pub(in crate::backup) fn whole_path() -> bool {
+        WHOLE_PATH_ONCE.with(Cell::take)
+    }
+}
+
+/// The fallback of [`names`] in a build without the switch.
+#[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+pub(in crate::backup) mod names {
+    #[inline(always)]
+    pub(in crate::backup) fn whole_path() -> bool {
+        false
+    }
+}
+
+/// Archives for tests that a backup of this build does not write, but a build before the check of
+/// the names could: an archive written again from an archive of this build, with its files and its
+/// manifest changed by the test, and none of the checks of a backup.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub mod older_archive {
+    use std::path::{Path, PathBuf};
+
+    /// Write the archive `from` again at `to`: its files unpacked into a scratch folder, `edit` run
+    /// over the folder of its state root and its manifest, and the archive written from the result
+    /// with the writer of a backup. Each entry of the manifest whose file stands in the folder gets the
+    /// size and the checksum of that file, so an entry that `edit` adds needs a path alone. An entry
+    /// whose file is gone stays as `edit` left it. With `passphrase`, the manifest is signed as a
+    /// backup signs it, where it names keys.
+    ///
+    /// # Panics
+    ///
+    /// Where a step fails: it is for tests alone.
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    pub fn rewritten(
+        from: &Path,
+        to: &Path,
+        passphrase: Option<&tadoru_core::Secret>,
+        edit: impl FnOnce(&Path, &mut crate::backup::Manifest),
+    ) {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = std::fs::File::open(from).unwrap();
+        tar::Archive::new(flate2::read::GzDecoder::new(file))
+            .unpack(scratch.path())
+            .unwrap();
+        let text = std::fs::read(scratch.path().join(crate::backup::MANIFEST)).unwrap();
+        let mut manifest: crate::backup::Manifest = serde_json::from_slice(&text).unwrap();
+        let state = scratch.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        edit(&state, &mut manifest);
+        for entry in &mut manifest.entries {
+            let staged = state.join(&entry.path);
+            if staged.is_file() {
+                entry.bytes = std::fs::metadata(&staged).unwrap().len();
+                entry.blake3 = crate::backup::checksum(&staged).unwrap();
+            }
+        }
+        let files: Vec<(PathBuf, PathBuf)> = crate::backup::walk(&state, &state).unwrap();
+        let text = serde_json::to_vec_pretty(&manifest).unwrap();
+        let signed = passphrase.and_then(|passphrase| {
+            let encryption = manifest.encryption.as_ref()?;
+            let keys = encryption.keys.as_ref()?;
+            crate::backup::mac::Sealing::of(passphrase, encryption, keys)
+                .unwrap()
+                .sign(&text)
+        });
+        let out = std::fs::File::create(to).unwrap();
+        crate::backup::written::tarred(out, &text, signed.as_deref(), &files).unwrap();
+    }
+}
