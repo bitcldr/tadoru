@@ -111,6 +111,16 @@ pub struct Received {
 }
 
 impl Received {
+    /// The answer that `transferred` holds, with the EDNS EXPIRE of its first message, to a query
+    /// that carried an OPT record where `edns` says so.
+    pub(crate) fn new(transferred: Transferred, expire: Option<u32>, edns: bool) -> Self {
+        Self {
+            transferred,
+            expire,
+            edns,
+        }
+    }
+
     /// The answer, as the reader gave it.
     pub fn transferred(&self) -> &Transferred {
         &self.transferred
@@ -442,7 +452,7 @@ struct Signing<'k> {
 /// verdict of `finish` where the answer is whole or the reader refused a message. A stream cut
 /// short and a connection with no whole message count nothing, and nothing counts `valid` before
 /// `finish` passed.
-struct Check {
+pub(crate) struct Check {
     stream: Option<StreamCheck>,
     /// Whether the query was signed, which stays after the stream check ended.
     signed: bool,
@@ -450,7 +460,7 @@ struct Check {
 }
 
 impl Check {
-    fn new(asked: Option<&TsigAsked>, clock: fn() -> u64) -> Self {
+    pub(crate) fn new(asked: Option<&TsigAsked>, clock: fn() -> u64) -> Self {
         Self {
             stream: asked.map(TsigAsked::stream),
             signed: asked.is_some(),
@@ -459,13 +469,13 @@ impl Check {
     }
 
     /// Whether the query of the connection was signed.
-    fn signs(&self) -> bool {
+    pub(crate) fn signs(&self) -> bool {
         self.signed
     }
 
     /// `message` without its TSIG record, where it has one that checks, or as it is where it has
     /// none, which a later signed message checks.
-    fn next<'m>(
+    pub(crate) fn next<'m>(
         &mut self,
         message: &'m [u8],
         primary: SocketAddr,
@@ -481,7 +491,7 @@ impl Check {
     }
 
     /// Whether the stream checked to its last message, which carried a record. It counts.
-    fn finish(&mut self, primary: SocketAddr) -> Result<(), TransferFailed> {
+    pub(crate) fn finish(&mut self, primary: SocketAddr) -> Result<(), TransferFailed> {
         let Some(stream) = self.stream.take() else {
             return Ok(());
         };
@@ -491,7 +501,7 @@ impl Check {
     }
 
     /// The fault of a stream cut short, where its last message carried no record, with no count.
-    fn finish_cut(&mut self, primary: SocketAddr) -> Option<TransferFailed> {
+    pub(crate) fn finish_cut(&mut self, primary: SocketAddr) -> Option<TransferFailed> {
         let fault = self.stream.take()?.finish().err()?;
         Some(TransferFailed::Tsig { primary, fault })
     }
@@ -500,14 +510,14 @@ impl Check {
 /// The end of the wait for the next message: [`MESSAGE_WAIT`] from now, or the deadline of the
 /// transfer where that comes first.
 #[derive(Debug, Clone, Copy)]
-struct Wait {
-    at: Instant,
+pub(crate) struct Wait {
+    pub(crate) at: Instant,
     /// Whether [`MESSAGE_WAIT`] ends the wait, rather than the deadline of the transfer.
     paused: bool,
 }
 
 impl Wait {
-    fn from_now(until: Instant) -> Self {
+    pub(crate) fn from_now(until: Instant) -> Self {
         let paused = Instant::now() + MESSAGE_WAIT;
         if paused < until {
             Self {
@@ -523,7 +533,7 @@ impl Wait {
     }
 
     /// The failure of a wait that reached its end.
-    fn passed(self, primary: SocketAddr) -> TransferFailed {
+    pub(crate) fn passed(self, primary: SocketAddr) -> TransferFailed {
         if self.paused {
             TransferFailed::Paused { primary }
         } else {
@@ -560,7 +570,7 @@ async fn read_whole<S: AsyncRead + Unpin>(
 
 /// The seconds of EDNS EXPIRE in `message`, where its OPT record carries the option with four
 /// octets.
-fn expire_of(message: &[u8]) -> Option<u32> {
+pub(crate) fn expire_of(message: &[u8]) -> Option<u32> {
     match Message::parse(message)
         .ok()?
         .edns

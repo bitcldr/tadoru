@@ -43,6 +43,8 @@ use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore};
 use tadoru_core::EncryptedPrimary;
 
+mod exchange;
+mod extended;
 mod failed;
 mod identity;
 mod link;
@@ -50,6 +52,8 @@ mod verify;
 
 mod hooks;
 
+pub use exchange::{XotAsk, XotCheckFailed, XotTransferFailed};
+pub use extended::Extended;
 pub use failed::LinkFailed;
 pub use link::Link;
 pub use verify::pin_of;

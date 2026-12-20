@@ -140,12 +140,42 @@ pub(crate) const TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13
 /// TLS 1.2 alone.
 pub(crate) const TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
 
+/// What the fake sends for one query: its frames, each with its length, and how.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Reply {
+    /// The messages, each sent after its length of two octets.
+    pub(crate) frames: Vec<Vec<u8>>,
+    /// Octets after the frames, as they are, such as a frame cut short.
+    pub(crate) raw: Vec<u8>,
+    /// Whether every frame goes in one write, so the frames share one record of TLS.
+    pub(crate) together: bool,
+    /// Whether the fake closes the connection after the reply.
+    pub(crate) close: bool,
+    /// Whether that close is of TCP alone, with no close-notify.
+    pub(crate) abrupt: bool,
+}
+
+impl Reply {
+    /// `frames`, one write each.
+    pub(crate) fn of(frames: Vec<Vec<u8>>) -> Self {
+        Self {
+            frames,
+            ..Self::default()
+        }
+    }
+}
+
+/// The answer of the fake to the query of index `n` on its connection, as it came.
+pub(crate) type Answers = Arc<dyn Fn(usize, &[u8]) -> Reply + Send + Sync>;
+
 /// The setup of a fake primary.
 pub(crate) struct Setup {
     pub(crate) versions: &'static [&'static SupportedProtocolVersion],
     pub(crate) alpn: Option<&'static [u8]>,
     pub(crate) shows: Arc<CertifiedKey>,
     pub(crate) clients: Clients,
+    /// The answers to the queries. With none, the fake reads to the end and answers nothing.
+    pub(crate) answers: Option<Answers>,
 }
 
 impl Setup {
@@ -156,6 +186,7 @@ impl Setup {
             alpn: Some(b"dot"),
             shows,
             clients: Clients::Off,
+            answers: None,
         }
     }
 }
@@ -169,6 +200,10 @@ pub(crate) struct Seen {
     pub(crate) kind: Option<HandshakeKind>,
     pub(crate) client_pin: Option<KeyPin>,
     pub(crate) plaintext: usize,
+    /// Each query, as it came.
+    pub(crate) queries: Vec<Vec<u8>>,
+    /// Whether the client ended with a close-notify.
+    pub(crate) clean_close: bool,
 }
 
 /// A fake primary on 127.0.0.1. It takes no connection once it drops.
@@ -188,6 +223,7 @@ impl Drop for Fake {
 impl Fake {
     pub(crate) async fn start(setup: Setup) -> Self {
         let config = Arc::new(server_config(&setup));
+        let answers = setup.answers.clone();
         let acceptor = tokio_rustls::TlsAcceptor::from(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let address = listener.local_addr().expect("its address");
@@ -197,7 +233,8 @@ impl Fake {
         let accepting = tokio::spawn(async move {
             while let Ok((stream, source)) = listener.accept().await {
                 *counted.lock().unwrap() += 1;
-                let (acceptor, kept) = (acceptor.clone(), Arc::clone(&kept));
+                let (acceptor, kept, answers) =
+                    (acceptor.clone(), Arc::clone(&kept), answers.clone());
                 tokio::spawn(async move {
                     let mut seen = Seen {
                         source: Some(source),
@@ -211,11 +248,16 @@ impl Fake {
                             .peer_certificates()
                             .and_then(|chain| chain.first())
                             .and_then(pin_of);
-                        let mut buffer = [0u8; 4096];
-                        while let Ok(read @ 1..) = stream.read(&mut buffer).await {
-                            seen.plaintext += read;
+                        let notify = match answers {
+                            None => {
+                                read_to_end(&mut stream, &mut seen).await;
+                                true
+                            }
+                            Some(answers) => serve(&mut stream, &answers, &mut seen).await,
+                        };
+                        if notify {
+                            let _ = stream.shutdown().await;
                         }
-                        let _ = stream.shutdown().await;
                     }
                     kept.lock().unwrap().push(seen);
                 });
@@ -259,6 +301,71 @@ impl Fake {
         );
         self.seen.lock().unwrap().clone()
     }
+}
+
+type Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+
+/// Read to the end of the stream, and count the octets.
+async fn read_to_end(stream: &mut Stream, seen: &mut Seen) {
+    let mut buffer = [0u8; 4096];
+    loop {
+        match stream.read(&mut buffer).await {
+            Ok(0) => {
+                seen.clean_close = true;
+                return;
+            }
+            Ok(read) => seen.plaintext += read,
+            Err(_) => return,
+        }
+    }
+}
+
+/// Read each query and send the reply of `answers`, to the end of the stream. `false` where the
+/// connection ends with no close-notify.
+async fn serve(stream: &mut Stream, answers: &Answers, seen: &mut Seen) -> bool {
+    for index in 0.. {
+        let mut prefix = [0u8; 2];
+        match stream.read(&mut prefix[..1]).await {
+            Ok(0) => {
+                seen.clean_close = true;
+                return true;
+            }
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+        if stream.read_exact(&mut prefix[1..]).await.is_err() {
+            return true;
+        }
+        let mut query = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+        if stream.read_exact(&mut query).await.is_err() {
+            return true;
+        }
+        seen.plaintext += 2 + query.len();
+        seen.queries.push(query.clone());
+        let reply = answers(index, &query);
+        let mut octets = Vec::new();
+        for frame in &reply.frames {
+            let length = u16::try_from(frame.len()).expect("a frame that fits");
+            let mut framed = length.to_be_bytes().to_vec();
+            framed.extend_from_slice(frame);
+            match reply.together {
+                true => octets.extend(framed),
+                false => {
+                    if stream.write_all(&framed).await.is_err() || stream.flush().await.is_err() {
+                        return true;
+                    }
+                }
+            }
+        }
+        octets.extend(&reply.raw);
+        if stream.write_all(&octets).await.is_err() || stream.flush().await.is_err() {
+            return true;
+        }
+        if reply.close {
+            return !reply.abrupt;
+        }
+    }
+    true
 }
 
 fn server_config(setup: &Setup) -> rustls::ServerConfig {

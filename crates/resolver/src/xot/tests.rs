@@ -12,9 +12,14 @@ use super::{Link, LinkFailed, PrimaryPolicy, SharedGate, XotClients, ZoneTls};
 use crate::UpstreamClient;
 use fake::Fake;
 
+mod clear_text;
+mod exchange;
 mod fake;
 mod gate;
 mod identity;
+// The fake signs with the fixture of `tadoru-core`, which a release build lacks.
+#[cfg(debug_assertions)]
+mod signed;
 mod trust;
 mod waits;
 

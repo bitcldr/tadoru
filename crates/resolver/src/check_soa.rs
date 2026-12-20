@@ -884,7 +884,7 @@ fn query(
 }
 
 /// The answer of `primary` as a [`Checked`], or why it is none.
-fn judged(
+pub(crate) fn judged(
     reply: &Message<'_>,
     primary: SocketAddr,
     apex: &Name<'_>,

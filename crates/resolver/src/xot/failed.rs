@@ -69,6 +69,14 @@ pub enum LinkFailed {
         "a revision changed how the zone asks its primaries, so nothing more went to {primary}"
     )]
     Withdrawn { primary: SocketAddr },
+    /// An earlier exchange left the link busy: it failed, or its future was dropped. Nothing went
+    /// out.
+    #[error("{primary}: the link broke in an earlier exchange, so nothing went out")]
+    Broken { primary: SocketAddr },
+    /// A frame that answers no query of the link: another ID, such as a late frame of an earlier
+    /// query. The link broke there.
+    #[error("{primary} sent a frame that answers no query of the link")]
+    Stray { primary: SocketAddr },
     /// The entry is over QUIC, which this build does not ask yet, so nothing went out.
     #[error("{primary}: this build takes no copy over QUIC yet, so nothing went out")]
     Unserved { primary: SocketAddr },
@@ -98,7 +106,11 @@ impl LinkFailed {
             Self::ClientCertificate { .. } => Some("tls-client-certificate"),
             Self::NoIdentity { .. } => Some("tls-no-identity"),
             Self::Unserved { .. } => Some("tls-unserved"),
-            Self::NotOfZone { .. } | Self::Withdrawn { .. } | Self::Socket(_) => None,
+            Self::NotOfZone { .. }
+            | Self::Withdrawn { .. }
+            | Self::Broken { .. }
+            | Self::Stray { .. }
+            | Self::Socket(_) => None,
         }
     }
 
@@ -133,8 +145,10 @@ impl LinkFailed {
     }
 
     /// The failure of an I/O of TLS to `primary`, in the handshake or after it, where the verifier
-    /// kept no refusal. The error of rustls rides in the `io::Error` of tokio-rustls.
-    pub(crate) fn of_tls(primary: SocketAddr, error: io::Error) -> Self {
+    /// kept no refusal. The error of rustls rides in the `io::Error` of tokio-rustls. A connection
+    /// that ends with no close-notify fails the handshake where `in_handshake` says it is in one,
+    /// and is a lost connection after it, such as between two messages of a transfer.
+    pub(crate) fn of_tls(primary: SocketAddr, error: io::Error, in_handshake: bool) -> Self {
         if crate::gate::is_withdrawn(&error) {
             return Self::Withdrawn { primary };
         }
@@ -148,10 +162,20 @@ impl LinkFailed {
             io::ErrorKind::UnexpectedEof
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::BrokenPipe => Self::Handshake {
-                primary,
-                category: format!("the connection ended: {}", error.kind()),
-            },
+            | io::ErrorKind::BrokenPipe
+                if in_handshake =>
+            {
+                Self::Handshake {
+                    primary,
+                    category: format!("the connection ended: {}", error.kind()),
+                }
+            }
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe => Self::Socket(UpstreamError::ConnectionLost {
+                address: Destination::Address(primary),
+            }),
             _ => Self::Socket(crate::client::socket_error(
                 &Destination::Address(primary),
                 error,

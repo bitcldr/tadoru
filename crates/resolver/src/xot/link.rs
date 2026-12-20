@@ -10,7 +10,6 @@ use std::time::Duration;
 use rustls::pki_types::ServerName;
 use tadoru_core::{EncryptedPrimary, PeerName, PrimaryProtocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -50,11 +49,26 @@ pub(super) async fn within<F: Future>(at: Instant, future: F) -> Result<F::Outpu
     .await
 }
 
+/// The stream under TLS of a link: the TCP stream, and in a test the stream that the test can hold.
+type Io = super::hooks::Io;
+
 /// A connection of a try to one encrypted primary, its handshake done and its ALPN checked. It
-/// holds a place of the budget of the sockets, and asks the gate of its try at each poll.
+/// holds a place of the budget of the sockets, and asks the gate of its try at each poll and
+/// before each frame.
+///
+/// A link is open between two exchanges. An exchange marks it busy before its first await, and
+/// only a clean end opens it again, so a link that a failure or a dropped future left busy is
+/// broken for good.
 pub struct Link<'g> {
-    primary: SocketAddr,
-    stream: TlsStream<Gated<'g, TcpStream>>,
+    pub(super) primary: SocketAddr,
+    pub(super) stream: TlsStream<Gated<'g, Io>>,
+    pub(super) gate: &'g SharedGate,
+    /// Whether the link takes the next exchange.
+    pub(super) open: bool,
+    /// The IDs of the queries of the link, so no later query takes one again.
+    pub(super) used: Vec<u16>,
+    /// The IDs that the next draws give, before the random ones, for a test.
+    pub(super) drawn: super::hooks::Drawn,
     _place: Permit,
 }
 
@@ -124,6 +138,7 @@ impl UpstreamClient {
         let tcp = connect_exact(address, self.local(), deadline)
             .await
             .map_err(|error| LinkFailed::of_connect(address, error))?;
+        let tcp = super::hooks::wrapped(tcp);
         let gated = Gated::new(tcp, &**gate);
         let built = zone.dot();
         built.clear();
@@ -138,7 +153,7 @@ impl UpstreamClient {
             Ok(Err(error)) => {
                 return Err(match refusal {
                     Some(refusal) => LinkFailed::of_refusal(address, refusal),
-                    None => LinkFailed::of_tls(address, error),
+                    None => LinkFailed::of_tls(address, error, true),
                 });
             }
             Ok(Ok(stream)) => stream,
@@ -157,6 +172,10 @@ impl UpstreamClient {
         Ok(Link {
             primary: address,
             stream,
+            gate,
+            open: true,
+            used: Vec::new(),
+            drawn: Default::default(),
             _place: place,
         })
     }
@@ -177,16 +196,30 @@ fn server_name(primary: SocketAddr, name: &PeerName) -> Result<ServerName<'stati
 }
 
 impl Link<'_> {
+    /// Give the next draws of the IDs of the link `ids` first, for a test.
+    #[cfg(test)]
+    pub(crate) fn draw_ids_for_tests(&mut self, ids: &[u16]) {
+        self.drawn.extend(ids);
+    }
+
     /// The primary of the link.
     pub fn primary(&self) -> SocketAddr {
         self.primary
     }
 
-    /// End the link: the close-notify of this side, then the read of the stream up to the
+    /// Whether the link takes the next exchange: no exchange left it busy.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// End the link. An open link sends its close-notify, then reads the stream up to the
     /// close-notify of the primary, so the client takes the tickets that came after the
-    /// handshake. Both within [`CLOSE_WAIT`], and never past `until`. The gate of the try still
-    /// holds for each write.
+    /// handshake, both within [`CLOSE_WAIT`] and never past `until`. A broken link drops its
+    /// connection with no close-notify. The gate of the try still holds for each write.
     pub async fn close(mut self, until: Instant) {
+        if !self.open {
+            return;
+        }
         let deadline = until.min(Instant::now() + CLOSE_WAIT);
         let _ = tokio::time::timeout_at(deadline, async {
             if self.stream.shutdown().await.is_err() {

@@ -328,7 +328,7 @@ fn an_unoffered_alpn_over_tls_reads_as_tls_alpn() {
         std::io::ErrorKind::InvalidData,
         rustls::Error::PeerMisbehaved(rustls::PeerMisbehaved::SelectedUnofferedApplicationProtocol),
     );
-    let failed = LinkFailed::of_tls(primary, error);
+    let failed = LinkFailed::of_tls(primary, error, true);
     assert!(matches!(failed, LinkFailed::Alpn { .. }), "{failed:?}");
     assert_eq!(failed.reason(), Some("tls-alpn"));
 }
