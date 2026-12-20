@@ -7,7 +7,7 @@ import type { SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
 import { accessInput, accessLine, accessRows, accessValue } from "./access.ts"
 import type { Field } from "./fields.ts"
-import { entriesOf, ruleWords } from "./tables.ts"
+import { entriesOf, type RuleWords, ruleWords } from "./tables.ts"
 
 // The answer of GET /api/server or /api/node, by setting name. A value can be
 // null, and a table is an array of objects.
@@ -272,8 +272,8 @@ const WORDED: readonly Field["kind"][] = ["table", "access", "set"]
 // list and an empty text say "Not set": an empty address, such as
 // metrics_listen = "", turns the setting off. A list shows its entries, one
 // on each line. With its field, the rules of who can transfer a zone give
-// the words of each rule, "The rule from" its networks, its keys or both,
-// and no rule says "Nobody can transfer a zone."
+// the words of each rule, "The rule from" its networks, then its keys, its
+// pins and its channel, and no rule says "Nobody can transfer a zone."
 // An access list gives the line of each entry, "Allow 10.0.0.0/8", and an
 // empty one says what no entry means, such as "Nobody can use the resolver."
 // A set gives its words in the order of the schema, with the key of their
@@ -283,7 +283,7 @@ export type ValueShape =
   | { kind: "notSet" }
   | { kind: "list"; entries: string[] }
   | { kind: "text"; text: string }
-  | { kind: "rules"; rules: Phrase[] }
+  | { kind: "rules"; rules: RuleWords[] }
   | { kind: "nobody" }
   | { kind: "access"; lines: Phrase[] }
   | { kind: "noEntry"; phrase: Phrase }

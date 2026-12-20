@@ -1,5 +1,6 @@
 import { Trans, useTranslation } from "react-i18next"
 
+import { RuleWords } from "@/components/forms/rule-words"
 import { type Field, sizeInWords } from "@/lib/drafts/fields"
 import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/values"
 
@@ -9,7 +10,7 @@ import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/v
 // viewer, the review list and a field in conflict all use it, so the same
 // value reads the same everywhere. With a field, a whole number shows its
 // unit, a rule of who can transfer a zone says "The rule from" and its
-// networks, its keys or both, and an entry of an access list says "Allow" or "Deny" before
+// networks, its keys, its pins or more than one, and an entry of an access list says "Allow" or "Deny" before
 // it. A set gives the words of each pick, one on each line, and an empty set
 // says "None picked.". Each part is a span, so it fits inside a label too. `sent` marks a
 // value that a save sends: there a null puts the setting back to its
@@ -76,14 +77,7 @@ export function ValueView(props: {
         <span className="flex flex-col break-words">
           {shape.rules.map((rule, index) => (
             <span key={index} className={entry}>
-              <Trans
-                i18nKey={rule.key}
-                values={rule.values}
-                components={{
-                  networks: <span className="font-mono break-all" />,
-                  keys: <span className="font-mono break-all" />,
-                }}
-              />
+              <RuleWords words={rule} />
             </span>
           ))}
         </span>

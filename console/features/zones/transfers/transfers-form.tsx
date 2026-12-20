@@ -1,9 +1,11 @@
 import { RiAddLine } from "@remixicon/react"
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
-import { Trans, useTranslation } from "react-i18next"
+import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { RuleWords } from "@/components/forms/rule-words"
+import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Label } from "@/components/ui/label"
@@ -13,7 +15,7 @@ import type { Problem } from "@/lib/api/problem"
 import type { ReplicationRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
 import { problemText } from "@/lib/feedback/problem-message"
-import { type Phrase, textOf } from "@/lib/phrase"
+import { textOf } from "@/lib/phrase"
 import {
   CHOICE_WORDS,
   type Choice,
@@ -45,6 +47,8 @@ const RULES_ERROR_ID = "transfers-rules-error"
 const SERVERS_ID = "transfers-servers"
 const ruleId = (index: number) => `transfers-rule-${index}`
 const keysId = (index: number) => `transfers-rule-${index}-keys`
+const pinsId = (index: number) => `transfers-rule-${index}-pins`
+const encryptedId = (index: number) => `transfers-rule-${index}-encrypted`
 
 type TransfersDrawerProps = {
   open: boolean
@@ -281,6 +285,10 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
                   const found = errors[`rules.${index}.keys`]
                   return found ? textOf(found, t) : refusedAt("keys", index)
                 }}
+                pinsError={(index) => {
+                  const found = errors[`rules.${index}.pins`]
+                  return found ? textOf(found, t) : refusedAt("pins", index)
+                }}
                 listError={errors.rules ? textOf(errors.rules, t) : null}
               />
             ) : null}
@@ -320,6 +328,8 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
 function errorFocus(field: string): string {
   const keys = /^rules\.(\d+)\.keys$/.exec(field)
   if (keys) return keysId(Number(keys[1]))
+  const pins = /^rules\.(\d+)\.pins$/.exec(field)
+  if (pins) return pinsId(Number(pins[1]))
   const rule = /^rules\.(\d+)$/.exec(field)
   if (rule) return ruleId(Number(rule[1]))
   return field === "servers" ? SERVERS_ID : RULES_ERROR_ID
@@ -332,6 +342,8 @@ function placeFocus(place: TransfersPlace): string {
       return ruleId(place.index)
     case "keys":
       return keysId(place.index)
+    case "pins":
+      return pinsId(place.index)
     case "servers":
       return SERVERS_ID
     case "above":
@@ -344,7 +356,7 @@ function placeFocus(place: TransfersPlace): string {
 function shownPlace(place: TransfersPlace, inputs: TransfersInputs): TransfersPlace {
   const { transfer, notify } = inputs
   const ruleShown = (index: number) => transfer.choice === "these" && index < transfer.rules.length
-  if ((place.kind === "rule" || place.kind === "keys") && ruleShown(place.index)) return place
+  if ((place.kind === "rule" || place.kind === "keys" || place.kind === "pins") && ruleShown(place.index)) return place
   if (place.kind === "servers" && notify.choice === "these") return place
   return { kind: "above" }
 }
@@ -390,16 +402,17 @@ function ChoiceSet({
   )
 }
 
-// The rules of "Only these rules", each with its Networks, its Keys and
-// "Remove rule", and "Add a rule" until the limit of the schema. After an
-// add or a removal, the focus goes to the Networks of a rule, or to "Add a
-// rule".
+// The rules of "Only these rules", each with its Networks, its Keys, its
+// pins, its switch "Only over TLS or QUIC" and "Remove rule", and "Add a
+// rule" until the limit of the schema. After an add or a removal, the focus
+// goes to the Networks of a rule, or to "Add a rule".
 function Rules({
   inputs,
   onChange,
   most,
   error,
   keysError,
+  pinsError,
   listError,
 }: {
   inputs: TransfersInputs
@@ -407,6 +420,7 @@ function Rules({
   most: number | undefined
   error: (index: number) => string | null
   keysError: (index: number) => string | null
+  pinsError: (index: number) => string | null
   listError: string | null
 }) {
   const { t } = useTranslation()
@@ -447,7 +461,22 @@ function Rules({
               value={rule.keys}
               onChange={(keys) => withRule(index, { keys })}
               error={keysError(index)}
+            />
+            <ListField
+              id={pinsId(index)}
+              label="settingsTableMembers.zones.transfer.allow.client_certificate.label"
+              help="settingsTableMembers.zones.transfer.allow.client_certificate.help"
+              value={rule.pins}
+              onChange={(pins) => withRule(index, { pins })}
+              error={pinsError(index)}
               note={Object.keys(rule.others).length > 0 ? t("zones.transfers.moreConditions") : null}
+            />
+            <SwitchField
+              id={encryptedId(index)}
+              label={t("settingsTableMembers.zones.transfer.allow.encrypted.label")}
+              help={t("settingsTableMembers.zones.transfer.allow.encrypted.help")}
+              checked={rule.encrypted}
+              onCheckedChange={(encrypted) => withRule(index, { encrypted })}
             />
             <Button
               type="button"
@@ -548,9 +577,9 @@ function Value({ line }: { line: TransfersLine }) {
   )
 }
 
-// The rules or the servers, one on each line, with the networks, the keys
-// and the addresses in the mono face. No entry is "Nobody". The panel and
-// the review show them the same way.
+// The rules or the servers, one on each line, with the networks, the keys,
+// the pins and the addresses in the mono face. No entry is "Nobody". The
+// panel and the review show them the same way.
 export function Entries({ entries }: { entries: readonly TransfersEntry[] }) {
   const { t } = useTranslation()
   if (entries.length === 0) return <span className="text-muted-foreground">{t("zones.transfers.nobody")}</span>
@@ -559,7 +588,7 @@ export function Entries({ entries }: { entries: readonly TransfersEntry[] }) {
       {entries.map((entry, index) =>
         typeof entry !== "string" ? (
           <li key={index} className="break-words">
-            <MonoPhrase phrase={entry} />
+            <RuleWords words={entry} />
           </li>
         ) : (
           <li key={index} className="font-mono wrap-anywhere tabular-nums">
@@ -568,19 +597,5 @@ export function Entries({ entries }: { entries: readonly TransfersEntry[] }) {
         ),
       )}
     </ul>
-  )
-}
-
-// The words of a rule, with its networks and its keys in the mono face.
-function MonoPhrase({ phrase }: { phrase: Phrase }) {
-  return (
-    <Trans
-      i18nKey={phrase.key}
-      values={phrase.values}
-      components={{
-        networks: <span className="font-mono break-all tabular-nums" />,
-        keys: <span className="font-mono break-all" />,
-      }}
-    />
   )
 }

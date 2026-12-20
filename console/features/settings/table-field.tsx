@@ -1,12 +1,13 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
-import { Trans, useTranslation } from "react-i18next"
+import { useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { RuleWords } from "@/components/forms/rule-words"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { afterUse, offersPicker, type PickerEvent, type PickerView, pickerView } from "@/features/settings/catalog"
 import { ForwarderPicker } from "@/features/settings/forwarder-picker"
@@ -54,9 +55,10 @@ type TableFieldProps = {
 // A list of tables, such as the forwards of a suffix. Each entry is a
 // row with its name in the mono face and one line that says what it does. A
 // rule of who can transfer a zone is one line: "From" and its networks, its
-// keys, or both. A writer edits an entry in the form drawer, removes it, or
-// adds one. The change goes into the draft as the whole list, and "Review
-// and save" sends it.
+// keys, its pins, or more than one, and whether it asks for TLS or QUIC. A
+// writer edits an entry in the form drawer, removes it, or adds one. The
+// change goes into the draft as the whole list, and "Review and save" sends
+// it.
 export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState<Opened | null>(null)
@@ -151,20 +153,13 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
   )
 }
 
-// "From 192.0.2.53, 2001:db8::53", "Signed with the key xfr.example", or
-// both, with the networks and the keys in the mono face.
+// "From 192.0.2.53, 2001:db8::53", "Signed with the key xfr.example", a
+// pin, or more than one, with the networks, the keys and the pins in the
+// mono face.
 function RuleLine({ rule }: { rule: Entry }) {
-  const { key, values } = ruleWords(rule)
   return (
     <span className="text-sm break-words">
-      <Trans
-        i18nKey={key}
-        values={values}
-        components={{
-          networks: <span className="font-mono break-all" />,
-          keys: <span className="font-mono break-all" />,
-        }}
-      />
+      <RuleWords words={ruleWords(rule)} />
     </span>
   )
 }
@@ -194,15 +189,7 @@ function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) 
       open={open}
       title={
         <span className="leading-snug break-all">
-          {title ? (
-            <Trans
-              i18nKey={title.key}
-              values={title.values}
-              components={{ networks: <span className="font-mono" />, keys: <span className="font-mono" /> }}
-            />
-          ) : (
-            t(`settings.table.add.${table}`)
-          )}
+          {title ? <RuleWords words={title} /> : t(`settings.table.add.${table}`)}
         </span>
       }
       description={t(`settings.table.about.${table}`)}
@@ -323,11 +310,20 @@ function MemberField({ id, table, member, input, error, onInput, action }: Membe
   const help = `${id}-help`
   const common = { id, "aria-invalid": error ? true : undefined, "aria-describedby": help }
   const text = String(input)
+  // A switch has its label and its help beside it, as each switch of a form.
+  if (member.kind === "switch") {
+    return (
+      <SwitchField
+        id={id}
+        label={t(`${names}.label`)}
+        help={t(`${names}.help`)}
+        checked={input === true}
+        onCheckedChange={(on) => onInput(member.key, on)}
+      />
+    )
+  }
   let control: React.ReactNode
   switch (member.kind) {
-    case "switch":
-      control = <Switch {...common} checked={input === true} onCheckedChange={(on) => onInput(member.key, on)} />
-      break
     case "choice":
       control = (
         <ChoiceBox

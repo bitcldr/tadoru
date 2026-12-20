@@ -320,14 +320,14 @@
       },
       "editRuleKey_one": "Edit the rule of the key <keys>{{keys}}</keys>",
       "editRuleKey": "Edit the rule of the keys <keys>{{keys}}</keys>",
-      "editRuleFromKey_one": "Edit the rule from <networks>{{networks}}</networks>, signed with the key <keys>{{keys}}</keys>",
-      "editRuleFromKey": "Edit the rule from <networks>{{networks}}</networks>, signed with one of the keys <keys>{{keys}}</keys>",
+      "editRulePin_one": "Edit the rule of the pin <pins>{{pins}}</pins>",
+      "editRulePin": "Edit the rule of the pins <pins>{{pins}}</pins>",
       "about": {
         "forward": "The names under the suffix go to these servers instead of the forwarders.",
         "negative_trust_anchor": "The server does not check the signatures of names under the suffix until the end time.",
         "zones": {
           "transfer": {
-            "allow": "A secondary server can transfer the zones where it matches one rule: where the rule names networks, it comes from one of them, and where the rule names keys, it signs with one of them."
+            "allow": "A secondary server can transfer the zones where it matches each condition of one rule. A rule names networks, keys, pins, or more than one, and it can ask for TLS or QUIC."
           }
         }
       },
@@ -344,7 +344,7 @@
       "removeLabel": "Remove {{suffix}}",
       "done": "Done",
       "required": "Fill this in.",
-      "ruleNeedsOne": "Add a network or a key.",
+      "ruleNeedsOne": "Add a network, a key or a pin.",
       "forwardTo": "To {{to}}",
       "forwardInsecure": "To {{to}}, not validated",
       "until": "No checks until {{time}}",
@@ -352,13 +352,18 @@
       "ruleFrom": "From <networks>{{networks}}</networks>",
       "ruleKey_one": "Signed with the key <keys>{{keys}}</keys>",
       "ruleKey": "Signed with one of the keys <keys>{{keys}}</keys>",
-      "ruleFromKey_one": "From <networks>{{networks}}</networks>, signed with the key <keys>{{keys}}</keys>",
-      "ruleFromKey": "From <networks>{{networks}}</networks>, signed with one of the keys <keys>{{keys}}</keys>",
+      "rulePin_one": "With a client certificate of the pin <pins>{{pins}}</pins>",
+      "rulePin": "With a client certificate of one of the pins <pins>{{pins}}</pins>",
+      "ruleAndKey_one": ", signed with the key <keys>{{keys}}</keys>",
+      "ruleAndKey": ", signed with one of the keys <keys>{{keys}}</keys>",
+      "ruleAndPin_one": ", with a client certificate of the pin <pins>{{pins}}</pins>",
+      "ruleAndPin": ", with a client certificate of one of the pins <pins>{{pins}}</pins>",
+      "ruleEncrypted": ", only over TLS or QUIC",
       "theRule": "The rule from <networks>{{networks}}</networks>",
       "theRuleKey_one": "The rule of the key <keys>{{keys}}</keys>",
       "theRuleKey": "The rule of the keys <keys>{{keys}}</keys>",
-      "theRuleFromKey_one": "The rule from <networks>{{networks}}</networks>, signed with the key <keys>{{keys}}</keys>",
-      "theRuleFromKey": "The rule from <networks>{{networks}}</networks>, signed with one of the keys <keys>{{keys}}</keys>"
+      "theRulePin_one": "The rule of the pin <pins>{{pins}}</pins>",
+      "theRulePin": "The rule of the pins <pins>{{pins}}</pins>"
     },
     "access": {
       "allow": "Allow",
@@ -986,7 +991,7 @@
           "allow": {
             "label": "Who can transfer the zones",
             "short": "Who can transfer a zone that names no rules of its own.",
-            "help": "The zones that name no rules of their own use these rules. A rule names the networks of a secondary server, the shared keys that sign its transfers, or both. No rule means nobody, this server included."
+            "help": "The zones that name no rules of their own use these rules. A rule names the networks of a secondary server, the shared keys that sign its transfers, the pins of its client certificates, or more than one. No rule means nobody, this server included."
           }
         }
       }
@@ -3451,7 +3456,7 @@
       "theseServers": "Only these servers",
       "rule": "Rule {{number}}",
       "networks": "Networks",
-      "networksHelp": "One address or network on each line, such as 192.0.2.53 or 198.51.100.0/28. In a rule with keys, leave it empty to take a signed transfer from any address.",
+      "networksHelp": "One address or network on each line, such as 192.0.2.53 or 198.51.100.0/28. In a rule with keys or pins, leave it empty to take a transfer from any address.",
       "servers": "Servers",
       "serversHelp": "One server on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53.",
       "addRule": "Add a rule",
@@ -3466,7 +3471,7 @@
       "off": "The zone is off. It transfers to nobody and sends no NOTIFY.",
       "stopped": "The zone is stopped. A transfer gets SERVFAIL, the answer that says that the server failed, and the zone sends no NOTIFY.",
       "aname": "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer of it and sends no NOTIFY.",
-      "noNetwork": "Add a network or a key, or remove the rule.",
+      "noNetwork": "Add a network, a key or a pin, or remove the rule.",
       "noRule": "Add a rule, or pick Nobody.",
       "noServer": "Add a server, or pick Nobody.",
       "tooManyRules_one": "A zone holds {{count, number}} rule at most. Remove a rule.",
@@ -3475,6 +3480,8 @@
       "tooManyNetworks": "A rule holds {{count, number}} networks at most. Remove a network, or add a rule.",
       "tooManyKeys_one": "A rule holds {{count, number}} key at most. Remove a key, or add a rule.",
       "tooManyKeys": "A rule holds {{count, number}} keys at most. Remove a key, or add a rule.",
+      "tooManyPins_one": "A rule holds {{count, number}} pin at most. Remove a pin, or add a rule.",
+      "tooManyPins": "A rule holds {{count, number}} pins at most. Remove a pin, or add a rule.",
       "tooManyServers_one": "A zone notifies {{count, number}} server at most. Remove a server.",
       "tooManyServers": "A zone notifies {{count, number}} servers at most. Remove a server.",
       "review": "Review",
@@ -4125,11 +4132,19 @@
         "allow": {
           "from": {
             "label": "Networks",
-            "help": "The addresses or networks of a secondary, one on each line, such as 192.0.2.53 or 198.51.100.0/28. In a rule with keys, leave it empty to take a signed transfer from any address."
+            "help": "The addresses or networks of a secondary, one on each line, such as 192.0.2.53 or 198.51.100.0/28. In a rule with keys or pins, leave it empty to take a transfer from any address."
           },
           "key": {
             "label": "Keys",
-            "help": "The names of the shared keys that sign a transfer, one on each line, such as xfr.example.com. The Shared keys page lists them. With networks too, a transfer must match both. A rule needs networks, keys or both."
+            "help": "The names of the shared keys that sign a transfer, one on each line, such as xfr.example.com. The Shared keys page lists them. A rule needs networks, keys, pins, or more than one, and a transfer must match each of them."
+          },
+          "client_certificate": {
+            "label": "Client certificate pins",
+            "help": "The pins of the certificates that secondaries show over TLS or QUIC, one on each line. A pin is the SHA-256 of the public key of a certificate in base64, 44 characters. A rule with pins takes a transfer over TLS or QUIC alone."
+          },
+          "encrypted": {
+            "label": "Only over TLS or QUIC",
+            "help": "A transfer must come over DNS over TLS with TLS 1.3, or over DNS over QUIC. The server needs \"DNS over TLS addresses\" or \"DNS over QUIC addresses\" in This node, and a certificate. When it is off, a rule of networks or keys also takes plain TCP. A rule with pins takes TLS or QUIC alone either way."
           }
         }
       }

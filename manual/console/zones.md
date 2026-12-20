@@ -601,7 +601,10 @@ The panel has four rows. Each of the first two rows starts with where its value 
     whatever the DNS page says.
   - "Only these rules": the zone names its own rules, one on each line under it, in place of those
     of the DNS page. A rule with a key says so, such as "Signed with the key xfr.example.com": a
-    transfer must be signed with that key, from any address unless the rule names networks too.
+    transfer must be signed with that key, from any address unless the rule names networks too. A
+    rule with pins says "With a client certificate of the pin" and the pin. A rule with "Only over
+    TLS or QUIC" turned on ends with "only over TLS or QUIC". A rule with pins takes TLS or QUIC
+    alone too.
 - "Servers to notify":
   - "The list of the DNS settings": the zone tells the servers of "Servers to notify" on the DNS
     page. Each server shows under it, such as `192.0.2.53:53`. If that list is empty, the row
@@ -658,9 +661,16 @@ between its choices. The form opens with the choices that the zone has now.
   Under "Only these rules", each rule has "Networks": one address or network on each line, such
   as `192.0.2.53` or `198.51.100.0/28`. It also has "Keys": the names of the shared keys that sign
   a transfer, one on each line, such as `xfr.example.com`. The Shared keys page lists the keys of
-  the server. A rule needs networks, keys or both. With both, a transfer must come from one of the
-  networks and be signed with one of the keys. With keys and no network, a transfer signed with
-  one of the keys can come from any address. "Remove rule" takes a rule out, and "Add a rule"
+  the server. It also has "Client certificate pins": one pin on each line. A pin is the SHA-256 of
+  the public key of the certificate that a secondary server shows over TLS or QUIC, in base64,
+  such as `mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=`. [Zone transfers over TLS and
+  QUIC](../server/zones.md#zone-transfers-over-tls-and-quic) shows how to print the pin of a
+  certificate. A rule needs networks, keys, pins, or more than one. A transfer must match each
+  condition that the rule names. With keys or pins and no network, a transfer can come from any
+  address. A rule with pins takes transfers over TLS or QUIC alone. The switch "Only over TLS or
+  QUIC" asks for DNS over TLS with TLS 1.3, or DNS over QUIC, for a rule of networks or keys too.
+  The node needs "DNS over TLS addresses" or "DNS over QUIC addresses" on the page This node, and
+  a certificate. The switch alone is no rule. "Remove rule" takes a rule out, and "Add a rule"
   adds one, up to the limit of the server. A rule that has other conditions says "This rule has
   more conditions, which the console does not show." The save keeps those conditions.
 - "Servers to notify": "The list of the DNS settings", "Nobody" or "Only these servers". Under
@@ -669,10 +679,10 @@ between its choices. The form opens with the choices that the zone has now.
 
 A switch to another choice keeps what you typed until the panel closes. The save sends only the
 choice that shows. "Review" is off while the form holds no change. Click "Review". The panel
-first looks for a rule with no network and no key, "Only these rules" with no rule, "Only these
-servers" with no server, and a count over the limit of the server, such as more than 8 keys in a
-rule. Each problem shows under its field. The server checks the form of each address, network and
-key name.
+first looks for a rule with no network, no key and no pin, "Only these rules" with no rule, "Only
+these servers" with no server, and a count over the limit of the server, such as more than 8 keys
+or 8 pins in a rule. Each problem shows under its field. The server checks the form of each
+address, network, key name and pin.
 
 The review takes the place of the form. It lists each setting that you changed, with its "Old
 value" and its "New value". "Back" returns to the form with what you typed. "Cancel" stays in the
@@ -691,7 +701,8 @@ check a change of `zone.toml` before the save, so the review says nothing about 
 - The zone is gone. The toast says "home.arpa is gone. Another change removed it.", and the page
   goes back to the list.
 - The server refuses a value. The form comes back, with the words of the server under the
-  "Networks" of the rule, under "Servers", or above the fields.
+  "Networks", the "Keys" or the "Client certificate pins" of the rule, under "Servers", or above
+  the fields.
 - The server does not say whether it saved. The review stays and says so. Click "Save changes"
   again to ask: it sends the same change again, and the server gives its first answer. The same
   change cannot apply twice.

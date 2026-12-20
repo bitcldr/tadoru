@@ -13,7 +13,6 @@ import {
   isTableKey,
   type MemberKind,
   ruleWords,
-  KEPT_MEMBERS,
   TABLE_MEMBERS,
   type TableKey,
 } from "../../../lib/drafts/tables.ts"
@@ -52,8 +51,7 @@ for (const table of Object.keys(TABLE_MEMBERS) as TableKey[]) {
   test(`each member of ${table} is a property of its schema, of the same type, and each property a member`, () => {
     const properties = propertiesOf(table)
     const members = TABLE_MEMBERS[table]
-    // A member that the dialog keeps but does not edit yet counts as a member here.
-    const keys = [...members.map((member) => member.key), ...KEPT_MEMBERS[table]]
+    const keys = members.map((member) => member.key)
     assert.deepEqual(keys.sort(), Object.keys(properties).sort())
     for (const member of members) {
       const property = properties[member.key]
@@ -78,10 +76,12 @@ for (const table of Object.keys(TABLE_MEMBERS) as TableKey[]) {
   })
 }
 
-test("a rule of who can transfer a zone has its networks and its keys, and the schema requires neither", () => {
+test("a rule of who can transfer a zone has its networks, its keys, its pins and its channel, and the schema requires none", () => {
   assert.deepEqual(TABLE_MEMBERS["zones.transfer.allow"], [
     { key: "from", kind: "list" },
     { key: "key", kind: "list" },
+    { key: "client_certificate", kind: "list" },
+    { key: "encrypted", kind: "switch", fallback: false },
   ])
   assert.equal(schemaOf("zones.transfer.allow").required, undefined)
 })
@@ -114,73 +114,156 @@ test("entryName gives the suffix of a forward and of an anchor, and the networks
     entryName("zones.transfer.allow", { from: ["192.0.2.53"], key: ["a.example"] }),
     entryName("zones.transfer.allow", { from: ["192.0.2.53"], key: ["b.example"] }),
   )
+  // A rule of pins goes by its pins after its networks and its keys.
+  assert.equal(entryName("zones.transfer.allow", { from: null, key: null, client_certificate: [PIN] }), PIN)
+  assert.equal(
+    entryName("zones.transfer.allow", { from: ["192.0.2.53"], key: ["xfr.example"], client_certificate: [PIN] }),
+    `192.0.2.53, xfr.example, ${PIN}`,
+  )
   assert.equal(entryName("forward", {}), "")
 })
 
-test("a rule takes its networks and its keys one on each line, and a rule with neither gives an error", () => {
-  const read = { from: ["192.0.2.53", "198.51.100.0/28"], key: null }
+// A pin of a client certificate: the SHA-256 of its public key, in base64.
+const PIN = "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
+const OTHER_PIN = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+// The inputs of a rule with nothing typed, and the empty-rule error.
+const NO_INPUTS = { from: "", key: "", client_certificate: "", encrypted: false }
+const NEEDS_ONE = { ok: false, errors: { from: { key: "settings.table.ruleNeedsOne", values: {} } } }
+
+test("a rule takes its networks, its keys and its pins one on each line, and a rule with none gives an error", () => {
+  const read = { from: ["192.0.2.53", "198.51.100.0/28"], key: null, client_certificate: null, encrypted: false }
   const inputs = entryInputs("zones.transfer.allow", read)
-  assert.deepEqual(inputs, { from: "192.0.2.53\n198.51.100.0/28", key: "" })
+  assert.deepEqual(inputs, { ...NO_INPUTS, from: "192.0.2.53\n198.51.100.0/28" })
   assert.deepEqual(entryOf("zones.transfer.allow", inputs, read), { ok: true, entry: read })
-  const needsOne = { ok: false, errors: { from: { key: "settings.table.ruleNeedsOne", values: {} } } }
-  assert.deepEqual(entryOf("zones.transfer.allow", { from: " \n ", key: "" }), needsOne)
-  assert.deepEqual(entryOf("zones.transfer.allow", { from: "", key: "" }, read), needsOne)
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, from: " \n " }), NEEDS_ONE)
+  assert.deepEqual(entryOf("zones.transfer.allow", NO_INPUTS, read), NEEDS_ONE)
+})
+
+test("the switch of TLS or QUIC is never a rule alone", () => {
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, encrypted: true }), NEEDS_ONE)
+  const read = { from: ["192.0.2.53"], key: null, client_certificate: null, encrypted: true }
+  assert.deepEqual(
+    entryOf("zones.transfer.allow", { ...entryInputs("zones.transfer.allow", read), from: "" }, read),
+    NEEDS_ONE,
+  )
+})
+
+test("a rule of pins alone is a rule, and sends no from", () => {
+  // As GET /api/server reads it, with null for the conditions that it does not name.
+  const read = { from: null, key: null, client_certificate: [PIN], encrypted: false }
+  const inputs = entryInputs("zones.transfer.allow", read)
+  assert.deepEqual(inputs, { ...NO_INPUTS, client_certificate: PIN })
+  assert.deepEqual(entryOf("zones.transfer.allow", inputs, read), { ok: true, entry: read })
+  // A new rule of two pins holds the pins alone: no from, no key and no encrypted.
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, client_certificate: ` ${PIN} \n\n ${OTHER_PIN}` }), {
+    ok: true,
+    entry: { client_certificate: [PIN, OTHER_PIN] },
+  })
+})
+
+test("the switch of TLS or QUIC sends true, and false only where the rule held it", () => {
+  // A new rule that asks for TLS or QUIC.
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, from: "192.0.2.53", encrypted: true }), {
+    ok: true,
+    entry: { from: ["192.0.2.53"], encrypted: true },
+  })
+  // A new rule that does not leaves the member out, as the server writes it.
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, from: "192.0.2.53" }), {
+    ok: true,
+    entry: { from: ["192.0.2.53"] },
+  })
+  // The read says encrypted always. A switch turned off sends false, which the server takes.
+  const read = { from: ["192.0.2.53"], key: null, client_certificate: null, encrypted: true }
+  const inputs = entryInputs("zones.transfer.allow", read)
+  assert.equal(inputs.encrypted, true)
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...inputs, encrypted: false }, read), {
+    ok: true,
+    entry: { ...read, encrypted: false },
+  })
+  // Pins added to a read rule replace its null.
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...inputs, client_certificate: PIN }, read), {
+    ok: true,
+    entry: { ...read, client_certificate: [PIN] },
+  })
 })
 
 test("a rule of a key alone, as GET /api/server reads it, stays the same through the dialog", () => {
   const read = { from: null, key: ["xfr.example"] }
   const inputs = entryInputs("zones.transfer.allow", read)
-  assert.deepEqual(inputs, { from: "", key: "xfr.example" })
+  assert.deepEqual(inputs, { ...NO_INPUTS, key: "xfr.example" })
   // The networks stay null, so the entry equals the read and the server
   // writes no `from`.
   assert.deepEqual(entryOf("zones.transfer.allow", inputs, read), { ok: true, entry: read })
   // A new rule of a key alone sends no `from`.
-  assert.deepEqual(entryOf("zones.transfer.allow", { from: "", key: " xfr.example \n b.example" }), {
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, key: " xfr.example \n b.example" }), {
     ok: true,
     entry: { key: ["xfr.example", "b.example"] },
   })
   // A rule with both keeps both.
-  assert.deepEqual(entryOf("zones.transfer.allow", { from: "192.0.2.53", key: "xfr.example" }, read), {
+  assert.deepEqual(entryOf("zones.transfer.allow", { ...NO_INPUTS, from: "192.0.2.53", key: "xfr.example" }, read), {
     ok: true,
     entry: { from: ["192.0.2.53"], key: ["xfr.example"] },
   })
 })
 
-test("ruleWords gives the networks, the keys or both of a rule, with the count of its keys", () => {
-  assert.deepEqual(ruleWords({ from: ["192.0.2.53", "2001:db8::53"] }), {
-    key: "settings.table.ruleFrom",
-    values: { networks: "192.0.2.53, 2001:db8::53" },
-  })
-  for (const rule of [{ key: ["xfr.example"] }, { from: null, key: ["xfr.example"] }]) {
-    assert.deepEqual(ruleWords(rule), { key: "settings.table.ruleKey", values: { keys: "xfr.example", count: 1 } })
+test("ruleWords gives one phrase for each condition of a rule, the first one as its form asks", () => {
+  assert.deepEqual(ruleWords({ from: ["192.0.2.53", "2001:db8::53"] }), [
+    { key: "settings.table.ruleFrom", values: { networks: "192.0.2.53, 2001:db8::53" } },
+  ])
+  for (const rule of [{ key: ["xfr.example"] }, { from: null, key: ["xfr.example"], encrypted: false }]) {
+    assert.deepEqual(ruleWords(rule), [{ key: "settings.table.ruleKey", values: { keys: "xfr.example", count: 1 } }])
   }
-  assert.deepEqual(ruleWords({ from: ["198.51.100.0/28"], key: ["a.example", "b.example"] }, "the"), {
-    key: "settings.table.theRuleFromKey",
-    values: { networks: "198.51.100.0/28", keys: "a.example, b.example", count: 2 },
-  })
-  assert.deepEqual(ruleWords({ from: ["192.0.2.53"], key: null }, "the"), {
-    key: "settings.table.theRule",
-    values: { networks: "192.0.2.53" },
-  })
+  assert.deepEqual(ruleWords({ from: ["198.51.100.0/28"], key: ["a.example", "b.example"] }, "the"), [
+    { key: "settings.table.theRule", values: { networks: "198.51.100.0/28" } },
+    { key: "settings.table.ruleAndKey", values: { keys: "a.example, b.example", count: 2 } },
+  ])
+  assert.deepEqual(ruleWords({ from: ["192.0.2.53"], key: null }, "the"), [
+    { key: "settings.table.theRule", values: { networks: "192.0.2.53" } },
+  ])
 })
 
-test("entryTitle names a rule by its networks, its keys or both, and a forward by its suffix", () => {
-  assert.deepEqual(entryTitle("zones.transfer.allow", { from: ["192.0.2.53"], key: null }), {
-    key: "settings.table.editTitle.zones.transfer.allow",
-    values: { networks: "192.0.2.53" },
-  })
-  assert.deepEqual(entryTitle("zones.transfer.allow", { from: null, key: ["xfr.example"] }), {
-    key: "settings.table.editRuleKey",
-    values: { keys: "xfr.example", count: 1 },
-  })
-  assert.deepEqual(entryTitle("zones.transfer.allow", { from: ["192.0.2.53"], key: ["a.example", "b.example"] }), {
-    key: "settings.table.editRuleFromKey",
-    values: { networks: "192.0.2.53", keys: "a.example, b.example", count: 2 },
-  })
-  assert.deepEqual(entryTitle("forward", { suffix: "home.lan." }), {
-    key: "settings.table.editTitle.forward",
-    values: { suffix: "home.lan." },
-  })
+test("ruleWords names the pins of a rule and its channel, after its networks and its keys", () => {
+  // A rule of pins alone goes by its pins, in each form.
+  const pins = { from: null, key: null, client_certificate: [PIN, OTHER_PIN], encrypted: false }
+  const both = `${PIN}, ${OTHER_PIN}`
+  assert.deepEqual(ruleWords(pins), [{ key: "settings.table.rulePin", values: { pins: both, count: 2 } }])
+  assert.deepEqual(ruleWords(pins, "the"), [{ key: "settings.table.theRulePin", values: { pins: both, count: 2 } }])
+  assert.deepEqual(ruleWords(pins, "edit"), [{ key: "settings.table.editRulePin", values: { pins: both, count: 2 } }])
+  // Each condition in the order of the rule, then the channel.
+  const all = { from: ["192.0.2.53"], key: ["xfr.example"], client_certificate: [PIN], encrypted: true }
+  assert.deepEqual(ruleWords(all), [
+    { key: "settings.table.ruleFrom", values: { networks: "192.0.2.53" } },
+    { key: "settings.table.ruleAndKey", values: { keys: "xfr.example", count: 1 } },
+    { key: "settings.table.ruleAndPin", values: { pins: PIN, count: 1 } },
+    { key: "settings.table.ruleEncrypted", values: {} },
+  ])
+  assert.deepEqual(ruleWords({ key: ["xfr.example"], client_certificate: [PIN] }, "the"), [
+    { key: "settings.table.theRuleKey", values: { keys: "xfr.example", count: 1 } },
+    { key: "settings.table.ruleAndPin", values: { pins: PIN, count: 1 } },
+  ])
+  // An encrypted rule differs from the same rule over any channel.
+  assert.notDeepEqual(ruleWords({ ...all, encrypted: false }), ruleWords(all))
+})
+
+test("entryTitle names a rule by its conditions, and a forward by its suffix", () => {
+  assert.deepEqual(entryTitle("zones.transfer.allow", { from: ["192.0.2.53"], key: null }), [
+    { key: "settings.table.editTitle.zones.transfer.allow", values: { networks: "192.0.2.53" } },
+  ])
+  assert.deepEqual(entryTitle("zones.transfer.allow", { from: null, key: ["xfr.example"] }), [
+    { key: "settings.table.editRuleKey", values: { keys: "xfr.example", count: 1 } },
+  ])
+  assert.deepEqual(
+    entryTitle("zones.transfer.allow", { from: ["192.0.2.53"], key: ["a.example", "b.example"], encrypted: true }),
+    [
+      { key: "settings.table.editTitle.zones.transfer.allow", values: { networks: "192.0.2.53" } },
+      { key: "settings.table.ruleAndKey", values: { keys: "a.example, b.example", count: 2 } },
+      { key: "settings.table.ruleEncrypted", values: {} },
+    ],
+  )
+  assert.deepEqual(entryTitle("forward", { suffix: "home.lan." }), [
+    { key: "settings.table.editTitle.forward", values: { suffix: "home.lan." } },
+  ])
 })
 
 test("entriesOf keeps the objects of a list", () => {
@@ -224,7 +307,7 @@ test("entryOf keeps a member that the entry held, and one that the console does 
 })
 
 test("a rule of zones.transfer.allow keeps encrypted and client_certificate as it came", () => {
-  const before = { from: ["192.0.2.0/24"], encrypted: true, client_certificate: ["ab12"] }
+  const before = { from: ["192.0.2.0/24"], encrypted: true, client_certificate: [PIN] }
   const built = entryOf("zones.transfer.allow", entryInputs("zones.transfer.allow", before), before)
   assert.deepEqual(built, { ok: true, entry: before })
 })
@@ -333,6 +416,9 @@ test("the entry form asks before a close only after a change that Done would sen
   assert.equal(entryEdited("negative_trust_anchor", anchor, { ...anchor, note: "lab" }), true)
   // A new entry with nothing typed holds no change.
   const fresh = entryInputs("zones.transfer.allow")
+  assert.deepEqual(fresh, NO_INPUTS)
   assert.equal(entryEdited("zones.transfer.allow", fresh, { ...fresh }), false)
-  assert.equal(entryEdited("zones.transfer.allow", fresh, { from: "192.0.2.53" }), true)
+  assert.equal(entryEdited("zones.transfer.allow", fresh, { ...fresh, from: "192.0.2.53" }), true)
+  assert.equal(entryEdited("zones.transfer.allow", fresh, { ...fresh, client_certificate: PIN }), true)
+  assert.equal(entryEdited("zones.transfer.allow", fresh, { ...fresh, encrypted: true }), true)
 })

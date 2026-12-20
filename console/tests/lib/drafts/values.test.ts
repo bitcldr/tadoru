@@ -318,23 +318,29 @@ test("valueShape with the field gives the words of each rule of who can transfer
   assert.deepEqual(valueShape([{ from: ["192.0.2.53", "2001:db8::53"] }, { from: ["198.51.100.0/28"] }], rules), {
     kind: "rules",
     rules: [
-      { key: "settings.table.theRule", values: { networks: "192.0.2.53, 2001:db8::53" } },
-      { key: "settings.table.theRule", values: { networks: "198.51.100.0/28" } },
+      [{ key: "settings.table.theRule", values: { networks: "192.0.2.53, 2001:db8::53" } }],
+      [{ key: "settings.table.theRule", values: { networks: "198.51.100.0/28" } }],
     ],
   })
-  // GET /api/server gives a member that the file leaves out as null.
+  // GET /api/server gives a member that the file leaves out as null, and always says encrypted.
+  const pin = "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
   const keyed = [
-    { from: null, key: ["xfr.example"] },
-    { from: ["192.0.2.53"], key: ["a.example", "b.example"] },
+    { from: null, key: ["xfr.example"], client_certificate: null, encrypted: false },
+    { from: ["192.0.2.53"], key: ["a.example", "b.example"], client_certificate: null, encrypted: false },
+    { from: null, key: null, client_certificate: [pin], encrypted: true },
   ]
   assert.deepEqual(valueShape(keyed, rules), {
     kind: "rules",
     rules: [
-      { key: "settings.table.theRuleKey", values: { keys: "xfr.example", count: 1 } },
-      {
-        key: "settings.table.theRuleFromKey",
-        values: { networks: "192.0.2.53", keys: "a.example, b.example", count: 2 },
-      },
+      [{ key: "settings.table.theRuleKey", values: { keys: "xfr.example", count: 1 } }],
+      [
+        { key: "settings.table.theRule", values: { networks: "192.0.2.53" } },
+        { key: "settings.table.ruleAndKey", values: { keys: "a.example, b.example", count: 2 } },
+      ],
+      [
+        { key: "settings.table.theRulePin", values: { pins: pin, count: 1 } },
+        { key: "settings.table.ruleEncrypted", values: {} },
+      ],
     ],
   })
   assert.deepEqual(valueShape([], rules), { kind: "nobody" })

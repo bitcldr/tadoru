@@ -766,8 +766,10 @@ names its own rules or its own list uses them in place of the settings of this s
 - "Who can transfer the zones": the rules of the zones that name no rules of their own. Each rule
   is a row. A rule names the networks of a secondary server, such as "From 192.0.2.53,
   2001:db8::53", the shared keys that sign its transfers, such as "Signed with the key
-  xfr.example.com", or both. With no rule, the setting says "Nobody can transfer a zone." No rule
-  means nobody, this server included.
+  xfr.example.com", the pins of its client certificates, or more than one. A rule with "Only over
+  TLS or QUIC" turned on ends with "only over TLS or QUIC". A rule with pins takes TLS or QUIC
+  alone too. With no rule, the setting says "Nobody can transfer a zone." No rule means nobody,
+  this server included.
 - "Servers to notify": the secondary servers that a zone tells at each change of its serial, one
   on each line. Without a port, the server uses port 53. Empty means nobody.
 
@@ -777,24 +779,31 @@ To change the rules, you must be an `operator` or an `admin`:
 2. A panel opens at the right side of the page. On a phone, it rises from the bottom. Type the
    networks of the secondary server in "Networks", one on each line, such as `192.0.2.53` or
    `198.51.100.0/28`. Type the names of the shared keys in "Keys", one on each line, such as
-   `xfr.example.com`. The Shared keys page lists the keys of the server. A rule needs networks,
-   keys or both. With both, a transfer must come from one of the networks and be signed with one
-   of the keys. With keys and no network, a transfer signed with one of the keys can come from any
-   address.
-3. Click "Done". The rule goes into the list of the form. A rule with no network and no key says
-   "Add a network or a key."
-4. Click "Review and save" to send the change, as for any other setting.
+   `xfr.example.com`. The Shared keys page lists the keys of the server. Type the pins of the
+   client certificates of the secondary servers in "Client certificate pins", one on each line. A
+   pin is the SHA-256 of the public key of a certificate, in base64, 44 characters. [Zone
+   transfers over TLS and QUIC](../server/zones.md#zone-transfers-over-tls-and-quic) shows how to
+   print it. A rule needs networks, keys, pins, or more than one. A transfer must match each
+   condition that the rule names. With keys or pins and no network, a transfer can come from any
+   address. A rule with pins takes transfers over TLS or QUIC alone.
+3. To take transfers over DNS over TLS or DNS over QUIC alone, turn on "Only over TLS or QUIC".
+   The node needs "DNS over TLS addresses" or "DNS over QUIC addresses" on the page This node,
+   and a certificate. The switch alone is no rule.
+4. Click "Done". The rule goes into the list of the form. A rule with no network, no key and no
+   pin says "Add a network, a key or a pin."
+5. Click "Review and save" to send the change, as for any other setting.
 
 To change a rule, click "Edit" on its row. To take it out, click "Remove". The review names each
-rule by its networks and its keys, such as "The rule from 192.0.2.53, 2001:db8::53" or "The rule
-of the key xfr.example.com". If you remove the last rule, the review says "Nobody can transfer a
-zone." and the save takes every rule out of `server.toml`. The server takes 16 rules at most, 1 to
-64 networks in each rule, and 1 to 8 keys. If the server refuses a rule, such as a network in a
+rule by its conditions, such as "The rule from 192.0.2.53, 2001:db8::53", "The rule of the key
+xfr.example.com" or "The rule of the pin" and its pin. If you remove the last rule, the review says
+"Nobody can transfer a zone." and the save takes every rule out of `server.toml`. The server takes
+16 rules at most, 1 to 64 networks in each rule, 1 to 8 keys and 1 to 8 pins. If the server refuses a rule, such as a network in a
 wrong form, the reason shows under the rules. A key that the server does not hold allows nobody,
 and the server saves the rule with a warning.
 
 The server also decides who gets a zone. A client can transfer a zone only if a rule allows it:
-the rule names its address, the key that signs its request, or both. The networks that can ask
+the rule names its address, the key that signs its request, the pin of its client certificate, or
+more than one. The networks that can ask
 the zone must also hold the address: "Who can ask the zones", or the list of the zone itself
 where it has one. The lists of the zones of this server below it must hold the address too. This
 holds for a client with a key as well.

@@ -39,22 +39,15 @@ export const TABLE_MEMBERS: Record<TableKey, readonly Member[]> = {
     { key: "note", kind: "text" },
     { key: "probe", kind: "switch", fallback: true },
   ],
-  // A rule names its networks, its keys or both, so neither is required
-  // alone, and entryOf asks for one of them.
+  // A rule names its networks, its keys, its pins, or more than one, so
+  // none is required alone, and entryOf asks for one of them. `encrypted`
+  // asks for TLS or QUIC, and it is never a rule alone.
   "zones.transfer.allow": [
     { key: "from", kind: "list" },
     { key: "key", kind: "list" },
+    { key: "client_certificate", kind: "list" },
+    { key: "encrypted", kind: "switch", fallback: false },
   ],
-}
-
-// The members of a schema that the dialog of a table does not edit yet. An
-// entry keeps each one as it came (entryOf), so a save never drops it. A rule
-// of zones.transfer.allow gains `encrypted` and `client_certificate` on the
-// server, which no transfer uses yet.
-export const KEPT_MEMBERS: Record<TableKey, readonly string[]> = {
-  forward: [],
-  negative_trust_anchor: [],
-  "zones.transfer.allow": ["client_certificate", "encrypted"],
 }
 
 export function isTableKey(key: string): key is TableKey {
@@ -147,61 +140,81 @@ export function entryOf(table: TableKey, inputs: EntryInputs, before: Entry = {}
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
 }
 
+// A rule with no network, no key and no pin names nobody. `encrypted` alone
+// would allow every client over TLS or QUIC, so the server refuses it too.
 function isEmptyRule(rule: Entry): boolean {
-  const { networks, keys } = ruleParts(rule)
-  return networks.length === 0 && keys.length === 0
+  const { networks, keys, pins } = ruleParts(rule)
+  return networks.length === 0 && keys.length === 0 && pins.length === 0
 }
 
-// The networks and the keys of a rule of who can transfer a zone. A member
-// that is not a list, such as the null of GET /api/server for a member that
-// the file leaves out, gives no entry.
-export function ruleParts(rule: Entry): { networks: string[]; keys: string[] } {
+// The networks, the keys and the pins of a rule of who can transfer a zone,
+// and whether it asks for TLS or QUIC. A member that is not a list, such as
+// the null of GET /api/server for a member that the file leaves out, gives
+// no entry.
+export function ruleParts(rule: Entry): { networks: string[]; keys: string[]; pins: string[]; encrypted: boolean } {
   const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : [])
-  return { networks: list(rule.from), keys: list(rule.key) }
+  return {
+    networks: list(rule.from),
+    keys: list(rule.key),
+    pins: list(rule.client_certificate),
+    encrypted: rule.encrypted === true,
+  }
 }
 
-// The words of one rule: "From" and its networks, "Signed with the key"
-// and its keys, or both. `the` gives the words of a review, "The rule
-// from ...", and `edit` the title of its dialog, "Edit the rule from ...".
-// The networks and the keys are each joined with ", ", and `count` is the
-// number of keys.
-export function ruleWords(rule: Entry, form: "row" | "the" | "edit" = "row"): Phrase {
-  const { networks, keys } = ruleParts(rule)
+// The words of one rule, one phrase for each condition, in the order of the
+// rule: its networks, its keys, its pins, then "only over TLS or QUIC". The
+// first phrase names the rule as `form` asks: "From ..." for a row, "The
+// rule from ..." for a review, and "Edit the rule from ..." for the title of
+// its dialog. Each later phrase starts with ", ", so the phrases read as one
+// line. The networks, the keys and the pins are each joined with ", ", and
+// `count` is the number of keys or of pins.
+export type RuleWords = readonly Phrase[]
+
+export function ruleWords(rule: Entry, form: "row" | "the" | "edit" = "row"): RuleWords {
+  const { networks, keys, pins, encrypted } = ruleParts(rule)
   const words = RULE_WORDS[form]
-  const from = networks.join(", ")
-  if (keys.length === 0) return { key: words.from, values: { networks: from } }
-  const named = { keys: keys.join(", "), count: keys.length }
-  if (networks.length === 0) return { key: words.key, values: named }
-  return { key: words.fromKey, values: { networks: from, ...named } }
+  const parts: Phrase[] = []
+  if (networks.length > 0) parts.push({ key: words.from, values: { networks: networks.join(", ") } })
+  if (keys.length > 0) {
+    const key = parts.length === 0 ? words.key : "settings.table.ruleAndKey"
+    parts.push({ key, values: { keys: keys.join(", "), count: keys.length } })
+  }
+  if (pins.length > 0) {
+    const key = parts.length === 0 ? words.pin : "settings.table.ruleAndPin"
+    parts.push({ key, values: { pins: pins.join(", "), count: pins.length } })
+  }
+  // A rule that names none, which the server refuses, still has a name.
+  if (parts.length === 0) parts.push({ key: words.from, values: { networks: "" } })
+  if (encrypted) parts.push({ key: "settings.table.ruleEncrypted", values: {} })
+  return parts
 }
 
 const RULE_WORDS = {
-  row: { from: "settings.table.ruleFrom", key: "settings.table.ruleKey", fromKey: "settings.table.ruleFromKey" },
-  the: { from: "settings.table.theRule", key: "settings.table.theRuleKey", fromKey: "settings.table.theRuleFromKey" },
+  row: { from: "settings.table.ruleFrom", key: "settings.table.ruleKey", pin: "settings.table.rulePin" },
+  the: { from: "settings.table.theRule", key: "settings.table.theRuleKey", pin: "settings.table.theRulePin" },
   edit: {
     from: "settings.table.editTitle.zones.transfer.allow",
     key: "settings.table.editRuleKey",
-    fromKey: "settings.table.editRuleFromKey",
+    pin: "settings.table.editRulePin",
   },
 } as const
 
 // The title of the dialog of an entry: "Edit the forward of home.lan." by
-// the name of the entry, and for a rule the words of its networks and its
-// keys, such as "Edit the rule from 192.0.2.53, signed with the key
-// xfr.example".
-export function entryTitle(table: TableKey, entry: Entry): Phrase {
+// the name of the entry, and for a rule the words of its conditions, such as
+// "Edit the rule from 192.0.2.53, signed with the key xfr.example".
+export function entryTitle(table: TableKey, entry: Entry): readonly Phrase[] {
   if (table === "zones.transfer.allow") return ruleWords(entry, "edit")
-  return { key: `settings.table.editTitle.${table}`, values: { suffix: entryName(table, entry) } }
+  return [{ key: `settings.table.editTitle.${table}`, values: { suffix: entryName(table, entry) } }]
 }
 
 // The name of an entry, for the labels of Edit and Remove: the suffix of a
-// forward or of an anchor, and the networks and then the keys of a rule,
-// joined with ", ", so two rules of the same networks and other keys have
-// two names.
+// forward or of an anchor, and the networks, the keys and then the pins of a
+// rule, joined with ", ", so two rules of the same networks and other keys
+// have two names.
 export function entryName(table: TableKey, entry: Entry): string {
   if (table === "zones.transfer.allow") {
-    const { networks, keys } = ruleParts(entry)
-    return [...networks, ...keys].join(", ")
+    const { networks, keys, pins } = ruleParts(entry)
+    return [...networks, ...keys, ...pins].join(", ")
   }
   return String(entry.suffix ?? "")
 }
