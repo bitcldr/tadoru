@@ -1268,6 +1268,114 @@ fn rule_g_finds_a_gated_item_outside_hooks_in_a_crate_of_the_hooks() {
     assert_eq!(found(&files), [('g', 2), ('g', 8)]);
 }
 
+/// Rule (e) finds the hook of a call by the path that the call writes, through `crate`, `self`,
+/// `super` and the `use` lines of its scopes, a glob too, so two hooks of one name in two modules
+/// keep their own gates, and a call whose path reaches no hook is `unknown`. An item that a module
+/// holds comes before a glob, and a glob reaches a name that its target holds or binds. A `use`
+/// inside a function counts in that function alone, and a `use` that only a test builds, or a `use`
+/// of a file of `tests/` or of a file that no `mod` line reaches, binds nothing. A name of twins
+/// under two gates reaches both hooks and joins their gates. Breaks: the hooks found by their bare
+/// name, which merges the gates of `a` and `b`; the path without the segments before `hooks`; the
+/// `use` lines left out of the path; the globs left out; a glob before the items that the module
+/// holds; the arm of `self` left out; a glob that reaches only the items of its target; the `use`
+/// lines of a test kept; the files of `tests/` and the files that no walk reached kept; a `use` of
+/// a function put in its module; one target for each name.
+#[test]
+fn rule_e_finds_the_hook_of_a_call_by_its_path() {
+    let scanned = structure::scan("fn f() {\n    crate::x::hooks::stops::reached(1);\n}\n");
+    assert_eq!(
+        scanned.calls[0].path,
+        ["crate", "x", "hooks", "stops", "reached"]
+    );
+    // A `use` that only a test builds does not hide the module `hooks` of `a`.
+    let a = "#[cfg(test)]\nuse crate::b::hooks;\n\
+             #[cfg(any(test, debug_assertions))]\nmod hooks {\n    pub fn reached() {}\n}\n\
+             #[cfg(not(any(test, debug_assertions)))]\nmod hooks {\n    pub fn reached() {}\n}\n\
+             fn put() {\n    hooks::reached();\n    self::hooks::reached();\n}\n";
+    let b = "#[cfg(all(debug_assertions, feature = \"x\"))]\nmod hooks {\n    \
+             pub fn reached() {}\n    #[cfg(feature = \"y\")]\n    pub mod stops {\n        \
+             pub fn reached() {}\n    }\n}\n\
+             #[cfg(not(all(debug_assertions, feature = \"x\")))]\nmod hooks {\n    \
+             pub fn reached() {}\n}\n\
+             fn keep() {\n    hooks::reached();\n}\n";
+    let c = "use crate::b::hooks as b_hooks;\nuse crate::b::hooks::stops;\n\
+             fn far() {\n    crate::a::hooks::reached();\n    \
+             super::b::hooks::stops::reached();\n    b_hooks::reached();\n    \
+             stops::reached();\n    hooks::reached();\n}\n\
+             mod inner {\n    use super::super::a::hooks;\n    fn near() {\n        \
+             hooks::reached();\n    }\n}\n";
+    // A glob of a module `hooks` brings in a name that the module does not hold itself, here one
+    // that the target of the glob binds by a `use` of its own.
+    let d = "#[cfg(debug_assertions)]\nmod hooks {\n    pub mod sweep {\n        \
+             pub mod inner {\n            pub fn listed() {}\n        }\n        \
+             pub use inner::listed;\n    }\n    #[cfg(feature = \"z\")]\n    \
+             pub mod other {\n        pub fn reached() {}\n    }\n    \
+             pub use sweep::*;\n    pub use other::*;\n    \
+             pub fn reached() {}\n}\n\
+             fn sum() {\n    hooks::listed();\n    hooks::reached();\n}\n";
+    // A `use` inside `f` counts in `f` alone, and twins under two gates bind one name.
+    let e = "#[cfg(unix)]\nuse crate::a::hooks as twin;\n\
+             #[cfg(not(unix))]\nuse crate::b::hooks as twin;\n\
+             fn f() {\n    use crate::b::hooks;\n    hooks::reached();\n}\n\
+             fn g() {\n    hooks::reached();\n}\n\
+             fn h() {\n    twin::reached();\n}\n";
+    // A file of `tests/` and a file that no `mod` line reaches have no module path: their names
+    // would stand for the root of the crate, where `a` and `b` are.
+    let mut test_tree = fixture("crates/state/tests/t.rs", &[], &[], "use other::a;\n");
+    test_tree.test_tree = true;
+    let files = [
+        fixture("crates/state/src/a.rs", &["a"], &[], a),
+        fixture("crates/state/src/b.rs", &["b"], &[], b),
+        fixture("crates/state/src/c.rs", &["c"], &[], c),
+        fixture("crates/state/src/d.rs", &["d"], &[], d),
+        fixture("crates/state/src/e.rs", &["e"], &[], e),
+        fixture("crates/state/src/stray.rs", &[], &[], "use other::b;\n"),
+        test_tree,
+    ];
+    let calls: Vec<String> = rules::baseline(&files)
+        .into_iter()
+        .filter(|line| line.starts_with("call\t"))
+        .collect();
+    let of_a = "any(test, debug_assertions) | not(any(test, debug_assertions))";
+    let of_b =
+        "all(debug_assertions, feature = \"x\") | not(all(debug_assertions, feature = \"x\"))";
+    let of_stops = "all(all(debug_assertions, feature = \"x\"), feature = \"y\")";
+    let of_twins = "all(debug_assertions, feature = \"x\") | any(test, debug_assertions) | \
+                    not(all(debug_assertions, feature = \"x\")) | not(any(test, debug_assertions))";
+    let line = |file: &str, place: &str, hook: &str, gates: &str| {
+        format!("call\tcrates/state/src/{file}\t{place}\t{hook}\t{gates}")
+    };
+    assert_eq!(
+        calls,
+        [
+            line("a.rs", "put", "a::hooks::reached", of_a),
+            line("a.rs", "put", "a::hooks::reached", of_a),
+            line("b.rs", "keep", "b::hooks::reached", of_b),
+            line("c.rs", "far", "a::hooks::reached", of_a),
+            line("c.rs", "far", "b::hooks::reached", of_b),
+            line("c.rs", "far", "b::hooks::stops::reached", of_stops),
+            line("c.rs", "far", "b::hooks::stops::reached", of_stops),
+            line("c.rs", "far", "c::hooks::reached", "unknown"),
+            line("c.rs", "inner::near", "a::hooks::reached", of_a),
+            line("d.rs", "sum", "d::hooks::reached", "debug_assertions"),
+            line(
+                "d.rs",
+                "sum",
+                "d::hooks::sweep::inner::listed",
+                "debug_assertions"
+            ),
+            line("e.rs", "f", "b::hooks::reached", of_b),
+            line("e.rs", "g", "e::hooks::reached", "unknown"),
+            line(
+                "e.rs",
+                "h",
+                "a::hooks::reached | b::hooks::reached",
+                of_twins
+            ),
+        ]
+    );
+}
+
 /// Each finding of the rules with its file and line, for a reader who moves a hook:
 /// `cargo test -p tadoru --test hook_gates print_the_findings -- --ignored --nocapture`.
 #[test]

@@ -12,7 +12,9 @@
 //!   hold is a fallback, under the exact negation of the gate of an item of its name, or the
 //!   private twin of a setter, with no argument and no body to call.
 //! - (e) The baseline: the gate of each item of a module `hooks`, of each gated item outside one,
-//!   and of the hooks that each call reaches.
+//!   and of the hook that each call reaches, found by the path that the call writes through the
+//!   `use` lines and the globs of each module on it, so hooks of one name in two modules keep
+//!   their own gates. A call whose path reaches no hook of its crate reads `unknown`.
 //! - (f) Each argument of a call into a module `hooks` is a closure, a literal, a place, a
 //!   reference to a place, or a variant of such arguments, so a release build does no work for it,
 //!   and no function of a module `hooks` is taken as a value.
@@ -26,8 +28,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::structure::{
-    File, Frame, Item, Predicate, all_of, in_release, place, silences, test_only, use_bindings,
-    use_paths,
+    File, Frame, Item, Open, Predicate, all_of, in_release, modules_of, place, silences, test_only,
+    use_bindings, use_paths,
 };
 
 /// The crates whose hooks the rules (e) and (g) read. Each sits in modules `hooks`.
@@ -500,6 +502,8 @@ pub fn baseline(files: &[File]) -> Vec<String> {
     let mut lines: Vec<String> = findings(files).iter().map(Finding::key).collect();
     lines.sort();
     let mut gates: Vec<String> = Vec::new();
+    // The gates of each hook by its crate and its path from the root of the crate, so two hooks
+    // of one name in two modules keep their own gates.
     let mut hooks_of: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for file in files {
         if !HOOK_CRATES.contains(&file.krate().as_str()) {
@@ -527,7 +531,7 @@ pub fn baseline(files: &[File]) -> Vec<String> {
                     item.kind
                 ));
                 hooks_of
-                    .entry((file.krate(), item.name.clone()))
+                    .entry((file.krate(), path.join("::")))
                     .or_default()
                     .insert(shown);
             } else if gated_outside(file, item) {
@@ -540,6 +544,7 @@ pub fn baseline(files: &[File]) -> Vec<String> {
             }
         }
     }
+    let named = modules(files);
     for file in files {
         if !HOOK_CRATES.contains(&file.krate().as_str()) {
             continue;
@@ -549,23 +554,219 @@ pub fn baseline(files: &[File]) -> Vec<String> {
             if !production(file, &all) || file.in_hooks(&call.around) {
                 continue;
             }
-            let reached = hooks_of
-                .get(&(file.krate(), call.name.clone()))
-                .map_or_else(
-                    || String::from("unknown"),
-                    |set| set.iter().cloned().collect::<Vec<_>>().join(" | "),
-                );
+            let mut scope = file.modules.clone();
+            scope.extend(modules_of(&call.around));
+            let mut lexical = scope_keys(file, &call.around);
+            lexical.pop();
+            let paths = resolve(&named, &file.krate(), &scope, &lexical, &call.path, 0);
+            let hook = match paths.is_empty() {
+                true => call.path.join("::"),
+                false => paths
+                    .iter()
+                    .map(|path| path.join("::"))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            };
+            // The gates of every hook that a path reaches, joined; `unknown` where none is a hook.
+            let mut joined = BTreeSet::new();
+            for path in &paths {
+                if let Some(set) = hooks_of.get(&(file.krate(), path.join("::"))) {
+                    joined.extend(set.iter().cloned());
+                }
+            }
+            let reached = match joined.is_empty() {
+                true => String::from("unknown"),
+                false => joined.into_iter().collect::<Vec<_>>().join(" | "),
+            };
             gates.push(format!(
-                "call\t{}\t{}\t{}\t{reached}",
+                "call\t{}\t{}\t{hook}\t{reached}",
                 file.shown,
                 place(&call.around),
-                call.name
             ));
         }
     }
     gates.sort();
     lines.extend(gates);
     lines
+}
+
+/// What the code of one scope names: the names that its `use` lines bind outside the tests, each
+/// with every path that a `use` of the name writes (twins under two gates bind one name twice),
+/// the paths of its globs, and the items that it holds. A scope is a module, or the body of a
+/// function, whose `use` lines and items only that body sees.
+#[derive(Debug, Default)]
+struct Names {
+    bound: BTreeMap<String, Vec<Vec<String>>>,
+    globs: Vec<Vec<String>>,
+    held: BTreeSet<String>,
+}
+
+/// The [`Names`] of each scope, by its crate and the key of [`scope_keys`].
+type Modules = BTreeMap<(String, String), Names>;
+
+/// The keys of the scopes around code with `around` in `file`, innermost first, the module last:
+/// the module by its path from the root of its crate, and the body of a function by that path
+/// and the line of its `{`, so two functions of one name stay apart.
+fn scope_keys(file: &File, around: &[Open]) -> Vec<String> {
+    let mut module = file.modules.clone();
+    module.extend(modules_of(around));
+    let module = module.join("::");
+    let mut keys: Vec<String> = around
+        .iter()
+        .rev()
+        .filter(|open| matches!(open.frame, Frame::Function(_)))
+        .map(|open| format!("{module}#{}", open.line))
+        .collect();
+    keys.push(module);
+    keys
+}
+
+/// Whether the walk down from the root of its crate reached the file: a root, or a file of a
+/// `mod` line. Another file has no module path, so its names would stand for the root.
+fn reached(file: &File) -> bool {
+    !file.modules.is_empty()
+        || file.shown.ends_with("/src/lib.rs")
+        || file.shown.ends_with("/src/main.rs")
+}
+
+fn modules(files: &[File]) -> Modules {
+    let mut modules = Modules::new();
+    for file in files.iter().filter(|file| !file.test_tree && reached(file)) {
+        for item in &file.source.items {
+            let key = scope_keys(file, &item.around).remove(0);
+            let names = modules.entry((file.krate(), key)).or_default();
+            if item.kind != "use" {
+                if item.kind != "impl" {
+                    names.held.insert(item.name.clone());
+                }
+                continue;
+            }
+            if test_only(&file.gates_of(&item.around, &item.own)) {
+                continue;
+            }
+            for path in use_paths(&item.header) {
+                let (path, alias) = match path.split_once(" as ") {
+                    Some((path, alias)) => (path, Some(alias.trim())),
+                    None => (path.as_str(), None),
+                };
+                let mut segments: Vec<String> = path
+                    .split("::")
+                    .map(|part| part.trim().to_owned())
+                    .collect();
+                if segments.last().is_some_and(|last| last == "*") {
+                    segments.pop();
+                    names.globs.push(segments);
+                    continue;
+                }
+                let name = alias.or(segments.last().map(String::as_str)).unwrap_or("");
+                if !name.is_empty() && name != "_" {
+                    names
+                        .bound
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(segments);
+                }
+            }
+        }
+    }
+    modules
+}
+
+/// The paths from the root of its crate of what `written` names in the module at `scope`, as the
+/// compiler finds it: past `crate`, `self` and each `super`, then at each segment the names that
+/// the `use` lines of the scopes there bind, else the item of that name that a scope holds, else
+/// the item that a glob of the module brings in. Only the first segment sees the bodies of the
+/// functions around the code (`lexical`, innermost first). A name with twins under two gates
+/// gives a path for each. No path where a `super` climbs past the root or a chain of `use` lines
+/// does not end. An outer crate reads as a module inside the scope, so no hook of the crate
+/// matches it.
+fn resolve(
+    modules: &Modules,
+    krate: &str,
+    scope: &[String],
+    lexical: &[String],
+    written: &[String],
+    depth: usize,
+) -> BTreeSet<Vec<String>> {
+    if depth > 16 {
+        return BTreeSet::new();
+    }
+    let (start, mut lexical, rest) = match written.first().map(String::as_str) {
+        Some("crate") => (Vec::new(), &[][..], &written[1..]),
+        Some("self") => (scope.to_vec(), &[][..], &written[1..]),
+        _ => (scope.to_vec(), lexical, written),
+    };
+    let mut paths = BTreeSet::from([start]);
+    for segment in rest {
+        let mut next = BTreeSet::new();
+        for at in paths {
+            if segment == "super" {
+                let mut up = at;
+                if up.pop().is_some() {
+                    next.insert(up);
+                }
+                continue;
+            }
+            next.extend(step(modules, krate, &at, lexical, segment, depth));
+        }
+        paths = next;
+        lexical = &[];
+    }
+    paths
+}
+
+/// The paths of `segment` in the module at `at`, through the scopes of `lexical` first.
+fn step(
+    modules: &Modules,
+    krate: &str,
+    at: &[String],
+    lexical: &[String],
+    segment: &String,
+    depth: usize,
+) -> BTreeSet<Vec<String>> {
+    let module = at.join("::");
+    let mut out = BTreeSet::new();
+    let keys = lexical.iter().chain(std::iter::once(&module));
+    for (index, key) in keys.enumerate() {
+        let Some(names) = modules.get(&(krate.to_owned(), key.clone())) else {
+            continue;
+        };
+        let targets = names.bound.get(segment);
+        let held = names.held.contains(segment);
+        if targets.is_none() && !held {
+            continue;
+        }
+        let outer = lexical.get(index..).unwrap_or(&[]);
+        for target in targets.into_iter().flatten() {
+            out.extend(resolve(modules, krate, at, outer, target, depth + 1));
+        }
+        if held {
+            let mut path = at.to_vec();
+            path.push(segment.clone());
+            out.insert(path);
+        }
+        return out;
+    }
+    let globs = modules
+        .get(&(krate.to_owned(), module))
+        .map_or(&[][..], |names| names.globs.as_slice());
+    for glob in globs {
+        for base in resolve(modules, krate, at, &[], glob, depth + 1) {
+            let Some(there) = modules.get(&(krate.to_owned(), base.join("::"))) else {
+                continue;
+            };
+            if there.bound.contains_key(segment) || there.held.contains(segment) {
+                let one = std::slice::from_ref(segment);
+                out.extend(resolve(modules, krate, &base, &[], one, depth + 1));
+            }
+        }
+    }
+    if out.is_empty() {
+        let mut path = at.to_vec();
+        path.push(segment.clone());
+        out.insert(path);
+    }
+    out
 }
 
 /// The lines of `found` that `held` does not hold, and the lines of `held` that `found` does not,
