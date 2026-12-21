@@ -53,15 +53,20 @@ use settings::{
 };
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
-pub use command::admit_any_count_for_tests;
-#[cfg(all(debug_assertions, feature = "test-support"))]
-pub use command::crash_next_stage_for_tests;
-#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_journal_step_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_next_thaw_append_for_tests;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use command::hooks::admit_any_count_for_tests;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use command::hooks::crash_next_stage_for_tests;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use command::older_build_for_tests;
+pub use command::hooks::older_build_for_tests;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use command::hooks::{
+    hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
+    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
+};
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, Granting,
@@ -77,11 +82,6 @@ pub use command::{
 };
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
-};
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use command::{
-    hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
 };
 // The change of the kind of a zone, which the routes of the API send.
 pub use command::convert::{

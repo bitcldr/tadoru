@@ -423,7 +423,8 @@ mod held_rescue;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
-mod hooks;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) mod hooks;
 mod ids;
 mod journal;
 mod judge;
@@ -464,12 +465,19 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
+// The hooks that the tests of this crate name at the path of the applier.
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
+#[cfg(test)]
+pub(crate) use hooks::{
+    AFTER_COMMAND, BEFORE_COMMAND, CRASH_BEFORE, CrashBefore, FAIL_NEXT_PROJECTION,
+    FAIL_RECORD_COMMANDS,
+};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
+    admit_any_count_for_tests, crash_next_stage_for_tests, hold_applier_for_tests,
+    hold_witness_for_tests, limit_files_for_tests, note_due_for_tests, publish_view_for_tests,
+    set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
 };
 use ids::adopt_id;
 pub(crate) use ids::summarize;
@@ -552,15 +560,9 @@ pub struct ConfigManager {
     /// preflight that binds nothing. The save never runs
     /// it, because the preflight runs each of those refusals itself.
     check: Option<Box<dyn Check>>,
-    /// Write a file under a name the walk skips, or a new name outside ASCII, as a build before
-    /// those refusals did, so a test can make the revision such a build left behind
-    /// ([`crate::older_build_for_tests`]).
-    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-    older_build: std::sync::atomic::AtomicBool,
-    /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write
-    /// path, where a test sets how it is read ([`ConfigManager::places_for_tests`]).
-    #[cfg(test)]
-    places_for_tests: std::sync::OnceLock<PlaceOfText>,
+    /// What the hooks of a test hold: whether it writes as an older build did, and how a test
+    /// reads the place of the telemetry store. Empty in a build without the hooks.
+    hooks: hooks::Held,
     /// What makes the new generation the one being served.
     ///
     /// Called with the lock still held, **before** the publish. That is what makes
@@ -745,10 +747,7 @@ impl ConfigManager {
     fn opened(roots: &Roots, ownership: Ownership) -> Result<Self, CommandError> {
         let generations = Generations::new(&roots.state.path);
         generations.prepare(ownership)?;
-        #[cfg(all(test, debug_assertions))]
-        state::state_file::testing::state_file_where_none(&roots.state.path)?;
-        #[cfg(all(test, not(debug_assertions)))]
-        state::state_file::testing::state_file_made(&roots.state.path)?;
+        hooks::state_file_of_a_test(&roots.state.path)?;
         let control = ControlStore::open(&roots.state.path)?;
         let manager = Self::of_store(roots, generations, control);
         if ownership == Ownership::Owner {
@@ -767,10 +766,7 @@ impl ConfigManager {
             live: None,
             preflight: None,
             check: None,
-            #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-            older_build: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
-            places_for_tests: std::sync::OnceLock::new(),
+            hooks: hooks::held(),
             commit: None,
             zones_commit: None,
             updates_waiting: None,
@@ -818,18 +814,6 @@ impl ConfigManager {
     pub fn with_check(mut self, check: Box<dyn Check>) -> Self {
         self.check = Some(check);
         self
-    }
-
-    /// Read the place of the telemetry store that a `node.toml` asks for through `place`, in the
-    /// running revision and in the revision that a command makes, as the keys of `node.toml` are.
-    /// `None` from it is a file whose place does not read. Only in the tests of this crate, so no
-    /// build of the server holds it.
-    #[cfg(test)]
-    pub(crate) fn places_for_tests(&self, place: PlaceOfText) {
-        assert!(
-            self.places_for_tests.set(place).is_ok(),
-            "one reader of the place for each manager"
-        );
     }
 
     /// Run this after a generation is published, to start serving it.
@@ -1178,13 +1162,6 @@ impl ConfigManager {
         Ok(files)
     }
 
-    /// What a directory holds, as a file set, with the same bounds and the same
-    /// refusals the rest of this crate applies.
-    #[cfg(test)]
-    pub(crate) fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
-        read_set(directory).map_err(CommandError::Invalid)
-    }
-
     /// The answer that a repeat of command `id` gets, where the ledger holds it, as
     /// [`ConfigManager::submit`] gives it: [`CommandError::AlreadyApplied`] and the other repeats.
     /// `None` where the ledger holds no command of that id.
@@ -1381,29 +1358,6 @@ impl ConfigManager {
         self.control.last_failure().map_err(CommandError::from)
     }
 
-    /// Apply a list of changes, deciding and applying under one lock.
-    ///
-    /// `decide` is given the revision that is running and returns the commands
-    /// to apply, together with whatever else it worked out. It runs inside the
-    /// lock, so what it read is still true when the commands go in.
-    ///
-    /// The second half of that pair is why this is generic. The caller needs
-    /// what its own decision found, and a closure cannot return it any other
-    /// way: passing values out through a `Mutex` per finding is what this
-    /// replaced, and a third finding was one mutex too many.
-    #[cfg(test)]
-    pub(crate) fn apply_all<F, T>(
-        &self,
-        decide: F,
-        now: i64,
-    ) -> Result<(Vec<CommandOutcome>, T), CommandError>
-    where
-        F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
-        T: Default,
-    {
-        self.apply_all_with(decide, Again::Never, now)
-    }
-
     /// `apply_all`, which only the tests build, where `again` says what a command whose newest
     /// attempt was refused gets: the reconcile at a start judges such an edit again. A refusal that
     /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
@@ -1436,8 +1390,7 @@ impl ConfigManager {
         let mut owed = self.owed_lists_of(&commands);
         let mut outcomes = Vec::new();
         for (at, command) in commands.into_iter().enumerate() {
-            #[cfg(test)]
-            before_command(at);
+            hooks::before_command(at);
             let carried = Carried {
                 files: Some(&files),
                 at,
@@ -1475,8 +1428,7 @@ impl ConfigManager {
                     ),
                 },
             );
-            #[cfg(test)]
-            after_command(at);
+            hooks::after_command(at);
             if let (Some(owed), Some(lists)) = (owed.as_mut(), lists) {
                 self.settle_owed_lists(owed, lists);
             }
@@ -2128,8 +2080,7 @@ impl ConfigManager {
         // build, a refusal included, is the one the stage takes.
         let built = self.downgrade_gate(&tried.locked(), &command, again, now)?;
         hooks::after_the_gate(&built);
-        #[cfg(test)]
-        crash_point(CrashBefore::Record);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before, unless `again` asks
         //    for a new attempt of a refused one, which goes on under the name of that attempt.
@@ -2319,11 +2270,7 @@ impl ConfigManager {
                     );
                 }
 
-                #[cfg(not(test))]
-                let finished_at = self.finished_at(now);
-                #[cfg(test)]
-                let finished_at =
-                    self.finished_at(now) + record_times::FINISHED_LATER.with(std::cell::Cell::get);
+                let finished_at = self.finished_at(now) + hooks::finished_later();
                 self.control.set_state(
                     &command.id,
                     CommandState::Activated,
@@ -2346,8 +2293,7 @@ impl ConfigManager {
                 // the two out of step and does not fail the command: the
                 // generation is what the server runs, and the copy a person
                 // reads is caught up by the next reconcile.
-                #[cfg(test)]
-                crash_point(CrashBefore::Projection);
+                hooks::crash_before_in_tests(hooks::CrashBefore::Projection);
                 match self.project_carrying(&generation, Overwrite::Edits, carried) {
                     Ok(projected) if !projected.is_empty() => tracing::debug!(
                         written = projected.written.len(),
@@ -2408,11 +2354,9 @@ impl crate::command::Locked<'_> {
         // What the set changes goes into the row of the command once, after the checks: the set as
         // the serve gate left it, with each serial that it moved, or the set as the command asked
         // for it where a check refuses it, so a refusal keeps it. A dry run never comes here.
-        #[cfg(test)]
-        crash_point(CrashBefore::Changes);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Changes);
         let requested = self.changes_for(command, current, &next.files, &[]);
-        #[cfg(test)]
-        crash_point(CrashBefore::Judge);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Judge);
         let judged = self.judge(command, revision, current, &mut next, now, Run::Save);
         let Judged {
             snapshot,
@@ -2470,8 +2414,7 @@ impl crate::command::Locked<'_> {
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
         let generation = staged.generation().clone();
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        crash_point(CrashBefore::Mark);
+        hooks::crash_before(hooks::CrashBefore::Mark);
         // The copies at the ids of the fresh members of a sync go before the mark: a start
         // activates a staged row, so no start can serve such a copy for the new member.
         if syncing {
@@ -2480,14 +2423,12 @@ impl crate::command::Locked<'_> {
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
         self.control.stage(&command.id, &generation.to_bytes()?)?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        crash_point(CrashBefore::Rows);
+        hooks::crash_before(hooks::CrashBefore::Rows);
         // The rows of the serial witness, after the stage and before the flip: the row moves
         // before the source, and a crash after the stage leaves a command that the start finishes.
         // A failed write refuses the generation.
         self.write_generation_rows(&gate)?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        crash_point(CrashBefore::Flip);
+        hooks::crash_before(hooks::CrashBefore::Flip);
 
         // 4. Flip the pointer. This is the point of no return. A crash between
         //    here and step 5 leaves a generation active and a command reading
@@ -2507,8 +2448,7 @@ impl crate::command::Locked<'_> {
         if syncing {
             self.fresh_copies_dropped(revision);
         }
-        #[cfg(test)]
-        crash_point(CrashBefore::UnmovedWarning);
+        hooks::crash_before_in_tests(hooks::CrashBefore::UnmovedWarning);
         for (zone, before, after) in unmoved {
             tracing::warn!(
                 zone = %zone,
@@ -2739,7 +2679,7 @@ impl ConfigManager {
     ) -> Result<(), CommandError> {
         let count = files.len();
         let limit = hooks::max_files();
-        if count <= limit || as_an_older_build() {
+        if count <= limit || hooks::as_an_older_build() {
             return Ok(());
         }
         let running = match current {
@@ -3012,10 +2952,7 @@ impl ConfigManager {
         // A name that the walk of the config root skips, before the base is read: the stage would
         // write it and the manifest record it, and the next command, which reads the set by the
         // walk, would drop it.
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        let older_build = self.older_build.load(std::sync::atomic::Ordering::SeqCst);
-        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
-        let older_build = false;
+        let older_build = hooks::older_build(&self.hooks);
         if !older_build {
             refuse_skipped_names(&command.payload, &self.roots)?;
         }
@@ -3096,9 +3033,8 @@ impl ConfigManager {
     /// Another value of the file that does not validate leaves the place known, and one of the two
     /// that does not makes it not known.
     fn place_asked_by(&self, text: &[u8]) -> Option<(Storage, Room)> {
-        #[cfg(test)]
-        if let Some(place) = self.places_for_tests.get() {
-            return place(text);
+        if let Some(place) = hooks::place_read(&self.hooks, text) {
+            return place;
         }
         let text = std::str::from_utf8(text).ok()?;
         let raw: settings::raw::Node = toml::from_str(text).ok()?;
@@ -3874,10 +3810,6 @@ enum BaseNode {
     /// and a checkpoint, which writes a zone file alone.
     NotBuilt,
 }
-
-/// What reads the place of the telemetry store from the bytes of a `node.toml`, in a test.
-#[cfg(test)]
-pub(crate) type PlaceOfText = fn(&[u8]) -> Option<(Storage, Room)>;
 
 /// The file set of a command, what a rollback logs of the serials, each zone that it stops, and
 /// the `node.toml` that the set was built on ([`NextSet`]).
@@ -4846,14 +4778,6 @@ pub(in crate::command) enum Owed {
     Unread { row: String },
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Whether the next read of the commands that rows of changes of records name fails in
-    /// `recover`, for a test.
-    pub(in crate::command) static FAIL_RECORD_COMMANDS: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
 /// What decides a pending row of a change of records that a start leaves owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum Until {
@@ -5166,13 +5090,7 @@ impl ConfigManager {
             .map(|command| command.id.clone())
             .collect();
         let read = self.control.record_change_commands(&without);
-        #[cfg(test)]
-        let read = match FAIL_RECORD_COMMANDS.with(|fail| fail.replace(false)) {
-            true => Err(StoreError::Refused {
-                problem: String::from("the commands of the rows do not read, for a test"),
-            }),
-            false => read,
-        };
+        let read = hooks::record_commands_fail().map_or(read, Err);
         let (records, undecided) = match read {
             Ok(records) => (records, std::collections::HashSet::new()),
             Err(error) => {
@@ -5998,8 +5916,7 @@ impl crate::command::Locked<'_> {
         }
 
         self.generations.activate(staged)?;
-        #[cfg(test)]
-        crash_point(CrashBefore::Finished);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Finished);
         Ok(Finished::Activated)
     }
 }
@@ -6192,145 +6109,110 @@ impl ConfigManager {
     }
 }
 
-/// Where a test stops the applier as a crash stops it: before the record of the command, before
-/// the flip of its generation, or after the flip and before the projection into the config root.
-/// A test of the binary reaches two of them, through [`crash_next_stage_for_tests`].
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CrashBefore {
-    Record,
-    /// Past the set of files, before what it changes is read.
-    Changes,
-    /// Past that read, before the checks of the set and the write of what it changes.
-    Judge,
-    /// Past the stage of the directory, before the row says `staged`.
-    Mark,
-    /// Past the stage, before the rows of the serial witness.
-    Rows,
-    /// Past the rows of the serial witness, before the flip.
-    Flip,
-    /// Past the flip, before the warnings of a hand edit whose serial did not move.
-    UnmovedWarning,
-    Projection,
-    /// Past the flip of a staged revision that a start finishes, before its row says `activated`.
-    Finished,
-}
+/// A build without the hooks of the applier has their fallbacks, which give what the applier does
+/// alone: no crash, no step between the commands of a pass, no fault of a projection or of a read
+/// of the ledger, the place of the telemetry store that `node.toml` asks for, the state file that
+/// a start made, the time and the batch of the seed as they are, and the limit of [`MAX_FILES`].
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::path::Path;
 
-/// A step of a test, given the place of the command that comes next ([`BEFORE_COMMAND`]).
-#[cfg(test)]
-pub(crate) type Step = Box<dyn FnMut(usize)>;
+    use settings::error::ConfigError;
+    use state::StoreError;
+    use tadoru_core::query_log_settings::{Room, Storage};
 
-#[cfg(test)]
-thread_local! {
-    /// A step of a test before the command at each place of an `apply_all` on this thread, after
-    /// every command before it, with its projection and its prune: a save of a person in the middle
-    /// of a pass of the watcher, or a panic, which is what a crash there leaves.
-    pub(crate) static BEFORE_COMMAND: std::cell::RefCell<Option<Step>> =
-        const { std::cell::RefCell::new(None) };
-}
+    use super::CommandError;
+    use crate::generation::FileSet;
 
-/// Run the step of [`BEFORE_COMMAND`] before the command at place `at`, where a test set one.
-#[cfg(test)]
-fn before_command(at: usize) {
-    let step = BEFORE_COMMAND.with(|step| step.borrow_mut().take());
-    if let Some(mut step) = step {
-        step(at);
-        BEFORE_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
+    /// A manager holds nothing for the hooks.
+    pub(super) struct Held;
+
+    #[inline(always)]
+    pub(super) fn held() -> Held {
+        Held
+    }
+
+    #[inline(always)]
+    pub(super) fn older_build(_: &Held) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn place_of_node(_: &Held, _: &FileSet) -> Option<(Storage, Room)> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn place_read(_: &Held, _: &[u8]) -> Option<Option<(Storage, Room)>> {
+        None
+    }
+
+    /// The points of a crash of the real module, each a point that does nothing here.
+    pub(super) enum CrashBefore {
+        Record,
+        Changes,
+        Judge,
+        Mark,
+        Rows,
+        Flip,
+        UnmovedWarning,
+        Projection,
+        Finished,
+    }
+
+    #[inline(always)]
+    pub(super) fn crash_before(_: CrashBefore) {}
+
+    #[inline(always)]
+    pub(super) fn crash_before_in_tests(_: CrashBefore) {}
+
+    #[inline(always)]
+    pub(super) fn gate_read(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn after_the_gate(_: &super::downgrade::Built) {}
+
+    #[inline(always)]
+    pub(super) fn before_command(_: usize) {}
+
+    #[inline(always)]
+    pub(super) fn after_command(_: usize) {}
+
+    #[inline(always)]
+    pub(super) fn projection_fails(_: &Path) -> Option<ConfigError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn record_commands_fail() -> Option<StoreError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn finished_later() -> i64 {
+        0
+    }
+
+    #[inline(always)]
+    pub(super) fn state_file_of_a_test(_: &Path) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn seed_batch(batch: usize) -> usize {
+        batch
+    }
+
+    #[inline(always)]
+    pub(super) fn as_an_older_build() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn max_files() -> usize {
+        super::MAX_FILES
     }
 }
-
-#[cfg(test)]
-thread_local! {
-    /// A step of a test after the outcome of the command at each place of an `apply_all` on this
-    /// thread, before its lists leave the record of what the pass owes.
-    pub(crate) static AFTER_COMMAND: std::cell::RefCell<Option<Step>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Run the step of [`AFTER_COMMAND`] after the outcome of the command at place `at`.
-#[cfg(test)]
-fn after_command(at: usize) {
-    let step = AFTER_COMMAND.with(|step| step.borrow_mut().take());
-    if let Some(mut step) = step {
-        step(at);
-        AFTER_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next projection on this thread fails before it writes anything, as a full
-    /// disk or a directory that cannot be written fails it.
-    pub(crate) static FAIL_NEXT_PROJECTION: std::cell::Cell<bool> = const {
-        std::cell::Cell::new(false)
-    };
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Whether the judgment of a command on this thread admits a set of any count, as a build
-    /// before the file limit did, so a test can make the larger set that such a build left behind.
-    static AS_AN_OLDER_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Make the judgment of each command on this thread admit a set of any count, as a build before
-/// [`MAX_FILES`] did, while `on` holds. For a test of a server, a recovery or an archive that such a
-/// build left with more files.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn admit_any_count_for_tests(on: bool) {
-    AS_AN_OLDER_BUILD.with(|older| older.set(on));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn admit_any_count_for_tests() {}
-
-/// Whether a test asked for the count of an older build on this thread.
-fn as_an_older_build() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    return AS_AN_OLDER_BUILD.with(std::cell::Cell::get);
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    false
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// The point of the next crash that a test asked for on this thread.
-    pub(crate) static CRASH_BEFORE: std::cell::Cell<Option<CrashBefore>> = const {
-        std::cell::Cell::new(None)
-    };
-}
-
-/// A panic at `at`, where a test asked for one there, so nothing after it is written: what a crash
-/// leaves. The test catches it and opens the roots again, as a start does.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-fn crash_point(at: CrashBefore) {
-    if CRASH_BEFORE.with(|crash| crash.get()) == Some(at) {
-        CRASH_BEFORE.with(|crash| crash.set(None));
-        panic!("a crash before the {at:?}, for a test");
-    }
-}
-
-/// Make the next save of this thread panic past the stage of its generation: before the row says
-/// `staged` where `marked` is false, and before the flip where it is true. For a test of a start
-/// after a first adoption that stopped there.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn crash_next_stage_for_tests(marked: bool) {
-    let at = match marked {
-        true => CrashBefore::Flip,
-        false => CrashBefore::Mark,
-    };
-    CRASH_BEFORE.with(|crash| crash.set(Some(at)));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn crash_next_stage_for_tests() {}
 
 #[cfg(test)]
 mod tests;
@@ -6554,13 +6436,8 @@ impl ConfigManager {
         overwrite: Overwrite,
         carried: Carried<'_>,
     ) -> Result<Projected, ConfigError> {
-        #[cfg(test)]
-        if FAIL_NEXT_PROJECTION.with(|fail| fail.replace(false)) {
-            return Err(ConfigError::invalid(
-                &self.roots.config.path,
-                "projection",
-                "a projection that fails, for a test",
-            ));
+        if let Some(error) = hooks::projection_fails(&self.roots.config.path) {
+            return Err(error);
         }
         let root = &self.roots.config.path;
         let state = &self.roots.state.path;

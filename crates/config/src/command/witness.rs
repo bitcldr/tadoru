@@ -121,9 +121,9 @@ pub(super) struct Held {
 
 /// The rows that one write of the seed of a first start carries at most, so each write holds the
 /// write lock for a short time. The seed covers at most the [`zone::MAX_ZONES`] zones of the
-/// operator, so today it is one write. A test seeds in batches of one, so a seed of two zones
-/// takes two.
-const SEED_BATCH: usize = if cfg!(test) { 1 } else { 1_000 };
+/// operator, so today it is one write. A test of this crate seeds in batches of one
+/// (`hooks::seed_batch`), so a seed of two zones takes two.
+const SEED_BATCH: usize = 1_000;
 
 /// The first and the last serial of each row of the witness, by its apex in lowercased wire form,
 /// with the row as the judgment reads it, `None` for a row past the bound.
@@ -973,7 +973,7 @@ impl ConfigManager {
             // In batches, each a long write of its own. A seed that fails part way refuses the
             // start with no mark, and leaves the rows of the batches before it. The next start
             // seeds again, and keeps each row that exists, as it keeps any other.
-            for rows in seeds.chunks(SEED_BATCH) {
+            for rows in seeds.chunks(super::hooks::seed_batch(SEED_BATCH)) {
                 let writes: Vec<WitnessWrite> = rows
                     .iter()
                     .map(|(_, row)| WitnessWrite::Seed(row.clone()))

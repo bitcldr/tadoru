@@ -57,7 +57,6 @@ impl crate::command::Locked<'_> {
             (Payload::Adopt, Some(_)) => settings::cross_file::Judged::Running,
             _ => settings::cross_file::Judged::New,
         };
-        #[cfg_attr(not(test), allow(unused_mut))]
         let mut checked = validate(files, &self.roots, revision, judged, &self.rows())?;
         // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
         // the refusals of a secondary and of a catalog zone over a journal.
@@ -68,11 +67,7 @@ impl crate::command::Locked<'_> {
         )?;
         self.refuse_secondaries_over_journals(&secondaries)?;
         self.refuse_catalogs(files)?;
-        #[cfg(test)]
-        if let Some(place) = self.places_for_tests.get()
-            && let Some((contents, _)) = files.get(std::path::Path::new(settings::node::FILE))
-            && let Some((storage, room)) = place(contents)
-        {
+        if let Some((storage, room)) = super::hooks::place_of_node(&self.hooks, files) {
             checked.node = checked.node.with_telemetry(storage, room);
         }
         // The refusals that read the clock. `Adopt`

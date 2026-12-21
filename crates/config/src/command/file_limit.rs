@@ -312,10 +312,10 @@ fn outside_inline_tests(text: &str) -> Vec<(usize, &str)> {
 
 /// Each check of the count of a new set reads it through `hooks::max_files`, so no check passes by
 /// the count that a test gives and goes untested. The code outside the tests of `config` and of
-/// the server names `MAX_FILES` in three places alone: its definition in `command.rs`, the body of
-/// `max_files` in `hooks.rs`, and the count of a list of changes, a constant of its own, in
-/// `changes.rs`. Break: `admit_files` with `MAX_FILES`, or a read of `super::MAX_FILES` in another
-/// file of `command`.
+/// the server names `MAX_FILES` in four places alone: its definition in `command.rs`, the body of
+/// `max_files` in `hooks.rs` and of its fallback in `command.rs`, and the count of a list of
+/// changes, a constant of its own, in `changes.rs`. Break: `admit_files` with `MAX_FILES`, or a
+/// read of `super::MAX_FILES` in another file of `command`.
 #[test]
 fn each_check_of_the_count_reads_it_through_the_hook() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -363,7 +363,7 @@ fn each_check_of_the_count_reads_it_through_the_hook() {
     );
     assert_eq!(
         lines("crates/config/src/command.rs"),
-        ["pub const MAX_FILES: usize = 2_000;"]
+        ["pub const MAX_FILES: usize = 2_000;", "super::MAX_FILES"]
     );
     assert_eq!(
         lines("crates/settings/src/changes.rs"),
@@ -371,7 +371,7 @@ fn each_check_of_the_count_reads_it_through_the_hook() {
     );
     assert_eq!(
         lines("crates/config/src/command/hooks.rs"),
-        ["super::MAX_FILES"]
+        ["FILE_LIMIT.with(Cell::get).unwrap_or(super::MAX_FILES)"]
     );
     let hooks = std::fs::read_to_string(crate_dir.join("src/command/hooks.rs")).unwrap();
     let hooks: Vec<&str> = hooks.lines().collect();
@@ -384,6 +384,18 @@ fn each_check_of_the_count_reads_it_through_the_hook() {
     assert!(
         start < read && read <= end,
         "hooks.rs reads the count outside max_files, at line {read}"
+    );
+    // The fallback of a build without the hooks reads it in its own `max_files` alone.
+    let applier = std::fs::read_to_string(crate_dir.join("src/command.rs")).unwrap();
+    let applier: Vec<&str> = applier.lines().collect();
+    let start = applier
+        .iter()
+        .position(|line| line.starts_with("    pub(super) fn max_files() -> usize {"))
+        .unwrap();
+    let read = found["crates/config/src/command.rs"][1].0;
+    assert!(
+        start < read && read <= start + 2,
+        "command.rs reads the count outside the fallback max_files, at line {read}"
     );
 }
 
