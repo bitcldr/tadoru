@@ -726,3 +726,30 @@ fn two_writers_of_one_part_wait_for_each_other_through_the_fallback_of_the_take(
     }
     assert_eq!(store.accounts().unwrap().len(), 2 * WRITES);
 }
+
+/// The setup check of a restore crosses the seam of `backup::hooks::setup`. With its fallback, the
+/// call reads the real roots, two folders of mode 0700 side by side, and leaves the root as it was.
+/// On Linux the volume tells case and the forms apart, and the call passes. Off Linux it refuses,
+/// since it cannot read the access control list of an open root there. Break: a fallback that
+/// gives an answer, such as a refusal, fails the call on Linux.
+#[test]
+fn the_setup_check_of_a_restore_goes_through_the_fallback_of_its_seam() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let config = dir.path().join("config");
+    for root in [&state, &config] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let pinned = PinnedRoot::open(&state).unwrap();
+    match state::backup::supported_setup(&pinned, &config) {
+        Ok(setup) if cfg!(target_os = "linux") => {
+            assert!(!setup.folds_normal_forms(state::backup::Root::State));
+        }
+        Err(state::backup::Unsupported::NotSupportedHere { .. })
+            if cfg!(not(target_os = "linux")) => {}
+        found => panic!("{found:?}"),
+    }
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+}

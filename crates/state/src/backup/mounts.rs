@@ -4,9 +4,6 @@
 //! the mount whose point is the longest prefix of the path, which a mount that another covers can
 //! be.
 
-// The setup check of a restore reads the table. Until it lands, only the tests do.
-#![allow(dead_code)]
-
 use std::io::Read as _;
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt as _;

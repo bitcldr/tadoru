@@ -33,8 +33,7 @@ const FLAGS: OFlags = OFlags::RDONLY
 ///
 /// A directory that does not open, list or read, and a tree of more than 1,000,000 directories or
 /// deeper than 512 levels: the walk cannot tell what lies below it.
-// The setup check of a restore walks the roots off Linux. Until it lands, only the tests do.
-#[allow(dead_code)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(in crate::backup) fn mount_below(
     root: BorrowedFd<'_>,
     path: &Path,

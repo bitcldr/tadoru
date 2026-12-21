@@ -1,6 +1,7 @@
 //! The test hooks of the backup and the restore. `sweep` holds the points where a test of this
 //! crate steps into the sweep of a restore, the copy of its files and the checksum of a file.
-//! `stops` holds the stops of the files of a restore that a test of the binary sets. A build where
+//! `stops` holds the stops of the files of a restore that a test of the binary sets, and `setup` the
+//! answers of the setup check of a restore. A build where
 //! the gate of a module is off has its fallback, which does nothing.
 
 /// The points where a test of the sweep steps in. Nothing happens at them outside the tests.
@@ -282,6 +283,110 @@ pub(in crate::backup) mod names {
     #[inline(always)]
     pub(in crate::backup) fn whole_path() -> bool {
         false
+    }
+}
+
+/// The answers that a test gives the setup check of a restore (`supported_setup`), in place of its
+/// reads: one per call, first in, first out, on the thread that set them. A call takes the first,
+/// reads nothing and makes no probe, so a test gives a first call one answer and a second call
+/// another. Only a build with debug assertions and `test-support`, or a test of this crate, has
+/// them. Each other build has the fallback, which gives no answer, so every call reads.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub mod setup {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
+
+    use crate::backup::{Setup, Unsupported};
+
+    thread_local! {
+        static ANSWERS: RefCell<VecDeque<Result<Setup, Unsupported>>> =
+            const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// Give the next call of the setup check on this thread that has no answer yet `answer`.
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    pub fn set_setup_for_tests(answer: Result<Setup, Unsupported>) {
+        ANSWERS.with(|answers| answers.borrow_mut().push_back(answer));
+    }
+
+    pub(in crate::backup) fn taken() -> Option<Result<Setup, Unsupported>> {
+        ANSWERS.with(|answers| answers.borrow_mut().pop_front())
+    }
+
+    impl Setup {
+        /// A setup for a test, with the facts of the normal forms of the two roots, the state root
+        /// first, and no mount table or identities: [`Setup::inside_a_root`] gives `None` for every
+        /// path.
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        pub fn for_tests(folds_normal_forms: [bool; 2]) -> Self {
+            Self {
+                folds_normal_forms,
+                identities: None,
+                #[cfg(target_os = "linux")]
+                places: None,
+            }
+        }
+
+        /// A setup for a test over a mount table that the test writes in the form of
+        /// `/proc/self/mountinfo`, through the same parse, the same rules of the mounts and the same
+        /// places as a real check. `roots` gives the real path of each root and the ID of its mount in
+        /// `table`, the state root first. `asked` gives the mount ID of each other path that
+        /// [`Setup::inside_a_root`] is to look up in the table. A path not in `asked` lies outside
+        /// both roots.
+        ///
+        /// # Errors
+        ///
+        /// The refusal that a real check gives for that table and those roots.
+        #[cfg(all(
+            target_os = "linux",
+            debug_assertions,
+            any(test, feature = "test-support")
+        ))]
+        pub fn for_tests_with_mounts(
+            folds_normal_forms: [bool; 2],
+            table: &str,
+            roots: [(&Path, u64); 2],
+            asked: &[(&Path, u64)],
+        ) -> Result<Self, Unsupported> {
+            let mounts = crate::backup::mounts::parsed(table.as_bytes())
+                .map_err(crate::backup::setup::table_unreadable)?;
+            let [(state, state_id), (config, config_id)] = roots;
+            crate::backup::setup::mounts_under(
+                mounts.iter().map(|mount| mount.point.as_path()),
+                [state, config],
+            )?;
+            crate::backup::setup::overlapping_paths(state, config)?;
+            let mut places =
+                crate::backup::mounts::Places::of(mounts, [(state, state_id), (config, config_id)])
+                    .map_err(crate::backup::setup::table_unreadable)?;
+            places.given = Some(
+                asked
+                    .iter()
+                    .map(|(path, id)| (path.to_path_buf(), *id))
+                    .collect(),
+            );
+            if places.overlap() {
+                return Err(crate::backup::setup::overlap(state, config));
+            }
+            Ok(Self {
+                folds_normal_forms,
+                identities: None,
+                places: Some(places),
+            })
+        }
+    }
+}
+
+/// The fallback of [`setup`] in a build without the seam: no answer, so the check reads.
+#[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+pub(in crate::backup) mod setup {
+    use crate::backup::{Setup, Unsupported};
+
+    #[inline(always)]
+    pub(in crate::backup) fn taken() -> Option<Result<Setup, Unsupported>> {
+        None
     }
 }
 
