@@ -797,7 +797,7 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
         .unwrap();
     let revision = manager.generations.current().unwrap();
     let meta = zone_file("static-test", "zone.toml");
-    let before = manager.files_of(revision.unwrap().value()).unwrap()[&meta].clone();
+    let before = manager.files_of(revision.unwrap()).unwrap()[&meta].clone();
     let unset = |setting: &str| Payload::Unset {
         path: meta.clone(),
         setting: setting.into(),
@@ -820,7 +820,7 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
         assert!(matches!(error, CommandError::Frozen(_)), "{name}: {error}");
         assert_eq!(manager.generations.current().unwrap(), revision, "{name}");
     }
-    let after = manager.files_of(revision.unwrap().value()).unwrap()[&meta].clone();
+    let after = manager.files_of(revision.unwrap()).unwrap()[&meta].clone();
     assert_eq!(after, before);
 }
 

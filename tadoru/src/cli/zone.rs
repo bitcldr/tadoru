@@ -1100,7 +1100,7 @@ pub(super) fn import_zone(
         .map_err(|error| error.to_string())?;
     let running = match revision {
         Some(revision) => manager
-            .files_of(revision.value())
+            .files_of(revision)
             .map_err(|error| error.to_string())?,
         None => config::command::read_set(&roots.config.path).map_err(|error| error.to_string())?,
     };

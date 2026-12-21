@@ -21,13 +21,13 @@ fn the_revision_that_a_change_makes_logs_the_salt() {
     assert_eq!(salt_lines(&logged), 1, "{logged}");
     let revision = manager.verified_current().unwrap().unwrap();
     let logged = crate::testing::logged(|| {
-        manager.snapshot_of(revision.value()).unwrap();
+        manager.snapshot_of(revision).unwrap();
     });
     assert_eq!(salt_lines(&logged), 0, "{logged}");
     drop(manager);
     let logged = crate::testing::logged(|| {
         let (_live, again) = started(dir.path(), NOW + 10);
-        again.snapshot_of(revision.value()).unwrap();
+        again.snapshot_of(revision).unwrap();
     });
     assert_eq!(salt_lines(&logged), 0, "{logged}");
 }
@@ -145,7 +145,7 @@ fn a_rename_warns_while_the_server_runs_and_not_after_a_stop() {
             .unwrap();
         assert!(done.refused.is_empty(), "{:?}", done.refused);
         let revision = manager.verified_current().unwrap().unwrap();
-        let snapshot = manager.snapshot_of(revision.value()).unwrap();
+        let snapshot = manager.snapshot_of(revision).unwrap();
         manager
             .zones()
             .replay_and_publish(snapshot, |snapshot| {

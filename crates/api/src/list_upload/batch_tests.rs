@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use blocklist::{Action, Exceptions, SourceId};
 use config::Payload;
@@ -422,7 +423,7 @@ async fn each_batch_lands_as_one_revision() {
         let asked = asked("a", action);
         let owner = owner_of(&snapshot.blocking, &asked.source).unwrap();
         let planned = planned(&snapshot.blocking, owner, &asked, &root, later()).unwrap();
-        let held = manager.recorded_digests(base.value()).unwrap();
+        let held = manager.recorded_digests(base).unwrap();
         let built = planned.batch(list(body), &held);
         let identity = super::super::identity::identity_of(&asked, &list(body));
         let command = config::Command {
@@ -446,7 +447,13 @@ async fn each_batch_lands_as_one_revision() {
         }
     };
     let text_at = |revision: u64, path: &str| {
-        String::from_utf8(manager.file_of(revision, Path::new(path)).unwrap().unwrap()).unwrap()
+        String::from_utf8(
+            manager
+                .file_of(Revision::new(revision), Path::new(path))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
     };
 
     let (made, created) = upload(None, "a.example\n");
@@ -503,7 +510,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
         let asked = asked(&format!("s{turned}"), Some(action));
         let owner = owner_of(&before.blocking, &asked.source).unwrap();
         let planned = planned(&before.blocking, owner, &asked, &root, later()).unwrap();
-        let held = manager.recorded_digests(base.value()).unwrap();
+        let held = manager.recorded_digests(base).unwrap();
         let built = planned.batch(list("x.example\n"), &held);
         let identity = super::super::identity::identity_of(&asked, &list("x.example\n"));
         let command = config::Command {

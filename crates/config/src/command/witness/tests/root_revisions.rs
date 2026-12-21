@@ -30,7 +30,7 @@ fn edit_root(manager: &ConfigManager, name: &str, lines: &str, now: i64) {
 /// that `live` holds now.
 fn root_check(live: &Live, serial: u32, from: std::net::SocketAddr, now: i64) -> RootCheck {
     RootCheck {
-        since: (live.local_root().since()).value(),
+        since: live.local_root().since(),
         serial: Serial::new(serial),
         from,
         at: at(now),

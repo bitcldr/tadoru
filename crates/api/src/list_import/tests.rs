@@ -94,7 +94,7 @@ fn current(server: &Server) -> u64 {
 fn text_at(server: &Server, revision: u64) -> String {
     server
         .manager
-        .file_of(revision, Path::new("blocking.toml"))
+        .file_of(Revision::new(revision), Path::new("blocking.toml"))
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
         .unwrap_or_default()

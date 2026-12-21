@@ -348,7 +348,11 @@ async fn a_group_answering_an_address_names_it() {
 async fn the_clients_read_of_an_absent_file_is_empty() {
     let (_dir, state, manager, _) = crate::testing::served();
     let path = PathBuf::from("clients.toml");
-    if manager.file_of(running(&manager), &path).unwrap().is_some() {
+    if manager
+        .file_of(Revision::new(running(&manager)), &path)
+        .unwrap()
+        .is_some()
+    {
         submit(&manager, "gone", config::Payload::DeleteFile { path });
     }
     let router = crate::testing::router(state, crate::Door::Socket);
@@ -410,7 +414,11 @@ async fn a_clients_file_that_does_not_match_its_record_fails_both_answers() {
 async fn a_generation_that_is_gone_fails_both_clients_answers() {
     let (_dir, state, manager, _) = crate::testing::served();
     let path = PathBuf::from("clients.toml");
-    if manager.file_of(running(&manager), &path).unwrap().is_some() {
+    if manager
+        .file_of(Revision::new(running(&manager)), &path)
+        .unwrap()
+        .is_some()
+    {
         submit(&manager, "gone", config::Payload::DeleteFile { path });
     }
     let directory = manager

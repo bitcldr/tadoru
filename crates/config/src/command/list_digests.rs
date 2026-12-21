@@ -41,7 +41,7 @@ fn revision(manager: &ConfigManager, name: &str, path: &str, list: Option<(&str,
 
 /// The one source of the snapshot of `revision`.
 fn source_of(manager: &ConfigManager, revision: u64) -> settings::blocking::Source {
-    let snapshot = manager.snapshot_of(revision).unwrap();
+    let snapshot = manager.snapshot_of(Revision::new(revision)).unwrap();
     assert_eq!(snapshot.blocking.sources().len(), 1);
     snapshot.blocking.sources()[0].clone()
 }
@@ -141,8 +141,8 @@ fn a_change_of_the_list_file_alone_changes_the_snapshot() {
         .unwrap()
         .revision;
     let (before, after) = (
-        manager.snapshot_of(first).unwrap(),
-        manager.snapshot_of(second.value()).unwrap(),
+        manager.snapshot_of(Revision::new(first)).unwrap(),
+        manager.snapshot_of(second).unwrap(),
     );
     assert_eq!(
         before.blocking.sources()[0].origin(),
@@ -235,7 +235,7 @@ fn one_file_read_twice_and_a_file_in_another_case() {
         },
     ]);
     let revision = manager.submit(command("two", batch), 100).unwrap().revision;
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     let digests: Vec<_> = snapshot
         .blocking
         .sources()
@@ -282,7 +282,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
     .unwrap()
     .revision;
     let said = manager
-        .snapshot_of(before.value())
+        .snapshot_of(before)
         .expect_err("the revision of the build before")
         .to_string();
     assert!(

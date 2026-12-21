@@ -541,7 +541,7 @@ impl Bound {
         let revision = *revision;
         let unread = |problem: String| unread(active.shown(&problem));
         let bytes = manager
-            .file_of(revision.value(), Path::new(settings::node::FILE))
+            .file_of(revision, Path::new(settings::node::FILE))
             .map_err(|error| unread(error.to_string()))?
             .ok_or_else(|| {
                 unread(format!(

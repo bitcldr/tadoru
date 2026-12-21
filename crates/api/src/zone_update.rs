@@ -7,6 +7,7 @@
 //! revision of the read.
 
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use serde::Serialize;
 
@@ -143,7 +144,7 @@ fn read_in(
     revision: u64,
     path: &std::path::Path,
 ) -> Result<Option<settings::raw::ZoneUpdate>, String> {
-    let bytes = match config.file_of(revision, path) {
+    let bytes = match config.file_of(Revision::new(revision), path) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Err(String::from("the revision has no such file")),
         Err(error) => return Err(error.logged().to_string()),

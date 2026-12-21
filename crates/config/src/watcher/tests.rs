@@ -1626,8 +1626,8 @@ fn a_pass_decides_a_vanished_directory_from_its_walk() {
     let (dir, manager, _reconciler, home) = frozen_beside_thawed();
     let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
     let revision = manager.generations().current().unwrap().unwrap();
-    let running = manager.recorded_digests(revision.value()).unwrap();
-    let mut waiting = Waiting::new(&manager, &running, revision.value());
+    let running = manager.recorded_digests(revision).unwrap();
+    let mut waiting = Waiting::new(&manager, &running, revision);
     crate::command::walk_set(&config(&dir), |path, contents, _| {
         waiting.saw(&path);
         waiting.note_new([(path.as_path(), contents.as_slice())]);
@@ -1703,8 +1703,8 @@ fn a_projection_that_cannot_look_at_a_frozen_directory_says_why() {
     std::fs::remove_dir_all(&zones).unwrap();
     std::fs::write(&zones, "not a directory\n").unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
-    let running = manager.recorded_digests(revision.value()).unwrap();
-    let mut waiting = Waiting::new(&manager, &running, revision.value());
+    let running = manager.recorded_digests(revision).unwrap();
+    let mut waiting = Waiting::new(&manager, &running, revision);
     let error = waiting.look_at_directories().expect_err("zones is a file");
     assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
 }
@@ -2398,7 +2398,7 @@ fn a_pass_compares_the_config_root_with_the_digests_of_what_is_running() {
     record.set(Path::new("node.toml"), b"# ours\n");
     record.set(Path::new("gone.toml"), b"# deleted by a person\n");
     let (_state, manager, _reconciler) = setup();
-    let mut waiting = Waiting::new(&manager, &running, 1);
+    let mut waiting = Waiting::new(&manager, &running, Revision::new(1));
     let found = changes(
         root,
         &running,
@@ -3075,7 +3075,7 @@ fn a_deletion_is_not_judged_while_the_record_is_lost() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert!(
         manager
-            .files_of(revision.value())
+            .files_of(revision)
             .unwrap()
             .contains_key(&PathBuf::from("notes/example.md")),
         "the deletion was applied on a guess"
@@ -3445,7 +3445,7 @@ fn source(path: &str) -> String {
 /// The bytes of the file at `path` of the running revision.
 fn running_file(manager: &ConfigManager, path: &str) -> Option<Vec<u8>> {
     let revision = manager.generations().current().unwrap().unwrap();
-    manager.file_of(revision.value(), Path::new(path)).unwrap()
+    manager.file_of(revision, Path::new(path)).unwrap()
 }
 
 /// A list added by hand after the first revision, with a byte that is not UTF-8, enters a
@@ -3464,7 +3464,7 @@ fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
         LATIN
     );
     let revision = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     // The SHA-256 of `LATIN`, written out.
     let written: [u8; 32] = [
         0xd4, 0xe9, 0x48, 0x1c, 0xf7, 0x53, 0x2f, 0xb0, 0x3b, 0xf8, 0x52, 0x6c, 0x4c, 0xfd, 0xee,
@@ -3510,16 +3510,18 @@ fn a_source_and_its_list_that_is_not_text_enter_in_one_pass() {
         LATIN
     );
     let revision = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     assert!(snapshot.blocking.sources()[0].list_digest().is_some());
     let first = revision.value() - 1;
     assert_eq!(
-        manager.file_of(first, Path::new("blocking.toml")).unwrap(),
+        manager
+            .file_of(Revision::new(first), Path::new("blocking.toml"))
+            .unwrap(),
         Some(source("./blocklists/latin.txt").into_bytes())
     );
     assert_eq!(
         manager
-            .file_of(first, Path::new("blocklists/latin.txt"))
+            .file_of(Revision::new(first), Path::new("blocklists/latin.txt"))
             .unwrap(),
         None
     );

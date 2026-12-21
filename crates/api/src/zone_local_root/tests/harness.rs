@@ -131,7 +131,7 @@ pub(crate) fn rooted_with(role: Role, meta: Option<&str>, server: &str) -> Roote
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -235,7 +235,7 @@ impl Rooted {
         .unwrap();
         let load = config::RootLoad {
             id: root_id(),
-            since: (self.state.live.local_root().since()).value(),
+            since: self.state.live.local_root().since(),
             digest: copy.digest(),
             records: copy,
             staged,

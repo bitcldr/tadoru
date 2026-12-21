@@ -55,7 +55,7 @@ async fn the_setup_token_works_once() {
     assert_eq!(account.role, Role::Admin);
     assert!(account.can_log_in());
     let revision = manager.generations().current().unwrap().unwrap();
-    let files = manager.files_of(revision.value()).unwrap();
+    let files = manager.files_of(revision).unwrap();
     assert!(
         !files.contains_key(&PathBuf::from("users.toml")),
         "the configuration carries an account file"

@@ -235,11 +235,19 @@ static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 /// The entity tag of `revision`: from the last zone view, or from the ledger on a blocking
 /// thread. `None` where its record does not read, which the log says once for each revision.
 pub(crate) async fn tag_of(state: &ApiState, revision: u64) -> Option<RecordTag> {
-    let identity = match state.config.zones().viewed_identity(revision) {
+    let identity = match state
+        .config
+        .zones()
+        .viewed_identity(Revision::new(revision))
+    {
         Some(identity) => Ok(Some(identity)),
         None => {
             let config = std::sync::Arc::clone(&state.config);
-            match tokio::task::spawn_blocking(move || config.record_identity(revision)).await {
+            match tokio::task::spawn_blocking(move || {
+                config.record_identity(Revision::new(revision))
+            })
+            .await
+            {
                 // The summary of the error, which quotes no text of the record.
                 Ok(read) => read.map_err(|error| error.logged().to_string()),
                 Err(error) => Err(crate::problem::ended(&error).to_string()),
@@ -272,7 +280,7 @@ pub(crate) async fn tag_of(state: &ApiState, revision: u64) -> Option<RecordTag>
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) fn tag_of_for_tests(manager: &config::ConfigManager, revision: u64) -> String {
     let identity = manager
-        .record_identity(revision)
+        .record_identity(Revision::new(revision))
         .unwrap()
         .expect("a record of the revision");
     header(&RecordTag::of(Revision::new(revision), &identity))
@@ -325,13 +333,7 @@ mod tests {
             )
             .unwrap();
         drop(ledger);
-        assert!(
-            state
-                .config
-                .zones()
-                .viewed_identity(revision.value())
-                .is_none()
-        );
+        assert!(state.config.zones().viewed_identity(revision).is_none());
         for json in [false, true] {
             // The note of the last revision that did not read, so each form logs its line.
             UNTAGGED.store(0, Ordering::Relaxed);

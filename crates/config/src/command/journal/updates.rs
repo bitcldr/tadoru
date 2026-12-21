@@ -2791,7 +2791,7 @@ impl crate::command::Locked<'_> {
         live: &settings::live::Live,
         revision: u64,
     ) -> Result<(), CommandError> {
-        let unserved = self.snapshot_of(revision)?;
+        let unserved = self.snapshot_of(Revision::new(revision))?;
         let (mut snapshot, mut replayed) =
             self.replay_journals_as(unserved, ReadFor::Generation)?;
         let repairs = std::mem::take(&mut replayed.repairs);

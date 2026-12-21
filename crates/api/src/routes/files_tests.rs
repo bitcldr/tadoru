@@ -19,7 +19,7 @@ async fn a_patch_changes_one_setting_and_keeps_the_comments() {
 
     let revision = manager.generations().current().unwrap().unwrap();
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("max_retries = 6"), "{text}");
@@ -122,7 +122,7 @@ async fn a_put_replaces_the_whole_file() {
 
     let revision = manager.generations().current().unwrap().unwrap();
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("latency_alpha = 30"), "{text}");
@@ -275,10 +275,8 @@ async fn a_body_that_is_not_settings_is_refused() {
 /// The text of `server.toml` in the revision that runs.
 fn server_text(manager: &config::ConfigManager) -> String {
     let revision = manager.generations().current().unwrap().unwrap();
-    String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
-    )
-    .into_owned()
+    String::from_utf8_lossy(&manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0)
+        .into_owned()
 }
 
 /// `null` takes a setting out of `server.toml`, a key of `[zones]` too, and puts back the

@@ -39,7 +39,7 @@ fn current(server: &Server) -> u64 {
 fn text_at(server: &Server, revision: u64, path: &str) -> Option<String> {
     server
         .manager
-        .file_of(revision, Path::new(path))
+        .file_of(Revision::new(revision), Path::new(path))
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }

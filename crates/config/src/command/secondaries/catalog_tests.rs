@@ -36,8 +36,7 @@ fn write(
     content: &str,
     now: i64,
 ) -> Result<Revision, CommandError> {
-    let payload = match manager
-        .files_of((manager.generations.current()?.unwrap_or(Revision::new(0))).value())
+    let payload = match manager.files_of(manager.generations.current()?.unwrap_or(Revision::new(0)))
     {
         Ok(files) if files.contains_key(&meta()) => Payload::ReplaceFile {
             path: meta(),
@@ -88,7 +87,7 @@ fn serial_in(zones: &zone::Zones) -> Option<u32> {
 fn a_manager_takes_a_catalog() {
     let (_dir, manager) = manager();
     let revision = write(&manager, "add-catalog", CATALOG, NOW).expect("the kind is on");
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     assert!(serial_in(&snapshot.zones.clone().check().unwrap()).is_some());
     assert!(
         snapshot
@@ -143,7 +142,7 @@ fn the_snapshot_keeps_the_salted_members() {
     };
     let revision = submit(&manager, "add-two", batch(""), NOW).unwrap();
     assert_eq!(
-        salted_of(revision.value()),
+        salted_of(revision),
         [(
             String::from("catalog"),
             String::from("m161296.example."),
@@ -171,7 +170,7 @@ fn the_snapshot_keeps_the_salted_members() {
         NOW + 1,
     )
     .unwrap();
-    assert_eq!(salted_of(control.value()), []);
+    assert_eq!(salted_of(control), []);
 }
 
 #[cfg(debug_assertions)]
@@ -213,7 +212,7 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
     let (dir, manager) = manager();
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     // The control: with no witness, the build takes the seconds since 1970.
-    let offline = manager.snapshot_of(revision.value()).unwrap();
+    let offline = manager.snapshot_of(revision).unwrap();
     let seconds = serial_in(&offline.zones.clone().check().unwrap()).unwrap();
     assert!(seconds > 1_700_000_000, "{seconds}");
     drop(manager);
@@ -232,7 +231,7 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
         manager.witness().witness_serials(&apex),
         Some((Serial::new(9), Serial::new(9)))
     );
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     assert_eq!(serial_in(&snapshot.zones.clone().check().unwrap()), Some(9));
     manager
         .zones()
@@ -359,7 +358,7 @@ fn a_start_stops_a_catalog_over_a_journal() {
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
     manager.recover(NOW + 10).unwrap();
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     let replayed = manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -413,7 +412,7 @@ fn a_stopped_catalog_keeps_its_members_in_the_snapshot() {
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
     manager.recover(NOW + 10).unwrap();
-    let snapshot = manager.snapshot_of(revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
     let replayed = manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -458,16 +457,10 @@ fn a_restored_revision_takes_the_rows_of_the_restore() {
     drop(manager);
     let row = crate::testing::row_at(9, crate::testing::BUILT_IN);
     let rows = |apex: &dns_proto::Name<'_>| row(apex);
-    let restored =
-        crate::command::snapshot_in(&directory, &roots, revision.value(), &rows).unwrap();
+    let restored = crate::command::snapshot_in(&directory, &roots, revision, &rows).unwrap();
     assert_eq!(serial_in(&restored.zones.check().unwrap()), Some(9));
-    let none = crate::command::snapshot_in(
-        &directory,
-        &roots,
-        revision.value(),
-        &settings::zones::no_row,
-    )
-    .unwrap();
+    let none = crate::command::snapshot_in(&directory, &roots, revision, &settings::zones::no_row)
+        .unwrap();
     let seconds = serial_in(&none.zones.check().unwrap()).unwrap();
     assert!(seconds > 1_700_000_000, "{seconds}");
 }

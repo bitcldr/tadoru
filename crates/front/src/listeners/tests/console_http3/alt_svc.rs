@@ -4,6 +4,7 @@
 //! that turns `console_http3` on and off.
 
 use super::*;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// A snapshot of `revision`: `listen` on `listen`, the doors of the console on `console`, the

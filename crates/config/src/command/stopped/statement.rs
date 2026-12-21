@@ -11,6 +11,7 @@
 //! statement writes no frame, and is written `activated` in one transaction of the ledger.
 
 use dns_proto::Serial;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
@@ -906,7 +907,7 @@ impl ConfigManager {
             },
             None => None,
         };
-        let Ok(unserved) = self.snapshot_of(revision) else {
+        let Ok(unserved) = self.snapshot_of(Revision::new(revision)) else {
             return NextStart::Unknown;
         };
         let scheme = zone

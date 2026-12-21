@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use config::{ConfigManager, Roots};
 
@@ -171,13 +172,8 @@ fn put_back_revision(
         .map_err(|error| refused(error.to_string()))?
         .ok_or_else(|| refused(String::from("it names no active configuration")))?;
     let rows = |apex: &dns_proto::Name<'_>| preflight.witnessed(apex);
-    config::snapshot_in(
-        &generations.directory(revision),
-        roots,
-        revision.value(),
-        &rows,
-    )
-    .map_err(|error| refused(error.to_string()))
+    config::snapshot_in(&generations.directory(revision), roots, revision, &rows)
+        .map_err(|error| refused(error.to_string()))
 }
 
 /// The roots of a manager over the scratch copy of the ledger of the dry run, which reads the
@@ -758,8 +754,11 @@ pub(super) fn unheld_thaws(
         ));
     }
     let unheld = match ConfigManager::open_beside_ledger_at(roots, here).and_then(|here| {
-        ConfigManager::open_beside_ledger_at(roots, put_back)
-            .and_then(|manager| manager.stopped().unheld_thaws_of(revision, &here))
+        ConfigManager::open_beside_ledger_at(roots, put_back).and_then(|manager| {
+            manager
+                .stopped()
+                .unheld_thaws_of(Revision::new(revision), &here)
+        })
     }) {
         Ok(unheld) => unheld,
         Err(error) => return unread(error),

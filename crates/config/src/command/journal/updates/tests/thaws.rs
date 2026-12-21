@@ -167,7 +167,7 @@ fn a_thaw_that_its_journal_does_not_hold_yet_reads_thawed() {
     let (snapshot, out) = manager.locked_for_tests(|locked| {
         locked
             .replay_for_generation(
-                manager.snapshot_of(revision.value()).unwrap(),
+                manager.snapshot_of(revision).unwrap(),
                 &marks,
                 &|_| true,
                 crate::command::Run::Save,

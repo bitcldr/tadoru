@@ -116,7 +116,7 @@ fn a_rollback_off_a_rewritten_zone_toml_activates() {
             assert_ne!(manager.generations.current().unwrap(), Some(running));
             continue;
         }
-        let files = manager.files_of(before.value()).unwrap();
+        let files = manager.files_of(before).unwrap();
         let revision = left_staged(&manager, running.value(), &files, Default::default());
         drop(manager);
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();

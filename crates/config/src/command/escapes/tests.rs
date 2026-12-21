@@ -90,7 +90,7 @@ fn adopted(files: &[(&str, &str)]) -> (tempfile::TempDir, ConfigManager) {
 /// The warnings of a backslash at the end of a file of `static-test` in revision `revision`, by
 /// file and line.
 fn warned(manager: &ConfigManager, revision: u64) -> Vec<(String, usize)> {
-    let unserved = manager.snapshot_of(revision).unwrap();
+    let unserved = manager.snapshot_of(Revision::new(revision)).unwrap();
     let zone = unserved
         .zones
         .iter()
@@ -108,7 +108,7 @@ fn warned(manager: &ConfigManager, revision: u64) -> Vec<(String, usize)> {
 /// The warnings of a backslash right before a CRLF line end of a file of `static-test` in
 /// revision `revision`, by file, first line and count.
 fn warned_crlf(manager: &ConfigManager, revision: u64) -> Vec<(String, usize, usize)> {
-    let unserved = manager.snapshot_of(revision).unwrap();
+    let unserved = manager.snapshot_of(Revision::new(revision)).unwrap();
     let zone = unserved
         .zones
         .iter()
@@ -460,7 +460,7 @@ fn a_rollback_to_such_a_file_is_taken() {
         warned(&manager, back.revision.value()),
         [(String::from("records.zone"), 5)]
     );
-    let files = manager.files_of(back.revision.value()).unwrap();
+    let files = manager.files_of(back.revision).unwrap();
     let path = PathBuf::from(zone_file("records.zone"));
     assert_eq!(files[&path].0, ended.as_bytes());
 }
@@ -516,7 +516,7 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
         let written = std::fs::read_to_string(&path).unwrap();
         let current = manager.generations.current().unwrap().expect("a revision");
         let warned = manager
-            .snapshot_of(current.value())
+            .snapshot_of(current)
             .unwrap()
             .zones
             .iter()

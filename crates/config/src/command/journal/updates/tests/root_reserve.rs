@@ -71,13 +71,13 @@ fn an_update_past_the_combined_budget_is_refused() {
 fn the_replay_of_a_reader_counts_the_combined_budget() {
     let (_dir, manager, live) = full();
     let running = manager.generations.current().unwrap().unwrap();
-    let unserved = manager.snapshot_of(running.value()).unwrap();
+    let unserved = manager.snapshot_of(running).unwrap();
     let refused = manager
         .replay_journals_as(unserved, ReadFor::Generation)
         .expect_err("the replay is refused");
     assert!(refused.to_string().contains(WORDS), "{refused}");
     live.record_reserve().set(0);
-    let unserved = manager.snapshot_of(running.value()).unwrap();
+    let unserved = manager.snapshot_of(running).unwrap();
     assert!(
         manager
             .replay_journals_as(unserved, ReadFor::Generation)

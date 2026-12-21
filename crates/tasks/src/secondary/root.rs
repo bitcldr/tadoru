@@ -28,6 +28,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use config::{AskHolds, CheckRefused, CopyTransfer, LoadRefused, RootCheck, RootLoad, RootLoaded};
 use dns_proto::transfer::{Difference, TransferError, Transferred};
@@ -556,7 +557,7 @@ impl<'a> With<'a> {
         let done = on_manager(self.shared, move |manager, shared| {
             let at = shared.wall.now();
             let check = RootCheck {
-                since,
+                since: Revision::new(since),
                 serial,
                 from,
                 at,
@@ -628,7 +629,7 @@ impl<'a> With<'a> {
             let _held = shared.hooks.before_load();
             let load = RootLoad {
                 id: id.clone(),
-                since,
+                since: Revision::new(since),
                 records,
                 digest,
                 staged,

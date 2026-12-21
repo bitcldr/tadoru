@@ -1734,7 +1734,9 @@ fn a_zone_checkpoint_says_when_the_layout_of_the_file_was_lost() {
     assert!(lost[1].contains("no revision serves"), "{lost:?}");
     assert!(lost[2].contains("is the export of the zone"), "{lost:?}");
     let already = config::StoppedCheckpoint {
-        checkpointed: config::Checkpointed::Already { revision: 9 },
+        checkpointed: config::Checkpointed::Already {
+            revision: Revision::new(9),
+        },
         layout_kept: true,
         unserved: Some("no revision serves".to_string()),
     };

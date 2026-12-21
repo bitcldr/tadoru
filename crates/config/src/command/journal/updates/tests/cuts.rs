@@ -989,7 +989,7 @@ fn a_cut_is_decided_at_the_last_whole_frame_and_counts_what_it_drops() {
                 cut.base(),
                 cut.base_checksum()
             ),
-            (example_test(), revision.value(), first, 0, [0; 32]),
+            (example_test(), revision, first, 0, [0; 32]),
             "{case}"
         );
         assert_eq!((cut.at(), cut.gone()), (point, gone), "{case}");

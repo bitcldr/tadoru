@@ -3,6 +3,7 @@
 use super::testing::*;
 use super::*;
 use settings::{Node, Server, Snapshot};
+use tadoru_core::Revision;
 
 mod console_http3;
 mod free_port;

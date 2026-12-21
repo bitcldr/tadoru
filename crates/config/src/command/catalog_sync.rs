@@ -826,7 +826,7 @@ impl Locked<'_> {
                 ))
             };
             let bytes = self
-                .file_of(revision.value(), &meta)?
+                .file_of(revision, &meta)?
                 .ok_or_else(|| unread("it is not there"))?;
             let text = String::from_utf8(bytes).map_err(|error| unread(&error.to_string()))?;
             let content = changed_text(&file, &text, change).map_err(CommandError::Invalid)?;

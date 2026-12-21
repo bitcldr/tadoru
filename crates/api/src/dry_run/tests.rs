@@ -194,7 +194,7 @@ async fn the_dry_run_says_what_the_save_says() {
         (vec![TEXT], "max_retries = 6\n"),
     ] {
         let before = seen(&router, &manager).await;
-        let text = manager.files_of(before.2.unwrap()).unwrap();
+        let text = manager.files_of(Revision::new(before.2.unwrap())).unwrap();
         let (status, check) = call(
             &router,
             request("POST", "/api/server/check", &headers, body),
@@ -211,7 +211,7 @@ async fn the_dry_run_says_what_the_save_says() {
             "the check of {body} recorded a row"
         );
         assert!(
-            manager.files_of(before.2.unwrap()).unwrap() == text,
+            manager.files_of(Revision::new(before.2.unwrap())).unwrap() == text,
             "the file moved"
         );
         let method = if headers.contains(&TEXT) {
@@ -1164,7 +1164,7 @@ async fn waiting_checks_leave_places_for_the_saves() {
     assert!(
         manager
             .file_of(
-                (manager.generations().current().unwrap().unwrap()).value(),
+                manager.generations().current().unwrap().unwrap(),
                 std::path::Path::new("blocking.toml")
             )
             .unwrap()

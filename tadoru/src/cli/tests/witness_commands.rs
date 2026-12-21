@@ -27,7 +27,7 @@ pub(super) fn a_start(roots: &Roots) {
     manager.witness().open_witness(now.value()).unwrap();
     manager.recover(now.value()).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

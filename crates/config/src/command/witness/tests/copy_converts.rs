@@ -55,7 +55,7 @@ fn file_of(manager: &ConfigManager, id: &str, name: &str) -> Option<String> {
     let revision = manager.generations.current().unwrap().unwrap();
     let path = std::path::Path::new("zones").join(id).join(name);
     manager
-        .file_of(revision.value(), &path)
+        .file_of(revision, &path)
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }

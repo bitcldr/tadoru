@@ -82,7 +82,11 @@ fn parts_now<'a>(
 ) -> SyncParts<'a> {
     let held = server.manager().zones().held_copy(catalog).unwrap();
     let revision = server.revision();
-    let identity = server.manager().record_identity(revision).unwrap().unwrap();
+    let identity = server
+        .manager()
+        .record_identity(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     SyncParts {
         catalog,
         serial: held.copy().zone().soa().serial,
@@ -665,7 +669,7 @@ fn the_catalog_record_counts_in_the_bound_of_the_record() {
     let carried = record(&server).catalogs;
     assert_eq!(carried.members.len(), 1);
     let next = manager.control.next_revision().unwrap().value();
-    let running = manager.files_of(current).unwrap();
+    let running = manager.files_of(Revision::new(current)).unwrap();
     let bound = |files: &crate::generation::FileSet, catalogs: &Catalogs| {
         let marks = Marks {
             catalogs: catalogs.clone(),

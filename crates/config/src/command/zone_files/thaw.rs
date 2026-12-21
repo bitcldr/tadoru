@@ -522,7 +522,11 @@ impl ConfigManager {
                 Some(live) if live.revision() == revision => {
                     live.snapshot().server.zone_defaults().serial()
                 }
-                _ => self.snapshot_of(revision)?.server.zone_defaults().serial(),
+                _ => self
+                    .snapshot_of(Revision::new(revision))?
+                    .server
+                    .zone_defaults()
+                    .serial(),
             },
         })
     }
@@ -1072,15 +1076,15 @@ impl StoppedHandle<'_> {
     /// A read of the ledger that fails.
     pub fn unheld_thaws_of(
         self,
-        revision: u64,
+        revision: Revision,
         here: &ConfigManager,
     ) -> Result<Vec<(zone::ZoneId, Option<u64>)>, CommandError> {
-        let Some(record) = self.manager.recorded_generation(Revision::new(revision))? else {
+        let Some(record) = self.manager.recorded_generation(revision)? else {
             return Ok(Vec::new());
         };
         Ok(self
             .manager
-            .unheld_thaws(Revision::new(revision), &record)
+            .unheld_thaws(revision, &record)
             .into_iter()
             .filter(|(zone, _, _)| self.manager.journal_here(zone))
             .map(|(zone, thaw, reading)| {

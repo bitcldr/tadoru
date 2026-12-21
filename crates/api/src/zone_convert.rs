@@ -1004,7 +1004,7 @@ async fn old_meta(
     let path = FilePath::new(zone_store::zones::DIR)
         .join(id.as_str())
         .join(settings::zones::META);
-    let reading = tokio::task::spawn_blocking(move || config.file_of(base, &path));
+    let reading = tokio::task::spawn_blocking(move || config.file_of(Revision::new(base), &path));
     match tokio::time::timeout_at(deadline, reading).await {
         Ok(Ok(Ok(Some(bytes)))) => read(bytes).map(Some),
         Ok(Ok(Ok(None))) => Ok(None),

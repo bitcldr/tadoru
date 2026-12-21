@@ -951,7 +951,7 @@ fn an_update_waits_for_the_replay_of_the_start() {
         .with_live(Arc::clone(&live));
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     let (sent, done) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let manager = &manager;
@@ -1052,7 +1052,7 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     live.publish(crate::command::tests::served_of(&manager, running.value()));
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     let mx = update_in(OTHER, &mx_to(b"\x07example\x04test\x00"), b"\x02mx");
     manager
         .zones()
@@ -2697,7 +2697,7 @@ fn a_start_that_does_not_publish_keeps_the_base_of_the_ledger() {
     let (dir, journal) = pruned_before_the_ledger();
     let manager = stopped(&dir);
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     let failed = manager.zones().replay_and_publish(snapshot, |_| {
         // Any error, for a publish that fails.
         Err(crate::command::CommandError::Moved {

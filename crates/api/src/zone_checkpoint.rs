@@ -235,7 +235,7 @@ fn answer(id: &zone::ZoneId, done: &config::HandCheckpoint) -> Checkpointed {
         config::Checkpointed::Already { revision } => Checkpointed {
             zone: id.to_string(),
             result: CheckpointResult::Already,
-            revision: Revision::new(*revision),
+            revision: *revision,
             command: None,
             text: None,
         },

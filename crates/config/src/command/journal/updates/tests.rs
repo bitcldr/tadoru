@@ -863,7 +863,7 @@ pub(in crate::command) fn restarted_with(
 /// `replay_and_publish` on the running revision, with a publish to `live`.
 fn replay_start(manager: &ConfigManager, live: &Arc<Live>) -> Replayed {
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -1487,7 +1487,7 @@ fn started_with_server(
         .with_live(Arc::clone(&live));
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let mut snapshot = manager.snapshot_of(running.value()).unwrap();
+    let mut snapshot = manager.snapshot_of(running).unwrap();
     let raw: settings::raw::Server = toml::from_str(server).unwrap();
     let path = std::path::Path::new(settings::server::FILE);
     snapshot.server = settings::server::Server::validate(raw, path).unwrap();

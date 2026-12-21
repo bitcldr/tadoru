@@ -197,19 +197,13 @@ fn the_judgment_of_a_restore_passes_a_zone_with_no_copy_over() {
     };
     let (_dir, manager, _live) = secondary();
     let revision = manager.generations.current().unwrap().unwrap();
-    let judged = crate::restore_judgments(
-        &manager.snapshot_of(revision.value()).unwrap(),
-        &preflight(),
-        200,
-    );
+    let judged =
+        crate::restore_judgments(&manager.snapshot_of(revision).unwrap(), &preflight(), 200);
     assert!(judged.is_empty(), "{judged:?}");
     let (_dir, manager, _live) = super::serving();
     let revision = manager.generations.current().unwrap().unwrap();
-    let judged = crate::restore_judgments(
-        &manager.snapshot_of(revision.value()).unwrap(),
-        &preflight(),
-        200,
-    );
+    let judged =
+        crate::restore_judgments(&manager.snapshot_of(revision).unwrap(), &preflight(), 200);
     assert_eq!(judged.len(), 1, "{judged:?}");
 }
 

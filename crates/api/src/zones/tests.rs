@@ -752,7 +752,7 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
     assert_eq!(status, StatusCode::OK, "{body}");
     absent(&body);
 
-    let snapshot = manager.snapshot_of(live.revision().value()).unwrap();
+    let snapshot = manager.snapshot_of(live.revision()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -837,7 +837,7 @@ async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
     let live = Arc::clone(&state.live);
     let router = crate::testing::router(state, crate::Door::Socket);
     manager.witness().open_witness(400).unwrap();
-    let snapshot = manager.snapshot_of(live.revision().value()).unwrap();
+    let snapshot = manager.snapshot_of(live.revision()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -1510,7 +1510,9 @@ async fn states_that_do_not_read_are_a_503() {
         &manager,
         config::command::view::ZoneView::for_tests(
             snapshot,
-            Err(config::command::view::ZonesUnread::NoRecord { revision: 3 }),
+            Err(config::command::view::ZonesUnread::NoRecord {
+                revision: tadoru_core::Revision::new(3),
+            }),
             None,
         ),
     );

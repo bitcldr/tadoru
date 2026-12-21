@@ -12,6 +12,7 @@ use super::{
     ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim_or_make, open_made,
     print_lines, restore_witness, skipped_names, skipped_names_at_restore,
 };
+use tadoru_core::Revision;
 
 /// Put an archive back.
 ///
@@ -1390,9 +1391,11 @@ fn reconciled(
 ) -> Result<state::ControlStore, String> {
     // The lines of the DNS-01 challenges and the held adds of the ledger, held to each other.
     // Before the mark goes, so a restore that stops here runs this again.
-    let snapshot = manager.snapshot_of(revision).map_err(|error| {
-        format!("the files are restored and the configuration cannot be read back: {error}")
-    })?;
+    let snapshot = manager
+        .snapshot_of(Revision::new(revision))
+        .map_err(|error| {
+            format!("the files are restored and the configuration cannot be read back: {error}")
+        })?;
     let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
         format!("the files are restored and the ledger cannot be opened: {error}")
     })?;

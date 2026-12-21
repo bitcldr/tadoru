@@ -384,7 +384,7 @@ async fn the_same_change_twice_with_another_in_between_applies_three_times() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 4, "the third change was read as a repeat: {body}");
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("max_retries = 4"), "{text}");
@@ -414,7 +414,7 @@ async fn the_same_change_twice_makes_one_revision() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 2);
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("max_retries = 4"), "{text}");
@@ -624,7 +624,7 @@ async fn one_key_does_not_answer_for_another_change() {
 
     let revision = manager.generations().current().unwrap().unwrap();
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(

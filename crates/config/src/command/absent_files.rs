@@ -54,7 +54,7 @@ fn without(name: &str) -> (tempfile::TempDir, ConfigManager, u64) {
 
 fn holds(manager: &ConfigManager, revision: u64, name: &str) -> bool {
     manager
-        .files_of(revision)
+        .files_of(Revision::new(revision))
         .unwrap()
         .contains_key(Path::new(name))
 }
@@ -65,7 +65,7 @@ fn running(manager: &ConfigManager) -> u64 {
 
 /// The file in the running generation, with its scope, and in the config root.
 fn text_of(manager: &ConfigManager, name: &str) -> (String, Scope, String) {
-    let files = manager.files_of(running(manager)).unwrap();
+    let files = manager.files_of(Revision::new(running(manager))).unwrap();
     let (bytes, scope) = files.get(Path::new(name)).expect("the generation holds it");
     let root = std::fs::read_to_string(manager.roots.config.path.join(name)).unwrap();
     (String::from_utf8(bytes.clone()).unwrap(), *scope, root)
@@ -375,7 +375,7 @@ fn a_batch_creates_both_absent_files_or_neither() {
 #[test]
 fn a_thaw_does_not_reach_an_absent_blocking_file() {
     let (_dir, manager, before) = without(settings::blocking::FILE);
-    let mut files = manager.files_of(before).unwrap();
+    let mut files = manager.files_of(Revision::new(before)).unwrap();
     let thaw = Payload::Thaw {
         zone: zone::ZoneId::new("home-arpa").unwrap(),
         files: vec![replace(settings::blocking::FILE, "refresh_hours = 12\n")],
@@ -594,7 +594,7 @@ fn already_running_agrees_with_the_whole_set_for_an_absent_file() {
         },
     ];
     for (at, payload) in payloads.into_iter().enumerate() {
-        let running = manager.files_of(before).unwrap();
+        let running = manager.files_of(Revision::new(before)).unwrap();
         let mut next = running.clone();
         let whole = apply_payload(&payload, &mut next, &manager.roots).is_ok() && next == running;
         let found = manager

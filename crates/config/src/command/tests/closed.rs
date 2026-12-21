@@ -11,7 +11,7 @@ fn a_closed_manager_writes_nothing() {
         .submit(command("c1", replace("server.toml", "# one\n")), 100)
         .unwrap();
     let revision = manager.generations.current().unwrap();
-    let unserved = manager.snapshot_of(revision.unwrap().value()).unwrap();
+    let unserved = manager.snapshot_of(revision.unwrap()).unwrap();
     let rows = manager.audit(0, 1_000).unwrap().len();
     let root = dir.path().join("config/server.toml");
     let text = std::fs::read(&root).unwrap();

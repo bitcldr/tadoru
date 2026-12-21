@@ -214,7 +214,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
         .expect("a revision runs");
     assert!(running > before, "revision {running}");
     let list = manager
-        .file_of(running.value(), Path::new("blocklists/local.txt"))
+        .file_of(running, Path::new("blocklists/local.txt"))
         .expect("the file reads")
         .expect("the running revision holds the renamed file");
     assert_eq!(list, b"ads.example.com\n");

@@ -550,7 +550,7 @@ fn decide(
     // than the running set and the set on disk whole. Applying the commands it makes is another
     // matter: each one still reads the running set to build the next, and holds the edits beside
     // it.
-    let running = manager.recorded_digests(revision)?;
+    let running = manager.recorded_digests(Revision::new(revision))?;
 
     // The lists of bytes that a pass before a stop owes. A record that does not read
     // holds every file: an applied edit writes the generation over the root, and over a list that
@@ -598,7 +598,7 @@ fn decide(
         }
     };
 
-    let mut waiting = Waiting::new(manager, &running, revision);
+    let mut waiting = Waiting::new(manager, &running, Revision::new(revision));
     // The edit that a bumped thaw or a moved serial of the running generation took is this
     // server's to write over while its projection has not landed, so it is stale, not an edit
     // (`bound_by_writes`).
@@ -675,7 +675,7 @@ pub(crate) fn edit_waits(
     revision: u64,
 ) -> Result<Option<bool>, CommandError> {
     let root = manager.roots().config.path.clone();
-    let running = manager.recorded_digests(revision)?;
+    let running = manager.recorded_digests(Revision::new(revision))?;
     // A pass that a record of owed lists holds judges nothing, as a pass with no record.
     let owed = match manager.owed_lists(revision)? {
         OwedLists::Absent => pending::Pending::default(),
@@ -685,7 +685,7 @@ pub(crate) fn edit_waits(
     let Record::Kept(record) = Record::read(&manager.roots().state.path) else {
         return Ok(None);
     };
-    let mut waiting = Waiting::new(manager, &running, revision);
+    let mut waiting = Waiting::new(manager, &running, Revision::new(revision));
     let bound = manager.bound_at(Revision::new(revision), &record)?;
     let lists = || running_lists(manager, revision);
     let spent = |path: &Path, digest: &[u8; 32]| manager.list_spent(path, digest);
@@ -827,7 +827,7 @@ fn owed_by(commands: &[Command], still: &pending::Pending) -> pending::Pending {
 /// The list files that the `path` sources of the `blocking.toml` of revision `revision` name, or none
 /// where it does not read.
 fn running_lists(manager: &ConfigManager, revision: u64) -> std::collections::BTreeSet<PathBuf> {
-    match manager.file_of(revision, Path::new(settings::blocking::FILE)) {
+    match manager.file_of(Revision::new(revision), Path::new(settings::blocking::FILE)) {
         Ok(Some(bytes)) => settings::blocking::list_paths_in(&bytes),
         _ => std::collections::BTreeSet::new(),
     }

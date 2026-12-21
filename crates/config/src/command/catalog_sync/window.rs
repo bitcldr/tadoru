@@ -68,7 +68,7 @@ pub enum Ran {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncSeen {
     pub catalog: ZoneId,
-    pub revision: u64,
+    pub revision: tadoru_core::Revision,
     pub ran: Ran,
     /// When the revision ran at the latest, in seconds since 1970, or `None` where it can run now
     /// or where its time says nothing: a staged row, a row of the recovery that no stamp settled,
@@ -82,7 +82,7 @@ pub struct SyncSeen {
 /// later read above that revision takes each row that this one did not.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncRows {
-    pub newest: Option<u64>,
+    pub newest: Option<tadoru_core::Revision>,
     pub rows: Vec<SyncSeen>,
 }
 
@@ -125,7 +125,10 @@ impl ZonesHandle<'_> {
                 break;
             }
         }
-        Ok(SyncRows { newest, rows })
+        Ok(SyncRows {
+            newest: newest.map(Revision::new),
+            rows,
+        })
     }
 
     /// Each row of a sync of a secondary catalog zone above `after`, in any state and at any time,
@@ -134,7 +137,10 @@ impl ZonesHandle<'_> {
     /// # Errors
     ///
     /// A read of the ledger that fails.
-    pub fn catalog_syncs_after(self, after: u64) -> Result<SyncRows, CommandError> {
+    pub fn catalog_syncs_after(
+        self,
+        after: tadoru_core::Revision,
+    ) -> Result<SyncRows, CommandError> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         super::hooks::unread(self.manager)?;
         let control = &self.manager.control;
@@ -142,10 +148,10 @@ impl ZonesHandle<'_> {
         let mut rows = Vec::new();
         let mut from = after;
         loop {
-            let read = control.catalog_rows_after(Revision::new(from), page())?;
+            let read = control.catalog_rows_after(from, page())?;
             let full = read.len() >= page();
             match read.last().and_then(|row| row.revision) {
-                Some(last) => from = last.value(),
+                Some(last) => from = last,
                 None => break,
             }
             rows.extend(read.into_iter().filter_map(seen));
@@ -153,7 +159,10 @@ impl ZonesHandle<'_> {
                 break;
             }
         }
-        Ok(SyncRows { newest, rows })
+        Ok(SyncRows {
+            newest: newest.map(Revision::new),
+            rows,
+        })
     }
 
     /// Stamp each row of a sync that the recovery of a start finished, and that no stamp settled
@@ -194,7 +203,7 @@ fn seen(row: state::Recorded) -> Option<SyncSeen> {
     };
     Some(SyncSeen {
         catalog,
-        revision,
+        revision: Revision::new(revision),
         ran,
         at,
         new_names,

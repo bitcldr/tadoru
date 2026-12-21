@@ -51,7 +51,7 @@ fn list(manager: &config::ConfigManager, body: &str) -> Payload {
     let running = current(manager);
     let path = place_of(&SourceId::new("a").unwrap());
     let content = String::from(body);
-    match manager.file_of(running, &path).unwrap() {
+    match manager.file_of(Revision::new(running), &path).unwrap() {
         Some(_) => Payload::ReplaceFile { path, content },
         None => Payload::CreateFile { path, content },
     }
@@ -175,7 +175,12 @@ async fn a_record_read_past_the_deadline_is_out_of_time() {
     // A revision that the view of the zones does not hold, so the check reads its record.
     let base = [first, first + 1]
         .into_iter()
-        .find(|revision| manager.zones().viewed_identity(*revision).is_none())
+        .find(|revision| {
+            manager
+                .zones()
+                .viewed_identity(Revision::new(*revision))
+                .is_none()
+        })
         .expect("a revision that the view does not hold");
     let tag = crate::entity_tag::tag_of_for_tests(&manager, base);
     let against = crate::entity_tag::against(&headers(&[("if-match", tag.as_str())])).unwrap();

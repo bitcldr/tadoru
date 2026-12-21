@@ -293,7 +293,7 @@ fn compare(
             format!("the record of revision {running} does not read"),
         )
     };
-    let identity = match config.record_identity(running) {
+    let identity = match config.record_identity(Revision::new(running)) {
         Ok(Some(identity)) => identity,
         Ok(None) => return Err(unread(None)),
         Err(error) => return Err(unread(Some(error))),
@@ -317,18 +317,18 @@ fn compare(
             running,
             target,
             before: config
-                .recorded_digests(running)
+                .recorded_digests(Revision::new(running))
                 .map_err(|error| unread(Some(error)))?,
             // A record that holds no revision is one that is not kept. Any other error is the
             // store's.
             after: config
-                .recorded_digests(target)
+                .recorded_digests(Revision::new(target))
                 .map_err(|error| match error {
                     CommandError::Invalid(_) => not_kept(),
                     other => Problem::storage("The history could not be read", other),
                 })?,
         };
-        let read = |revision: u64, path: &Path| config.file_of(revision, path);
+        let read = |revision: u64, path: &Path| config.file_of(Revision::new(revision), path);
         match page(&pair, after, limit, BUDGET, &mut body, read) {
             Ok(page) => next = page.next,
             Err(failed) => return Err(after_a_failed_read(config, &pair, failed)),

@@ -211,7 +211,11 @@ async fn the_blocking_read_names_the_action_of_each_source() {
 async fn the_blocking_read_of_an_absent_file_is_every_default() {
     let (_dir, state, manager, _) = crate::testing::served();
     let path = PathBuf::from("blocking.toml");
-    if manager.file_of(running(&manager), &path).unwrap().is_some() {
+    if manager
+        .file_of(Revision::new(running(&manager)), &path)
+        .unwrap()
+        .is_some()
+    {
         submit(&manager, "gone", config::Payload::DeleteFile { path });
     }
     let router = crate::testing::router(state, crate::Door::Socket);

@@ -2022,7 +2022,7 @@ async fn a_null_of_a_zone_meets_the_guards_of_a_value() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let meta = || {
         let revision = manager.generations().current().unwrap().unwrap();
-        let files = manager.files_of(revision.value()).unwrap();
+        let files = manager.files_of(revision).unwrap();
         String::from_utf8_lossy(&files[&std::path::PathBuf::from("zones/static-zone/zone.toml")].0)
             .into_owned()
     };

@@ -481,7 +481,7 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
     // The same files under a narrow `node.toml`, as a build before the rule took them, refuse
     // the start.
     let running = manager.generations.current().unwrap().unwrap();
-    let mut narrow = manager.snapshot_of(running.value()).unwrap();
+    let mut narrow = manager.snapshot_of(running).unwrap();
     narrow.node = settings::node::Node::default();
     let refused = manager
         .zones()

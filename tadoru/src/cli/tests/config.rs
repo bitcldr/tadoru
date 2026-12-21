@@ -286,13 +286,25 @@ fn an_offline_rollback_to_the_setting_false_says_that_blocking_is_off() {
         "{off}"
     );
     let manager = ConfigManager::open(&roots).unwrap();
-    assert!(!manager.snapshot_of(4).unwrap().blocking.enabled());
+    assert!(
+        !manager
+            .snapshot_of(Revision::new(4))
+            .unwrap()
+            .blocking
+            .enabled()
+    );
     drop(manager);
 
     let on = rolled_back_offline(&roots, 3).unwrap();
     assert_eq!(on, "revision 5 holds what revision 3 held\n");
     let manager = ConfigManager::open(&roots).unwrap();
-    assert!(manager.snapshot_of(5).unwrap().blocking.enabled());
+    assert!(
+        manager
+            .snapshot_of(Revision::new(5))
+            .unwrap()
+            .blocking
+            .enabled()
+    );
 }
 
 /// Two offline rollbacks to a revision that the machine refuses are two attempts, each judged
@@ -531,7 +543,7 @@ fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 3);
     let held = manager
-        .file_of(revision.value(), Path::new("clients.toml"))
+        .file_of(revision, Path::new("clients.toml"))
         .unwrap()
         .expect("the revision holds the file");
     assert_eq!(held, text.as_bytes());

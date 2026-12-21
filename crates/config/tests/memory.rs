@@ -277,7 +277,9 @@ fn a_read_of_one_file_holds_that_file() {
         assert_eq!(step, "one file");
         let manager = ConfigManager::open(&roots_in(&directory)).unwrap();
         report(peak_of(|| {
-            let read = manager.file_of(1, Path::new("server.toml")).unwrap();
+            let read = manager
+                .file_of(Revision::new(1), Path::new("server.toml"))
+                .unwrap();
             assert!(read.is_some());
         }));
         return;

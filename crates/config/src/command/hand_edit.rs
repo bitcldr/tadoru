@@ -185,7 +185,7 @@ impl ConfigManager {
         if current != Some(base) {
             return Err(CommandError::Moved { base });
         }
-        let mut files = self.files_of(base.value())?;
+        let mut files = self.files_of(base)?;
         super::apply_payload(payload, &mut files, &self.roots)?;
         self.check_frozen(payload, current, &files)?;
         let parent = self.recorded_generation(base)?;
@@ -384,7 +384,7 @@ impl ConfigManager {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        match self.file_of(parent.revision.value(), &meta) {
+        match self.file_of(parent.revision, &meta) {
             Ok(Some(bytes)) => kind_of_meta(&bytes),
             Ok(None) => Running::Primary,
             Err(error) => Running::Unread(error.to_string()),
@@ -398,7 +398,7 @@ impl ConfigManager {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        let Ok(Some(bytes)) = self.file_of(parent.revision.value(), &meta) else {
+        let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
             return false;
         };
         std::str::from_utf8(&bytes)
@@ -416,7 +416,7 @@ impl ConfigManager {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        let Ok(Some(bytes)) = self.file_of(parent.revision.value(), &meta) else {
+        let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
             return false;
         };
         says_local_root(&bytes)

@@ -419,7 +419,7 @@ async fn plan(
 /// `blocking.toml` of revision `base`, from its generation. A generation without the file holds
 /// the empty file, as the applier reads it.
 fn running_text(manager: &config::ConfigManager, base: u64) -> Result<String, Unplanned> {
-    match manager.file_of(base, Path::new(settings::blocking::FILE)) {
+    match manager.file_of(Revision::new(base), Path::new(settings::blocking::FILE)) {
         Ok(Some(bytes)) => String::from_utf8(bytes)
             .map_err(|_| Unplanned::Broken(String::from("the file is not UTF-8"))),
         Ok(None) => Ok(String::new()),

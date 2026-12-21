@@ -3649,7 +3649,7 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
         let key = placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
 
         // What a crash between the stage and the flip leaves: the row staged with revision 2.
-        let mut files = manager.files_of(1).unwrap();
+        let mut files = manager.files_of(Revision::new(1)).unwrap();
         files.insert(
             std::path::PathBuf::from("node.toml"),
             (

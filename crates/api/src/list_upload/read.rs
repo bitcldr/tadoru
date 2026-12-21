@@ -184,12 +184,12 @@ pub(crate) async fn read_list_file(
     let reading = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         hooks::reach(hooks::Step::File, &key);
-        let found = match manager.file_of(revision.value(), &reading_place) {
+        let found = match manager.file_of(revision, &reading_place) {
             Ok(Some(mut bytes)) => {
                 bytes.shrink_to_fit();
                 #[cfg(test)]
                 hooks::reach(hooks::Step::Tag, &key);
-                let identity = manager.record_identity(revision.value()).ok().flatten();
+                let identity = manager.record_identity(revision).ok().flatten();
                 // On this thread too: the check of 16 MiB is work for no thread of the runtime.
                 let kind = match std::str::from_utf8(&bytes) {
                     Ok(_) => TEXT,

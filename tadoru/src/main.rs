@@ -1575,7 +1575,7 @@ fn read_running(
     // Found by review. The
     // rules of the records of the zones run in `replay_and_publish` below, so a start that they
     // refuse reads the blocklists first. That load writes nothing to the disk.
-    let held = manager.snapshot_of(revision.value())?;
+    let held = manager.snapshot_of(revision)?;
     // The place of the query log, from the revision that runs, which the writer settles on its own
     // thread. An adoption or a reconcile above can have applied a revision already, with its
     // listeners bound and answering, so a query can come first: its row waits in the queue. This

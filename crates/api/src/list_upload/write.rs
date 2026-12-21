@@ -96,7 +96,7 @@ pub async fn stale_for(
     if against.tags.is_empty() {
         return Ok(refused());
     }
-    let identity = match config.zones().viewed_identity(base) {
+    let identity = match config.zones().viewed_identity(Revision::new(base)) {
         Some(identity) => Some(identity),
         None => {
             if Instant::now() >= deadline {
@@ -108,7 +108,7 @@ pub async fn stale_for(
             let reading = tokio::task::spawn_blocking(move || {
                 #[cfg(test)]
                 hooks::reach(hooks::Kind::Record, &said);
-                manager.record_identity(base)
+                manager.record_identity(Revision::new(base))
             });
             match tokio::time::timeout_at(deadline, reading).await {
                 Err(_) => return Err(crate::routes::out_of_time()),
@@ -148,13 +148,16 @@ pub async fn held_at(
         return Err(crate::routes::out_of_time());
     }
     let manager = Arc::clone(config);
-    let listing = tokio::task::spawn_blocking(move || match manager.recorded_digests(base) {
-        Ok(held) => Ok(held),
-        Err(error) => match manager.generations().current() {
-            Ok(current) if current != Some(Revision::new(base)) => Err(None),
-            _ => Err(Some(error.to_string())),
-        },
-    });
+    let listing =
+        tokio::task::spawn_blocking(
+            move || match manager.recorded_digests(Revision::new(base)) {
+                Ok(held) => Ok(held),
+                Err(error) => match manager.generations().current() {
+                    Ok(current) if current != Some(Revision::new(base)) => Err(None),
+                    _ => Err(Some(error.to_string())),
+                },
+            },
+        );
     match tokio::time::timeout_at(deadline, listing).await {
         Err(_) => Err(crate::routes::out_of_time()),
         Ok(Ok(Ok(held))) => Ok(held),

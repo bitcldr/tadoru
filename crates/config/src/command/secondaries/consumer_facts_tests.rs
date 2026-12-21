@@ -122,7 +122,7 @@ fn the_snapshot_keeps_each_secondary_catalog() {
     drop(manager);
     let again = crate::ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     let read: Vec<String> = again
-        .snapshot_of(running.value())
+        .snapshot_of(running)
         .unwrap()
         .secondary_catalogs
         .keys()

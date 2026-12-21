@@ -41,8 +41,8 @@ impl Cut {
     }
 
     /// The running revision, which the cut records as its first.
-    pub fn revision(&self) -> u64 {
-        self.revision
+    pub fn revision(&self) -> tadoru_core::Revision {
+        Revision::new(self.revision)
     }
 
     /// The current journal, which the cut replaces. Its link goes out of this journal.

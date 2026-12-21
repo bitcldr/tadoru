@@ -28,7 +28,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     assert!(!listed);
     assert_eq!((marks.base, marks.base.sequence), (marks.head, 2));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
-    let files = manager.files_of(applied.revision.value()).unwrap();
+    let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
     assert!(
@@ -43,7 +43,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
             .unwrap(),
         crate::command::Checkpointed::Already {
-            revision: applied.revision.value()
+            revision: applied.revision
         }
     );
     assert_eq!(
@@ -190,7 +190,7 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
             crate::command::tests::by_hand(),
             300,
         ));
-        let files = manager.files_of(applied.revision.value()).unwrap();
+        let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         assert!(serves(&live, "h1"));
         let text = String::from_utf8_lossy(text).into_owned();
@@ -233,7 +233,7 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
         crate::command::tests::by_hand(),
         300,
     ));
-    let files = manager.files_of(applied.revision.value()).unwrap();
+    let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     assert!(text.len() <= 2000, "{}", String::from_utf8_lossy(text));
 }
@@ -782,7 +782,7 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
         };
         let row = manager.control.get(&applied.id).unwrap().unwrap();
         assert_eq!(row.origin, crate::command::tests::by_hand());
-        let files = manager.files_of(applied.revision.value()).unwrap();
+        let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         let text = String::from_utf8_lossy(text).into_owned();
         assert!(text.contains("h1"), "the update: {text}");
@@ -1861,7 +1861,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
         crate::command::tests::by_hand(),
         300,
     ));
-    let files = manager.files_of(applied.revision.value()).unwrap();
+    let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
     assert!(text.contains(";off h0 "), "{text}");
@@ -1881,7 +1881,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
         crate::command::tests::by_hand(),
         320,
     ));
-    let files = manager.files_of(applied.revision.value()).unwrap();
+    let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
     assert!(!text.contains(";off"), "{text}");

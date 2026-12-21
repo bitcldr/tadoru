@@ -2,6 +2,7 @@
 //! file, two writers, and a read sent back.
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
@@ -95,7 +96,10 @@ pub(super) fn running(manager: &config::ConfigManager) -> u64 {
 /// The text of `blocking.toml` in the running generation, or `None` where it holds none.
 pub(super) fn text(manager: &config::ConfigManager) -> Option<String> {
     manager
-        .file_of(running(manager), &PathBuf::from("blocking.toml"))
+        .file_of(
+            Revision::new(running(manager)),
+            &PathBuf::from("blocking.toml"),
+        )
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }

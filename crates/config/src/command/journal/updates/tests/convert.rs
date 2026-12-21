@@ -91,7 +91,7 @@ pub(super) fn files_of(
 ) -> std::collections::BTreeMap<String, String> {
     let directory = std::path::Path::new("zones").join(id);
     manager
-        .files_of(running(manager))
+        .files_of(Revision::new(running(manager)))
         .unwrap()
         .into_iter()
         .filter_map(|(path, (bytes, _))| {

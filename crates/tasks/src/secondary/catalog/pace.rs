@@ -30,6 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
+use tadoru_core::Revision;
 
 use config::{Ran, SyncRows, SyncSeen};
 use tokio::time::Instant;
@@ -326,7 +327,7 @@ impl Pace {
             let left = left_of(row, wall);
             self.take(row, now + left, now + left.saturating_sub(DAY - SYNC_GAP));
         }
-        self.counted = read.newest;
+        self.counted = read.newest.map(Revision::value);
         self.known = Filled::Known;
     }
 
@@ -348,14 +349,20 @@ impl Pace {
         for row in read
             .rows
             .iter()
-            .filter(|row| row.ran != Ran::Not && row.revision > counted)
+            .filter(|row| row.ran != Ran::Not && row.revision > Revision::new(counted))
         {
             let left = left_of(row, wall);
             let until = (now + left).max(at + DAY + MARGIN);
             let gap = (now + left.saturating_sub(DAY - SYNC_GAP)).max(at + SYNC_GAP + MARGIN);
             self.take(row, until, gap);
         }
-        self.counted = Some(read.newest.unwrap_or(counted).max(counted));
+        self.counted = Some(
+            (read
+                .newest
+                .unwrap_or(Revision::new(counted))
+                .max(Revision::new(counted)))
+            .value(),
+        );
         self.known = Filled::Known;
     }
 
@@ -363,16 +370,26 @@ impl Pace {
     /// gap until `gap`, where memory holds no entry of its revision.
     fn take(&mut self, row: &SyncSeen, until: Instant, gap: Instant) {
         let revision = Some(row.revision);
-        if !self.window.iter().any(|spent| spent.revision == revision) {
+        if !self
+            .window
+            .iter()
+            .any(|spent| spent.revision == revision.map(Revision::value))
+        {
             self.window.push(Spent {
                 until,
-                revision,
+                revision: revision.map(Revision::value),
                 names: usize::try_from(row.new_names).unwrap_or(NEW_APEXES),
             });
         }
         let ring = self.rings.entry(row.catalog.clone()).or_default();
-        if !ring.iter().any(|ringed| ringed.revision == revision) {
-            ring.push(Ringed { until, revision });
+        if !ring
+            .iter()
+            .any(|ringed| ringed.revision == revision.map(Revision::value))
+        {
+            ring.push(Ringed {
+                until,
+                revision: revision.map(Revision::value),
+            });
         }
         let end = self.gaps.entry(row.catalog.clone()).or_insert(gap);
         *end = (*end).max(gap);

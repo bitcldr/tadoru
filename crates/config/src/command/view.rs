@@ -259,11 +259,11 @@ pub enum ZonesUnread {
     Lost,
     /// No record of the revision reads.
     #[error("revision {revision} has no record that reads, so the state of its zones is not known")]
-    NoRecord { revision: u64 },
+    NoRecord { revision: Revision },
     /// The record of the revision does not read, for this cause. The `Arc` keeps the view `Clone`.
     #[error("the record of revision {revision} does not read: {cause}")]
     Record {
-        revision: u64,
+        revision: Revision,
         #[source]
         cause: Arc<super::CommandError>,
     },
@@ -495,7 +495,7 @@ impl ZonesHandle<'_> {
     /// What names the record of `revision`, from the last zone view alone, with no read: `None`
     /// where the view is of another revision or its record did not read. For an async caller,
     /// which reads the ledger on a blocking thread where this gives nothing.
-    pub fn viewed_identity(self, revision: u64) -> Option<[u8; 32]> {
+    pub fn viewed_identity(self, revision: Revision) -> Option<[u8; 32]> {
         let view = self.manager.view.load();
         let view = view.as_ref()?;
         (view.snapshot.revision == revision)
@@ -642,9 +642,11 @@ impl ConfigManager {
                 identity: record.identity(&bytes),
                 inputs: Arc::new(inputs_of(&record)),
             }),
-            Ok(None) => Err(ZonesUnread::NoRecord { revision }),
+            Ok(None) => Err(ZonesUnread::NoRecord {
+                revision: Revision::new(revision),
+            }),
             Err(error) => Err(ZonesUnread::Record {
-                revision,
+                revision: Revision::new(revision),
                 cause: Arc::new(error),
             }),
         }

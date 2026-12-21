@@ -19,7 +19,7 @@ pub struct Remake {
     /// The zone.
     pub zone: zone::ZoneId,
     /// The running revision, which the remake records as its first.
-    pub revision: u64,
+    pub revision: tadoru_core::Revision,
     /// The journal that the remake replaces, which its link goes out of, or `None`.
     pub from: Option<[u8; 16]>,
     /// The commands at `received` with no revision that name the zone or name none. The remake
@@ -282,7 +282,7 @@ impl ConfigManager {
         // the rules of a set run on the set that the next start serves after the command
         // ([`ConfigManager::check_after`]), and only for new work: a retry of a command that an
         // earlier run left finishes here first.
-        let unserved = self.snapshot_of(revision.value())?;
+        let unserved = self.snapshot_of(revision)?;
         let Some(served) = unserved
             .zones
             .iter()
@@ -360,7 +360,7 @@ impl ConfigManager {
                 "no revision is running, so no zone is held".to_string(),
             ));
         };
-        let unserved = self.snapshot_of(revision.value())?;
+        let unserved = self.snapshot_of(revision)?;
         let Some(served) = unserved
             .zones
             .iter()
@@ -766,7 +766,7 @@ impl StoppedHandle<'_> {
                 .check_after(&read, read.served.clone(), Work::Remake)?;
             return Ok(RemakeDecision::Remake(Remake {
                 zone: id.clone(),
-                revision,
+                revision: Revision::new(revision),
                 from,
                 waiting: self.manager.waiting_for(id, &read)?,
                 gone,
@@ -828,7 +828,7 @@ impl StoppedHandle<'_> {
         };
         Ok(RemakeDecision::Remake(Remake {
             zone: id.clone(),
-            revision,
+            revision: Revision::new(revision),
             from: Some(from),
             waiting: self.manager.waiting_for(id, &read)?,
             gone: Gone::PastTheFloor {
@@ -918,7 +918,7 @@ impl ConfigManager {
                 zone.as_str(),
                 0,
                 [0; 32],
-                Revision::new(remake.revision),
+                remake.revision,
                 state::Replacement::Remake { from: remake.from },
                 remake.freeze_read,
             )

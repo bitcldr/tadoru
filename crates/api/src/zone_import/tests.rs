@@ -33,7 +33,7 @@ fn file_of(manager: &config::ConfigManager, id: &str, name: &str) -> Option<Stri
     let revision = manager.generations().current().unwrap().unwrap();
     let path = std::path::PathBuf::from(format!("zones/{id}/{name}"));
     manager
-        .files_of(revision.value())
+        .files_of(revision)
         .unwrap()
         .get(&path)
         .map(|(bytes, _)| String::from_utf8(bytes.clone()).unwrap())

@@ -29,12 +29,13 @@ async fn synced(server: &Synced, count: usize) {
 
 /// The revision of the newest sync of the ledger.
 fn newest(server: &Synced) -> u64 {
-    server
+    (server
         .syncs()
         .iter()
         .map(|row| row.revision)
         .max()
-        .expect("a sync")
+        .expect("a sync"))
+    .value()
 }
 
 /// A catalog zone with 120 new names spent in the window and 60 members left, its gap over.

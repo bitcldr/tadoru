@@ -10,7 +10,7 @@ use settings::error::ConfigError;
 #[derive(Debug)]
 pub struct ZoneAtHead {
     /// The revision that the pointer of the generations names.
-    pub revision: u64,
+    pub revision: tadoru_core::Revision,
     /// The zone at its head, or `None` where the revision holds no file of it.
     pub zone: Option<zone::Zone>,
     /// The last transaction of the journal that the zone holds, where its journal replayed past
@@ -86,7 +86,7 @@ pub fn zone_at_head(
         return Err(next_start(format!("{why} of zone {zone}")));
     }
     manager.verified_base(revision)?;
-    let unserved = manager.snapshot_of(revision.value())?;
+    let unserved = manager.snapshot_of(revision)?;
     let (snapshot, replayed) = manager.replay_journals_as(unserved, ReadFor::Generation)?;
     let path = state_root
         .join(crate::ZONES_DIR)
@@ -126,7 +126,7 @@ pub fn zone_at_head(
         })
         .flatten();
     Ok(Some(ZoneAtHead {
-        revision: revision.value(),
+        revision,
         zone,
         replayed_to,
         at_files: replayed

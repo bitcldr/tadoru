@@ -99,7 +99,7 @@ fn replay(
     lands: bool,
 ) -> Result<Replayed, CommandError> {
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| match lands {

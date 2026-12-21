@@ -3,6 +3,7 @@
 
 use super::restore::restore_checking;
 use super::{ConfigManager, Outcome, Path, PathBuf, Roots, answering, open};
+use tadoru_core::Revision;
 
 /// What a backup or a restore is asked for.
 #[derive(Debug, Clone, clap::Subcommand)]
@@ -272,7 +273,7 @@ pub(super) fn backup_reporting(
         let mut wanted = Vec::with_capacity(checked.len());
         for revision in checked {
             let files = manager
-                .recorded_files(revision.value())
+                .recorded_files(revision)
                 .map_err(|error| error.to_string())?;
             if let Some(files) = files {
                 wanted.push(state::backup::Wanted { revision, files });
@@ -361,7 +362,7 @@ pub(super) fn backup_reporting(
     // history, and a rollback to it is refused before and after a restore, with these words.
     for revision in archived_revisions(&backed.manifest) {
         if let Some(refused) = manager
-            .skipped_refusal(revision)
+            .skipped_refusal(Revision::new(revision))
             .map_err(|error| error.to_string())?
         {
             say(format!(

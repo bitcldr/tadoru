@@ -481,7 +481,7 @@ pub(super) fn configured_in(
         return settings::blocking::Blocking::read(&file).map_err(|error| error.to_string());
     };
     match manager
-        .file_of(revision.value(), Path::new(settings::blocking::FILE))
+        .file_of(revision, Path::new(settings::blocking::FILE))
         .map_err(|error| error.to_string())?
     {
         // Checked against the generation it came from, not the checkout. The check of a `path`

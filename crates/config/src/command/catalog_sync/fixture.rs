@@ -454,7 +454,7 @@ impl Server {
     pub(super) fn meta(&self, id: &ZoneId) -> Option<String> {
         let path = PathBuf::from(format!("zones/{id}/zone.toml"));
         self.manager()
-            .file_of(self.revision(), &path)
+            .file_of(Revision::new(self.revision()), &path)
             .unwrap()
             .map(|bytes| String::from_utf8(bytes).unwrap())
     }
@@ -509,7 +509,7 @@ pub(super) fn start(
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

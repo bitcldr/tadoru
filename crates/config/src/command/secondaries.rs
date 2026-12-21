@@ -11,6 +11,7 @@
 //! makes the zone a secondary cannot land between the look and the write.
 
 use crate::command::{CommandError, ConfigManager};
+use tadoru_core::Revision;
 
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -132,7 +133,7 @@ impl ConfigManager {
         let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        let Some(bytes) = self.file_of(revision.value(), &meta)? else {
+        let Some(bytes) = self.file_of(revision, &meta)? else {
             return Ok(None);
         };
         match std::str::from_utf8(&bytes) {
@@ -192,7 +193,7 @@ impl ConfigManager {
             .join(id.as_str())
             .join(settings::zones::META);
         let running = matches!(
-            self.file_of(revision, &meta),
+            self.file_of(Revision::new(revision), &meta),
             Ok(Some(bytes)) if std::str::from_utf8(&bytes)
                 .is_ok_and(|text| settings::zones::says_kind(text, settings::zones::LOCAL_ROOT))
         );

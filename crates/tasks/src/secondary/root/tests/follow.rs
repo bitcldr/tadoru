@@ -189,7 +189,7 @@ fn boot_gated(
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

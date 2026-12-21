@@ -655,7 +655,7 @@ fn a_blind_rollback_judges_its_zones_one_at_a_time() {
     let junk = dir.path().join("state/generations/2/zones/junk-test");
     std::os::unix::fs::symlink("/nonexistent", &junk).unwrap();
     assert!(
-        manager.files_of(2).is_err(),
+        manager.files_of(Revision::new(2)).is_err(),
         "the set of the running directory does not read"
     );
     let words = submitted(

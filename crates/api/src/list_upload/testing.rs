@@ -102,11 +102,10 @@ pub(crate) fn revise(
     files: &[(&str, &str)],
 ) {
     let running = manager.generations().current().unwrap().unwrap();
-    let file =
-        |path: PathBuf, content: String| match manager.file_of(running.value(), &path).unwrap() {
-            Some(_) => config::Payload::ReplaceFile { path, content },
-            None => config::Payload::CreateFile { path, content },
-        };
+    let file = |path: PathBuf, content: String| match manager.file_of(running, &path).unwrap() {
+        Some(_) => config::Payload::ReplaceFile { path, content },
+        None => config::Payload::CreateFile { path, content },
+    };
     let mut payloads = vec![file(PathBuf::from("blocking.toml"), String::from(text))];
     for (path, content) in files {
         payloads.push(file(PathBuf::from(path), String::from(*content)));

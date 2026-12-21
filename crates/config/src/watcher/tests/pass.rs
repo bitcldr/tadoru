@@ -87,7 +87,9 @@ pub(super) fn current(manager: &ConfigManager) -> u64 {
 }
 
 pub(super) fn at(manager: &ConfigManager, revision: u64, path: &str) -> Option<Vec<u8>> {
-    manager.file_of(revision, Path::new(path)).unwrap()
+    manager
+        .file_of(Revision::new(revision), Path::new(path))
+        .unwrap()
 }
 
 pub(super) fn root(dir: &tempfile::TempDir, path: &str) -> Option<Vec<u8>> {
@@ -201,7 +203,7 @@ fn a_stop_after_the_first_command_keeps_the_list_for_the_start() {
 pub(super) fn end_of(manager: &ConfigManager) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
     let revision = current(manager);
     let digest = manager
-        .snapshot_of(revision)
+        .snapshot_of(Revision::new(revision))
         .unwrap()
         .blocking
         .sources()

@@ -173,7 +173,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     let published = live.revision();
     let head = manager.head(&example_test());
     assert!(matches!(head, Some(Head::At { .. })), "{head:?}");
-    let mut snapshot = manager.snapshot_of(published.value()).unwrap();
+    let mut snapshot = manager.snapshot_of(published).unwrap();
     let forward = "[[forward]]\nsuffix = \"x.other.test\"\nto = [\"192.0.2.53\"]\n";
     let raw: settings::raw::Server = toml::from_str(forward).unwrap();
     let path = std::path::Path::new(settings::server::FILE);

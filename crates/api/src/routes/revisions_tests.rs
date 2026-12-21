@@ -26,7 +26,7 @@ async fn a_rollback_restores_an_older_revision() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 3, "a rollback moved a number backwards");
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(!text.contains("max_retries = 7"), "{text}");

@@ -484,7 +484,7 @@ fn a_restore_with_yes_puts_the_local_root_back() {
     crate::cli::restore::restore(&roots, &archive, None, true, "0.1.0").expect("the restore");
     let manager = ConfigManager::open(&roots).unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
-    let restored = manager.snapshot_of(revision.value()).unwrap();
+    let restored = manager.snapshot_of(revision).unwrap();
     assert_eq!(
         restored.local_root.as_ref().map(|root| root.id().as_str()),
         Some("root"),

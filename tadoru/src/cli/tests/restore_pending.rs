@@ -66,7 +66,7 @@ fn owed_no_more(roots: &Roots, aside: &Path, step: &str) {
     let revision = manager.verified_current().unwrap().unwrap();
     assert_eq!(
         manager
-            .file_of(revision.value(), Path::new("blocklists/x.txt"))
+            .file_of(revision, Path::new("blocklists/x.txt"))
             .unwrap(),
         None,
         "{step}"

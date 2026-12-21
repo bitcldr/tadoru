@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "linux")]
 use std::io::Write as _;
+use tadoru_core::Revision;
 
 use super::*;
 use settings::{Node, Server, Snapshot};

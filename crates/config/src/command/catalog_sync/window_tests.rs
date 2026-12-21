@@ -6,6 +6,7 @@ use super::fixture::{Server, catalog_copy, catalog_id};
 use super::window::PAGE;
 use super::{Ran, SyncSeen};
 use crate::command::Payload;
+use tadoru_core::Revision;
 
 /// The rows of the syncs that `server` reads since `since`.
 fn since(server: &Server, since: i64) -> Vec<SyncSeen> {
@@ -96,9 +97,9 @@ fn a_refused_sync_never_counts() {
     let after = server
         .manager()
         .zones()
-        .catalog_syncs_after(before)
+        .catalog_syncs_after(Revision::new(before))
         .unwrap();
-    assert_eq!(after.newest, Some(refused));
+    assert_eq!(after.newest, Some(Revision::new(refused)));
     let seen = row(&after.rows, refused).expect("the row of the sync");
     assert_eq!(seen.ran, Ran::Not);
 }
@@ -210,7 +211,7 @@ fn the_read_goes_through_every_page_with_times_out_of_order() {
     PAGE.with(|page| page.set(Some(1)));
     let rows = since(&server, cut);
     PAGE.with(|page| page.set(None));
-    let revisions: Vec<u64> = rows.iter().map(|row| row.revision).collect();
+    let revisions: Vec<u64> = rows.iter().map(|row| row.revision.value()).collect();
     assert_eq!(revisions, [later, late], "and not {early}");
 }
 

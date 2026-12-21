@@ -41,7 +41,7 @@ fn refusal(answer: Result<Revision, CommandError>) -> settings::error::ConfigErr
 /// The id of the local root of the revision `revision` of `manager`, where it holds one, and
 /// whether the zones that answer clients hold none at its id or at the root.
 fn root_of(manager: &ConfigManager, revision: u64) -> (Option<String>, bool) {
-    let snapshot = manager.snapshot_of(revision).unwrap();
+    let snapshot = manager.snapshot_of(Revision::new(revision)).unwrap();
     let held = snapshot
         .local_root
         .as_ref()

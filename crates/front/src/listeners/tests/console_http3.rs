@@ -3,6 +3,7 @@
 //! with no QUIC.
 
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use super::*;
 

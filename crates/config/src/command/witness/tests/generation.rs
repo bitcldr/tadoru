@@ -959,12 +959,13 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
             );
         });
         let staged = String::from_utf8(
-            manager.files_of(1).unwrap()[std::path::Path::new("zones/lab-test/records.zone")]
-                .0
-                .clone(),
+            manager.files_of(Revision::new(1)).unwrap()
+                [std::path::Path::new("zones/lab-test/records.zone")]
+            .0
+            .clone(),
         )
         .unwrap();
-        let adopted = manager.snapshot_of(1).unwrap();
+        let adopted = manager.snapshot_of(Revision::new(1)).unwrap();
         let lab = adopted
             .zones
             .iter()

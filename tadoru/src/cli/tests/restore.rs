@@ -91,11 +91,7 @@ fn a_restore_of_the_setting_false_says_so_and_the_next_start_serves_it() {
         let manager = ConfigManager::open(&new_machine).unwrap();
         let running = manager.generations().current().unwrap().unwrap();
         assert_eq!(
-            manager
-                .snapshot_of(running.value())
-                .unwrap()
-                .blocking
-                .enabled(),
+            manager.snapshot_of(running).unwrap().blocking.enabled(),
             enabled,
             "the revision that the next start serves"
         );
@@ -546,7 +542,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
         let manager = open(roots).unwrap();
         let revision = manager.generations().current().unwrap().unwrap();
         let text = manager
-            .file_of(revision.value(), Path::new(settings::node::FILE))
+            .file_of(revision, Path::new(settings::node::FILE))
             .unwrap()
             .unwrap();
         settings::setting_value_of(
@@ -796,7 +792,7 @@ impl Drop for SmallLimit {
 fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
     let manager = open(roots).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let have = manager.files_of(running.value()).unwrap().len();
+    let have = manager.files_of(running).unwrap().len();
     let notes = (have..total)
         .map(|at| Payload::CreateFile {
             path: PathBuf::from(format!("blocklists/{prefix}{at:05}.txt")),
@@ -815,7 +811,7 @@ fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
     );
     config::admit_any_count_for_tests(false);
     let revision = applied.unwrap().revision;
-    assert_eq!(manager.files_of(revision.value()).unwrap().len(), total);
+    assert_eq!(manager.files_of(revision).unwrap().len(), total);
     revision.value()
 }
 
@@ -922,7 +918,7 @@ fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
     assert!(!state::backup::unfinished(&other.1.state.path));
     let manager = open(&other.1).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    assert_eq!(manager.files_of(running.value()).unwrap().len(), 125);
+    assert_eq!(manager.files_of(running).unwrap().len(), 125);
     let grown = manager
         .submit(
             config::Command {
@@ -1195,10 +1191,7 @@ fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
                 200,
             )
             .unwrap();
-        assert_eq!(
-            manager.files_of(applied.revision.value()).unwrap().len(),
-            95
-        );
+        assert_eq!(manager.files_of(applied.revision).unwrap().len(), 95);
     }
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     std::fs::remove_dir_all(&roots.config.path).unwrap();
@@ -1317,7 +1310,7 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
         settings::node::FILE,
         &String::from_utf8(
             manager
-                .file_of(running.value(), Path::new(settings::node::FILE))
+                .file_of(running, Path::new(settings::node::FILE))
                 .unwrap()
                 .unwrap(),
         )
@@ -1434,7 +1427,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
         .with_live(std::sync::Arc::clone(&live));
     manager.recover(500).unwrap();
     let revision = manager.verified_current().unwrap().unwrap();
-    let held = manager.snapshot_of(revision.value()).unwrap();
+    let held = manager.snapshot_of(revision).unwrap();
     manager
         .zones()
         .replay_and_publish(held, |snapshot| {

@@ -67,13 +67,13 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     std::fs::write(&stored, &tls).unwrap();
     at_the_member(
         manager
-            .snapshot_of(applied.revision.value())
+            .snapshot_of(applied.revision)
             .unwrap_err()
             .to_string(),
     );
     std::fs::write(&stored, &plain).unwrap();
     std::fs::set_permissions(&stored, mode).unwrap();
-    assert!(manager.snapshot_of(applied.revision.value()).is_ok());
+    assert!(manager.snapshot_of(applied.revision).is_ok());
     // A hand edit of the config root, which the pass of the watcher and of a start reconciles.
     let by_hand = |text: &str| std::fs::write(roots.config.path.join(meta("shop")), text).unwrap();
     by_hand(&tls);
@@ -96,5 +96,5 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     assert!(done.refused.is_empty(), "{:?}", done.refused);
     let running = current(&manager).unwrap();
     assert!(running > applied.revision);
-    assert!(manager.snapshot_of(running.value()).is_ok());
+    assert!(manager.snapshot_of(running).is_ok());
 }

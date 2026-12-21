@@ -542,7 +542,7 @@ fn change_of(
 
 /// The text of `records.zone` of the revision of `applied`.
 pub(super) fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> String {
-    let files = manager.files_of(applied.revision.value()).unwrap();
+    let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     String::from_utf8_lossy(text).into_owned()
 }

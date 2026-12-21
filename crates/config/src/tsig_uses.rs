@@ -167,7 +167,10 @@ impl KeyUses {
     /// `server.toml` and each `zones/<id>/zone.toml` that its record names, in the order of
     /// [`KeyUses::of`]. Each file is held to its record, and its rules go through the reader of the
     /// file. A file that does not read is an error, so a caller never takes it for no use.
-    pub fn of_generation(manager: &ConfigManager, revision: u64) -> Result<Self, CommandError> {
+    pub fn of_generation(
+        manager: &ConfigManager,
+        revision: tadoru_core::Revision,
+    ) -> Result<Self, CommandError> {
         let mut uses = Self::default();
         let server = Path::new(settings::server::FILE);
         if let Some(bytes) = manager.file_of(revision, server)? {

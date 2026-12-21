@@ -945,12 +945,12 @@ impl<'m> Waiting<'m> {
     pub(crate) fn new(
         manager: &'m ConfigManager,
         files: &'m crate::generation::Digests,
-        revision: u64,
+        revision: Revision,
     ) -> Self {
         Self {
             manager,
             files,
-            directory: manager.generations.directory(Revision::new(revision)),
+            directory: manager.generations.directory(revision),
             held: std::collections::HashMap::new(),
             sources: None,
             new: std::collections::BTreeMap::new(),

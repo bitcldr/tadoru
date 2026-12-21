@@ -307,7 +307,7 @@ fn a_list_that_another_source_names_in_another_case_survives_a_stop() {
     reconciler.reconcile_at_start(1000).unwrap();
     let revision = current(&manager);
     let paths: Vec<PathBuf> = manager
-        .recorded_digests(revision)
+        .recorded_digests(Revision::new(revision))
         .unwrap()
         .into_keys()
         .filter(|path| path.starts_with("blocklists"))

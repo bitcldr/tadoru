@@ -97,7 +97,7 @@ fn two_revisions(
 /// The text of the file `name` of `static-test` in revision `revision`.
 fn file_of(manager: &super::ConfigManager, revision: u64, name: &str) -> String {
     String::from_utf8(
-        manager.files_of(revision).unwrap()[&zone_file(name)]
+        manager.files_of(Revision::new(revision)).unwrap()[&zone_file(name)]
             .0
             .clone(),
     )
@@ -178,14 +178,14 @@ fn a_rollback_to_a_secondary_notes_no_serial() {
         },
         300,
     );
-    let files = manager.files_of(back).unwrap();
+    let files = manager.files_of(Revision::new(back)).unwrap();
     assert!(!files.contains_key(&zone_file("records.zone")));
 }
 
 /// The notes of a rollback of `manager` to `to` at the time `now`, as it would make them.
 fn notes_of(manager: &super::ConfigManager, to: u64, now: i64) -> Vec<SerialNote> {
     let current = manager.generations.current().unwrap();
-    let files = manager.files_of(to).unwrap();
+    let files = manager.files_of(Revision::new(to)).unwrap();
     manager
         .rollback_serials(files, current.map(Revision::value), now)
         .1
@@ -278,7 +278,7 @@ fn a_rollback_moves_past_the_serial_that_the_server_serves() {
         content: records_at(500, OLD),
     };
     submit(&manager, "at-500", at_500, 220);
-    let unserved = manager.snapshot_of(at_520).unwrap();
+    let unserved = manager.snapshot_of(Revision::new(at_520)).unwrap();
     let mut snapshot = (*live.snapshot()).clone();
     snapshot.revision = Revision::new(at_520);
     snapshot.zones =
@@ -380,8 +380,8 @@ fn a_rollback_writes_a_text_that_ends_in_a_lone_backslash_whole() {
         Ok(())
     );
     let (restored, before) = (
-        manager.snapshot_of(back).unwrap(),
-        manager.snapshot_of(1).unwrap(),
+        manager.snapshot_of(Revision::new(back)).unwrap(),
+        manager.snapshot_of(Revision::new(1)).unwrap(),
     );
     let (restored, before) = (
         restored.zones.iter().next().unwrap(),
@@ -429,8 +429,8 @@ fn a_rollback_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
         records_at(501, "; kept by hand\nnote IN TXT a\\013\r\n")
     );
     let (restored, before) = (
-        manager.snapshot_of(back).unwrap(),
-        manager.snapshot_of(1).unwrap(),
+        manager.snapshot_of(Revision::new(back)).unwrap(),
+        manager.snapshot_of(Revision::new(1)).unwrap(),
     );
     let (restored, before) = (
         restored.zones.iter().next().unwrap(),
@@ -462,7 +462,7 @@ fn a_rollback_of_a_split_zone_writes_it_whole() {
     // the export of a zone that its includes split taking the set past its bounds.
     let current = manager.generations.current().unwrap();
     let (moved, ..) = manager.rollback_serials(
-        manager.files_of(made).unwrap(),
+        manager.files_of(Revision::new(made)).unwrap(),
         current.map(Revision::value),
         300,
     );
@@ -486,8 +486,8 @@ fn a_rollback_of_a_split_zone_writes_it_whole() {
     );
     assert!(!file_of(&manager, back, "records.zone").contains("$INCLUDE"));
     let (restored, before) = (
-        manager.snapshot_of(back).unwrap(),
-        manager.snapshot_of(made).unwrap(),
+        manager.snapshot_of(Revision::new(back)).unwrap(),
+        manager.snapshot_of(Revision::new(made)).unwrap(),
     );
     let (restored, before) = (
         restored.zones.iter().next().unwrap(),
@@ -581,7 +581,7 @@ fn a_rollback_moves_past_the_serial_of_a_stopped_zone() {
         content: records_at(500, OLD),
     };
     submit(&manager, "at-500", at_500, 220);
-    let unserved = manager.snapshot_of(at_520).unwrap();
+    let unserved = manager.snapshot_of(Revision::new(at_520)).unwrap();
     let zones = settings::zones::check(&manager.roots.config.path, unserved.zones).unwrap();
     let stop = (zone::ZoneId::new("static-test").unwrap(), "stopped".into());
     let mut snapshot = (*live.snapshot()).clone();
@@ -607,7 +607,7 @@ fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
         content: "# a note\n".into(),
     };
     let running = submit(&manager, "note", note, 300);
-    let at_files = example_serial(&manager, &manager.files_of(running).unwrap());
+    let at_files = example_serial(&manager, &manager.files_of(Revision::new(running)).unwrap());
     let record = manager
         .recorded_generation(Revision::new(running))
         .unwrap()
@@ -673,7 +673,7 @@ fn example_serial(manager: &super::ConfigManager, files: &crate::generation::Fil
 /// The serial of `example-test` that a rollback of `manager` to `to` writes.
 fn serial_back(manager: &super::ConfigManager, to: u64) -> u32 {
     let current = manager.generations.current().unwrap();
-    let files = manager.files_of(to).unwrap();
+    let files = manager.files_of(Revision::new(to)).unwrap();
     example_serial(
         manager,
         &manager
@@ -696,7 +696,7 @@ fn a_rollback_of_a_dynamic_zone_goes_past_the_head_of_its_journal() {
         },
         400,
     );
-    let restored = example_serial(&manager, &manager.files_of(back).unwrap());
+    let restored = example_serial(&manager, &manager.files_of(Revision::new(back)).unwrap());
     assert_eq!(restored, head.wrapping_add(1));
 }
 
@@ -761,7 +761,7 @@ fn a_rollback_keeps_a_serial_whose_text_does_not_fit() {
     let (made, _) = two_revisions(&manager, META, (7, OLD), (500, NEW));
     let moved = u64::try_from(records_at(501, OLD).len()).unwrap();
     let total: u64 = manager
-        .files_of(made)
+        .files_of(Revision::new(made))
         .unwrap()
         .values()
         .map(|(bytes, _)| bytes.len() as u64)

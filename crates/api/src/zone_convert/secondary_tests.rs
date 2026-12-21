@@ -422,7 +422,7 @@ fn restarted(served: &Served, id: &str) -> (Vec<Listed>, bool) {
     let manager = config::ConfigManager::open_beside(served.manager.roots()).unwrap();
     let live = settings::Live::starting();
     let running = manager.verified_current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

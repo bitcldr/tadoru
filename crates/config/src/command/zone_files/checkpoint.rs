@@ -30,7 +30,7 @@ pub enum Checkpointed {
     Made(Applied),
     /// The running revision `revision` already marks the zone at the head of its journal as both
     /// base and head, and lists it not. Nothing was written.
-    Already { revision: u64 },
+    Already { revision: Revision },
 }
 
 /// The words of the ledger row of a keyed checkpoint that found its zone at its files, before the
@@ -177,7 +177,9 @@ impl ConfigManager {
                 }),
                 (tadoru_core::CommandState::Activated, None, Some(revision)) => {
                     Ok(HandCheckpoint {
-                        checkpointed: Checkpointed::Already { revision },
+                        checkpointed: Checkpointed::Already {
+                            revision: Revision::new(revision),
+                        },
                         layout_kept: None,
                     })
                 }
@@ -360,7 +362,7 @@ impl StoppedHandle<'_> {
                 None => live.snapshot(),
                 Some(_) => std::sync::Arc::new(
                     self.manager
-                        .snapshot_of(revision.value())?
+                        .snapshot_of(revision)?
                         .serve(std::sync::Arc::new(zone::Zones::default())),
                 ),
             };
@@ -507,7 +509,12 @@ impl ConfigManager {
             })
         {
             self.forget_checkpointed(zone, head);
-            return Ok((Checkpointed::Already { revision }, true));
+            return Ok((
+                Checkpointed::Already {
+                    revision: Revision::new(revision),
+                },
+                true,
+            ));
         }
         let checked = tried
             .locked()
@@ -1800,7 +1807,13 @@ impl ConfigManager {
                 }) = cached
                     && at == revision
                 {
-                    return (count, Some(GaugeEntry::Absent { revision, count }));
+                    return (
+                        count,
+                        Some(GaugeEntry::Absent {
+                            revision: Revision::new(revision),
+                            count,
+                        }),
+                    );
                 }
                 let Some(record) = record_of(self) else {
                     return (JournalCount::Unknown, None);
@@ -1819,7 +1832,13 @@ impl ConfigManager {
                     true => JournalCount::Unknown,
                     false => JournalCount::Count(0),
                 };
-                return (count, Some(GaugeEntry::Absent { revision, count }));
+                return (
+                    count,
+                    Some(GaugeEntry::Absent {
+                        revision: Revision::new(revision),
+                        count,
+                    }),
+                );
             }
             Ok(Some(Err(_))) | Err(_) => return (JournalCount::Unknown, None),
         };
@@ -2353,7 +2372,10 @@ pub(in crate::command) enum GaugeEntry {
     /// One read of the file, under the key of the handle that read it.
     File(GaugeRead),
     /// No file, with the count that it gave under `revision`.
-    Absent { revision: u64, count: JournalCount },
+    Absent {
+        revision: Revision,
+        count: JournalCount,
+    },
 }
 
 /// One read of the journal file of a zone for the gauge.

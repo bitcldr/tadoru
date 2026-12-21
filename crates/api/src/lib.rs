@@ -1778,6 +1778,7 @@ pub(crate) mod testing {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use tadoru_core::Revision;
 
     /// A writer that keeps what the log writes, for a test to read.
     #[derive(Clone, Default)]
@@ -2003,8 +2004,7 @@ mod tests {
         let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
             .await
             .unwrap();
-        let running =
-            &manager.files_of(revision.value()).unwrap()[std::path::Path::new("server.toml")].0;
+        let running = &manager.files_of(revision).unwrap()[std::path::Path::new("server.toml")].0;
         assert_eq!(&body[..], &running[..]);
 
         let damage = |name: &str| {
@@ -2112,9 +2112,10 @@ mod tests {
         let running = || manager.generations().current().unwrap().unwrap();
         let text_of = |revision: u64| {
             String::from_utf8(
-                manager.files_of(revision).unwrap()[std::path::Path::new("server.toml")]
-                    .0
-                    .clone(),
+                manager.files_of(Revision::new(revision)).unwrap()
+                    [std::path::Path::new("server.toml")]
+                .0
+                .clone(),
             )
             .unwrap()
         };

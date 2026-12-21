@@ -2,6 +2,7 @@
 //! of a start from the ledger, and the merge after a fence. Each test names its planted break.
 
 use std::time::{Duration, SystemTime};
+use tadoru_core::Revision;
 
 use config::{Ran, SyncRows, SyncSeen};
 use tokio::time::Instant;
@@ -31,7 +32,7 @@ fn at(seconds: i64) -> i64 {
 fn row(catalog: ZoneId, revision: u64, ran: Ran, at: Option<i64>, names: u32) -> SyncSeen {
     SyncSeen {
         catalog,
-        revision,
+        revision: Revision::new(revision),
         ran,
         at,
         new_names: names,
@@ -151,7 +152,7 @@ async fn a_failed_sync_waits_twice_as_long_each_time() {
 async fn a_start_counts_the_ledger_from_the_time_of_each_sync() {
     let now = Instant::now();
     let read = SyncRows {
-        newest: Some(9),
+        newest: Some(Revision::new(9)),
         rows: vec![
             row(x(), 3, Ran::Certainly, Some(at(-10)), 100),
             row(y(), 4, Ran::Possibly, None, 50),
@@ -190,7 +191,7 @@ async fn a_fence_merges_the_ledger_above_what_memory_counted() {
     assert_eq!(pace.count(fence), NEW_APEXES, "the pace is not known");
     assert_eq!(pace.gate(&x(), fence), Gate::Unknown);
     let read = SyncRows {
-        newest: Some(8),
+        newest: Some(Revision::new(8)),
         rows: vec![
             row(y(), 6, Ran::Possibly, Some(at(-25 * 3600)), 60),
             row(y(), 7, Ran::Not, None, 0),

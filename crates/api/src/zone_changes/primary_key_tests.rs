@@ -4,6 +4,7 @@
 
 use axum::http::StatusCode;
 use serde_json::Value;
+use tadoru_core::Revision;
 use tadoru_core::Role;
 
 use super::tests::patch;
@@ -116,7 +117,10 @@ async fn a_member_takes_its_own_primary_key() {
 /// The key of the primaries of the catalog `catalog` in force, from the secondaries of the
 /// revision that runs.
 fn key_in_force(served: &Served) -> Option<String> {
-    let snapshot = served.manager.snapshot_of(revision(served)).unwrap();
+    let snapshot = served
+        .manager
+        .snapshot_of(Revision::new(revision(served)))
+        .unwrap();
     snapshot
         .zones
         .iter()

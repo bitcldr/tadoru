@@ -137,7 +137,7 @@ fn the_start_stops_a_zone_whose_journal_place_is_not_read() {
         let checked = within_deadline("the check of a generation", move || {
             let manager = stopped(&at);
             let running = manager.generations.current().unwrap().unwrap();
-            let unserved = manager.snapshot_of(running.value()).unwrap();
+            let unserved = manager.snapshot_of(running).unwrap();
             let (_, replayed) = manager
                 .replay_journals_as(unserved, ReadFor::Generation)
                 .unwrap();

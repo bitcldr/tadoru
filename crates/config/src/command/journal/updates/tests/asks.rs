@@ -315,7 +315,7 @@ fn a_path_out_of_a_zone_reads_no_journal() {
     // A fresh process, which reads a journal for each zone that a command edits.
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     let revision = manager.generations.current().unwrap();
-    let files = manager.files_of(revision.unwrap().value()).unwrap();
+    let files = manager.files_of(revision.unwrap()).unwrap();
     let reads = crate::command::JOURNAL_READS.with(std::cell::Cell::get);
     let escape = crate::command::tests::replace("zones/example-test/..", "x\n");
     manager.check_frozen(&escape, revision, &files).unwrap();

@@ -287,7 +287,7 @@ impl ConfigManager {
                 ),
             )
         };
-        let bytes = match self.file_of(revision.value(), &meta) {
+        let bytes = match self.file_of(revision, &meta) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Err(unread_meta("the record names it and it is not there")),
             Err(error) => return Err(unread_meta(&error.to_string())),

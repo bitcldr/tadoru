@@ -335,7 +335,7 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
         "{refused}"
     );
     let running = manager.generations.current().unwrap().unwrap();
-    let files = manager.files_of(running.value()).unwrap();
+    let files = manager.files_of(running).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     assert_eq!(String::from_utf8_lossy(text), NOTED);
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();

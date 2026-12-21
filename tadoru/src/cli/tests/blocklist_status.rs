@@ -384,7 +384,10 @@ fn a_refresh_of_a_stopped_server_says_that_a_hand_edit_waits() {
 /// generation first: the ids of the sources.
 fn load_serves(roots: &Roots, revision: u64) -> Vec<String> {
     let manager = std::sync::Arc::new(open(roots).unwrap());
-    let blocking = manager.snapshot_of(revision).unwrap().blocking;
+    let blocking = manager
+        .snapshot_of(Revision::new(revision))
+        .unwrap()
+        .blocking;
     let held = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
     let loaded = tokio::runtime::Builder::new_current_thread()
         .enable_all()

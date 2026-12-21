@@ -26,7 +26,7 @@ pub(super) const ZONE_RECORDS: &str = "$TTL 300\n\
 /// The snapshot of `revision` with its zones at their files and checked, as a start built it
 /// before it replayed the journals.
 pub(super) fn served_of(manager: &ConfigManager, revision: u64) -> Snapshot {
-    let unserved = manager.snapshot_of(revision).unwrap();
+    let unserved = manager.snapshot_of(Revision::new(revision)).unwrap();
     let zones = unserved.zones.clone().check().unwrap();
     unserved.serve(Arc::new(zones))
 }
@@ -3796,7 +3796,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let node_text = String::from_utf8(
-        manager.files_of(revision.value()).unwrap()[Path::new("node.toml")]
+        manager.files_of(revision).unwrap()[Path::new("node.toml")]
             .0
             .clone(),
     )
@@ -3882,7 +3882,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
         Payload::Batch(vec![Payload::Rollback { to: revision }]),
     ];
     for (at, payload) in payloads.into_iter().enumerate() {
-        let running = manager.files_of(revision.value()).unwrap();
+        let running = manager.files_of(revision).unwrap();
         let mut next = running.clone();
         let whole = apply_payload(&payload, &mut next, &manager.roots).is_ok() && next == running;
         let found = manager
@@ -4032,13 +4032,8 @@ fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
     std::fs::set_permissions(&directory, open).unwrap();
     std::fs::write(&there, "# left behind\n").unwrap();
     std::fs::set_permissions(&directory, mode).unwrap();
-    assert!(
-        !manager
-            .files_of(revision.value())
-            .unwrap()
-            .contains_key(&draft)
-    );
-    assert_eq!(manager.file_of(revision.value(), &draft).unwrap(), None);
+    assert!(!manager.files_of(revision).unwrap().contains_key(&draft));
+    assert_eq!(manager.file_of(revision, &draft).unwrap(), None);
 }
 
 /// One file of a revision is read alone, as its manifest records it: the bytes of a file the
@@ -4053,19 +4048,16 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
     let revision = applied.revision;
     let server = Path::new("server.toml");
     assert_eq!(
-        manager
-            .file_of(revision.value(), server)
-            .unwrap()
-            .as_deref(),
+        manager.file_of(revision, server).unwrap().as_deref(),
         Some(&b"# one\n"[..])
     );
     assert_eq!(
-        manager
-            .file_of(revision.value(), Path::new("absent.toml"))
-            .unwrap(),
+        manager.file_of(revision, Path::new("absent.toml")).unwrap(),
         None
     );
-    let error = manager.file_of(revision.value() + 1, server).unwrap_err();
+    let error = manager
+        .file_of(Revision::new(revision.value() + 1), server)
+        .unwrap_err();
     assert!(error.to_string().contains("no record"), "{error}");
     for outside in [
         "../server.toml",
@@ -4074,9 +4066,7 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
         "notes/../server.toml",
     ] {
         assert_eq!(
-            manager
-                .file_of(revision.value(), Path::new(outside))
-                .unwrap(),
+            manager.file_of(revision, Path::new(outside)).unwrap(),
             None,
             "{outside:?}"
         );
@@ -4090,7 +4080,7 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
         .join("unrecorded.toml");
     std::fs::write(&unrecorded, "# not recorded\n").unwrap();
     let error = manager
-        .file_of(revision.value(), Path::new("unrecorded.toml"))
+        .file_of(revision, Path::new("unrecorded.toml"))
         .unwrap_err();
     assert!(
         error
@@ -4106,7 +4096,7 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
     permissions.set_readonly(false);
     std::fs::set_permissions(&copy, permissions).unwrap();
     std::fs::write(&copy, "# damaged on disk\n").unwrap();
-    let error = manager.file_of(revision.value(), server).unwrap_err();
+    let error = manager.file_of(revision, server).unwrap_err();
     assert!(
         error
             .to_string()
@@ -4153,7 +4143,7 @@ fn the_files_of_a_zone_are_those_of_the_whole_set() {
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(revision).unwrap().unwrap();
-    let whole = manager.files_of(revision.value()).unwrap();
+    let whole = manager.files_of(revision).unwrap();
     for zone in ["example-test", "example-test-other", "absent-test"] {
         let id = zone::ZoneId::new(zone).unwrap();
         let inside = Path::new("zones").join(zone);
@@ -4739,7 +4729,7 @@ fn the_config_root_becomes_the_first_generation() {
     );
 
     // It holds what the config root held, unchanged.
-    let running = manager.files_of(1).unwrap();
+    let running = manager.files_of(Revision::new(1)).unwrap();
     let on_disk = manager.files_in(&dir.path().join("config")).unwrap();
     assert_eq!(running, on_disk);
     assert!(running.contains_key(&PathBuf::from("server.toml")));
@@ -5324,7 +5314,9 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
     };
     // What one revision's own files answer for that query.
     let who = |revision: u64| {
-        let files = manager.files_of(revision).expect("that revision is there");
+        let files = manager
+            .files_of(Revision::new(revision))
+            .expect("that revision is there");
         let config = validate(
             &files,
             &manager.roots,
@@ -5357,7 +5349,10 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
         "the deleted file is still in the generation directory"
     );
     assert!(
-        !manager.files_of(1).unwrap().contains_key(&file),
+        !manager
+            .files_of(Revision::new(1))
+            .unwrap()
+            .contains_key(&file),
         "the deleted file is still in the generation"
     );
     assert_eq!(who(1), "default", "no file, so every query is the fallback");
@@ -5678,7 +5673,7 @@ fn an_unset_through_a_command_puts_the_default_back() {
     let text = running(&manager, "server.toml");
     // The documented line is back where the setting was, so the file is the one that shipped.
     assert_eq!(text, shipped);
-    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision).unwrap();
     assert_eq!(snapshot.server.max_retries(), 2);
     let again = manager
         .submit_if_changed(command("again", unset), 120)
@@ -5723,7 +5718,7 @@ fn an_unset_beside_comments_that_do_not_read_activates() {
     assert_eq!(row.state, CommandState::Activated);
     assert_eq!(
         manager
-            .snapshot_of(applied.revision.value())
+            .snapshot_of(applied.revision)
             .unwrap()
             .server
             .max_retries(),
@@ -5808,7 +5803,7 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
     assert!(text.contains("\n[zones]\n"), "{text}");
     assert!(text.contains("\n# retry = 900\n"), "{text}");
     assert!(!text.contains("\nretry = 60"), "{text}");
-    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision).unwrap();
     assert_eq!(snapshot.server.zone_defaults().soa_times()[2], 900);
     for setting in ["nosuch", "zones.nosuch"] {
         let error = manager
@@ -5871,7 +5866,7 @@ fn an_unset_in_a_batch_is_one_revision_with_the_rest() {
     let text = running(&manager, "server.toml");
     assert!(text.contains("\nmax_retries = 4\n"), "{text}");
     assert!(!text.contains("\nminimum_ttl = "), "{text}");
-    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision).unwrap();
     assert_eq!(snapshot.server.max_retries(), 4);
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -5917,7 +5912,7 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
         "max_retries = 5\n\n# home\n[[forward]]\nsuffix = \"b.lan\"\nto = [\"192.0.2.2\"]\n\n\
          [[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.3\"]\nrebind_protection = false\n"
     );
-    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision).unwrap();
     let suffixes: Vec<String> = snapshot
         .server
         .forwards()
@@ -5942,7 +5937,7 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
         running(&manager, "server.toml"),
         "max_retries = 5\n\n# home\n"
     );
-    let snapshot = manager.snapshot_of(gone.revision.value()).unwrap();
+    let snapshot = manager.snapshot_of(gone.revision).unwrap();
     assert!(snapshot.server.forwards().iter().next().is_none());
 }
 

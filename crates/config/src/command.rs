@@ -851,16 +851,10 @@ impl ConfigManager {
     /// The zones are at their files and unchecked ([`settings::Unserved`]): neither the rules of
     /// their records nor the checks of the zones across the files have run on them. The start
     /// runs those on the zones it serves ([`ZonesHandle::replay_and_publish`]).
-    pub fn snapshot_of(&self, revision: u64) -> Result<settings::Unserved, CommandError> {
+    pub fn snapshot_of(&self, revision: Revision) -> Result<settings::Unserved, CommandError> {
         let files = self.files_of(revision)?;
         let running = settings::cross_file::Judged::Running;
-        validate(
-            &files,
-            &self.roots,
-            Revision::new(revision),
-            running,
-            &self.rows(),
-        )
+        validate(&files, &self.roots, revision, running, &self.rows())
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -948,11 +942,11 @@ impl ConfigManager {
     /// stopped running does not fail the import.
     pub fn recorded_digests(
         &self,
-        revision: u64,
+        revision: Revision,
     ) -> Result<crate::generation::Digests, CommandError> {
-        let Some(generation) = self.recorded_generation(Revision::new(revision))? else {
+        let Some(generation) = self.recorded_generation(revision)? else {
             return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.generations.directory(Revision::new(revision)),
+                &self.generations.directory(revision),
                 "generation",
                 format!(
                     "there is no record of revision {revision} to compare the config root \
@@ -992,10 +986,10 @@ impl ConfigManager {
     /// the walk of the config root skips ([`skipped_record_refusal`]), or `None` where it names
     /// none or no record of the revision reads. For a backup, which carries such a revision with
     /// its history and says that a restore of it cannot roll back to it.
-    pub fn skipped_refusal(&self, revision: u64) -> Result<Option<ConfigError>, CommandError> {
+    pub fn skipped_refusal(&self, revision: Revision) -> Result<Option<ConfigError>, CommandError> {
         Ok(self
             .control
-            .by_revision(Revision::new(revision))?
+            .by_revision(revision)?
             .and_then(|row| skipped_record_refusal(&row)))
     }
 
@@ -1003,7 +997,10 @@ impl ConfigManager {
     /// it, for what of them waits for a restart. `None` where either does not read or validate.
     fn settings_of(&self, revision: u64) -> Option<(settings::Node, settings::Server)> {
         let text = |file: &str| {
-            let bytes = self.file_of(revision, Path::new(file)).ok().flatten()?;
+            let bytes = self
+                .file_of(Revision::new(revision), Path::new(file))
+                .ok()
+                .flatten()?;
             String::from_utf8(bytes).ok()
         };
         let node_file = self.roots.config.path.join(settings::node::FILE);
@@ -1023,9 +1020,8 @@ impl ConfigManager {
     }
 
     /// What one revision holds, as a file set.
-    pub fn files_of(&self, revision: u64) -> Result<FileSet, CommandError> {
-        read_set(&self.generations.directory(Revision::new(revision)))
-            .map_err(CommandError::Invalid)
+    pub fn files_of(&self, revision: Revision) -> Result<FileSet, CommandError> {
+        read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
     }
 
     /// One file of a revision, read alone, as the manifest recorded for the revision holds it.
@@ -1042,11 +1038,11 @@ impl ConfigManager {
     /// is, so a caller can show it without the path.
     pub fn file_of(
         &self,
-        revision: u64,
+        revision: Revision,
         path: &std::path::Path,
     ) -> Result<Option<Vec<u8>>, CommandError> {
-        let directory = self.generations.directory(Revision::new(revision));
-        let Some(generation) = self.recorded_generation(Revision::new(revision))? else {
+        let directory = self.generations.directory(revision);
+        let Some(generation) = self.recorded_generation(revision)? else {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &directory.join(path),
                 "generation",
@@ -1532,7 +1528,7 @@ impl ConfigManager {
             .iter()
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
-        let mut waiting = Waiting::new(self, &digests, revision.value());
+        let mut waiting = Waiting::new(self, &digests, revision);
         for entry in &generation.manifest {
             let path = &entry.path;
             if !wanted.contains(path) {
@@ -1922,7 +1918,7 @@ impl ConfigManager {
                 node: snapshot.node.clone(),
             });
         }
-        self.snapshot_of(revision.value())
+        self.snapshot_of(revision)
             .ok()
             .map(|unserved| RunningSides {
                 blocking: unserved.blocking,
@@ -2944,7 +2940,7 @@ impl ConfigManager {
             if let Some(refused) = skipped_in_record(&generation) {
                 return Err(CommandError::Invalid(refused));
             }
-            let files = self.files_of(to.value())?;
+            let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
@@ -3243,13 +3239,13 @@ pub fn set_within_bounds<'a>(
 pub fn snapshot_in(
     directory: &std::path::Path,
     roots: &Roots,
-    revision: u64,
+    revision: Revision,
     rows: settings::zones::Rows<'_>,
 ) -> Result<settings::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
     // As the generation that runs, which the start after the restore reads it as.
     let running = settings::cross_file::Judged::Running;
-    validate(&files, roots, Revision::new(revision), running, rows)
+    validate(&files, roots, revision, running, rows)
 }
 
 /// Whether a restore may make `files` the active set, before it replaces anything. `name` is the
@@ -5545,16 +5541,14 @@ impl ConfigManager {
     /// directory: pruning deletes a directory file by file, so a reader can find the same
     /// subset twice and take it for the whole thing. `None` where no record names that
     /// revision. Found by review.
-    pub fn recorded_files(&self, revision: u64) -> Result<Option<Vec<PathBuf>>, CommandError> {
-        Ok(self
-            .recorded_generation(Revision::new(revision))?
-            .map(|generation| {
-                generation
-                    .manifest
-                    .into_iter()
-                    .map(|entry| entry.path)
-                    .collect()
-            }))
+    pub fn recorded_files(&self, revision: Revision) -> Result<Option<Vec<PathBuf>>, CommandError> {
+        Ok(self.recorded_generation(revision)?.map(|generation| {
+            generation
+                .manifest
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect()
+        }))
     }
 
     /// What a revision was recorded as holding, from the command that made it.
@@ -5584,10 +5578,10 @@ impl ConfigManager {
     /// The record of a revision does not change while the server runs. The ledger writes it once,
     /// when the command is staged, a rollback is a revision of its own, and a restore replaces the
     /// ledger only with the server stopped, under the lock of the state root.
-    pub fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
+    pub fn record_identity(&self, revision: Revision) -> Result<Option<[u8; 32]>, CommandError> {
         match self.zones().viewed_identity(revision) {
             Some(identity) => Ok(Some(identity)),
-            None => self.recorded_identity(Revision::new(revision)),
+            None => self.recorded_identity(revision),
         }
     }
 
@@ -6380,7 +6374,7 @@ impl ConfigManager {
             .iter()
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
-        let mut waiting = Waiting::new(self, &digests, generation.revision.value());
+        let mut waiting = Waiting::new(self, &digests, generation.revision);
         let mut wanted = BTreeSet::new();
         let mut edits = Vec::new();
         for entry in &generation.manifest {
@@ -6501,7 +6495,7 @@ impl ConfigManager {
             .iter()
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
-        let mut waiting = Waiting::new(self, &digests, generation.revision.value());
+        let mut waiting = Waiting::new(self, &digests, generation.revision);
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
 

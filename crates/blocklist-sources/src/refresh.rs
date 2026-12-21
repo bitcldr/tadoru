@@ -211,7 +211,7 @@ fn revision_file(
     revision: Revision,
     path: &Path,
 ) -> Result<blocklist::Checksum, NotTheFile> {
-    match manager.file_of(revision.value(), path) {
+    match manager.file_of(revision, path) {
         Ok(Some(bytes)) => Ok(blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes())),
         Ok(None) => Err(NotTheFile::Absent {
             revision,
@@ -278,7 +278,7 @@ impl RevisionFiles {
     /// The digests of the recorded manifest, or `None` where the record does not read.
     fn recorded(&mut self) -> Option<&config::generation::Digests> {
         if self.recorded.is_none() {
-            self.recorded = Some(self.manager.recorded_digests(self.revision.value()).ok());
+            self.recorded = Some(self.manager.recorded_digests(self.revision).ok());
         }
         self.recorded.as_ref().and_then(Option::as_ref)
     }
@@ -2142,7 +2142,9 @@ pub(crate) async fn pass_over(
             let path = source.list_path().unwrap_or_else(|| written.clone());
             let (manager, number) = (Arc::clone(revision.manager), revision.number);
             let at = path.clone();
-            match tokio::task::spawn_blocking(move || manager.file_of(number, &at)).await {
+            match tokio::task::spawn_blocking(move || manager.file_of(Revision::new(number), &at))
+                .await
+            {
                 Ok(Ok(Some(bytes))) => {
                     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
                     // A file larger than the source may be is refused rather than reported as one

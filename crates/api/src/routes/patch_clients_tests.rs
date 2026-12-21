@@ -3,6 +3,7 @@
 //! back.
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -87,7 +88,7 @@ pub(super) fn read() -> Request<Body> {
 /// The text of `name` in the running generation, or `None` where it holds none.
 pub(super) fn text_of(manager: &config::ConfigManager, name: &str) -> Option<String> {
     manager
-        .file_of(running(manager), &PathBuf::from(name))
+        .file_of(Revision::new(running(manager)), &PathBuf::from(name))
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }

@@ -72,7 +72,7 @@ fn a_revision_takes_a_secondary_catalog() {
         let before = manager.generations.current().unwrap();
         let revision = write(&manager, "add", origin.clone(), CATALOG).expect("the kind is taken");
         assert_ne!(Some(revision), before);
-        let snapshot = manager.snapshot_of(revision.value()).unwrap();
+        let snapshot = manager.snapshot_of(revision).unwrap();
         let zones = snapshot.zones.clone().check().unwrap();
         let zone = zones
             .iter()
@@ -170,7 +170,7 @@ fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

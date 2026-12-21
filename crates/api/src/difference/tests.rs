@@ -215,11 +215,7 @@ async fn the_difference_is_what_the_rollback_does() {
         "{server}"
     );
     let current = manager.generations().current().unwrap().unwrap();
-    let files: BTreeSet<PathBuf> = manager
-        .files_of(current.value())
-        .unwrap()
-        .into_keys()
-        .collect();
+    let files: BTreeSet<PathBuf> = manager.files_of(current).unwrap().into_keys().collect();
     assert!(files.contains(Path::new("zones/a/zone.toml")), "{files:?}");
     assert!(!files.contains(Path::new("zones/b/zone.toml")), "{files:?}");
 }
@@ -341,8 +337,8 @@ fn counted_page(manager: &ConfigManager, running: u64, target: u64, budget: Budg
     let pair = Pair {
         running,
         target,
-        before: manager.recorded_digests(running).unwrap(),
-        after: manager.recorded_digests(target).unwrap(),
+        before: manager.recorded_digests(Revision::new(running)).unwrap(),
+        after: manager.recorded_digests(Revision::new(target)).unwrap(),
     };
     let reads: Reads = Rc::default();
     let (now, most) = (Rc::new(Cell::new(0)), Cell::new(0));
@@ -351,10 +347,12 @@ fn counted_page(manager: &ConfigManager, running: u64, target: u64, budget: Budg
         reads.borrow_mut().push((revision, path.to_path_buf()));
         now.set(now.get() + 1);
         most.set(most.get().max(now.get()));
-        Ok(manager.file_of(revision, path)?.map(|text| Held {
-            text,
-            now: Rc::clone(&now),
-        }))
+        Ok(manager
+            .file_of(Revision::new(revision), path)?
+            .map(|text| Held {
+                text,
+                now: Rc::clone(&now),
+            }))
     })
     .ok()
     .expect("the page reads");
@@ -628,8 +626,8 @@ fn a_prune_between_the_listing_and_the_read_is_not_damage() {
     let pair = || Pair {
         running: 3,
         target: 2,
-        before: manager.recorded_digests(3).unwrap(),
-        after: manager.recorded_digests(2).unwrap(),
+        before: manager.recorded_digests(Revision::new(3)).unwrap(),
+        after: manager.recorded_digests(Revision::new(2)).unwrap(),
     };
     let failed = |revision| Unread {
         revision,

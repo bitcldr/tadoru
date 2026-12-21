@@ -41,7 +41,7 @@ fn list(manager: &ConfigManager, body: &str) -> Payload {
     let running = manager.generations().current().unwrap().unwrap();
     let path = PathBuf::from(LIST);
     let content = String::from(body);
-    match manager.file_of(running.value(), &path).unwrap() {
+    match manager.file_of(running, &path).unwrap() {
         Some(_) => Payload::ReplaceFile { path, content },
         None => Payload::CreateFile { path, content },
     }

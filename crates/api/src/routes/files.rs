@@ -127,7 +127,7 @@ pub(crate) fn running_bytes_of(
     revision: u64,
 ) -> Result<Vec<u8>, axum::response::Response> {
     let name = file.path();
-    let read = match config.file_of(revision, std::path::Path::new(name)) {
+    let read = match config.file_of(Revision::new(revision), std::path::Path::new(name)) {
         // An absent file is empty only in a generation that is there. Without its directory, the
         // file is gone with the rest of the revision, and that is damage. Review found the empty
         // answer hiding it.

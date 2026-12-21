@@ -68,7 +68,7 @@ fn submitted(
     };
     let revision = manager.submit(command, 200).expect("the revision").revision;
     let blocking = manager
-        .snapshot_of(revision.value())
+        .snapshot_of(revision)
         .expect("the snapshot of the revision")
         .blocking;
     (revision.value(), blocking)
@@ -90,10 +90,7 @@ fn revised(
         .map(|(path, text)| {
             let path = std::path::PathBuf::from(path);
             let content = String::from(*text);
-            match manager
-                .file_of(current.value(), &path)
-                .expect("the file reads")
-            {
+            match manager.file_of(current, &path).expect("the file reads") {
                 Some(_) => config::Payload::ReplaceFile { path, content },
                 None => config::Payload::CreateFile { path, content },
             }
@@ -499,7 +496,10 @@ async fn a_pass_writes_the_pair_and_a_start_serves_it() {
 
     // The revision that runs holds the file, as the config root of a first boot does.
     let manager = adopted(&roots);
-    let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
+    let blocking = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
 
     // The pass, which reads the file of the revision and writes the pair.
     let (outcome, compiled) =
@@ -766,7 +766,10 @@ async fn a_block_source_keeps_its_stored_set_across_the_upgrade() {
         runtime: decided(dir.path().join("run")),
     };
     let manager = adopted(&roots);
-    let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
+    let blocking = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     let source = blocking.sources()[0].clone();
     let (outcome, _) = pass_now(&manager, None, &source, None, blocking.limits_for(&source)).await;
     assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
@@ -890,7 +893,10 @@ async fn a_start_serves_no_stored_set_of_another_list_file() {
         |last: &str| format!("a.example.com\nb.example.com\nc.example.com\n{last}.example.com\n");
     let roots = listed(dir.path(), &names("d"));
     let manager = adopted(&roots);
-    let first = manager.snapshot_of(1).expect("the first revision").blocking;
+    let first = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     assert!(matches!(
         passed(&manager, &first).await,
         Outcome::Read { .. }
@@ -974,7 +980,10 @@ async fn a_start_serves_nothing_from_a_damaged_list_file_of_the_revision() {
     let dir = tempfile::tempdir().unwrap();
     let roots = listed(dir.path(), "a.example.com\n");
     let manager = adopted(&roots);
-    let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
+    let blocking = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     assert!(matches!(
         passed(&manager, &blocking).await,
         Outcome::Read { .. }
@@ -1010,7 +1019,10 @@ async fn a_list_file_replaced_after_the_check_of_the_revision_does_not_serve() {
         |last: &str| format!("a.example.com\nb.example.com\nc.example.com\n{last}.example.com\n");
     let roots = listed(dir.path(), &four("d"));
     let manager = adopted(&roots);
-    let first = manager.snapshot_of(1).expect("the first revision").blocking;
+    let first = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     assert!(matches!(
         passed(&manager, &first).await,
         Outcome::Read { .. }
@@ -1030,7 +1042,10 @@ async fn a_list_file_replaced_after_the_check_of_the_revision_does_not_serve() {
         .join("blocklists/ours.txt");
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, four("e")).unwrap();
-    let later = manager.snapshot_of(1).expect("the snapshot").blocking;
+    let later = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the snapshot")
+        .blocking;
     assert_ne!(
         later.sources()[0].list_digest(),
         first.sources()[0].list_digest(),
@@ -1059,7 +1074,10 @@ async fn a_list_file_that_is_not_text_serves_only_with_its_own_bytes() {
     };
     std::fs::write(roots.config.path.join("blocklists/ours.txt"), list(0xe9)).unwrap();
     let manager = adopted(&roots);
-    let first = manager.snapshot_of(1).expect("the first revision").blocking;
+    let first = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     assert!(first.sources()[0].list_digest().is_some());
     let outcome = passed(&manager, &first).await;
     assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
@@ -1106,7 +1124,10 @@ async fn sources_that_share_a_list_file_are_judged_each_against_it() {
     )
     .unwrap();
     let manager = adopted(&roots);
-    let first = manager.snapshot_of(1).expect("the first revision").blocking;
+    let first = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     let pass_of = |blocking: &settings::blocking::Blocking, id: &str| {
         let source = blocking
             .sources()
@@ -1151,7 +1172,10 @@ async fn a_stored_set_of_the_same_bytes_under_other_settings_does_not_serve() {
         "||a.example.com^\n||b.example.com^\n||c.example.com^\n",
     );
     let manager = adopted(&roots);
-    let first = manager.snapshot_of(1).expect("the first revision").blocking;
+    let first = manager
+        .snapshot_of(Revision::new(1))
+        .expect("the first revision")
+        .blocking;
     assert!(matches!(
         passed(&manager, &first).await,
         Outcome::Read { .. }
@@ -2478,7 +2502,13 @@ async fn a_pass_over_a_pruned_generation_reads_again_under_the_revision_that_run
     let (later, blocking) = revised(&bench.manager, &[("other.txt", "x\n")]);
     assert_eq!(
         blocking.sources()[1].list_digest(),
-        bench.manager.snapshot_of(swept).unwrap().blocking.sources()[1].list_digest()
+        bench
+            .manager
+            .snapshot_of(Revision::new(swept))
+            .unwrap()
+            .blocking
+            .sources()[1]
+            .list_digest()
     );
     std::fs::remove_dir_all(bench.manager.generations().directory(Revision::new(swept))).unwrap();
 

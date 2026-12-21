@@ -400,9 +400,7 @@ fn a_start_over_files_that_break_the_rule_fails_until_a_rollback_mends_them() {
     drop(manager);
     let start_fails = |manager: &ConfigManager| {
         let running = manager.generations.current().unwrap().unwrap();
-        let refused = manager
-            .snapshot_of(running.value())
-            .expect_err("the start fails");
+        let refused = manager.snapshot_of(running).expect_err("the start fails");
         assert!(
             refused
                 .to_string()
@@ -425,9 +423,7 @@ fn a_start_over_files_that_break_the_rule_fails_until_a_rollback_mends_them() {
     let back = crate::command::tests::command("back", Payload::Rollback { to: good });
     manager.submit(back, 310).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager
-        .snapshot_of(running.value())
-        .expect("the start reads");
+    let snapshot = manager.snapshot_of(running).expect("the start reads");
     let zone = snapshot
         .zones
         .iter()

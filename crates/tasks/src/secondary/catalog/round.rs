@@ -18,6 +18,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
+use tadoru_core::Revision;
 
 use config::{CommandError, ConfigManager, PlanRead, SyncEnded, SyncTry, Synced, Unplanned};
 use dns_proto::Serial;
@@ -324,7 +325,7 @@ fn filled(
             let since = seconds(wall) - i64::try_from(DAY.as_secs() + 1).unwrap_or(i64::MAX);
             manager.zones().catalog_syncs(since)
         }
-        false => manager.zones().catalog_syncs_after(counted),
+        false => manager.zones().catalog_syncs_after(Revision::new(counted)),
     }
     .map_err(|error| error.to_string())?;
     #[cfg(test)]

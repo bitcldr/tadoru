@@ -331,7 +331,7 @@ mod tests {
             payload: Payload::Batch(files),
         };
         let revision = manager.submit(command, 150).unwrap().revision;
-        let snapshot = manager.snapshot_of(revision.value()).unwrap();
+        let snapshot = manager.snapshot_of(revision).unwrap();
         (roots, snapshot)
     }
 

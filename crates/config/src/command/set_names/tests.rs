@@ -306,7 +306,7 @@ fn a_rename_by_hand_that_changes_the_case_alone_lands() {
         let passed = reconciler.reconcile(400).unwrap();
         assert!(passed.refused.is_empty(), "{from} -> {to}: {passed:?}");
         assert_eq!(passed.applied.len(), 1, "{from} -> {to}: {passed:?}");
-        let files = manager.files_of((passed.applied[0].1).value()).unwrap();
+        let files = manager.files_of(passed.applied[0].1).unwrap();
         assert!(
             files.keys().any(|path| path.starts_with(to)),
             "{from} -> {to}"
@@ -355,7 +355,7 @@ fn a_refused_rename_by_hand_holds_up_no_other() {
     assert!(passed.refused[0].1.contains("NOTES.md"), "{passed:?}");
     assert_eq!(passed.applied.len(), 2, "{passed:?}");
     let revision = manager.generations.current().unwrap().unwrap();
-    let files = manager.files_of(revision.value()).unwrap();
+    let files = manager.files_of(revision).unwrap();
     for (path, held) in [
         ("README.md", true),
         ("readme.md", false),

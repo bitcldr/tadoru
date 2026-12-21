@@ -144,7 +144,9 @@ fn a_rollback_past_a_row_near_its_bound_moves_to_the_row_plus_one() {
 /// The serial of the SOA of `lab-test` in the files of the revision that runs in `manager`.
 fn running_serial(manager: &ConfigManager) -> String {
     String::from_utf8(
-        manager.files_of(running_revision(manager)).unwrap()[&path_of("lab-test", "records.zone")]
+        manager
+            .files_of(Revision::new(running_revision(manager)))
+            .unwrap()[&path_of("lab-test", "records.zone")]
             .0
             .clone(),
     )

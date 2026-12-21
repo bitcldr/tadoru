@@ -557,10 +557,12 @@ fn a_primary_made_a_secondary_writes_no_zonemd_and_takes_zones() {
     .unwrap();
     let meta = meta_of(&manager);
     assert!(!meta.contains_key("zonemd"), "{meta:?}");
-    let snapshot = manager.snapshot_of(running(&manager)).unwrap();
+    let snapshot = manager
+        .snapshot_of(Revision::new(running(&manager)))
+        .unwrap();
     let held = settings::zones::secondaries_in_set(
         &manager.roots.config.path,
-        &manager.files_of(running(&manager)).unwrap(),
+        &manager.files_of(Revision::new(running(&manager))).unwrap(),
         snapshot.server.zone_defaults(),
     )
     .unwrap();

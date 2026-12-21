@@ -105,7 +105,7 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
             .current()
             .unwrap()
             .expect("a generation");
-        let snapshot = manager.snapshot_of(current.value()).unwrap();
+        let snapshot = manager.snapshot_of(current).unwrap();
         assert!(named_in(&snapshot.server), "{server}");
 
         // The node without its proxy, beside the named entry: refused, and the generation stays.
@@ -145,7 +145,7 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
         .expect("a generation");
 
     let mut started = None;
-    let logged = crate::testing::logged(|| started = Some(manager.snapshot_of(running.value())));
+    let logged = crate::testing::logged(|| started = Some(manager.snapshot_of(running)));
     let snapshot = started.unwrap().expect("the running generation starts");
     let [Forwarder::Encrypted(entry)] = snapshot.server.forwarders() else {
         panic!("{:?}", snapshot.server.forwarders());

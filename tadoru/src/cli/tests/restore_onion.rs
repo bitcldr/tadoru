@@ -121,7 +121,7 @@ fn restores_with_its_warning(witnessed: bool) {
     let manager = open(&other.1).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let mut started = None;
-    let logged = warnings(|| started = Some(manager.snapshot_of(running.value())));
+    let logged = warnings(|| started = Some(manager.snapshot_of(running)));
     let snapshot = started
         .unwrap()
         .expect("the server starts on the restored generation");

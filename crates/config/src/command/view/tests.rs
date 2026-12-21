@@ -825,11 +825,14 @@ fn states_that_do_not_read_say_their_cause_in_words() {
              known until the next writer builds it again"
     );
     assert_eq!(
-        ZonesUnread::NoRecord { revision: 3 }.to_string(),
+        ZonesUnread::NoRecord {
+            revision: Revision::new(3)
+        }
+        .to_string(),
         "revision 3 has no record that reads, so the state of its zones is not known"
     );
     let moved = ZonesUnread::Record {
-        revision: 3,
+        revision: Revision::new(3),
         cause: Arc::new(crate::command::CommandError::Moved {
             base: Revision::new(2),
         }),

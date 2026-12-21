@@ -15,7 +15,7 @@ fn current(manager: &ConfigManager) -> u64 {
 
 /// The `records.zone` of zone `id` in the running revision of `manager`.
 fn running_text(manager: &ConfigManager, id: &str) -> String {
-    let files = manager.files_of(current(manager)).unwrap();
+    let files = manager.files_of(Revision::new(current(manager))).unwrap();
     let path = std::path::PathBuf::from(format!("zones/{id}/records.zone"));
     String::from_utf8(files[&path].0.clone()).unwrap()
 }
@@ -815,7 +815,7 @@ fn a_rollback_to_a_secondary_puts_back_no_serial() {
     );
     // The rollback gives the zone no serial to write and no stop, as its notes say.
     let (_, notes, stops) = manager.rollback_serials(
-        manager.files_of(at).unwrap(),
+        manager.files_of(Revision::new(at)).unwrap(),
         manager.generations.current().unwrap().map(Revision::value),
         NOW + 40,
     );
@@ -832,7 +832,7 @@ fn a_rollback_to_a_secondary_puts_back_no_serial() {
         stop_in(&live, "copy-test"),
         Some(Some(String::from(zone::Zone::UNLOADED)))
     );
-    let files = manager.files_of(current(&manager)).unwrap();
+    let files = manager.files_of(Revision::new(current(&manager))).unwrap();
     assert!(!files.contains_key(std::path::Path::new("zones/copy-test/records.zone")));
     assert!(files.contains_key(std::path::Path::new("zones/copy-test/zone.toml")));
 }

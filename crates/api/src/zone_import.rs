@@ -434,13 +434,14 @@ enum Listed {
 /// such a prune answered as a 500.
 async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> Listed {
     let config = Arc::clone(&state.config);
-    let listing = tokio::task::spawn_blocking(move || match config.recorded_digests(base) {
-        Ok(held) => Ok(Some(held)),
-        Err(error) => match config.generations().current() {
-            Ok(current) if current != Some(Revision::new(base)) => Ok(None),
-            _ => Err(error),
-        },
-    });
+    let listing =
+        tokio::task::spawn_blocking(move || match config.recorded_digests(Revision::new(base)) {
+            Ok(held) => Ok(Some(held)),
+            Err(error) => match config.generations().current() {
+                Ok(current) if current != Some(Revision::new(base)) => Ok(None),
+                _ => Err(error),
+            },
+        });
     match tokio::time::timeout_at(deadline, listing).await {
         Err(_) => Listed::Broken(crate::routes::out_of_time().into_response()),
         Ok(Ok(Ok(Some(held)))) => Listed::Held(held),

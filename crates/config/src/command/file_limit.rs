@@ -413,7 +413,9 @@ fn invalid(error: CommandError) -> String {
 fn an_older_set_past_the_count_still_starts() {
     let (dir, manager) = manager();
     let revision = older_set_of(&manager, 2_500, "s");
-    manager.snapshot_of(revision).expect("the start reads it");
+    manager
+        .snapshot_of(Revision::new(revision))
+        .expect("the start reads it");
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(200).unwrap();
@@ -422,7 +424,7 @@ fn an_older_set_past_the_count_still_starts() {
         Some(Revision::new(revision))
     );
     manager
-        .snapshot_of(revision)
+        .snapshot_of(Revision::new(revision))
         .expect("and again after a stop");
 }
 
@@ -682,9 +684,7 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(300).unwrap();
     assert_eq!(manager.generations.current().unwrap(), Some(back));
-    manager
-        .snapshot_of(back.value())
-        .expect("the start reads it");
+    manager.snapshot_of(back).expect("the start reads it");
 }
 
 /// The ledger's bound holds a record of exactly its size, and refuses one byte more. Break: `>=` in
@@ -755,7 +755,7 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
             })
             .collect(),
     );
-    let mut files = manager.files_of(before.unwrap().value()).unwrap();
+    let mut files = manager.files_of(before.unwrap()).unwrap();
     for at in 0..200 {
         files.insert(escaped_path(at), (b"x\n".to_vec(), Scope::Shared));
     }
@@ -827,9 +827,7 @@ fn the_deletions_of_a_step_down_count_in_the_record() {
         100,
     );
     admit_any_count_for_tests(false);
-    let running = manager
-        .files_of((staged.unwrap().revision).value())
-        .unwrap();
+    let running = manager.files_of(staged.unwrap().revision).unwrap();
     assert_eq!(running.len(), base + 125, "the old set staged whole");
     assert!((0..125).all(|at| running.contains_key(&old(at))));
     let olds: BTreeSet<PathBuf> = (0..125).map(old).collect();
@@ -872,7 +870,7 @@ fn a_stage_refuses_a_record_past_the_bound() {
         .submit(command("first", notes("a", 0, 1)), 100)
         .unwrap();
     let current = manager.generations.current().unwrap();
-    let mut files = manager.files_of(current.unwrap().value()).unwrap();
+    let mut files = manager.files_of(current.unwrap()).unwrap();
     for at in 0..200 {
         files.insert(escaped_path(at), (b"x\n".to_vec(), Scope::Shared));
     }

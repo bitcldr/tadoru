@@ -3,7 +3,6 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
-use tadoru_core::Revision;
 use tadoru_core::Role;
 
 use crate::zone_local_root::tests::harness::{RECURSE, ROOT_META, rooted};
@@ -115,7 +114,7 @@ async fn a_view_ahead_of_the_state_of_the_local_root_asks_nothing() {
     let mut rooted = rooted(Role::Operator, ROOT_META, RECURSE);
     let view = rooted.manager.zones().zone_view().unwrap();
     let snapshot = settings::Snapshot {
-        revision: Revision::new(view.snapshot.revision.value() + 1),
+        revision: tadoru_core::Revision::new(view.snapshot.revision.value() + 1),
         ..(*view.snapshot).clone()
     };
     config::publish_view_for_tests(

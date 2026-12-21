@@ -115,7 +115,7 @@ pub(super) fn start_between(
 ) -> (ConfigManager, Arc<Live>) {
     let (manager, live) = opened(dir, now);
     let running = manager.generations.current().unwrap().unwrap();
-    let mut snapshot = manager.snapshot_of(running.value()).unwrap();
+    let mut snapshot = manager.snapshot_of(running).unwrap();
     between(&manager, &mut snapshot);
     manager
         .zones()

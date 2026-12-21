@@ -129,7 +129,7 @@ fn a_batch_with_one_skipped_name_is_refused_whole() {
         error.problem,
         format!("has a name that ends with `~`{TAIL}")
     );
-    let files = manager.files_of(1).unwrap();
+    let files = manager.files_of(Revision::new(1)).unwrap();
     assert!(!files.contains_key(Path::new("notes.md")));
 }
 
@@ -252,7 +252,7 @@ fn a_revision_an_older_build_wrote_with_such_a_file() {
     assert_eq!(manager.skipped_in_current().unwrap(), None);
     assert!(
         !manager
-            .files_of(3)
+            .files_of(Revision::new(3))
             .unwrap()
             .contains_key(Path::new(".notes"))
     );

@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
+use tadoru_core::Revision;
 
 use tadoru_core::ClockGate;
 
@@ -109,7 +110,7 @@ pub(super) fn boot_delayed(
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -440,7 +441,7 @@ impl Synced {
         self.running
             .manager
             .zones()
-            .catalog_syncs_after(0)
+            .catalog_syncs_after(Revision::new(0))
             .unwrap()
             .rows
             .into_iter()

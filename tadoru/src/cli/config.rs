@@ -778,7 +778,7 @@ pub(super) fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), S
     // text and the `ReplaceFile` that follows adds the file, as the edit with the server running
     // does. Every other file that is not there is refused.
     let contents = match manager
-        .file_of(revision.value(), Path::new(name))
+        .file_of(revision, Path::new(name))
         .map_err(|error| error.to_string())?
     {
         Some(contents) => contents,
@@ -927,7 +927,7 @@ fn submit_against(
 /// matches.
 fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Against, String> {
     let tags = manager
-        .record_identity(revision)
+        .record_identity(Revision::new(revision))
         .map_err(|error| {
             format!("the record of revision {revision} does not read, so this cannot write against it: {error}")
         })?

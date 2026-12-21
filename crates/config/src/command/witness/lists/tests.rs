@@ -761,7 +761,7 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
         .with_difference_lists(DifferenceLists::Kept);
     manager.recover(300).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running.value()).unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
     let logs = logged_debug(|| {
         manager
             .zones()

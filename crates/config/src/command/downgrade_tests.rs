@@ -346,7 +346,7 @@ fn the_staged_set_is_the_set_that_the_gate_checked() {
     overwrite(&server, &good);
     let (probe, held) = damaging();
     let applied = hooks::after_the_gate_for_tests(probe, || manager.submit(change, 200)).unwrap();
-    let staged = manager.files_of(applied.revision.value()).unwrap();
+    let staged = manager.files_of(applied.revision).unwrap();
     assert_eq!(held.borrow().as_ref(), Some(&staged));
     let meta = String::from_utf8(staged[Path::new(META)].0.clone()).unwrap();
     assert!(!meta.contains("tls://"), "{meta}");

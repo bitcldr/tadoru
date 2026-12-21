@@ -21,7 +21,7 @@ use settings::local_root_state::HeldRoot;
 pub struct RootLoad {
     pub id: ZoneId,
     /// The token of the try ([`super::LocalRootState::since`]).
-    pub since: u64,
+    pub since: tadoru_core::Revision,
     pub records: RootRecords,
     /// The witness digest of `records` ([`RootRecords::digest`]), taken before the load, so no
     /// pass over the copy runs under the lock.
@@ -64,7 +64,7 @@ pub enum RootLoaded {
 /// A check of the copy of the root that worked: the serial that the source holds, the source, the
 /// moment of the check, and the EDNS EXPIRE of its answer.
 pub struct RootCheck {
-    pub since: u64,
+    pub since: tadoru_core::Revision,
     pub serial: Serial,
     pub from: SocketAddr,
     pub at: SystemTime,
@@ -142,7 +142,7 @@ impl ZonesHandle<'_> {
         };
         let published = live.snapshot();
         let zone = locked
-            .root_asks(&published, id, check.since, check.from)
+            .root_asks(&published, id, check.since.value(), check.from)
             .map_err(CheckRefused::Refused)?;
         let Some(held) = locked
             .zone_book()
@@ -197,7 +197,7 @@ impl ConfigManager {
             return Err(LoadRefused::Gone(super::CopyGone::LocalRoot(id)).into());
         };
         let published = live.snapshot();
-        let zone = locked.root_asks(&published, &id, load.since, load.from)?;
+        let zone = locked.root_asks(&published, &id, load.since.value(), load.from)?;
         let timers = CopyTimers::of(load.records.soa(), zone.bounds());
         let expires = timers.after_load(load.transferred, load.expire);
         load.staged

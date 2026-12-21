@@ -153,7 +153,7 @@ async fn a_sync_that_the_recovery_finishes_counts_from_the_trusted_start() {
         .restarted_with(Duration::from_secs(10), gate(true), -25 * 3600)
         .await;
     refused_new(&server, &second).await;
-    let at = server.finished(staged);
+    let at = server.finished(staged.value());
     assert!(
         at >= started - 1,
         "the start stamps the row by its trusted clock: {at} against {started}"
@@ -195,7 +195,7 @@ async fn spend_199(server: &Synced) -> (Members, i64) {
         .map(|row| row.revision)
         .max()
         .expect("a sync");
-    (members, server.finished(revision))
+    (members, server.finished(revision.value()))
 }
 
 /// Load serial 2 of X, which drops two members of `kept` and lists two new names, and wait for its

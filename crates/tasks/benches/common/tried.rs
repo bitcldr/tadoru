@@ -274,7 +274,7 @@ impl Server {
             .verified_current()
             .expect("the generation")
             .expect("a generation in force");
-        let snapshot = manager.snapshot_of(running.value()).expect("the snapshot");
+        let snapshot = manager.snapshot_of(running).expect("the snapshot");
         manager
             .zones()
             .replay_and_publish(snapshot, |snapshot| {
@@ -409,7 +409,7 @@ impl Server {
         let serial = records.serial();
         let load = RootLoad {
             id: id(),
-            since: since.value(),
+            since,
             records,
             digest,
             staged,

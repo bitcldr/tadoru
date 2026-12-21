@@ -200,7 +200,7 @@ fn running(manager: &config::ConfigManager) -> u64 {
 /// The text of `file` in the running generation, or `None` where it does not hold it.
 fn text_of(manager: &config::ConfigManager, file: SettingsFile) -> Option<String> {
     manager
-        .files_of(running(manager))
+        .files_of(Revision::new(running(manager)))
         .unwrap()
         .get(Path::new(file.path()))
         .map(|(bytes, _)| String::from_utf8(bytes.clone()).unwrap())

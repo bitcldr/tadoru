@@ -4,6 +4,7 @@
 
 use super::*;
 use server::tls::ClientOffer;
+use tadoru_core::Revision;
 
 /// A pin of a client key, in the form of `client_certificate`.
 const PIN: &str = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";

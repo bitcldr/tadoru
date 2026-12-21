@@ -22,6 +22,7 @@
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -1448,7 +1449,7 @@ pub(crate) async fn recorded_files(
     deadline: tokio::time::Instant,
 ) -> Result<Result<Option<Vec<PathBuf>>, config::CommandError>, axum::response::Response> {
     let config = std::sync::Arc::clone(&state.config);
-    let listing = tokio::task::spawn_blocking(move || config.recorded_files(base));
+    let listing = tokio::task::spawn_blocking(move || config.recorded_files(Revision::new(base)));
     match tokio::time::timeout_at(deadline, listing).await {
         Ok(Ok(listed)) => Ok(listed),
         Ok(Err(error)) => Err(unlisted(&crate::problem::ended(&error).to_string())),

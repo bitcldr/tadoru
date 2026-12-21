@@ -120,11 +120,7 @@ fn restored(
     );
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let put_back = manager.generations.current().unwrap().unwrap();
-    let judged = restore_judgments(
-        &manager.snapshot_of(put_back.value()).unwrap(),
-        &preflight,
-        now,
-    );
+    let judged = restore_judgments(&manager.snapshot_of(put_back).unwrap(), &preflight, now);
     if matches!(
         SerialWitness::look(&state_root(dir)),
         Ok(state::WitnessLook::Store { .. })
@@ -200,7 +196,7 @@ fn lab_after_a_start(dir: &tempfile::TempDir, now: i64) -> (u32, Option<String>)
 /// The serial of `lab.test` in the text of `revision`.
 fn lab_in(dir: &tempfile::TempDir, revision: u64) -> u32 {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
-    let snapshot = manager.snapshot_of(revision).unwrap();
+    let snapshot = manager.snapshot_of(Revision::new(revision)).unwrap();
     (snapshot
         .zones
         .iter()
