@@ -214,7 +214,7 @@ impl crate::command::Locked<'_> {
             use crate::generation::marks::ChainError;
             let revision = parent_revision.ok_or(ChainError::NoGeneration)?;
             let Some((chain, journals)) = self
-                .chain_of_zone(zone, revision.value(), marks, listed, header)
+                .chain_of_zone(zone, revision, marks, listed, header)
                 .map_err(ChainError::Chain)?
             else {
                 return Ok(None);

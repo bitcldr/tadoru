@@ -4,6 +4,7 @@
 //! against the journal of its zone, and its command repaired or held.
 
 use std::collections::BTreeMap;
+use tadoru_core::Revision;
 
 use super::reading::{FileOf, Reading};
 use super::rows::RecordsRecovered;
@@ -114,26 +115,29 @@ impl ConfigManager {
             .as_ref()
             .and_then(|reading| reading.as_ref().ok())
             .map(|reading| &reading.header);
-        let (chain, journals) = match self.chain_of_zone(id, *revision, marks, listed, header) {
-            Ok(Some(anchored)) => anchored,
-            Ok(None) => {
-                let file = match (bytes, reading) {
-                    (Err(error), _) => Err(format!("the journal does not read: {error}")),
-                    (Ok(None), _) => Ok(None),
-                    (Ok(Some(_)), Some(Ok(reading))) if reading.header.zone == *id => {
-                        Ok(Some(FileOf::of(&reading)))
-                    }
-                    (Ok(Some(_)), Some(Ok(_))) => Ok(None),
-                    (Ok(Some(_)), _) => Err("the header of the journal does not read".to_owned()),
-                };
-                return Reading::NoChain { file };
-            }
-            Err(error) => {
-                return Reading::Unsure(format!(
-                    "the ledger cannot give the chain of the zone: {error}"
-                ));
-            }
-        };
+        let (chain, journals) =
+            match self.chain_of_zone(id, Revision::new(*revision), marks, listed, header) {
+                Ok(Some(anchored)) => anchored,
+                Ok(None) => {
+                    let file = match (bytes, reading) {
+                        (Err(error), _) => Err(format!("the journal does not read: {error}")),
+                        (Ok(None), _) => Ok(None),
+                        (Ok(Some(_)), Some(Ok(reading))) if reading.header.zone == *id => {
+                            Ok(Some(FileOf::of(&reading)))
+                        }
+                        (Ok(Some(_)), Some(Ok(_))) => Ok(None),
+                        (Ok(Some(_)), _) => {
+                            Err("the header of the journal does not read".to_owned())
+                        }
+                    };
+                    return Reading::NoChain { file };
+                }
+                Err(error) => {
+                    return Reading::Unsure(format!(
+                        "the ledger cannot give the chain of the zone: {error}"
+                    ));
+                }
+            };
         let unread = |why: String, base: Option<u64>| Reading::Unread {
             chain: chain.clone(),
             why,

@@ -406,7 +406,13 @@ impl ConfigManager {
             .map_err(|unread| JournalCommandError::of_place(id, &unread))?;
         let header = start_header(id, bytes.as_deref());
         let anchored = self
-            .chain_of_zone(id, revision, marks.as_ref(), listed, header.as_ref())
+            .chain_of_zone(
+                id,
+                Revision::new(revision),
+                marks.as_ref(),
+                listed,
+                header.as_ref(),
+            )
             .map_err(CommandError::from)?;
         let thaw = record
             .thaws

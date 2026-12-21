@@ -495,7 +495,7 @@ impl ConfigManager {
                 },
             };
             let chain = self
-                .chain_of_zone(id, revision, marks, listed, header.as_ref())
+                .chain_of_zone(id, Revision::new(revision), marks, listed, header.as_ref())
                 .map_err(|error| {
                     blocked(
                         id,

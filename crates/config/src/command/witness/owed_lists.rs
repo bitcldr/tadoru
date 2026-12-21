@@ -228,9 +228,9 @@ impl ConfigManager {
     /// Whether the record of the lists that a pass owes is there and cannot be used, or cannot be
     /// read now, with the running revision `running`, so a projection of a command that is no part
     /// of a pass leaves each file that can be a list it owes.
-    pub(in crate::command) fn owed_lists_held(&self, running: u64) -> bool {
+    pub(in crate::command) fn owed_lists_held(&self, running: Revision) -> bool {
         !matches!(
-            self.owed_lists(running),
+            self.owed_lists(running.value()),
             Ok(OwedLists::Absent | OwedLists::Kept { .. })
         )
     }

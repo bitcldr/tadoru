@@ -808,7 +808,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
         let current = manager.generations.current().unwrap();
         if marked {
             assert_eq!(recovered.finished, [id("staged")]);
-            assert_eq!(current, Some(Revision::new(revision.value())));
+            assert_eq!(current, Some(revision));
         } else {
             assert_eq!(recovered.unfinishable.len(), 1);
             assert!(

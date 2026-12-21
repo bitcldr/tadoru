@@ -807,7 +807,7 @@ impl ConfigManager {
         // running generation, no journal was made under it.
         let anchored = match (ZoneId::new(name), running) {
             (Ok(id), Some((revision, _))) => {
-                match self.chain_of_zone(&id, (*revision).value(), marks, listed, header) {
+                match self.chain_of_zone(&id, *revision, marks, listed, header) {
                     Ok(anchored) => anchored.map(|anchored| (id, anchored)),
                     Err(error) => {
                         return Some(format!(
@@ -2374,7 +2374,8 @@ impl ConfigManager {
             let Ok(id) = ZoneId::new(zone) else {
                 continue;
             };
-            let anchored = match self.chain_of_zone(&id, revision, None, true, None) {
+            let anchored = match self.chain_of_zone(&id, Revision::new(revision), None, true, None)
+            {
                 Ok(chain) => chain.is_some(),
                 Err(error) if strict => return Err(error.into()),
                 Err(error) => {
@@ -2417,7 +2418,7 @@ impl ConfigManager {
         if !record.unmarked.iter().any(|zone| zone == id.as_str()) {
             return Ok(Some(false));
         }
-        let chain = self.chain_of_zone(id, revision, None, true, None)?;
+        let chain = self.chain_of_zone(id, Revision::new(revision), None, true, None)?;
         Ok(Some(chain.is_none()))
     }
 
@@ -2947,7 +2948,7 @@ impl ConfigManager {
     pub(in crate::command) fn chain_of_zone(
         &self,
         id: &ZoneId,
-        revision: u64,
+        revision: Revision,
         marks: Option<&crate::generation::ZoneMarks>,
         listed: bool,
         header: Option<&Header>,
@@ -2959,7 +2960,7 @@ impl ConfigManager {
         };
         let journals = self.control.journals_of(id.as_str(), &named_by(header))?;
         let ledger = recorded(&journals);
-        let chain = chain(id.as_str(), revision, &standing, &ledger, header);
+        let chain = chain(id.as_str(), revision.value(), &standing, &ledger, header);
         Ok(chain.map(|chain| (chain, journals)))
     }
 
@@ -3257,7 +3258,7 @@ impl ConfigManager {
         };
         let header = opened.as_ref().map(|(_, reading)| &reading.header);
         let anchored = self
-            .chain_of_zone(id, revision, marks, listed, header)
+            .chain_of_zone(id, Revision::new(revision), marks, listed, header)
             .map_err(|error| failed(&error))?;
         let mut to_record = None;
         if let Some((chain, journals)) = &anchored {
@@ -3773,7 +3774,8 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == id.as_str());
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-        let Ok(Some((chain, journals))) = self.chain_of_zone(id, revision, marks, listed, None)
+        let Ok(Some((chain, journals))) =
+            self.chain_of_zone(id, Revision::new(revision), marks, listed, None)
         else {
             return Ok(());
         };
@@ -3930,7 +3932,7 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == id.as_str());
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-        self.chain_of_zone(id, revision, marks, listed, header)
+        self.chain_of_zone(id, Revision::new(revision), marks, listed, header)
             .map_err(|error| failed(&error))
     }
 }

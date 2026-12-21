@@ -2289,7 +2289,7 @@ impl ConfigManager {
                 // ledger says from its row. Where the record of them cannot be used, its projection
                 // leaves every file that can be such a list.
                 let carried = match carried.files {
-                    None if self.owed_lists_held(generation.revision.value()) => Carried {
+                    None if self.owed_lists_held(generation.revision) => Carried {
                         held: true,
                         ..carried
                     },
@@ -2598,7 +2598,7 @@ impl crate::command::Locked<'_> {
         let mut converted = None;
         let (files, checkpoint, serial_notes, put_back_stops, base_node) = match &command.payload {
             Payload::Checkpoint { zone, head } => {
-                let built = self.checkpointed(zone, *head, current.map(Revision::value))?;
+                let built = self.checkpointed(zone, *head, current)?;
                 (
                     built.files,
                     Some((built.zone, built.head)),

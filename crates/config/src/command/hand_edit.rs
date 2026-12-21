@@ -1157,7 +1157,7 @@ impl ConfigManager {
                 _ => None,
             };
             let anchored = self
-                .chain_of_zone(id, parent.revision.value(), marks, true, header)
+                .chain_of_zone(id, parent.revision, marks, true, header)
                 .map_err(CommandError::from)?;
             if anchored.is_none() {
                 return Ok(Changes::Unbound);

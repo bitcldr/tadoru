@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
+use tadoru_core::Revision;
 
 use zone::journal::Header;
 
@@ -592,7 +593,7 @@ impl crate::command::Locked<'_> {
                 })
                 .collect();
             let (plan, file_base) = self
-                .plan_of(&id, running.value(), &kept, &states, &waiters)
+                .plan_of(&id, running, &kept, &states, &waiters)
                 .map_err(|unread| unread.to_string())?;
             // The end that the zone serves, under this lock, is the whole end of the copy. A head
             // that is not at the journal of the plan gives the copy no end to reach.
@@ -628,7 +629,7 @@ impl ConfigManager {
     fn plan_of(
         &self,
         id: &zone::ZoneId,
-        running: u64,
+        running: Revision,
         kept: &[Kept],
         states: &[(zone::ZoneId, ZoneState, Arc<str>)],
         waiters: &Waiters,
@@ -671,7 +672,7 @@ impl ConfigManager {
         };
         let zone = Zone {
             name: id.as_str(),
-            running,
+            running: running.value(),
             kept,
             ledger: &ledger,
             file: &header,

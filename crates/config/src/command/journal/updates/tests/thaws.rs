@@ -1978,10 +1978,7 @@ fn the_start_finishes_a_staged_thaw() {
     let (manager, live, recovered) = started(&dir);
     assert_eq!(recovered.finished, [id("thaw-staged")]);
     assert_eq!(recovered.thawed, [example_test()]);
-    assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(revision.value()))
-    );
+    assert_eq!(manager.generations.current().unwrap(), Some(revision));
     assert!(holds_new(&live));
     assert_eq!(example_served(&live).frozen(), None);
 }

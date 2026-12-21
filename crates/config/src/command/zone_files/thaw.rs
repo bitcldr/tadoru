@@ -1031,7 +1031,7 @@ impl ConfigManager {
             return Ok(None);
         };
         Ok(self
-            .unheld_thaws(revision.value(), &record)
+            .unheld_thaws(revision, &record)
             .into_iter()
             .next()
             .map(|(zone, thaw, _)| {
@@ -1072,7 +1072,7 @@ impl StoppedHandle<'_> {
         };
         Ok(self
             .manager
-            .unheld_thaws(revision, &record)
+            .unheld_thaws(Revision::new(revision), &record)
             .into_iter()
             .filter(|(zone, _, _)| self.manager.journal_here(zone))
             .map(|(zone, thaw, reading)| {
@@ -1135,7 +1135,7 @@ impl ConfigManager {
     /// rule for a thaw that waits and for the check of a restore.
     fn unheld_thaws<'r>(
         &self,
-        revision: u64,
+        revision: Revision,
         record: &'r crate::generation::ConfigGeneration,
     ) -> Vec<(zone::ZoneId, &'r ThawRecord, Option<zone::journal::Outline>)> {
         let mut unheld = Vec::new();
@@ -1154,9 +1154,9 @@ impl ConfigManager {
                 .ok()
                 .flatten()
                 .and_then(|bytes| zone::journal::outline(&bytes).ok());
-            let held = reading
-                .as_ref()
-                .is_some_and(|reading| self.thaw_resolved(&zone, revision, marks, thaw, reading));
+            let held = reading.as_ref().is_some_and(|reading| {
+                self.thaw_resolved(&zone, revision.value(), marks, thaw, reading)
+            });
             if !held {
                 unheld.push((zone, thaw, reading));
             }
@@ -1260,7 +1260,7 @@ impl ConfigManager {
         let Some(record) = self.recorded_generation(revision)? else {
             return Ok(false);
         };
-        let unheld = self.unheld_thaws(revision.value(), &record);
+        let unheld = self.unheld_thaws(revision, &record);
         Ok(!unheld.is_empty() && unheld.iter().all(|(zone, _, _)| !self.journal_here(zone)))
     }
 

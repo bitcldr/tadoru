@@ -905,7 +905,11 @@ fn a_revision_that_does_not_read_stops_the_prune() {
         .collect();
     let last = *before.last().expect("revisions before the checkpoint");
     for revision in &before {
-        let row = manager.control.by_revision(*revision).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new((*revision).value()))
+            .unwrap()
+            .unwrap();
         assert_ne!(row.state, CommandState::Failed);
     }
     let hook = crate::generation::ListingHook::set(&crate::generation::FAIL_LISTING, last.value());

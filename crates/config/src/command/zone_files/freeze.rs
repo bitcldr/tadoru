@@ -655,7 +655,7 @@ impl ConfigManager {
             .find(|marks| marks.zone == zone.as_str());
         let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
         let anchored = self
-            .chain_of_zone(zone, revision.value(), marks, listed, Some(&reading.header))
+            .chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
             .map_err(CommandError::from)?;
         let base = super::checkpoint::base_of(
             anchored.as_ref().map(|(chain, _)| chain),

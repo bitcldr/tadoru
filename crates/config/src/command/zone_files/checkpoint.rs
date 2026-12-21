@@ -7,8 +7,7 @@
 //! replayed onto the files.
 
 use std::time::{Duration, Instant};
-use tadoru_core::Revision;
-use tadoru_core::UnixSeconds;
+use tadoru_core::{Revision, UnixSeconds};
 pub use zone_store::journal::prune::{
     CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
 };
@@ -768,7 +767,7 @@ impl crate::command::Locked<'_> {
         &self,
         zone: &zone::ZoneId,
         head: JournalMark,
-        current: Option<u64>,
+        current: Option<Revision>,
     ) -> Result<CheckpointFiles, CommandError> {
         #[cfg(test)]
         if PANIC_BEFORE_STAGING.with(|panic| panic.replace(false)) {
@@ -781,13 +780,13 @@ impl crate::command::Locked<'_> {
             .prepared
             .take();
         if let Some(prepared) = prepared
-            && current == Some(prepared.revision)
+            && current == Some(Revision::new(prepared.revision))
             && prepared.files.zone == *zone
             && prepared.files.head == head
         {
             return Ok(prepared.files);
         }
-        self.checkpoint_files(zone, head, current, Asked::Hand)
+        self.checkpoint_files(zone, head, current.map(Revision::value), Asked::Hand)
     }
 }
 
@@ -1262,7 +1261,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(failed) = checkpoints.failed.get(zone)
-            && !failed.retry(place, revision.map(Revision::value), at)
+            && !failed.retry(place, revision, at)
         {
             return;
         }
@@ -1316,7 +1315,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(failed) = checkpoints.failed.get(zone)
-            && !failed.retry(place, revision.map(Revision::value), at)
+            && !failed.retry(place, revision, at)
         {
             return;
         }
@@ -1551,7 +1550,7 @@ impl ConfigManager {
 
     /// Whether `zone` reads as due with the work of its replay past twice its limit, under the
     /// running revision `running`.
-    fn pressing(&self, zone: &zone::ZoneId, running: Option<u64>) -> bool {
+    fn pressing(&self, zone: &zone::ZoneId, running: Option<Revision>) -> bool {
         running.is_some_and(|revision| {
             matches!(
                 self.trigger_reading(zone, revision, self.has_policy(zone)),
@@ -1562,13 +1561,13 @@ impl ConfigManager {
 
     /// What a trigger reads of `zone` under revision `revision`, where `policy` says whether the
     /// zone has an update policy.
-    fn trigger_reading(&self, zone: &zone::ZoneId, revision: u64, policy: bool) -> Trigger {
+    fn trigger_reading(&self, zone: &zone::ZoneId, revision: Revision, policy: bool) -> Trigger {
         #[cfg(test)]
         TRIGGER_READS.with(|reads| reads.set(reads.get() + 1));
-        let Ok(Some(record)) = self.recorded_generation(Revision::new(revision)) else {
+        let Ok(Some(record)) = self.recorded_generation(revision) else {
             return Trigger::Unread;
         };
-        self.trigger_reading_in(&record, zone, revision, policy)
+        self.trigger_reading_in(&record, zone, revision.value(), policy)
     }
 
     /// Whether `zone` has no journal: its held open finds nothing at its place. Any other answer,
@@ -1657,8 +1656,13 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == zone.as_str());
         let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
-        let Ok(anchored) = self.chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
-        else {
+        let Ok(anchored) = self.chain_of_zone(
+            zone,
+            Revision::new(revision),
+            marks,
+            listed,
+            Some(&reading.header),
+        ) else {
             return JournalPast::Unread;
         };
         let chain = anchored.map(|(chain, _)| chain);
@@ -1853,7 +1857,9 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == zone.as_str());
         let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
-        let Ok(anchored) = self.chain_of_zone(zone, revision, marks, listed, Some(header)) else {
+        let Ok(anchored) =
+            self.chain_of_zone(zone, Revision::new(revision), marks, listed, Some(header))
+        else {
             // A ledger that does not read now: unknown, and asked again at the next sample.
             return (JournalCount::Unknown, Some(GaugeEntry::File(read)));
         };
@@ -1983,7 +1989,7 @@ impl ZonesHandle<'_> {
                     let waits = busy && at.saturating_duration_since(due.since) < give_way();
                     self.manager.owed_barrier(zone).is_some()
                         || !waits
-                        || self.manager.pressing(zone, running.map(Revision::value))
+                        || self.manager.pressing(zone, running)
                 })?;
                 self.manager
                     .checkpoints
@@ -2021,11 +2027,10 @@ impl ZonesHandle<'_> {
             let Some(revision) = running else {
                 break (zone, due, None);
             };
-            match self.manager.trigger_reading(
-                &zone,
-                revision.value(),
-                self.manager.has_policy(&zone),
-            ) {
+            match self
+                .manager
+                .trigger_reading(&zone, revision, self.manager.has_policy(&zone))
+            {
                 // The room of the set is full, and this checkpoint gives back the room past the
                 // file of the zone, whatever its limits say. A listed zone takes no checkpoint of
                 // a trigger, as below.
@@ -2520,10 +2525,12 @@ pub(in crate::command) struct Failed {
 impl Failed {
     /// Whether a zone that failed at this place is due again, where its journal ends at `place`
     /// under the running revision `revision` at the moment `at`.
-    fn retry(&self, place: state::JournalPlace, revision: Option<u64>, at: Instant) -> bool {
+    fn retry(&self, place: state::JournalPlace, revision: Option<Revision>, at: Instant) -> bool {
         let grown = place.journal != self.place.journal
             || place.sequence >= self.place.sequence.saturating_add(self.step);
-        grown || at.saturating_duration_since(self.at) >= retry_wait() || revision != self.revision
+        grown
+            || at.saturating_duration_since(self.at) >= retry_wait()
+            || revision != self.revision.map(Revision::new)
     }
 }
 

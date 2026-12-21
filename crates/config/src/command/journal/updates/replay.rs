@@ -3,6 +3,7 @@
 //! lock across its end, and runs in the order of `replay_one`.
 
 use std::path::Path;
+use tadoru_core::Revision;
 
 use zone::ZoneId;
 use zone::journal::{Header, Outline, Transaction};
@@ -240,10 +241,13 @@ impl<'a> OneZone<'a> {
             ..
         } = self;
         let mut chain_unread = false;
-        let anchored = match self
-            .manager
-            .chain_of_zone(id, revision, marks, listed, header)
-        {
+        let anchored = match self.manager.chain_of_zone(
+            id,
+            Revision::new(revision),
+            marks,
+            listed,
+            header,
+        ) {
             Ok(anchored) => anchored,
             Err(error) => {
                 // A missing file with no ledger stops a zone that had a journal. Any
