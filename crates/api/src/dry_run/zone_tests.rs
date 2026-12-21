@@ -101,7 +101,7 @@ async fn a_body_that_patch_takes_passes_and_writes_nothing() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{check}");
-    assert_eq!(check["revision"], revision, "{check}");
+    assert_eq!(check["revision"], revision.value(), "{check}");
     assert_eq!(check["unchanged"], false, "{check}");
     assert_eq!(check["waits_for_restart"], json!([]), "{check}");
     assert_eq!(manager.generations().current().unwrap(), Some(revision));
@@ -113,7 +113,7 @@ async fn a_body_that_patch_takes_passes_and_writes_nothing() {
 
     let (status, save) = ask(&router, "PATCH", "/api/zones/static-zone", &[JSON], body).await;
     assert_eq!(status, StatusCode::OK, "{save}");
-    assert_eq!(save["revision"], revision + 1, "{save}");
+    assert_eq!(save["revision"], revision.value() + 1, "{save}");
 }
 
 /// A body that `PATCH` refuses gets the same refusal from the check: the same status, type,
@@ -341,7 +341,7 @@ async fn a_keyed_refusal_between_two_tries_answers_at_the_second() {
                     None,
                     None,
                     "refused by another try",
-                    base,
+                    base.value(),
                     1000,
                 )
                 .unwrap();
@@ -404,7 +404,7 @@ async fn a_view_behind_the_revision_is_read_again() {
     VIEW_READS.with(|reads| reads.set(0));
     let (status, check) = ask(&router, "POST", "/api/zones/late-zone/check", &[JSON], body).await;
     assert_eq!(status, StatusCode::OK, "{check}");
-    assert_eq!(check["revision"], revision, "{check}");
+    assert_eq!(check["revision"], revision.value(), "{check}");
     assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2, "a check again");
 
     // (b) A zone deleted after the view, for the check and then for the `PATCH`.

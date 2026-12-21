@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -32,7 +33,7 @@ fn put(id: &str, query: &str, extra: &[(&str, &str)], body: impl Into<Body>) -> 
 }
 
 fn current(server: &Server) -> u64 {
-    server.manager.generations().current().unwrap().unwrap()
+    (server.manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn text_at(server: &Server, revision: u64, path: &str) -> Option<String> {
@@ -452,7 +453,7 @@ async fn a_keyed_retry_gets_its_first_answer_whatever_runs_now() {
         !server
             .manager
             .generations()
-            .directory(first_revision)
+            .directory(Revision::new(first_revision))
             .exists(),
         "the generation of the upload was pruned"
     );

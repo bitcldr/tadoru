@@ -8,6 +8,7 @@ use super::generation::{kept_frozen_journal, zone_files};
 use super::*;
 use crate::command::witness::STOP_FREEZE_UNCERTAIN;
 use crate::command::zone_files::freeze::Held;
+use tadoru_core::Revision;
 
 /// The words of the refusal of a rollback of `example-test` before the replay reads its journal.
 const UNREPLAYED: &str = "zone example-test takes no rollback of its files before the replay of \
@@ -44,7 +45,7 @@ fn held(manager: &ConfigManager, id: &str) -> Held {
 
 /// The revision that runs.
 fn running_revision(manager: &ConfigManager) -> u64 {
-    manager.generations.current().unwrap().unwrap()
+    (manager.generations.current().unwrap().unwrap()).value()
 }
 
 /// Whether `live` serves zone `id` frozen.
@@ -280,7 +281,13 @@ fn a_rollback_with_the_server_stopped_meets_the_witness_at_the_start() {
             match bound {
                 true => assert_eq!(
                     in_root,
-                    std::fs::read(manager.generations.directory(running).join(&path)).ok(),
+                    std::fs::read(
+                        manager
+                            .generations
+                            .directory(Revision::new(running))
+                            .join(&path)
+                    )
+                    .ok(),
                     "{name}"
                 ),
                 false => assert_eq!(in_root, None, "{name} waits"),

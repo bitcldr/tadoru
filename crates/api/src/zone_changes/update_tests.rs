@@ -20,7 +20,7 @@ const RULE: &str =
 
 /// The revision that runs.
 fn revision(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// Give `static-zone` the `zone.toml` of `HEAD` and `tail`, in one revision.

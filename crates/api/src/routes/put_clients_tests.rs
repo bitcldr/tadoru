@@ -32,7 +32,7 @@ fn put(headers: &[(&str, &str)], body: &str, local: bool) -> Request<Body> {
 fn stored(manager: &config::ConfigManager) -> Option<(Vec<u8>, config::Scope)> {
     manager
         .generations()
-        .files(running(manager))
+        .files(Revision::new(running(manager)))
         .unwrap()
         .remove(&PathBuf::from("clients.toml"))
 }

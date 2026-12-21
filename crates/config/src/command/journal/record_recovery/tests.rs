@@ -3,7 +3,6 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
-use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
@@ -111,13 +110,7 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
         Journal::write_new(&zones, &header).unwrap();
         manager
             .control
-            .record_journal(
-                header.id.octets(),
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(revision),
-            )
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
             .unwrap();
         drop(manager);
         let before = file_journal(&dir);

@@ -492,7 +492,7 @@ fn a_ledger_that_the_start_refuses_comes_back_by_a_restore() {
     let manager = config::ConfigManager::open(&roots).unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "the restore records the configuration of the archive as a new revision"
     );
 }
@@ -530,5 +530,8 @@ fn a_ledger_here_that_does_not_read_gives_way_to_an_archive_with_sealed_accounts
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(!state::backup::unfinished(root));
     let manager = config::ConfigManager::open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }

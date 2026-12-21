@@ -198,7 +198,10 @@ fn a_backup_reads_whole_the_installation_of_a_restore_before_its_share() {
     assert_eq!(staged.manifest.revision.value(), running, "{said}");
     let pointer =
         std::fs::read_to_string(staged.directory.path().join("state/generations/current")).unwrap();
-    assert_eq!(state::backup::pointer_reads(&pointer), Some(running));
+    assert_eq!(
+        state::backup::pointer_reads(&pointer),
+        Some(running.value())
+    );
     drop(staged);
     // The ledger of the archive holds the row of that restore at the revision that it names: the
     // archive restored onto new roots, its history read through the manager.
@@ -216,7 +219,7 @@ fn a_backup_reads_whole_the_installation_of_a_restore_before_its_share() {
     let history = open(&other).unwrap().audit(0, 100).unwrap();
     let row = history
         .iter()
-        .find(|row| row.revision == Some(tadoru_core::Revision::new(running)))
+        .find(|row| row.revision == Some(running))
         .expect("the ledger of the archive records the revision of the restore");
     assert!(row.id.to_string().starts_with("restore:"), "{}", row.id);
 }
@@ -268,7 +271,11 @@ fn the_two_readers_of_a_pointer_agree() {
             .current()
             .ok()
             .flatten();
-        assert_eq!(state::backup::pointer_reads(text), config, "{text:?}");
+        assert_eq!(
+            state::backup::pointer_reads(text),
+            config.map(Revision::value),
+            "{text:?}"
+        );
     }
 }
 
@@ -451,7 +458,8 @@ fn a_backup_says_which_clashing_revision_it_leaves_out() {
     assert_eq!(staged.manifest.revision.value(), running);
     drop(staged);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    let refused = crate::cli::config_command::rollback(&roots, older).expect_err("left out");
+    let refused =
+        crate::cli::config_command::rollback(&roots, older.value()).expect_err("left out");
     assert!(!refused.is_empty());
 }
 

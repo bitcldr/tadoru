@@ -338,7 +338,7 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
     };
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let file = std::path::PathBuf::from("zones/example-test/records.zone");

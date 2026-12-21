@@ -86,7 +86,7 @@ pub fn zone_at_head(
         return Err(next_start(format!("{why} of zone {zone}")));
     }
     manager.verified_base(revision)?;
-    let unserved = manager.snapshot_of(revision)?;
+    let unserved = manager.snapshot_of(revision.value())?;
     let (snapshot, replayed) = manager.replay_journals_as(unserved, ReadFor::Generation)?;
     let path = state_root
         .join(crate::ZONES_DIR)
@@ -126,7 +126,7 @@ pub fn zone_at_head(
         })
         .flatten();
     Ok(Some(ZoneAtHead {
-        revision,
+        revision: revision.value(),
         zone,
         replayed_to,
         at_files: replayed

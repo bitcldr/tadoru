@@ -39,8 +39,8 @@ fn a_generation_keeps_its_marks() {
         checksum: [2; 32],
     };
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: vec![ZoneMarks {
@@ -73,8 +73,8 @@ fn a_generation_keeps_its_marks() {
 #[test]
 fn the_stored_record_of_marks_is_this_toml() {
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: vec![ZoneMarks {
@@ -134,8 +134,8 @@ fn a_mark_of_the_wrong_length_does_not_read() {
         checksum: [8; 32],
     };
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: vec![ZoneMarks {
@@ -178,8 +178,8 @@ fn a_generation_keeps_its_thaws() {
         bumped_from: None,
     };
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: Vec::new(),
@@ -212,8 +212,8 @@ fn a_generation_keeps_its_thaws() {
 #[test]
 fn the_serials_of_a_generation_are_plain_numbers() {
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: Vec::new(),
@@ -272,8 +272,8 @@ fn the_serials_of_a_generation_are_plain_numbers() {
 #[test]
 fn a_generation_keeps_its_moves() {
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: Vec::new(),
@@ -426,7 +426,12 @@ fn make(store: &Generations, count: u64) -> Vec<ConfigGeneration> {
     for revision in 1..=count {
         let parent = (revision > 1).then_some(revision - 1);
         let staged = store
-            .stage(revision, parent, &files(&revision.to_string()), Vec::new())
+            .stage(
+                Revision::new(revision),
+                parent.map(Revision::new),
+                &files(&revision.to_string()),
+                Vec::new(),
+            )
             .unwrap();
         made.push(staged.generation().clone());
         store.activate(staged).unwrap();
@@ -463,7 +468,14 @@ fn inode(path: &Path) -> (u64, u64) {
 
 /// Stage revision `revision` of `set` on top of `parent`, and activate it.
 fn staged(store: &Generations, revision: u64, parent: Option<u64>, set: &FileSet) {
-    let staged = store.stage(revision, parent, set, Vec::new()).unwrap();
+    let staged = store
+        .stage(
+            Revision::new(revision),
+            parent.map(Revision::new),
+            set,
+            Vec::new(),
+        )
+        .unwrap();
     store.activate(staged).unwrap();
 }
 
@@ -475,7 +487,8 @@ fn links_nothing(store: &Generations) -> bool {
 
 /// [`links_nothing`], read from the file at `path` of revision 1.
 fn links_nothing_at(store: &Generations, path: &str) -> bool {
-    let gives_an_acl = has_access_acl(&std::fs::File::open(store.directory(1).join(path)).unwrap());
+    let gives_an_acl =
+        has_access_acl(&std::fs::File::open(store.directory(Revision::new(1)).join(path)).unwrap());
     if gives_an_acl {
         eprintln!("the temporary directory gives each file an ACL, so nothing links here");
     }
@@ -495,7 +508,10 @@ fn an_unchanged_master_file_is_linked_and_another_file_copied() {
     }
     staged(&store, 2, Some(1), &with_zone("2", &zone));
 
-    let (first, second) = (store.directory(1), store.directory(2));
+    let (first, second) = (
+        store.directory(Revision::new(1)),
+        store.directory(Revision::new(2)),
+    );
     assert_eq!(
         inode(&first.join(ZONE)).0,
         inode(&second.join(ZONE)).0,
@@ -528,13 +544,17 @@ fn a_configuration_file_or_a_changed_master_file_is_copied() {
         (b"# 2 shared\n".to_vec(), Scope::Shared),
     );
     staged(&store, 2, Some(1), &large);
-    let list_file = store.directory(2).join("blocking.toml");
+    let list_file = store.directory(Revision::new(2)).join("blocking.toml");
     assert_eq!(inode(&list_file).1, 1, "a large configuration file");
 
     let mut changed = zone.clone();
     changed[0] = b'#';
     staged(&store, 3, Some(2), &with_zone("3", &changed));
-    assert_eq!(inode(&store.directory(3).join(ZONE)).1, 1, "a changed file");
+    assert_eq!(
+        inode(&store.directory(Revision::new(3)).join(ZONE)).1,
+        1,
+        "a changed file"
+    );
 }
 
 const LIST: &str = "blocklists/ours.txt";
@@ -559,7 +579,10 @@ fn an_unchanged_list_file_is_linked_and_a_changed_one_copied() {
         return;
     }
     staged(&store, 2, Some(1), &with_list("2", &list));
-    let (first, second) = (store.directory(1), store.directory(2));
+    let (first, second) = (
+        store.directory(Revision::new(1)),
+        store.directory(Revision::new(2)),
+    );
     assert_eq!(
         inode(&first.join(LIST)).0,
         inode(&second.join(LIST)).0,
@@ -570,7 +593,11 @@ fn an_unchanged_list_file_is_linked_and_a_changed_one_copied() {
     let mut changed = list.clone();
     changed[0] = b'#';
     staged(&store, 3, Some(2), &with_list("3", &changed));
-    assert_eq!(inode(&store.directory(3).join(LIST)).1, 1, "a changed list");
+    assert_eq!(
+        inode(&store.directory(Revision::new(3)).join(LIST)).1,
+        1,
+        "a changed list"
+    );
     assert_eq!(
         inode(&second.join(LIST)).1,
         2,
@@ -579,13 +606,18 @@ fn an_unchanged_list_file_is_linked_and_a_changed_one_copied() {
 
     let mut damaged = changed.clone();
     damaged[3] = b'!';
-    std::fs::write(store.directory(3).join(LIST), &damaged).unwrap();
+    std::fs::write(store.directory(Revision::new(3)).join(LIST), &damaged).unwrap();
     let staged = store
-        .stage(4, Some(3), &with_list("4", &changed), Vec::new())
+        .stage(
+            Revision::new(4),
+            Some(Revision::new(3)),
+            &with_list("4", &changed),
+            Vec::new(),
+        )
         .unwrap();
     let generation = staged.generation().clone();
     store.activate(staged).unwrap();
-    let copy = store.directory(4).join(LIST);
+    let copy = store.directory(Revision::new(4)).join(LIST);
     assert_eq!(inode(&copy).1, 1, "a copy where the link fails");
     store.verify(&generation).unwrap();
     assert_eq!(std::fs::read(&copy).unwrap(), changed);
@@ -612,14 +644,18 @@ fn an_unchanged_list_file_at_another_place_is_copied() {
     }
     staged(&store, 2, Some(1), &with_other("2"));
     let other = Path::new("lists/ours.txt");
-    assert_eq!(inode(&store.directory(2).join(other)).1, 1, "a copy");
+    assert_eq!(
+        inode(&store.directory(Revision::new(2)).join(other)).1,
+        1,
+        "a copy"
+    );
     assert_ne!(
-        inode(&store.directory(1).join(other)).0,
-        inode(&store.directory(2).join(other)).0,
+        inode(&store.directory(Revision::new(1)).join(other)).0,
+        inode(&store.directory(Revision::new(2)).join(other)).0,
         "two files"
     );
     assert_eq!(
-        inode(&store.directory(2).join(LIST)).1,
+        inode(&store.directory(Revision::new(2)).join(LIST)).1,
         2,
         "the list beside it links"
     );
@@ -635,14 +671,23 @@ fn a_damaged_parent_file_is_not_linked() {
     staged(&store, 1, None, &with_zone("1", &zone));
     let mut damaged = zone.clone();
     damaged[7] = b'!';
-    std::fs::write(store.directory(1).join(ZONE), &damaged).unwrap();
+    std::fs::write(store.directory(Revision::new(1)).join(ZONE), &damaged).unwrap();
 
     let staged = store
-        .stage(2, Some(1), &with_zone("2", &zone), Vec::new())
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &with_zone("2", &zone),
+            Vec::new(),
+        )
         .unwrap();
     let generation = staged.generation().clone();
     store.activate(staged).unwrap();
-    assert_eq!(inode(&store.directory(2).join(ZONE)).1, 1, "a copy");
+    assert_eq!(
+        inode(&store.directory(Revision::new(2)).join(ZONE)).1,
+        1,
+        "a copy"
+    );
     store.verify(&generation).unwrap();
 }
 
@@ -655,11 +700,11 @@ fn a_parent_file_with_another_mode_is_not_linked() {
     let (_dir, store) = store();
     let zone = zone_text();
     staged(&store, 1, None, &with_zone("1", &zone));
-    let widened = store.directory(1).join(ZONE);
+    let widened = store.directory(Revision::new(1)).join(ZONE);
     std::fs::set_permissions(&widened, std::fs::Permissions::from_mode(0o666)).unwrap();
 
     staged(&store, 2, Some(1), &with_zone("2", &zone));
-    let copy = store.directory(2).join(ZONE);
+    let copy = store.directory(Revision::new(2)).join(ZONE);
     assert_eq!(inode(&copy).1, 1, "a copy");
     let mode = std::fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, crate::CONFIG_FILE_MODE);
@@ -674,7 +719,7 @@ fn a_parent_file_with_an_acl_is_not_linked() {
     let (_dir, store) = store();
     let zone = zone_text();
     staged(&store, 1, None, &with_zone("1", &zone));
-    let granted = store.directory(1).join(ZONE);
+    let granted = store.directory(Revision::new(1)).join(ZONE);
 
     // The access ACL of mode 0640 with one named user who reads: version 2, then entries
     // of a tag, the permissions and an id, in the order the kernel keeps them.
@@ -710,11 +755,19 @@ fn a_parent_file_with_an_acl_is_not_linked() {
     staged(&store, 2, Some(1), &with_zone("2", &zone));
     // A copy, and not what ACL it has: a default ACL on the temporary directory gives the copy
     // one of its own. Review found that assertion fragile.
-    assert_eq!(inode(&store.directory(2).join(ZONE)).1, 1, "a copy");
+    assert_eq!(
+        inode(&store.directory(Revision::new(2)).join(ZONE)).1,
+        1,
+        "a copy"
+    );
 
     // A default ACL set on the store after the stage of the parent: a copy takes it and a link
     // would not, so the file of a parent with no ACL is copied too.
-    let root = store.directory(2).parent().unwrap().to_path_buf();
+    let root = store
+        .directory(Revision::new(2))
+        .parent()
+        .unwrap()
+        .to_path_buf();
     rustix::fs::lsetxattr(
         &root,
         "system.posix_acl_default",
@@ -723,7 +776,11 @@ fn a_parent_file_with_an_acl_is_not_linked() {
     )
     .unwrap();
     staged(&store, 3, Some(2), &with_zone("3", &zone));
-    assert_eq!(inode(&store.directory(3).join(ZONE)).1, 1, "a copy");
+    assert_eq!(
+        inode(&store.directory(Revision::new(3)).join(ZONE)).1,
+        1,
+        "a copy"
+    );
 }
 
 /// The parent going, as pruning makes it go, leaves the linked file in the child whole.
@@ -737,14 +794,19 @@ fn a_linked_file_outlives_its_parent() {
         return;
     }
     let staged = store
-        .stage(2, Some(1), &with_zone("2", &zone), Vec::new())
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &with_zone("2", &zone),
+            Vec::new(),
+        )
         .unwrap();
     let generation = staged.generation().clone();
     store.activate(staged).unwrap();
-    let kept = store.directory(2).join(ZONE);
+    let kept = store.directory(Revision::new(2)).join(ZONE);
     assert_eq!(inode(&kept).1, 2, "a link, before the parent goes");
 
-    std::fs::remove_dir_all(store.directory(1)).unwrap();
+    std::fs::remove_dir_all(store.directory(Revision::new(1))).unwrap();
     assert_eq!(inode(&kept).1, 1, "one name left");
     store.verify(&generation).unwrap();
     assert_eq!(std::fs::read(&kept).unwrap(), zone);
@@ -765,8 +827,12 @@ fn a_first_boot_has_no_active_revision() {
 fn each_record_has_a_nonce_of_its_own() {
     let (_one, first) = store();
     let (_two, second) = store();
-    let a = first.stage(1, None, &files("same"), Vec::new()).unwrap();
-    let b = second.stage(1, None, &files("same"), Vec::new()).unwrap();
+    let a = first
+        .stage(Revision::new(1), None, &files("same"), Vec::new())
+        .unwrap();
+    let b = second
+        .stage(Revision::new(1), None, &files("same"), Vec::new())
+        .unwrap();
     let (a, b) = (a.generation(), b.generation());
     assert!(a.nonce.is_some() && b.nonce.is_some(), "{a:?}");
     assert_ne!(a.nonce, b.nonce);
@@ -820,8 +886,8 @@ fn each_field_of_a_fixed_length_reads_at_its_length() {
         checksum: [22; 32],
     };
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: vec![ZoneMarks {
@@ -900,13 +966,18 @@ fn a_nonce_that_is_not_sixteen_bytes_does_not_read() {
 #[test]
 fn a_staged_generation_becomes_active_only_when_the_pointer_moves() {
     let (_dir, store) = store();
-    let staged = store.stage(1, None, &files("one"), Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &files("one"), Vec::new())
+        .unwrap();
 
     assert_eq!(store.current().unwrap(), None, "staging moved the pointer");
-    assert!(store.directory(1).is_dir(), "the files were not written");
+    assert!(
+        store.directory(Revision::new(1)).is_dir(),
+        "the files were not written"
+    );
 
     assert_eq!(store.activate(staged).unwrap(), 1);
-    assert_eq!(store.current().unwrap(), Some(1));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(1)));
 }
 
 /// The pointer decides and nothing else, so a staged revision that sorts
@@ -915,12 +986,19 @@ fn a_staged_generation_becomes_active_only_when_the_pointer_moves() {
 fn the_pointer_decides_and_not_the_sort_order() {
     let (_dir, store) = store();
     make(&store, 5);
-    let _sixth = store.stage(6, Some(5), &files("six"), Vec::new()).unwrap();
+    let _sixth = store
+        .stage(
+            Revision::new(6),
+            Some(Revision::new(5)),
+            &files("six"),
+            Vec::new(),
+        )
+        .unwrap();
 
     assert_eq!(store.revisions(), vec![1, 2, 3, 4, 5, 6]);
     assert_eq!(
         store.current().unwrap(),
-        Some(5),
+        Some(Revision::new(5)),
         "the newest directory won"
     );
 }
@@ -941,7 +1019,7 @@ fn an_interrupted_stage_is_deleted_at_the_next_start() {
         .unwrap();
 
     assert!(!staging.exists(), "the interrupted stage survived");
-    assert_eq!(store.current().unwrap(), Some(1));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(1)));
     assert_eq!(store.revisions(), vec![1]);
 }
 
@@ -951,7 +1029,7 @@ fn a_damaged_generation_does_not_verify_and_the_message_names_the_file() {
     let (_dir, store) = store();
     let recorded = make(&store, 1);
 
-    let path = store.directory(1).join("server.toml");
+    let path = store.directory(Revision::new(1)).join("server.toml");
     let mut bytes = std::fs::read(&path).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
@@ -969,7 +1047,7 @@ fn a_truncated_file_is_reported_as_a_length() {
     let (_dir, store) = store();
     let recorded = make(&store, 1);
 
-    std::fs::write(store.directory(1).join("node.toml"), "").unwrap();
+    std::fs::write(store.directory(Revision::new(1)).join("node.toml"), "").unwrap();
 
     let error = store
         .verify(&recorded[0])
@@ -987,7 +1065,7 @@ fn a_revision_that_exists_is_not_written_again() {
     make(&store, 1);
 
     let error = store
-        .stage(1, None, &files("again"), Vec::new())
+        .stage(Revision::new(1), None, &files("again"), Vec::new())
         .expect_err("revision 1 is already there");
     assert!(error.to_string().contains("already exists"), "{error}");
 }
@@ -1023,10 +1101,12 @@ fn every_file_carries_its_scope() {
 #[test]
 fn a_generation_with_unnamed_files_is_refused_with_the_lowest() {
     let (_dir, store) = store();
-    let staged = store.stage(1, None, &files("one"), Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &files("one"), Vec::new())
+        .unwrap();
     let generation = staged.generation().clone();
     store.activate(staged).unwrap();
-    let directory = store.directory(1);
+    let directory = store.directory(Revision::new(1));
     std::fs::create_dir_all(directory.join("z")).unwrap();
     std::fs::write(directory.join("z/b.toml"), "# unnamed\n").unwrap();
     for at in 0..19 {
@@ -1047,7 +1127,7 @@ fn pruning_keeps_the_newest_ten() {
     store.prune(&BTreeSet::new()).unwrap();
 
     assert_eq!(store.revisions(), (6..=15).collect::<Vec<_>>());
-    assert_eq!(store.current().unwrap(), Some(15));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(15)));
 }
 
 /// A revision the caller names as an ancestor of the running generation is
@@ -1065,24 +1145,29 @@ fn pruning_keeps_the_ancestors_the_caller_names() {
     // Twelve more numbers, staged and never activated.
     for revision in 4..=15 {
         store
-            .stage(revision, Some(revision - 1), &files("staged"), Vec::new())
+            .stage(
+                Revision::new(revision),
+                Some(Revision::new(revision - 1)),
+                &files("staged"),
+                Vec::new(),
+            )
             .unwrap();
     }
 
-    let ancestors: BTreeSet<u64> = [1, 2].into_iter().collect();
+    let ancestors: BTreeSet<Revision> = [1, 2].into_iter().map(Revision::new).collect();
     store.prune(&ancestors).unwrap();
 
     for revision in [1, 2, 3] {
         assert!(
-            store.directory(revision).is_dir(),
+            store.directory(Revision::new(revision)).is_dir(),
             "pruning deleted revision {revision}, which a rollback could reach"
         );
     }
     assert!(
-        !store.directory(4).is_dir(),
+        !store.directory(Revision::new(4)).is_dir(),
         "nothing was pruned, so the count is not bounding the directory"
     );
-    assert_eq!(store.current().unwrap(), Some(3));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(3)));
 }
 
 /// Delete all but the newest [`KEEP`], and never the active one.
@@ -1096,23 +1181,31 @@ fn pruning_keeps_the_ancestors_the_caller_names() {
 fn pruning_keeps_the_active_generation_however_old() {
     let (_dir, store) = store();
     make(&store, 2);
-    assert_eq!(store.current().unwrap(), Some(2));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(2)));
 
     // Thirteen more staged and never activated.
     for revision in 3..=15 {
         store
-            .stage(revision, Some(revision - 1), &files("staged"), Vec::new())
+            .stage(
+                Revision::new(revision),
+                Some(Revision::new(revision - 1)),
+                &files("staged"),
+                Vec::new(),
+            )
             .unwrap();
     }
 
     store.prune(&BTreeSet::new()).unwrap();
 
     assert!(
-        store.directory(2).is_dir(),
+        store.directory(Revision::new(2)).is_dir(),
         "pruning deleted the running configuration"
     );
-    assert_eq!(store.current().unwrap(), Some(2));
-    assert!(!store.directory(1).is_dir(), "nothing was pruned at all");
+    assert_eq!(store.current().unwrap(), Some(Revision::new(2)));
+    assert!(
+        !store.directory(Revision::new(1)).is_dir(),
+        "nothing was pruned at all"
+    );
 }
 
 /// A reader never sees half a pointer.
@@ -1129,7 +1222,14 @@ fn the_pointer_is_never_read_half_written() {
     let (dir, store) = store();
     make(&store, 1);
     let pointer = dir.path().join(DIRECTORY).join(POINTER);
-    let second = store.stage(2, Some(1), &files("two"), Vec::new()).unwrap();
+    let second = store
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &files("two"),
+            Vec::new(),
+        )
+        .unwrap();
 
     let flipped = AtomicBool::new(false);
     let seen = std::thread::scope(|scope| {
@@ -1180,18 +1280,20 @@ fn a_rollback_moves_the_revision_forward() {
     let (_dir, store) = store();
     let recorded = make(&store, 3);
 
-    let staged = store.rollback(4, &recorded[2], &recorded[0]).unwrap();
+    let staged = store
+        .rollback(Revision::new(4), &recorded[2], &recorded[0])
+        .unwrap();
     let revision = store.activate(staged).unwrap();
 
     assert_eq!(revision, 4, "the number went backwards");
-    assert_eq!(store.current().unwrap(), Some(4));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(4)));
     assert_eq!(
-        std::fs::read(store.directory(4).join("node.toml")).unwrap(),
-        std::fs::read(store.directory(1).join("node.toml")).unwrap(),
+        std::fs::read(store.directory(Revision::new(4)).join("node.toml")).unwrap(),
+        std::fs::read(store.directory(Revision::new(1)).join("node.toml")).unwrap(),
         "the new revision does not hold the old content"
     );
     // The old one is untouched: a rollback copies rather than moving.
-    assert!(store.directory(1).is_dir());
+    assert!(store.directory(Revision::new(1)).is_dir());
 }
 
 /// A rollback records what the generation it follows had and the restored
@@ -1204,7 +1306,9 @@ fn a_rollback_records_what_the_new_revision_drops() {
     let (_dir, store) = store();
 
     // Revision 1 holds the usual pair.
-    let staged = store.stage(1, None, &files("one"), Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &files("one"), Vec::new())
+        .unwrap();
     let first = staged.generation().clone();
     store.activate(staged).unwrap();
 
@@ -1214,18 +1318,20 @@ fn a_rollback_records_what_the_new_revision_drops() {
         PathBuf::from("blocking.toml"),
         (b"# added\n".to_vec(), Scope::Shared),
     );
-    let staged = store.stage(2, Some(1), &more, Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(2), Some(Revision::new(1)), &more, Vec::new())
+        .unwrap();
     let second = staged.generation().clone();
     store.activate(staged).unwrap();
 
     // Going back to 1 has to say that the added file goes.
-    let staged = store.rollback(3, &second, &first).unwrap();
+    let staged = store.rollback(Revision::new(3), &second, &first).unwrap();
     assert_eq!(
         staged.generation().deletions,
         vec![PathBuf::from("blocking.toml")],
         "the rollback did not record the file it drops"
     );
-    assert_eq!(staged.generation().parent_revision, Some(2));
+    assert_eq!(staged.generation().parent_revision, Some(Revision::new(2)));
 }
 
 /// A rollback reads the old generation again after its check through held directories, so a
@@ -1237,7 +1343,7 @@ fn a_rollback_records_what_the_new_revision_drops() {
 fn a_rollback_does_not_wait_on_a_pipe_swapped_in_after_its_check() {
     let (dir, store) = store();
     let recorded = make(&store, 2);
-    let file = store.directory(1).join("node.toml");
+    let file = store.directory(Revision::new(1)).join("node.toml");
     let (sent, got) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut opens = 0;
@@ -1254,7 +1360,7 @@ fn a_rollback_does_not_wait_on_a_pipe_swapped_in_after_its_check() {
                 }
             }
         });
-        let done = store.rollback(3, &recorded[1], &recorded[0]);
+        let done = store.rollback(Revision::new(3), &recorded[1], &recorded[0]);
         let _ = sent.send(done.map(|_| ()).map_err(|error| error.to_string()));
         drop(dir);
     });
@@ -1275,7 +1381,7 @@ fn a_rollback_does_not_wait_on_a_pipe_swapped_in_after_its_check() {
 fn a_rollback_refuses_a_file_that_grew_after_its_check() {
     let (_dir, store) = store();
     let recorded = make(&store, 2);
-    let file = store.directory(1).join("node.toml");
+    let file = store.directory(Revision::new(1)).join("node.toml");
     let mut opens = 0;
     let _hooked = crate::walk::hook(move |path, point| {
         if point == crate::walk::Point::File && path == file {
@@ -1291,7 +1397,7 @@ fn a_rollback_refuses_a_file_that_grew_after_its_check() {
         }
     });
     let error = store
-        .rollback(3, &recorded[1], &recorded[0])
+        .rollback(Revision::new(3), &recorded[1], &recorded[0])
         .map(|_| ())
         .expect_err("a file past its recorded length was taken")
         .to_string();
@@ -1331,13 +1437,20 @@ fn a_rollback_to_a_damaged_generation_is_refused() {
     let (_dir, store) = store();
     let recorded = make(&store, 2);
 
-    std::fs::write(store.directory(1).join("node.toml"), "damaged").unwrap();
+    std::fs::write(
+        store.directory(Revision::new(1)).join("node.toml"),
+        "damaged",
+    )
+    .unwrap();
 
     let error = store
-        .rollback(3, &recorded[1], &recorded[0])
+        .rollback(Revision::new(3), &recorded[1], &recorded[0])
         .expect_err("revision 1 is damaged");
     assert!(error.to_string().contains("node.toml"), "{error}");
-    assert!(!store.directory(3).exists(), "it staged the damage anyway");
+    assert!(
+        !store.directory(Revision::new(3)).exists(),
+        "it staged the damage anyway"
+    );
 }
 
 /// A file set is data. It arrives from a command and later from a peer, so
@@ -1347,7 +1460,7 @@ fn a_rollback_to_a_damaged_generation_is_refused() {
 fn a_path_that_leaves_the_generation_is_refused() {
     let (_dir, store) = store();
     make(&store, 1);
-    let before = std::fs::read(store.directory(1).join("node.toml")).unwrap();
+    let before = std::fs::read(store.directory(Revision::new(1)).join("node.toml")).unwrap();
 
     for escape in [
         "../current",
@@ -1359,7 +1472,7 @@ fn a_path_that_leaves_the_generation_is_refused() {
         set.insert(PathBuf::from(escape), (b"owned\n".to_vec(), Scope::Local));
 
         let error = store
-            .stage(2, Some(1), &set, Vec::new())
+            .stage(Revision::new(2), Some(Revision::new(1)), &set, Vec::new())
             .err()
             .unwrap_or_else(|| panic!("{escape} was accepted"));
         assert!(error.to_string().contains("leaves"), "{escape}: {error}");
@@ -1367,11 +1480,11 @@ fn a_path_that_leaves_the_generation_is_refused() {
 
     assert_eq!(
         store.current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the pointer was written over"
     );
     assert_eq!(
-        std::fs::read(store.directory(1).join("node.toml")).unwrap(),
+        std::fs::read(store.directory(Revision::new(1)).join("node.toml")).unwrap(),
         before,
         "an older generation was written over"
     );
@@ -1385,9 +1498,12 @@ fn one_bad_path_stops_the_whole_set() {
     set.insert(PathBuf::from("../escape"), (b"no\n".to_vec(), Scope::Local));
 
     store
-        .stage(1, None, &set, Vec::new())
+        .stage(Revision::new(1), None, &set, Vec::new())
         .expect_err("the set holds a path that leaves");
-    assert!(!store.directory(1).exists(), "it wrote part of the set");
+    assert!(
+        !store.directory(Revision::new(1)).exists(),
+        "it wrote part of the set"
+    );
 }
 
 /// A directory named like a revision but not the name this store writes is
@@ -1433,7 +1549,9 @@ fn an_unreadable_pointer_stops_pruning_rather_than_reading_as_a_first_boot() {
 fn a_generation_cannot_be_activated_under_a_different_store() {
     let (_dir_a, a) = store();
     let (_dir_b, b) = store();
-    let staged = a.stage(1, None, &files("one"), Vec::new()).unwrap();
+    let staged = a
+        .stage(Revision::new(1), None, &files("one"), Vec::new())
+        .unwrap();
 
     let error = b.activate(staged).expect_err("that is not b's generation");
     assert!(error.to_string().contains("cannot be activated"), "{error}");
@@ -1448,12 +1566,12 @@ fn a_recorded_generation_can_be_activated_again() {
     let (_dir, store) = store();
     let recorded = make(&store, 3);
     store.activate(store.reopen(&recorded[2]).unwrap()).unwrap();
-    assert_eq!(store.current().unwrap(), Some(3));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(3)));
 
     // And an older one, which is what a rollback reads.
     let staged = store.reopen(&recorded[1]).unwrap();
     assert_eq!(store.activate(staged).unwrap(), 2);
-    assert_eq!(store.current().unwrap(), Some(2));
+    assert_eq!(store.current().unwrap(), Some(Revision::new(2)));
 }
 
 /// `reopen` checks before it hands back something activatable, so a damaged
@@ -1462,7 +1580,11 @@ fn a_recorded_generation_can_be_activated_again() {
 fn reopening_a_damaged_generation_is_refused() {
     let (_dir, store) = store();
     let recorded = make(&store, 2);
-    std::fs::write(store.directory(1).join("node.toml"), "damaged").unwrap();
+    std::fs::write(
+        store.directory(Revision::new(1)).join("node.toml"),
+        "damaged",
+    )
+    .unwrap();
 
     let error = store
         .reopen(&recorded[0])
@@ -1488,12 +1610,14 @@ fn a_file_in_a_subdirectory_is_written_and_named_relatively() {
         PathBuf::from("zones/example-test/zone.toml"),
         (b"# a zone\n".to_vec(), Scope::Shared),
     );
-    let staged = store.stage(1, None, &set, Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &set, Vec::new())
+        .unwrap();
 
     assert_eq!(staged.generation().manifest.len(), 3);
     assert!(
         store
-            .directory(1)
+            .directory(Revision::new(1))
             .join("zones/example-test/zone.toml")
             .is_file()
     );
@@ -1520,12 +1644,15 @@ fn a_generation_is_written_with_0640_and_0750() {
         PathBuf::from("zones/example-test/zone.toml"),
         (b"# a zone\n".to_vec(), Scope::Shared),
     );
-    store.stage(1, None, &set, Vec::new()).unwrap();
+    store
+        .stage(Revision::new(1), None, &set, Vec::new())
+        .unwrap();
 
-    let file = std::fs::metadata(store.directory(1).join("node.toml")).unwrap();
+    let file = std::fs::metadata(store.directory(Revision::new(1)).join("node.toml")).unwrap();
     assert_eq!(file.permissions().mode() & 0o777, crate::CONFIG_FILE_MODE);
 
-    let nested = std::fs::metadata(store.directory(1).join("zones/example-test")).unwrap();
+    let nested =
+        std::fs::metadata(store.directory(Revision::new(1)).join("zones/example-test")).unwrap();
     assert_eq!(nested.permissions().mode() & 0o777, crate::DIRECTORY_MODE);
 }
 
@@ -1556,9 +1683,9 @@ fn a_generation_directory_that_is_a_link_is_refused() {
     let recorded = make(&store, 1);
     let root = dir.path().join(DIRECTORY);
 
-    std::os::unix::fs::symlink(store.directory(1), root.join("2")).unwrap();
+    std::os::unix::fs::symlink(store.directory(Revision::new(1)), root.join("2")).unwrap();
     let linked = ConfigGeneration {
-        revision: 2,
+        revision: Revision::new(2),
         ..recorded[0].clone()
     };
 
@@ -1582,11 +1709,15 @@ fn a_file_that_is_a_link_does_not_verify() {
     let elsewhere = dir.path().join("elsewhere.toml");
     std::fs::write(
         &elsewhere,
-        std::fs::read(store.directory(1).join("node.toml")).unwrap(),
+        std::fs::read(store.directory(Revision::new(1)).join("node.toml")).unwrap(),
     )
     .unwrap();
-    std::fs::remove_file(store.directory(1).join("node.toml")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, store.directory(1).join("node.toml")).unwrap();
+    std::fs::remove_file(store.directory(Revision::new(1)).join("node.toml")).unwrap();
+    std::os::unix::fs::symlink(
+        &elsewhere,
+        store.directory(Revision::new(1)).join("node.toml"),
+    )
+    .unwrap();
 
     let error = store
         .verify(&recorded[0])
@@ -1642,19 +1773,23 @@ fn a_link_between_a_generation_and_its_files_is_refused() {
         PathBuf::from("zones/example-test/zone.toml"),
         (b"# a zone\n".to_vec(), Scope::Shared),
     );
-    let staged = store.stage(1, None, &set, Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &set, Vec::new())
+        .unwrap();
     let first = staged.generation().clone();
     store.activate(staged).unwrap();
 
     // Revision 2 is the same generation with its `zones` replaced by a link
     // into revision 1. Every file it names still reads correctly.
-    let staged = store.stage(2, Some(1), &set, Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(2), Some(Revision::new(1)), &set, Vec::new())
+        .unwrap();
     let second = staged.generation().clone();
     store.activate(staged).unwrap();
-    std::fs::remove_dir_all(store.directory(2).join("zones")).unwrap();
+    std::fs::remove_dir_all(store.directory(Revision::new(2)).join("zones")).unwrap();
     std::os::unix::fs::symlink(
-        store.directory(1).join("zones"),
-        store.directory(2).join("zones"),
+        store.directory(Revision::new(1)).join("zones"),
+        store.directory(Revision::new(2)).join("zones"),
     )
     .unwrap();
 
@@ -1684,13 +1819,20 @@ fn a_stage_that_fails_leaves_its_revision_number_free() {
     set.insert(PathBuf::from("../escape"), (b"no\n".to_vec(), Scope::Local));
 
     store
-        .stage(1, None, &set, Vec::new())
+        .stage(Revision::new(1), None, &set, Vec::new())
         .expect_err("a bad path");
 
-    assert!(!store.directory(1).exists(), "a revision number was taken");
+    assert!(
+        !store.directory(Revision::new(1)).exists(),
+        "a revision number was taken"
+    );
     assert!(store.revisions().is_empty());
     // And the number is still free.
-    assert!(store.stage(1, None, &files("one"), Vec::new()).is_ok());
+    assert!(
+        store
+            .stage(Revision::new(1), None, &files("one"), Vec::new())
+            .is_ok()
+    );
 }
 
 /// Every file and every directory a generation is made of gets its mode, 0640
@@ -1713,24 +1855,29 @@ fn every_level_of_a_generation_gets_its_mode() {
         PathBuf::from("zones/example-test/zone.toml"),
         (b"# a zone\n".to_vec(), Scope::Shared),
     );
-    store.stage(1, None, &set, Vec::new()).unwrap();
+    store
+        .stage(Revision::new(1), None, &set, Vec::new())
+        .unwrap();
 
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
     assert_eq!(mode(&dir.path().join(DIRECTORY)), crate::DIRECTORY_MODE);
-    assert_eq!(mode(&store.directory(1)), crate::DIRECTORY_MODE);
+    assert_eq!(
+        mode(&store.directory(Revision::new(1))),
+        crate::DIRECTORY_MODE
+    );
     // The intermediate directory too, which `create_dir_all` used to leave
     // at whatever it produced.
     assert_eq!(
-        mode(&store.directory(1).join("zones")),
+        mode(&store.directory(Revision::new(1)).join("zones")),
         crate::DIRECTORY_MODE
     );
     assert_eq!(
-        mode(&store.directory(1).join("zones/example-test")),
+        mode(&store.directory(Revision::new(1)).join("zones/example-test")),
         crate::DIRECTORY_MODE
     );
     assert_eq!(
-        mode(&store.directory(1).join("node.toml")),
+        mode(&store.directory(Revision::new(1)).join("node.toml")),
         crate::CONFIG_FILE_MODE
     );
 }
@@ -1747,20 +1894,36 @@ fn a_generation_that_changed_before_the_flip_is_not_activated() {
     // Gone.
     let (_first, gone) = store();
     make(&gone, 1);
-    let staged = gone.stage(2, Some(1), &files("two"), Vec::new()).unwrap();
-    std::fs::remove_dir_all(gone.directory(2)).unwrap();
+    let staged = gone
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &files("two"),
+            Vec::new(),
+        )
+        .unwrap();
+    std::fs::remove_dir_all(gone.directory(Revision::new(2))).unwrap();
     gone.activate(staged).expect_err("it is not there");
-    assert_eq!(gone.current().unwrap(), Some(1), "the pointer moved anyway");
+    assert_eq!(
+        gone.current().unwrap(),
+        Some(Revision::new(1)),
+        "the pointer moved anyway"
+    );
 
     // Changed.
     let (_second, changed) = store();
     make(&changed, 1);
     let staged = changed
-        .stage(2, Some(1), &files("two"), Vec::new())
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &files("two"),
+            Vec::new(),
+        )
         .unwrap();
     // Same length, different bytes, so this proves the hash is compared
     // and not only the length. Found by review.
-    let path = changed.directory(2).join("node.toml");
+    let path = changed.directory(Revision::new(2)).join("node.toml");
     let mut bytes = std::fs::read(&path).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
@@ -1769,7 +1932,7 @@ fn a_generation_that_changed_before_the_flip_is_not_activated() {
     assert!(error.to_string().contains("node.toml"), "{error}");
     assert_eq!(
         changed.current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the pointer moved anyway"
     );
 
@@ -1778,13 +1941,24 @@ fn a_generation_that_changed_before_the_flip_is_not_activated() {
     {
         let (_third, linked) = store();
         make(&linked, 1);
-        let staged = linked.stage(2, Some(1), &files("two"), Vec::new()).unwrap();
-        std::fs::remove_dir_all(linked.directory(2)).unwrap();
-        std::os::unix::fs::symlink(linked.directory(1), linked.directory(2)).unwrap();
+        let staged = linked
+            .stage(
+                Revision::new(2),
+                Some(Revision::new(1)),
+                &files("two"),
+                Vec::new(),
+            )
+            .unwrap();
+        std::fs::remove_dir_all(linked.directory(Revision::new(2))).unwrap();
+        std::os::unix::fs::symlink(
+            linked.directory(Revision::new(1)),
+            linked.directory(Revision::new(2)),
+        )
+        .unwrap();
 
         let error = linked.activate(staged).expect_err("2 is a link now");
         assert!(error.to_string().contains("symbolic link"), "{error}");
-        assert_eq!(linked.current().unwrap(), Some(1));
+        assert_eq!(linked.current().unwrap(), Some(Revision::new(1)));
     }
 }
 
@@ -1806,10 +1980,10 @@ fn a_leading_dot_is_refused_and_an_inner_one_is_not_a_second_name() {
         (b"# a second name\n".to_vec(), Scope::Local),
     );
     let error = store
-        .stage(1, None, &set, Vec::new())
+        .stage(Revision::new(1), None, &set, Vec::new())
         .expect_err("./node.toml is a second name for node.toml");
     assert!(error.to_string().contains("`.` component"), "{error}");
-    assert!(!store.directory(1).exists());
+    assert!(!store.directory(Revision::new(1)).exists());
 
     // The inner one is the same key, so the set holds one entry for it.
     let mut set = files("one");
@@ -1823,7 +1997,9 @@ fn a_leading_dot_is_refused_and_an_inner_one_is_not_a_second_name() {
     );
     assert_eq!(set.len(), 3, "an inner dot made a second key");
 
-    let staged = store.stage(1, None, &set, Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &set, Vec::new())
+        .unwrap();
     assert_eq!(staged.generation().manifest.len(), 3);
 }
 
@@ -1839,7 +2015,7 @@ fn a_rollback_will_not_restore_a_generation_that_holds_nothing() {
         ..recorded[0].clone()
     };
     let error = store
-        .rollback(3, &recorded[1], &empty)
+        .rollback(Revision::new(3), &recorded[1], &empty)
         .expect_err("nothing is not a file set");
     // The message from `check`, not the one `stage` would give for the empty
     // set it was handed. Both say "no files", so asserting that alone would
@@ -1850,7 +2026,7 @@ fn a_rollback_will_not_restore_a_generation_that_holds_nothing() {
             .contains("was recorded as holding no files"),
         "refused somewhere other than the check: {error}"
     );
-    assert!(!store.directory(3).exists());
+    assert!(!store.directory(Revision::new(3)).exists());
 }
 
 /// A generation is the whole file set, and a file set is not nothing.
@@ -1860,7 +2036,7 @@ fn a_rollback_will_not_restore_a_generation_that_holds_nothing() {
 fn a_generation_cannot_be_staged_from_nothing() {
     let (_dir, store) = store();
     let error = store
-        .stage(1, None, &FileSet::new(), Vec::new())
+        .stage(Revision::new(1), None, &FileSet::new(), Vec::new())
         .expect_err("nothing is not a file set");
     assert!(error.to_string().contains("no files"), "{error}");
     assert!(store.revisions().is_empty());
@@ -1878,10 +2054,10 @@ fn two_names_for_one_file_are_refused() {
     );
 
     let error = store
-        .stage(1, None, &set, Vec::new())
+        .stage(Revision::new(1), None, &set, Vec::new())
         .expect_err("two names for one file");
     assert!(error.to_string().contains("`.` component"), "{error}");
-    assert!(!store.directory(1).exists());
+    assert!(!store.directory(Revision::new(1)).exists());
 }
 
 /// Deletions are recorded, because an absent file is otherwise the same as
@@ -1893,10 +2069,15 @@ fn a_generation_records_what_the_parent_had_and_it_does_not() {
 
     let gone = vec![PathBuf::from("zones/old.example/zone.toml")];
     let staged = store
-        .stage(2, Some(1), &files("two"), gone.clone())
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &files("two"),
+            gone.clone(),
+        )
         .unwrap();
     assert_eq!(staged.generation().deletions, gone);
-    assert_eq!(staged.generation().parent_revision, Some(1));
+    assert_eq!(staged.generation().parent_revision, Some(Revision::new(1)));
 }
 
 /// The catalog record goes into the record and reads back. A record of an older build reads with
@@ -1905,8 +2086,8 @@ fn a_generation_records_what_the_parent_had_and_it_does_not() {
 #[test]
 fn a_generation_keeps_its_catalogs() {
     let generation = ConfigGeneration {
-        revision: 2,
-        parent_revision: Some(1),
+        revision: Revision::new(2),
+        parent_revision: Some(Revision::new(1)),
         manifest: Vec::new(),
         deletions: Vec::new(),
         journals: Vec::new(),

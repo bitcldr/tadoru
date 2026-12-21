@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandState};
@@ -34,7 +35,7 @@ const FOUR: Listed<'static> = ("m4", "four.partner.example", &[]);
 pub(super) fn record(server: &Server) -> ConfigGeneration {
     server
         .manager()
-        .recorded_generation(server.revision())
+        .recorded_generation(Revision::new(server.revision()))
         .unwrap()
         .unwrap()
 }
@@ -666,7 +667,14 @@ fn the_catalog_record_counts_in_the_bound_of_the_record() {
             catalogs: catalogs.clone(),
             ..Marks::default()
         };
-        record_bound(next, Some(current), manifest_of(files), &[], &marks).unwrap()
+        record_bound(
+            Revision::new(next),
+            Some(Revision::new(current)),
+            manifest_of(files),
+            &[],
+            &marks,
+        )
+        .unwrap()
     };
     let none = Catalogs::default();
     let size = bound(&running, &carried) - bound(&running, &none);

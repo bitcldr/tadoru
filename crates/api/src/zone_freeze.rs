@@ -839,7 +839,7 @@ mod tests {
         let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &[], "")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let thawed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(thawed["revision"], before + 1, "{body}");
+        assert_eq!(thawed["revision"], before.value() + 1, "{body}");
         assert_eq!(row(&router, "static-zone").await["state"], "static");
         let rows = manager.audit(0, 1000).unwrap().len();
         let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &[], "")).await;

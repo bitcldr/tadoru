@@ -103,7 +103,7 @@ fn the_version_names_the_inputs_of_the_zone() {
     assert_eq!(version_now(&manager), first, "the same inputs");
     let mut record = manager.recorded_generation(revision).unwrap().unwrap();
     record.nonce = Some([0x5a; 16]);
-    set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+    set_record(&manager, revision.value(), Some(record.to_bytes().unwrap()));
     assert_eq!(
         version_now(&manager),
         first,
@@ -466,7 +466,7 @@ fn each_part_of_a_head_moves_the_version() {
     let at = |place: JournalPlace, history, header_base| Head::At {
         place,
         history,
-        revision,
+        revision: revision.value(),
         header_base,
     };
     let other_journal = JournalPlace {
@@ -489,7 +489,7 @@ fn each_part_of_a_head_moves_the_version() {
     assert_eq!(with(at(place, history, header_base + 1)), journal);
     let mut record = manager.recorded_generation(revision).unwrap().unwrap();
     record.journals.clear();
-    set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+    set_record(&manager, revision.value(), Some(record.to_bytes().unwrap()));
     assert_eq!(with(head), journal, "the base of the header is the base");
     assert_ne!(
         with(at(place, history, header_base + 1)),
@@ -650,7 +650,7 @@ fn one_version_names_one_set_of_records() {
                 ),
                 5 => {
                     let current = running.generations.current().unwrap().unwrap();
-                    let to = 1 + draws.below(current);
+                    let to = 1 + draws.below(current.value());
                     let back = Command {
                         id: id(&name("back")),
                         origin: ChangeOrigin::Filesystem,
@@ -776,13 +776,13 @@ fn a_record_that_is_missing_or_names_another_revision_gives_no_states() {
         let (_dir, manager) = serving();
         let revision = manager.generations.current().unwrap().unwrap();
         let mut before = manager.recorded_generation(revision).unwrap().unwrap();
-        before.revision = revision + 7;
+        before.revision = Revision::new(revision.value() + 7);
         let generation = match case {
             "missing" => None,
             "unreadable" => Some(b"not a record".to_vec()),
             _ => Some(before.to_bytes().unwrap()),
         };
-        set_record(&manager, revision, generation);
+        set_record(&manager, revision.value(), generation);
         // A view of a new revision reads the record again.
         manager.view.store(None);
         manager.locked_for_tests(|locked| locked.publish_view());
@@ -844,12 +844,12 @@ fn a_record_that_failed_to_read_once_reads_again_at_the_next_writer() {
     let (_dir, manager) = serving();
     let revision = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(revision).unwrap().unwrap();
-    set_record(&manager, revision, None);
+    set_record(&manager, revision.value(), None);
     // A first view of the revision reads the record.
     manager.view.store(None);
     manager.locked_for_tests(|locked| locked.publish_view());
     assert!(manager.zones().zone_view().unwrap().zones().is_err());
-    set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+    set_record(&manager, revision.value(), Some(record.to_bytes().unwrap()));
     let refused = sent_by(
         command("r1", add("a", 1)),
         stranger(),

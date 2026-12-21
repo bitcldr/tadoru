@@ -86,7 +86,7 @@ pub(crate) fn add_stubs(manager: &config::ConfigManager) {
 
 /// The revision that runs.
 pub(super) fn running(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The read of zone `id`: its status and its row.

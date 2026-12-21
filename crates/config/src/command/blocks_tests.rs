@@ -2,6 +2,7 @@
 //! the check refuses changes nothing.
 
 use std::path::Path;
+use tadoru_core::Revision;
 
 use super::CommandError;
 use super::tests::{command, manager};
@@ -44,7 +45,7 @@ fn a_source_that_the_check_refuses_changes_nothing() {
     assert_eq!(error.setting.as_deref(), Some("source[0].id"), "{error}");
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(applied.revision)
+        Some(Revision::new(applied.revision))
     );
     assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
 }
@@ -98,7 +99,7 @@ fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
             );
             assert_eq!(
                 manager.generations.current().unwrap(),
-                Some(applied.revision),
+                Some(Revision::new(applied.revision)),
                 "{file:?} {word}"
             );
             assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), file);
@@ -131,7 +132,7 @@ fn a_client_that_the_check_refuses_changes_nothing() {
     assert_eq!(error.setting.as_deref(), Some("client[0].name"), "{error}");
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(applied.revision)
+        Some(Revision::new(applied.revision))
     );
     assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
 }

@@ -55,7 +55,7 @@ async fn the_setup_token_works_once() {
     assert_eq!(account.role, Role::Admin);
     assert!(account.can_log_in());
     let revision = manager.generations().current().unwrap().unwrap();
-    let files = manager.files_of(revision).unwrap();
+    let files = manager.files_of(revision.value()).unwrap();
     assert!(
         !files.contains_key(&PathBuf::from("users.toml")),
         "the configuration carries an account file"
@@ -511,7 +511,7 @@ async fn a_token_nobody_issued_writes_nothing() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "an invented token became a revision"
     );
     assert!(
@@ -552,5 +552,8 @@ async fn a_spent_token_cannot_make_a_second_administrator() {
     );
     assert_eq!(auth.accounts().unwrap().len(), 1);
     // And nothing about it was a configuration change.
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }

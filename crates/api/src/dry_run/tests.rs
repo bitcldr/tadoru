@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -84,7 +85,11 @@ async fn seen(
     (
         revisions,
         manager.audit(0, 10_000).unwrap().len(),
-        manager.generations().current().unwrap(),
+        manager
+            .generations()
+            .current()
+            .unwrap()
+            .map(Revision::value),
     )
 }
 
@@ -593,7 +598,10 @@ async fn a_keyless_change_refused_by_the_machine_lands_once_the_machine_takes_it
     assert_eq!(status, StatusCode::OK, "{landed}");
     let landed = json(&landed);
     assert_eq!(landed["revision"], 3, "{landed}");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
     let rows = history(&router).await;
     assert_eq!(rows[0].0, 3, "{rows:?}");
     assert_eq!(rows[0].1, "activated", "{rows:?}");
@@ -724,7 +732,10 @@ async fn a_lost_keyless_rollback_answer_joins_the_first() {
     let (first, second) = (json(&first.1), json(&second.1));
     assert_eq!(first["revision"], 3, "{first}");
     assert_eq!(second["revision"], first["revision"], "{second}");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
     assert_eq!(history(&router).await.len(), 3, "a second rollback");
 }
 
@@ -761,7 +772,10 @@ async fn a_keyless_retry_behind_a_refusal_is_judged_again() {
         format!("{}#{}", rows[1].2, rows[0].0),
         "{rows:?}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// Two keyless writers at once, one refused by the machine, land and refuse on their own. Two
@@ -1150,7 +1164,7 @@ async fn waiting_checks_leave_places_for_the_saves() {
     assert!(
         manager
             .file_of(
-                manager.generations().current().unwrap().unwrap(),
+                (manager.generations().current().unwrap().unwrap()).value(),
                 std::path::Path::new("blocking.toml")
             )
             .unwrap()

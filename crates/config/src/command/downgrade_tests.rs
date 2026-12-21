@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use super::*;
 use crate::command::tests::{against, command, manager};
@@ -85,7 +86,10 @@ fn ledger(manager: &ConfigManager) -> (usize, u64) {
 
 /// The file `name` of the generation of `revision`, which a test damages and puts back.
 fn generation_file(manager: &ConfigManager, revision: u64, name: &str) -> PathBuf {
-    manager.generations.directory(revision).join(name)
+    manager
+        .generations
+        .directory(Revision::new(revision))
+        .join(name)
 }
 
 /// Write `bytes` over `path`, a file of a generation, which the server writes read only.
@@ -298,7 +302,10 @@ fn a_build_that_failed_for_the_gate_is_the_one_refused() {
     let saved = hooks::after_the_gate_for_tests(probe, || manager.submit(change.clone(), 200));
     assert_eq!(*seen.borrow(), Some(true), "the gate saw the failed build");
     assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
-    assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(revision))
+    );
     let repeat = manager.submit(change, 201);
     assert!(
         matches!(repeat, Err(CommandError::AlreadyFailed { .. })),
@@ -444,7 +451,10 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
     );
     let saved = manager.submit(sent("chain", unset("primary_pins"), None), 200);
     assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
-    assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(revision))
+    );
 }
 
 /// The controls: a change that keeps the strength needs no tag, a change of the pins to other pins

@@ -823,7 +823,7 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision: Revision::new(revision),
+        revision,
         zone: "example-test",
         user: "op",
         counts_shared_quotas: true,
@@ -834,7 +834,7 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
         .start_record_change(
             &request,
             &crate::command::journal::record_submit::RECORD_LIMITS,
-            &state::JournalBases::new(Revision::new(revision)),
+            &state::JournalBases::new(revision),
             UnixSeconds::new(450),
             |_| state::RecordStart::Pending { place, outcomes },
         )

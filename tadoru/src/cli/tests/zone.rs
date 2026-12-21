@@ -1410,7 +1410,10 @@ fn an_offline_import_of_the_running_text_that_ends_so_is_refused() {
         import_zone(&roots, "home-arpa", None, &file).expect_err("the text that runs ends so");
     assert_eq!(refused, format!("{file}, line 7: {DANGLING}"));
     let manager = open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// `zone journal remake` makes the journal of a zone with no anchor again, with one audit row,
@@ -1668,13 +1671,13 @@ fn a_zone_checkpoint_writes_the_updates_into_the_files_with_the_server_stopped()
     std::fs::remove_file(&mark).unwrap();
 
     checkpoint_zone(&roots, "home-arpa").unwrap();
-    assert_eq!(current(), before + 1, "a revision");
+    assert_eq!(current(), before.value() + 1, "a revision");
     // The audit names the person who ran it.
     let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let rows = control.audit(UnixSeconds::new(0), 50).unwrap();
     let row = rows
         .iter()
-        .find(|row| row.revision == Some(Revision::new(before + 1)))
+        .find(|row| row.revision == Some(Revision::new(before.value() + 1)))
         .expect("the row of the checkpoint");
     assert_eq!(
         row.origin,
@@ -1693,7 +1696,7 @@ fn a_zone_checkpoint_writes_the_updates_into_the_files_with_the_server_stopped()
     assert_eq!(root_text, records, "the configuration root holds it");
 
     checkpoint_zone(&roots, "home-arpa").unwrap();
-    assert_eq!(current(), before + 1, "a second run writes nothing");
+    assert_eq!(current(), before.value() + 1, "a second run writes nothing");
 
     let missing = checkpoint_zone(&roots, "lab").expect_err("no such zone");
     assert!(missing.contains("holds no such zone"), "{missing}");
@@ -2185,7 +2188,7 @@ fn an_import_makes_a_zone_in_one_revision() {
     let manager = open(&roots).unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "one revision"
     );
     assert_eq!(

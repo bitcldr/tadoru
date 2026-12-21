@@ -1134,7 +1134,10 @@ fn a_listed_zone_pins_the_journal_of_its_header() {
     );
     generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
     let revision = manager.live.as_ref().unwrap().snapshot().revision;
-    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
     let fifth = [0x26; 16];
     header_only(&dir, "example-test", fifth, None);
@@ -1181,7 +1184,10 @@ fn a_listed_zone_pins_its_journals_from_zero() {
     );
     generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
     let revision = manager.live.as_ref().unwrap().snapshot().revision;
-    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
     let pinned = kept_n(&manager, 1, (first, 0));
     let one = state::RecordLimits {
@@ -1837,13 +1843,7 @@ fn a_kept_command_of_the_key_stops_no_remake() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
@@ -2516,7 +2516,12 @@ fn an_ns_add_takes_the_most_specific_key() {
     // A rollback lists a zone whose journal holds changes past the files that it puts back,
     // so a change waits for its checkpoint. The settings that the next change of the zone
     // plans with are those of the revision of both keys again.
-    generation(&manager, "back", Payload::Rollback { to: both }, 440);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: both.value() },
+        440,
+    );
     let snapshot = live.snapshot();
     let zone = snapshot
         .zones
@@ -2722,7 +2727,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();

@@ -35,6 +35,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 
@@ -128,7 +129,10 @@ impl ConfigManager {
         let (Some(running), Some(defaults)) = (current, scheme_of(root, &files)) else {
             return (files, Vec::new(), Vec::new());
         };
-        let record = self.recorded_generation(running).ok().flatten();
+        let record = self
+            .recorded_generation(Revision::new(running))
+            .ok()
+            .flatten();
         let snapshot = self.live.as_ref().map(|live| live.snapshot());
         let at = std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_secs(

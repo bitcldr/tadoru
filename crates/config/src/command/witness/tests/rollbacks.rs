@@ -5,11 +5,12 @@ use super::generation::{manager_rows, records_at, replaced, running};
 use super::thaws::raise_row;
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// The running revision of `manager`.
 fn current(manager: &ConfigManager) -> u64 {
-    manager.generations.current().unwrap().unwrap()
+    (manager.generations.current().unwrap().unwrap()).value()
 }
 
 /// The `records.zone` of zone `id` in the running revision of `manager`.
@@ -331,7 +332,7 @@ fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
         locked
             .judge(
                 &rollback,
-                revision.value(),
+                revision,
                 current,
                 &mut next,
                 now,
@@ -767,7 +768,7 @@ fn a_rollback_to_a_secondary_puts_back_no_serial() {
     // The rollback gives the zone no serial to write and no stop, as its notes say.
     let (_, notes, stops) = manager.rollback_serials(
         manager.files_of(at).unwrap(),
-        manager.generations.current().unwrap(),
+        manager.generations.current().unwrap().map(Revision::value),
         NOW + 40,
     );
     assert!(notes.is_empty() && stops.is_empty(), "{notes:?} {stops:?}");

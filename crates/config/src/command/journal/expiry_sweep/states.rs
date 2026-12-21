@@ -3,6 +3,7 @@
 use super::super::updates::{ZoneState, marked_at_head};
 use super::PassedOver;
 use crate::command::ZonesHandle;
+use tadoru_core::Revision;
 
 impl ZonesHandle<'_> {
     /// Each zone of `snapshot` that the expiry sweep passes over for a state that the manager
@@ -15,7 +16,7 @@ impl ZonesHandle<'_> {
     ) -> Vec<(zone::ZoneId, PassedOver)> {
         let read = self
             .manager
-            .recorded_generation(snapshot.revision)
+            .recorded_generation(Revision::new(snapshot.revision))
             .and_then(|record| {
                 record
                     .map(|record| {

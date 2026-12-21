@@ -96,7 +96,7 @@ fn an_update_is_journaled_published_and_makes_no_revision() {
 
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "no new generation"
     );
     assert_eq!(live.revision(), 1, "and no new revision");
@@ -315,7 +315,7 @@ fn a_path_out_of_a_zone_reads_no_journal() {
     // A fresh process, which reads a journal for each zone that a command edits.
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     let revision = manager.generations.current().unwrap();
-    let files = manager.files_of(revision.unwrap()).unwrap();
+    let files = manager.files_of(revision.unwrap().value()).unwrap();
     let reads = crate::command::JOURNAL_READS.with(std::cell::Cell::get);
     let escape = crate::command::tests::replace("zones/example-test/..", "x\n");
     manager.check_frozen(&escape, revision, &files).unwrap();
@@ -571,7 +571,10 @@ fn submit_refuses_an_update_and_records_nothing() {
         );
         assert!(manager.control.get(&id(name)).unwrap().is_none());
     }
-    assert_eq!(manager.generations.current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// An update publishes through the zones hook, never the hook of a generation.
@@ -673,13 +676,7 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
         let revision = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(
-                header.id.octets(),
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(revision),
-            )
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
             .unwrap();
         let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());

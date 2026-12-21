@@ -91,7 +91,11 @@ fn a_restore_of_the_setting_false_says_so_and_the_next_start_serves_it() {
         let manager = ConfigManager::open(&new_machine).unwrap();
         let running = manager.generations().current().unwrap().unwrap();
         assert_eq!(
-            manager.snapshot_of(running).unwrap().blocking.enabled(),
+            manager
+                .snapshot_of(running.value())
+                .unwrap()
+                .blocking
+                .enabled(),
             enabled,
             "the revision that the next start serves"
         );
@@ -209,7 +213,7 @@ fn a_restore_says_once_that_the_restored_revision_records_a_skipped_name() {
         // The adoption records revision 3, without the file: read after it, nothing would
         // be said.
         let running = open(target).unwrap().generations().current().unwrap();
-        assert_eq!(running, Some(3));
+        assert_eq!(running, Some(Revision::new(3)));
         assert_eq!(
             lines,
             [
@@ -337,7 +341,10 @@ fn a_restore_of_an_older_archive_over_later_generations_finishes() {
             )
             .unwrap();
     }
-    let later = roots.state.path.join(format!("generations/{}", before + 1));
+    let later = roots
+        .state
+        .path
+        .join(format!("generations/{}", before.value() + 1));
     assert!(later.is_dir());
 
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
@@ -346,7 +353,10 @@ fn a_restore_of_an_older_archive_over_later_generations_finishes() {
         "the mark stayed"
     );
     let manager = open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     let text = std::fs::read_to_string(later.join("server.toml")).unwrap();
     assert!(
         !text.contains("max_retries = 7"),
@@ -460,12 +470,13 @@ fn the_same_archive_finishes_a_restore_that_left_an_empty_generation() {
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
-    let next = open(&roots)
+    let next = (open(&roots)
         .unwrap()
         .generations()
         .current()
         .unwrap()
-        .unwrap()
+        .unwrap())
+    .value()
         + 1;
     // What a restore of the old sweep left: an empty directory with the number the restored
     // ledger gives next, and its mark.
@@ -488,7 +499,10 @@ fn the_same_archive_finishes_a_restore_that_left_an_empty_generation() {
         "the mark stayed"
     );
     let manager = open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(next));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(next))
+    );
     assert!(!empty.exists());
 }
 
@@ -532,7 +546,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
         let manager = open(roots).unwrap();
         let revision = manager.generations().current().unwrap().unwrap();
         let text = manager
-            .file_of(revision, Path::new(settings::node::FILE))
+            .file_of(revision.value(), Path::new(settings::node::FILE))
             .unwrap()
             .unwrap();
         settings::setting_value_of(
@@ -703,7 +717,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     assert!(!state::backup::unfinished(&other.1.state.path), "a mark");
     assert_eq!(
         open(&other.1).unwrap().generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the revision that ran before the restore"
     );
 
@@ -782,7 +796,7 @@ impl Drop for SmallLimit {
 fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
     let manager = open(roots).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let have = manager.files_of(running).unwrap().len();
+    let have = manager.files_of(running.value()).unwrap().len();
     let notes = (have..total)
         .map(|at| Payload::CreateFile {
             path: PathBuf::from(format!("blocklists/{prefix}{at:05}.txt")),
@@ -829,7 +843,7 @@ fn archive_without_a_ledger(roots: &Roots, archive: &Path) {
         state_root: carried.clone(),
         telemetry: false,
         passphrase: None,
-        revision: Revision::new(revision),
+        revision,
         version: String::from("0.1.0"),
         witness: false,
     };
@@ -880,7 +894,7 @@ fn a_restore_refuses_an_active_set_past_the_count_before_its_mark() {
     }
     assert_eq!(
         open(&other.1).unwrap().generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the revision that ran before the restore"
     );
     assert!(
@@ -908,7 +922,7 @@ fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
     assert!(!state::backup::unfinished(&other.1.state.path));
     let manager = open(&other.1).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    assert_eq!(manager.files_of(running).unwrap().len(), 125);
+    assert_eq!(manager.files_of(running.value()).unwrap().len(), 125);
     let grown = manager
         .submit(
             config::Command {
@@ -1020,7 +1034,7 @@ fn an_archive_of_many_moves() -> (tempfile::TempDir, PathBuf) {
     {
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let bytes = control
-            .by_revision(Revision::new(revision))
+            .by_revision(revision)
             .unwrap()
             .unwrap()
             .generation
@@ -1045,7 +1059,7 @@ fn an_archive_of_many_moves() -> (tempfile::TempDir, PathBuf) {
             .lock_for_tests()
             .execute(
                 "UPDATE commands SET generation = ?1 WHERE revision = ?2",
-                (bytes.as_slice(), i64::try_from(revision).unwrap()),
+                (bytes.as_slice(), i64::try_from(revision.value()).unwrap()),
             )
             .unwrap();
         assert_eq!(written, 1);
@@ -1106,7 +1120,7 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
     {
         let control = state::ControlStore::open(&carried).unwrap();
         let other = control
-            .by_revision(Revision::new(first))
+            .by_revision(first)
             .unwrap()
             .unwrap()
             .generation
@@ -1300,7 +1314,7 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
         settings::node::FILE,
         &String::from_utf8(
             manager
-                .file_of(running, Path::new(settings::node::FILE))
+                .file_of(running.value(), Path::new(settings::node::FILE))
                 .unwrap()
                 .unwrap(),
         )

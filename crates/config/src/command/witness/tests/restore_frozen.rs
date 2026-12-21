@@ -39,7 +39,7 @@ fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 fn revision_of(dir: &tempfile::TempDir) -> settings::Unserved {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    manager.snapshot_of(running).unwrap()
+    manager.snapshot_of(running.value()).unwrap()
 }
 
 /// A preflight that leaves a witness, with a served row for each apex of `rows` at its serial.

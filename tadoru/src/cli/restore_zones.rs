@@ -3,6 +3,7 @@
 
 use super::restore_witness::restored_directory;
 use super::{ConfigManager, Path, Roots, Serial};
+use tadoru_core::Revision;
 
 /// One line of a restore with `--yes` about a frozen journal of the state root: a warning where
 /// the restore goes on over it, and a refusal where a thaw takes it ([`frozen_lines`]).
@@ -81,7 +82,10 @@ fn classify(
         .generations()
         .current()
         .map_err(config::CommandError::Invalid)?;
-    Ok((running, manager.stopped().frozen_at_restore(journals)?))
+    Ok((
+        running.map(Revision::value),
+        manager.stopped().frozen_at_restore(journals)?,
+    ))
 }
 
 /// The refusal of a restore where a place of a journal of the state root cannot be read, as

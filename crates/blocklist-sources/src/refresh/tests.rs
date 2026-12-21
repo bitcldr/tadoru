@@ -90,7 +90,10 @@ fn revised(
         .map(|(path, text)| {
             let path = std::path::PathBuf::from(path);
             let content = String::from(*text);
-            match manager.file_of(current, &path).expect("the file reads") {
+            match manager
+                .file_of(current.value(), &path)
+                .expect("the file reads")
+            {
                 Some(_) => config::Payload::ReplaceFile { path, content },
                 None => config::Payload::CreateFile { path, content },
             }
@@ -101,11 +104,12 @@ fn revised(
 
 /// The revision that runs.
 fn current(manager: &config::ConfigManager) -> u64 {
-    manager
+    (manager
         .generations()
         .current()
         .expect("the pointer reads")
-        .expect("a revision runs")
+        .expect("a revision runs"))
+    .value()
 }
 
 /// [`pass_over`] under the revision that runs, whose list file reads.
@@ -977,7 +981,7 @@ async fn a_start_serves_nothing_from_a_damaged_list_file_of_the_revision() {
     // was.
     let file = manager
         .generations()
-        .directory(1)
+        .directory(Revision::new(1))
         .join("blocklists/ours.txt");
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, "b.example.com\n").unwrap();
@@ -1014,7 +1018,7 @@ async fn a_list_file_replaced_after_the_check_of_the_revision_does_not_serve() {
     assert_eq!(manager.verified_current().expect("the check"), Some(1));
     let file = manager
         .generations()
-        .directory(1)
+        .directory(Revision::new(1))
         .join("blocklists/ours.txt");
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, four("e")).unwrap();
@@ -2395,7 +2399,7 @@ async fn a_damaged_list_file_of_the_running_revision_is_unreachable() {
     let file = bench
         .manager
         .generations()
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("blocklists/a.txt");
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, names("x", 200)).unwrap();
@@ -2427,7 +2431,7 @@ async fn a_refresh_over_a_pruned_generation_is_superseded() {
     let ran = tokio::spawn(async move { refresher.one(&Bench::id("a"), None).await });
     drop(entered.acquire().await.expect("the pass waits"));
     revised(&bench.manager, &[("other.txt", "x\n")]);
-    std::fs::remove_dir_all(bench.manager.generations().directory(read)).unwrap();
+    std::fs::remove_dir_all(bench.manager.generations().directory(Revision::new(read))).unwrap();
     gate.add_permits(1);
     let ran = ran.await.unwrap();
     assert!(matches!(ran, Refreshed::Superseded), "{ran:?}");
@@ -2468,7 +2472,7 @@ async fn a_pass_over_a_pruned_generation_reads_again_under_the_revision_that_run
         blocking.sources()[1].list_digest(),
         bench.manager.snapshot_of(swept).unwrap().blocking.sources()[1].list_digest()
     );
-    std::fs::remove_dir_all(bench.manager.generations().directory(swept)).unwrap();
+    std::fs::remove_dir_all(bench.manager.generations().directory(Revision::new(swept))).unwrap();
 
     // Next in the queue of the pass, so the sweep after this one waits for the look below.
     let passing = Arc::clone(&bench.passing);
@@ -3920,7 +3924,7 @@ async fn a_damaged_list_file_waits_its_interval_and_warns_once() {
     let file = bench
         .manager
         .generations()
-        .directory(running)
+        .directory(Revision::new(running))
         .join("blocklists/damaged.txt");
     let _ = std::fs::remove_file(&file);
     std::fs::write(&file, b"not the recorded bytes\n").unwrap();
@@ -3989,7 +3993,7 @@ async fn a_list_file_that_the_system_does_not_open_is_tried_again_in_half_a_minu
     let file = bench
         .manager
         .generations()
-        .directory(bench.live.revision())
+        .directory(Revision::new(bench.live.revision()))
         .join("blocklists/closed.txt");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::File::open(&file).is_ok() {
@@ -4052,7 +4056,7 @@ async fn a_rollback_that_mends_a_damaged_file_is_read_at_once() {
     let file = bench
         .manager
         .generations()
-        .directory(damaged)
+        .directory(Revision::new(damaged))
         .join("blocklists/mended.txt");
     let _ = std::fs::remove_file(&file);
     std::fs::write(&file, b"not the recorded bytes\n").unwrap();

@@ -464,7 +464,7 @@ async fn unchanged(
 /// after its dry run, as the generations read it.
 pub(crate) struct Judged {
     pub(crate) base: u64,
-    pub(crate) judged: Result<Option<u64>, String>,
+    pub(crate) judged: Result<Option<tadoru_core::Revision>, String>,
 }
 
 impl Judged {

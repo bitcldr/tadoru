@@ -134,7 +134,7 @@ fn a_waiting_thaw_over_a_place_that_cannot_be_read_is_not_appended() {
     let unheld = move |manager: &ConfigManager| {
         manager
             .stopped()
-            .unheld_thaws_of(revision, manager)
+            .unheld_thaws_of(revision.value(), manager)
             .unwrap()
     };
     assert_eq!(

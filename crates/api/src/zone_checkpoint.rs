@@ -381,10 +381,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let made = json(&body);
         assert_eq!(made["result"], "made", "{body}");
-        assert_eq!(made["revision"], before + 1, "{body}");
+        assert_eq!(made["revision"], before.value() + 1, "{body}");
         assert_eq!(made["text"], "kept", "{body}");
         let row = &manager.audit(0, 1).unwrap()[0];
-        assert_eq!(row.revision, Some(Revision::new(before + 1)));
+        assert_eq!(row.revision, Some(Revision::new(before.value() + 1)));
         assert_eq!(row.id.to_string(), made["command"].as_str().unwrap());
         assert_eq!(row.origin, tester());
 
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let again = json(&body);
         assert_eq!(again["result"], "already", "{body}");
-        assert_eq!(again["revision"], before + 1, "{body}");
+        assert_eq!(again["revision"], before.value() + 1, "{body}");
 
         for (zone, status, kind) in [
             ("frozen-zone", StatusCode::CONFLICT, "/problems/zone-frozen"),
@@ -418,7 +418,7 @@ mod tests {
         }
         assert_eq!(
             manager.generations().current().unwrap(),
-            Some(before + 1),
+            Some(Revision::new(before.value() + 1)),
             "no refusal writes a revision"
         );
     }
@@ -448,7 +448,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(json(&body)["result"], "already", "{body}");
         assert_eq!(json(&body)["revision"], revision, "{body}");
-        assert_eq!(manager.generations().current().unwrap(), Some(revision));
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(Revision::new(revision))
+        );
 
         let rows = manager.audit(0, 1000).unwrap().len();
         let (status, _, body) = call(
@@ -666,15 +669,21 @@ mod tests {
         hold.held.store(false, SeqCst);
         until(|| queued.is_finished()).await;
         queued.await.unwrap();
-        assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(Revision::new(before.value() + 1))
+        );
 
         let (status, _, body) = call(&router, post_with("dynamic-zone", &key, "")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let again = json(&body);
         assert_eq!(again["result"], "made", "{body}");
-        assert_eq!(again["revision"], before + 1, "{body}");
+        assert_eq!(again["revision"], before.value() + 1, "{body}");
         assert_eq!(again["command"], command.as_str(), "{body}");
-        assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(Revision::new(before.value() + 1))
+        );
         let rows: Vec<_> = manager
             .audit(0, 1000)
             .unwrap()
@@ -682,6 +691,6 @@ mod tests {
             .filter(|row| row.id.to_string() == command)
             .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].revision, Some(Revision::new(before + 1)));
+        assert_eq!(rows[0].revision, Some(Revision::new(before.value() + 1)));
     }
 }

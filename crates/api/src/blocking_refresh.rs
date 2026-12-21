@@ -227,7 +227,7 @@ mod tests {
         }];
         for file in ["blocklists/a.txt", "blocklists/a2.txt"] {
             let path = std::path::PathBuf::from(file);
-            if manager.file_of(running, &path).unwrap().is_none() {
+            if manager.file_of(running.value(), &path).unwrap().is_none() {
                 let content = names.clone();
                 payloads.push(config::Payload::CreateFile { path, content });
             }

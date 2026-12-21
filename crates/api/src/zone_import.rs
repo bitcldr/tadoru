@@ -16,6 +16,7 @@
 
 use std::path::Path as FilePath;
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -429,7 +430,7 @@ async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> 
     let listing = tokio::task::spawn_blocking(move || match config.recorded_digests(base) {
         Ok(held) => Ok(Some(held)),
         Err(error) => match config.generations().current() {
-            Ok(current) if current != Some(base) => Ok(None),
+            Ok(current) if current != Some(Revision::new(base)) => Ok(None),
             _ => Err(error),
         },
     });

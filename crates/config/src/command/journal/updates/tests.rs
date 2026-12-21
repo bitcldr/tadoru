@@ -258,7 +258,10 @@ fn marks_at(
     manager: &ConfigManager,
     revision: u64,
 ) -> (Option<crate::generation::ZoneMarks>, bool) {
-    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     let marks = record
         .journals
         .iter()
@@ -283,7 +286,7 @@ fn text_bound(live: &Live) -> u64 {
 /// The room of the set of the running revision, as the writers count it.
 fn running_room(manager: &ConfigManager, live: &Live) -> u64 {
     let record = manager
-        .recorded_generation(live.load().revision)
+        .recorded_generation(Revision::new(live.load().revision))
         .unwrap()
         .unwrap();
     manager.locked_for_tests(|locked| locked.running_set(&record, true).unwrap())
@@ -705,7 +708,7 @@ fn static_zone(manager: &ConfigManager) -> u64 {
         ),
         310,
     );
-    made
+    made.value()
 }
 
 /// A queue of updates that a test gives the manager, which answers each call by the closure of its
@@ -818,13 +821,7 @@ pub(in crate::command) fn missing_in_place(
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager.control.record_in_place(header.id.octets()).unwrap();
@@ -866,7 +863,7 @@ pub(in crate::command) fn restarted_with(
 /// `replay_and_publish` on the running revision, with a publish to `live`.
 fn replay_start(manager: &ConfigManager, live: &Arc<Live>) -> Replayed {
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -962,7 +959,7 @@ fn remade(
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             remake,
             state::FreezeRead::Unread,
         )
@@ -1022,7 +1019,7 @@ fn marked() -> (tempfile::TempDir, [u8; 16]) {
 /// The reading of the start of zone `example-test`, as `decide_remake` runs it.
 fn reading_of(manager: &ConfigManager) -> Result<OneReplay, Stop> {
     let revision = manager.generations.current().unwrap().unwrap();
-    let snapshot = crate::command::tests::served_of(manager, revision);
+    let snapshot = crate::command::tests::served_of(manager, revision.value());
     let served = snapshot
         .zones
         .iter()
@@ -1035,7 +1032,7 @@ fn reading_of(manager: &ConfigManager) -> Result<OneReplay, Stop> {
         &zones,
         &served,
         ZoneRecord::in_generation(&record, &example_test()),
-        revision,
+        revision.value(),
         ReadFor::Start,
     )
 }
@@ -1112,7 +1109,10 @@ fn set_marks(
         .lock_for_tests()
         .execute(
             "UPDATE commands SET generation = ?1 WHERE revision = ?2",
-            (record.to_bytes().unwrap(), i64::try_from(revision).unwrap()),
+            (
+                record.to_bytes().unwrap(),
+                i64::try_from(revision.value()).unwrap(),
+            ),
         )
         .unwrap();
 }
@@ -1487,7 +1487,7 @@ fn started_with_server(
         .with_live(Arc::clone(&live));
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let mut snapshot = manager.snapshot_of(running).unwrap();
+    let mut snapshot = manager.snapshot_of(running.value()).unwrap();
     let raw: settings::raw::Server = toml::from_str(server).unwrap();
     let path = std::path::Path::new(settings::server::FILE);
     snapshot.server = settings::server::Server::validate(raw, path).unwrap();
@@ -1544,7 +1544,13 @@ fn left_staged(
     };
     let staged = manager
         .generations
-        .stage_with_marks(revision.value(), Some(parent), files, Vec::new(), marks)
+        .stage_with_marks(
+            revision,
+            Some(Revision::new(parent)),
+            files,
+            Vec::new(),
+            marks,
+        )
         .unwrap();
     let bytes = staged.generation().to_bytes().unwrap();
     drop(staged);
@@ -1554,7 +1560,10 @@ fn left_staged(
 
 /// The marks that `revision` records.
 fn marks_of(manager: &ConfigManager, revision: u64) -> crate::generation::Marks {
-    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     crate::generation::Marks {
         zones: record.journals,
         unmarked: record.unmarked,
@@ -1984,7 +1993,7 @@ impl Million {
             Journal::open_reading(&zones, &Self::id()).expect("the journal of zone0");
         let record = self
             .manager
-            .recorded_generation(self.live.revision())
+            .recorded_generation(Revision::new(self.live.revision()))
             .expect("the record of the live revision")
             .expect("a record of the live revision");
         let base = record

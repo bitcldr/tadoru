@@ -71,7 +71,7 @@ fn setting_of(error: CommandError) -> String {
 }
 
 fn running(manager: &ConfigManager) -> Option<u64> {
-    manager.generations.current().unwrap()
+    manager.generations.current().unwrap().map(Revision::value)
 }
 
 fn root_node(manager: &ConfigManager) -> Vec<u8> {

@@ -1,6 +1,7 @@
 //! The tests of a change whose revision moves between its check and its landing.
 
 use super::*;
+use tadoru_core::Revision;
 
 /// A route that checked a primary against a revision that another writer moved, so that the
 /// zone is now a learned stub, checks again rather than submitting what it checked. A deletion,
@@ -46,13 +47,13 @@ async fn a_change_that_lands_after_the_check_is_checked_again() {
                 let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
                 assert_eq!(
                     manager.generations().current().unwrap(),
-                    applied["revision"].as_u64()
+                    applied["revision"].as_u64().map(Revision::new)
                 );
             }
             (_, true) => {
                 assert_eq!(status, StatusCode::OK, "{body}: {answer}");
                 let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
-                assert_eq!(applied["revision"], revision + 1, "{body}");
+                assert_eq!(applied["revision"], revision.value() + 1, "{body}");
                 assert!(!stub().unwrap().enabled(), "{body}");
                 let (meta, records) = files_of(&manager, "static-zone");
                 assert!(meta.unwrap().contains("enabled = false"), "{body}");
@@ -82,7 +83,7 @@ async fn if_match_does_not_skip_the_revision_of_the_check() {
         turn_into_a_stub(&manager);
         let revision = manager.generations().current().unwrap().unwrap();
         stale_view(&manager, &before);
-        let newest = crate::entity_tag::tag_of_for_tests(&manager, revision);
+        let newest = crate::entity_tag::tag_of_for_tests(&manager, revision.value());
         let headers = [
             ("content-type", "application/json"),
             ("if-match", newest.as_str()),
@@ -101,7 +102,7 @@ async fn if_match_does_not_skip_the_revision_of_the_check() {
         }
         assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2, "a try again");
         let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(applied["revision"], revision + 1);
+        assert_eq!(applied["revision"], revision.value() + 1);
         assert!(stub_of_static(&manager));
         assert_eq!(files_of(&manager, "static-zone").1, None);
     }

@@ -590,6 +590,7 @@ pub fn key_id(caller: &CallerId, key: &IdempotencyKey) -> state::RecordKey {
 mod tests {
     use super::*;
     use dns_proto::{Name, RData, RecordType, Ttl};
+    use tadoru_core::Revision;
 
     // The known answers come from Python's hashlib, built apart from this code:
     //
@@ -1361,7 +1362,7 @@ mod tests {
                     None,
                     None,
                     "refused",
-                    before.unwrap_or_default(),
+                    before.unwrap_or_default().value(),
                     100,
                 )
                 .expect_err("no refusal row of it");
@@ -1375,13 +1376,13 @@ mod tests {
             for (base, if_changed) in [
                 (running, false),
                 (running, true),
-                (running + 7, false),
-                (running + 7, true),
+                (Revision::new(running.value() + 7), false),
+                (Revision::new(running.value() + 7), true),
             ] {
                 let refused = manager
                     .submit_on(
                         command(&format!("o{at}"), payload.clone()),
-                        base,
+                        base.value(),
                         if_changed,
                         100,
                     )

@@ -70,7 +70,11 @@ fn a_file_under_a_name_the_walk_skips_is_refused_and_nothing_moves() {
         assert_eq!(error.problem, format!("{rule}{TAIL}"), "{path}");
         let row = manager.control.get(&id(&name)).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Failed, "{path}");
-        assert_eq!(manager.generations.current().unwrap(), Some(1), "{path}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(Revision::new(1)),
+            "{path}"
+        );
         assert_eq!(generation_dirs(&manager), before, "{path}");
     }
     let applied = manager

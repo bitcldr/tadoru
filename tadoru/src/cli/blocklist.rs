@@ -219,7 +219,7 @@ pub(super) fn import_after(
                 .generations()
                 .current()
                 .map_err(|error| error.to_string())?
-                .unwrap_or(0),
+                .unwrap_or_default(),
             settings::blocking::FILE
         ));
     }

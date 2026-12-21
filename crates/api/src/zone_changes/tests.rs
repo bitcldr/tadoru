@@ -3,6 +3,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use tadoru_core::Revision;
 use tadoru_core::Role;
 
 use crate::zones::tests::{call, four_zones_as, get};
@@ -52,7 +53,7 @@ async fn a_deleted_zone_is_gone_in_one_revision() {
         let (status, _, body) = call(&router, send("DELETE", &path, &[], "")).await;
         assert_eq!(status, StatusCode::OK, "{zone}: {body}");
         let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(applied["revision"], before + 1, "{zone}");
+        assert_eq!(applied["revision"], before.value() + 1, "{zone}");
         assert!(!ids(&router).await.contains(&zone.to_owned()), "{zone}");
         let (status, _, _) = call(&router, get(&path)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{zone}");
@@ -125,7 +126,7 @@ async fn a_missing_zone_is_a_404_and_a_repeat_answers_once() {
     assert_eq!(first["command"], again["command"]);
     assert_eq!(
         manager.generations().current().unwrap(),
-        first["revision"].as_u64()
+        first["revision"].as_u64().map(Revision::new)
     );
 }
 
@@ -135,7 +136,7 @@ async fn a_missing_zone_is_a_404_and_a_repeat_answers_once() {
 async fn a_stale_revision_is_a_conflict() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let current = manager.generations().current().unwrap().unwrap();
-    let stale = crate::entity_tag::tag_of_for_tests(&manager, current - 1);
+    let stale = crate::entity_tag::tag_of_for_tests(&manager, current.value() - 1);
     let (status, _, body) = call(
         &router,
         send(
@@ -461,7 +462,7 @@ async fn a_created_zone_gets_the_defaults_in_one_revision() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(applied["revision"], before + 1);
+    assert_eq!(applied["revision"], before.value() + 1);
     assert!(ids(&router).await.contains(&String::from("home-arpa")));
     let (status, _, text) = call(&router, get("/api/zones/home-arpa/export")).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -604,7 +605,7 @@ async fn a_repeat_of_a_creation_answers_once_though_the_clock_moved() {
     assert_eq!(first["command"], again["command"]);
     assert_eq!(
         manager.generations().current().unwrap(),
-        first["revision"].as_u64()
+        first["revision"].as_u64().map(Revision::new)
     );
 }
 
@@ -653,7 +654,7 @@ async fn a_static_stub_is_made_with_its_servers() {
     let (status, _, answer) = call(&router, post(body, &[])).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
-    assert_eq!(applied["revision"], before + 1);
+    assert_eq!(applied["revision"], before.value() + 1);
     let (meta, records) = files_of(&manager, "corp-example");
     assert_eq!(
         meta.as_deref(),
@@ -986,7 +987,10 @@ async fn a_learned_stub_is_made_with_its_primaries() {
                        "primaries": ["10.0.0.53", "10.0.0.54:5353"]}"#;
     let (status, _, answer) = call(&router, post(body, &[])).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     let (meta, records) = files_of(&manager, "corp-example");
     assert_eq!(
         meta.as_deref(),
@@ -1130,7 +1134,7 @@ async fn a_request_that_makes_no_stub_is_refused_and_writes_nothing() {
     let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
-        applied["revision"].as_u64()
+        applied["revision"].as_u64().map(Revision::new)
     );
     assert!(files_of(&manager, "corp").0.is_some());
 }
@@ -1432,7 +1436,7 @@ async fn a_patch_of_the_server_writes_its_notify_list() {
         assert_eq!(status, StatusCode::OK, "{body}: {answer}");
         assert_eq!(
             manager.generations().current().unwrap(),
-            Some(before + 1),
+            Some(Revision::new(before.value() + 1)),
             "{body}"
         );
         let (status, _, read) = call(&router, get("/api/server")).await;
@@ -1461,7 +1465,7 @@ async fn a_patch_of_the_server_writes_its_notify_list() {
     let (status, _, answer) = call(&router, server(list)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let held = manager.generations().current().unwrap();
-    assert_eq!(held, Some(before + 1));
+    assert_eq!(held, Some(Revision::new(before.value() + 1)));
     let (status, _, answer) = call(&router, server(list)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(manager.generations().current().unwrap(), held);
@@ -1516,7 +1520,7 @@ async fn a_patch_of_a_zone_writes_its_notify_list() {
         assert_eq!(status, StatusCode::OK, "{body}: {answer}");
         assert_eq!(
             manager.generations().current().unwrap(),
-            Some(before + 1),
+            Some(Revision::new(before.value() + 1)),
             "{body}"
         );
         let file = files_of(&manager, "static-zone").0.unwrap();
@@ -1543,7 +1547,7 @@ async fn a_patch_of_a_zone_writes_its_notify_list() {
     let (status, _, answer) = call(&router, patch("static-zone", list, &[])).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let held = manager.generations().current().unwrap();
-    assert_eq!(held, Some(before + 1));
+    assert_eq!(held, Some(Revision::new(before.value() + 1)));
     let (status, _, answer) = call(&router, patch("static-zone", list, &[])).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(manager.generations().current().unwrap(), held);
@@ -1575,7 +1579,7 @@ async fn a_change_of_zone_toml_lands_in_one_revision() {
     let (status, _, body) = call(&router, patch("static-zone", r#"{"enabled": false}"#, &[])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(applied["revision"], before + 1);
+    assert_eq!(applied["revision"], before.value() + 1);
     assert_eq!(row(&router, "static-zone").await["enabled"], false);
     let (status, _, body) = call(
         &router,
@@ -1605,7 +1609,7 @@ async fn a_change_of_zone_toml_is_refused_where_it_cannot_land() {
     }
     let (status, _, body) = call(&router, patch("static-zone", r#"{"no_such_key": 1}"#, &[])).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let stale = crate::entity_tag::tag_of_for_tests(&manager, before - 1);
+    let stale = crate::entity_tag::tag_of_for_tests(&manager, before.value() - 1);
     let (status, _, body) = call(
         &router,
         patch(
@@ -1697,14 +1701,17 @@ async fn a_static_stub_is_deleted_with_its_files() {
     let (status, _, first) = call(&router, send("DELETE", "/api/zones/lab", &keyed, "")).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     let applied: serde_json::Value = serde_json::from_str(&first).unwrap();
-    assert_eq!(applied["revision"], before + 1);
+    assert_eq!(applied["revision"], before.value() + 1);
     assert!(!holds_stub(&manager));
     assert_eq!(files_of(&manager, "lab"), (None, None));
     let (status, _, again) = call(&router, send("DELETE", "/api/zones/lab", &keyed, "")).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     let again: serde_json::Value = serde_json::from_str(&again).unwrap();
     assert_eq!(again["command"], applied["command"]);
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     let (status, _, gone) = call(&router, send("DELETE", "/api/zones/lab", &[], "")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
     assert!(gone.contains("no zone lab"), "{gone}");
@@ -1725,7 +1732,10 @@ async fn a_learned_stub_is_deleted_with_its_file() {
     let made = manager.generations().current().unwrap().unwrap();
     let (status, _, answer) = call(&router, send("DELETE", "/api/zones/corp", &[], "")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(manager.generations().current().unwrap(), Some(made + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(made.value() + 1))
+    );
     assert_eq!(files_of(&manager, "corp"), (None, None));
     let snapshot = manager.live().unwrap().snapshot();
     assert!(
@@ -2012,7 +2022,7 @@ async fn a_null_of_a_zone_meets_the_guards_of_a_value() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let meta = || {
         let revision = manager.generations().current().unwrap().unwrap();
-        let files = manager.files_of(revision).unwrap();
+        let files = manager.files_of(revision.value()).unwrap();
         String::from_utf8_lossy(&files[&std::path::PathBuf::from("zones/static-zone/zone.toml")].0)
             .into_owned()
     };
@@ -2076,7 +2086,7 @@ async fn a_list_of_objects_for_a_zone_goes_to_its_lists_of_tables_alone() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(before + 1),
+        Some(Revision::new(before.value() + 1)),
         "{answer}"
     );
     let file = files_of(&manager, "static-zone").0.unwrap();
@@ -2087,7 +2097,10 @@ async fn a_list_of_objects_for_a_zone_goes_to_its_lists_of_tables_alone() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {answer}");
         assert!(answer.contains("takes no tables"), "{answer}");
     }
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     assert_eq!(files_of(&manager, "static-zone").0.unwrap(), file);
 }
 
@@ -2373,7 +2386,7 @@ async fn a_change_tries_again_where_the_revision_moved() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2, "a try again");
     let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
-    assert_eq!(applied["revision"], revision + 1);
+    assert_eq!(applied["revision"], revision.value() + 1);
 
     // The zone deleted after the read: the try again finds no zone.
     let (_dir, router, manager) = {
@@ -2413,7 +2426,7 @@ async fn a_change_tries_again_where_the_revision_moved() {
 async fn a_refusal_meets_if_match_first() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let current = manager.generations().current().unwrap().unwrap();
-    let stale = crate::entity_tag::tag_of_for_tests(&manager, current - 1);
+    let stale = crate::entity_tag::tag_of_for_tests(&manager, current.value() - 1);
     let (status, _, body) = call(
         &router,
         send(
@@ -2441,7 +2454,7 @@ async fn a_refusal_meets_if_match_first() {
     // A bare revision, and the running revision with another record, meet the applier under its
     // lock on this path too, with a key and without one. A keyed refusal is recorded, so a
     // retry of its key gets the same answer.
-    let running = crate::entity_tag::tag_of_for_tests(&manager, current);
+    let running = crate::entity_tag::tag_of_for_tests(&manager, current.value());
     let mut other = running.clone().into_bytes();
     let last = other.len() - 2;
     other[last] = if other[last] == b'0' { b'1' } else { b'0' };

@@ -159,7 +159,13 @@ fn a_projection_left_half_done_is_finished_at_startup() {
     // What a crash between the flip and the projection leaves: the config
     // root still holds revision 1's text, and the record still says so,
     // because it is written as each file lands.
-    let previous = std::fs::read(manager.generations.directory(1).join("server.toml")).unwrap();
+    let previous = std::fs::read(
+        manager
+            .generations
+            .directory(Revision::new(1))
+            .join("server.toml"),
+    )
+    .unwrap();
     std::fs::write(root.join("server.toml"), &previous).unwrap();
     let mut written = record(&manager.roots.state.path);
     written.set(Path::new("server.toml"), &previous);

@@ -791,7 +791,7 @@ impl ConfigManager {
         name: &str,
         file: FileReading<'_>,
         frames: &[Summary],
-        running: Option<&(u64, crate::generation::ConfigGeneration)>,
+        running: Option<&(Revision, crate::generation::ConfigGeneration)>,
         waiting: bool,
     ) -> Option<String> {
         let marks = running.and_then(|(_, generation)| {
@@ -807,7 +807,7 @@ impl ConfigManager {
         // running generation, no journal was made under it.
         let anchored = match (ZoneId::new(name), running) {
             (Ok(id), Some((revision, _))) => {
-                match self.chain_of_zone(&id, *revision, marks, listed, header) {
+                match self.chain_of_zone(&id, (*revision).value(), marks, listed, header) {
                     Ok(anchored) => anchored.map(|anchored| (id, anchored)),
                     Err(error) => {
                         return Some(format!(
@@ -884,7 +884,7 @@ impl ConfigManager {
                 }
                 // A marked standing takes its anchor from the mark alone, so the revision does
                 // not count here.
-                let revision = running.map_or(0, |(revision, _)| *revision);
+                let revision = running.map_or(Revision::new(0), |(revision, _)| *revision);
                 // A link out of the journal that the file holds does not count for a zone with no
                 // anchor, so the file's journal stays the current one.
                 let ledger: Vec<_> = recorded(&journals)
@@ -898,7 +898,7 @@ impl ConfigManager {
                     .collect();
                 let chain = chain(
                     name,
-                    revision,
+                    revision.value(),
                     &Standing::Marked(own),
                     &ledger,
                     Some(header),
@@ -1635,9 +1635,11 @@ impl ConfigManager {
             Ok(false) => {}
             Err(error) => return Err(failed(&error)),
         }
-        let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
+        let record = self
+            .recorded_generation(Revision::new(revision))
+            .map_err(|e| failed(&e))?;
         let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
-        let directory = self.generations.directory(revision);
+        let directory = self.generations.directory(Revision::new(revision));
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut out = Held::default();
         for id in held {
@@ -1721,10 +1723,10 @@ impl ConfigManager {
         revision: u64,
     ) -> Result<zone::Zone, String> {
         let record = self
-            .recorded_generation(revision)
+            .recorded_generation(Revision::new(revision))
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("revision {revision} has no record"))?;
-        let directory = self.generations.directory(revision);
+        let directory = self.generations.directory(Revision::new(revision));
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let files = self
             .zone_files_in(&record, id)
@@ -1796,13 +1798,15 @@ impl ConfigManager {
     ) -> Result<(Snapshot, Replayed), CommandError> {
         let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let revision = unserved.revision;
-        let record = self.recorded_generation(revision)?.ok_or_else(|| {
-            CommandError::Invalid(settings::ConfigError::invalid(
-                &self.roots.state.path,
-                "generation",
-                format!("revision {revision} has no record to replay its journals against"),
-            ))
-        })?;
+        let record = self
+            .recorded_generation(Revision::new(revision))?
+            .ok_or_else(|| {
+                CommandError::Invalid(settings::ConfigError::invalid(
+                    &self.roots.state.path,
+                    "generation",
+                    format!("revision {revision} has no record to replay its journals against"),
+                ))
+            })?;
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut replayed = Replayed::default();
         let mut zones_after = Vec::new();
@@ -2407,7 +2411,7 @@ impl ConfigManager {
         id: &ZoneId,
         revision: u64,
     ) -> Result<Option<bool>, CommandError> {
-        let Some(record) = self.recorded_generation(revision)? else {
+        let Some(record) = self.recorded_generation(Revision::new(revision))? else {
             return Ok(None);
         };
         if !record.unmarked.iter().any(|zone| zone == id.as_str()) {
@@ -3204,7 +3208,7 @@ impl ConfigManager {
             ))
         };
         let record = self
-            .recorded_generation(revision)
+            .recorded_generation(Revision::new(revision))
             .map_err(|error| failed(&error))?
             .ok_or_else(|| {
                 UpdateFailed::failed(format!(
@@ -3761,7 +3765,7 @@ impl ConfigManager {
         if !matches!(writing.recorded(&self.control), Ok(false)) {
             return Ok(());
         }
-        let Ok(Some(record)) = self.recorded_generation(revision) else {
+        let Ok(Some(record)) = self.recorded_generation(Revision::new(revision)) else {
             return Ok(());
         };
         let marks = record
@@ -3918,7 +3922,7 @@ impl ConfigManager {
             ))
         };
         let record = self
-            .recorded_generation(revision)
+            .recorded_generation(Revision::new(revision))
             .map_err(|error| failed(&error))?
             .ok_or_else(|| failed(&"no record"))?;
         let marks = record

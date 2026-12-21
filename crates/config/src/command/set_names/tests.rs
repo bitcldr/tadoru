@@ -348,7 +348,7 @@ fn a_refused_rename_by_hand_holds_up_no_other() {
     assert!(passed.refused[0].1.contains("NOTES.md"), "{passed:?}");
     assert_eq!(passed.applied.len(), 2, "{passed:?}");
     let revision = manager.generations.current().unwrap().unwrap();
-    let files = manager.files_of(revision).unwrap();
+    let files = manager.files_of(revision.value()).unwrap();
     for (path, held) in [
         ("README.md", true),
         ("readme.md", false),
@@ -388,7 +388,10 @@ fn a_hand_edit_with_a_new_name_outside_ascii_is_refused() {
             passed.refused.iter().any(|(_, why)| why.contains(OUTSIDE)),
             "{at_start}: {passed:?}"
         );
-        assert_eq!(manager.generations.current().unwrap(), Some(1));
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(Revision::new(1))
+        );
     }
     std::fs::remove_file(manager.roots.config.path.join("ſ.md")).unwrap();
     std::fs::write(manager.roots.config.path.join("t.md"), "# a note\n").unwrap();
@@ -428,9 +431,18 @@ fn a_generation_whose_two_names_land_on_one_file_fails_its_check() {
     let pair = Payload::Batch(vec![create("s.md"), create("ſ.md")]);
     let revision = lands(&manager, "pair", pair);
     crate::older_build_for_tests(&manager, false);
-    let generation = manager.recorded_generation(revision).unwrap().unwrap();
+    let generation = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     manager.generations.verify(&generation).unwrap();
-    std::fs::remove_file(manager.generations.directory(revision).join("ſ.md")).unwrap();
+    std::fs::remove_file(
+        manager
+            .generations
+            .directory(Revision::new(revision))
+            .join("ſ.md"),
+    )
+    .unwrap();
     let error = manager.generations.verify(&generation).unwrap_err();
     assert!(
         error

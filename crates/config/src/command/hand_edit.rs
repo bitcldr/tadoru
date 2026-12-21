@@ -16,6 +16,7 @@ use super::{CommandError, ConfigManager, Payload};
 use crate::command::journal::updates::ReadFor;
 use crate::generation::{ConfigGeneration, FileSet};
 use settings::error::ConfigError;
+use tadoru_core::Revision;
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
@@ -53,7 +54,7 @@ impl ConfigManager {
     pub(super) fn check_frozen(
         &self,
         payload: &Payload,
-        current: Option<u64>,
+        current: Option<Revision>,
         files: &FileSet,
     ) -> Result<(), CommandError> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -65,7 +66,7 @@ impl ConfigManager {
         };
         let parent = self.recorded_generation(current).ok().flatten();
         if let Payload::Rollback { .. } = payload {
-            return self.check_rollback(parent.as_ref(), current, files);
+            return self.check_rollback(parent.as_ref(), current.value(), files);
         }
         let mut edited = Vec::new();
         edited_paths(payload, &mut edited);
@@ -177,13 +178,13 @@ impl ConfigManager {
     pub fn check_zone_edit_on(&self, payload: &Payload, base: u64) -> Result<(), CommandError> {
         let applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        if current != Some(base) {
+        if current != Some(Revision::new(base)) {
             return Err(CommandError::Moved { base });
         }
         let mut files = self.files_of(base)?;
         super::apply_payload(payload, &mut files, &self.roots)?;
         self.check_frozen(payload, current, &files)?;
-        let parent = self.recorded_generation(base)?;
+        let parent = self.recorded_generation(Revision::new(base))?;
         applying
             .locked()
             .check_hand_edit(payload, parent.as_ref(), &files)
@@ -199,7 +200,7 @@ impl ConfigManager {
     pub(super) fn check_frozen_touched(
         &self,
         payload: &Payload,
-        current: Option<u64>,
+        current: Option<Revision>,
     ) -> Result<(), CommandError> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
@@ -215,7 +216,7 @@ impl ConfigManager {
         if let Payload::Rollback { .. } = payload {
             return match parent {
                 Some(_) => Ok(()),
-                None => self.check_rollback(None, current, &FileSet::new()),
+                None => self.check_rollback(None, current.value(), &FileSet::new()),
             };
         }
         let mut edited = Vec::new();
@@ -379,7 +380,7 @@ impl ConfigManager {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        match self.file_of(parent.revision, &meta) {
+        match self.file_of(parent.revision.value(), &meta) {
             Ok(Some(bytes)) => kind_of_meta(&bytes),
             Ok(None) => Running::Primary,
             Err(error) => Running::Unread(error.to_string()),
@@ -393,7 +394,7 @@ impl ConfigManager {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
+        let Ok(Some(bytes)) = self.file_of(parent.revision.value(), &meta) else {
             return false;
         };
         std::str::from_utf8(&bytes)
@@ -411,7 +412,7 @@ impl ConfigManager {
         let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
+        let Ok(Some(bytes)) = self.file_of(parent.revision.value(), &meta) else {
             return false;
         };
         says_local_root(&bytes)
@@ -602,7 +603,7 @@ impl ConfigManager {
                      tadoru zone thaw {id}, then roll back"
                 )
             };
-            let generation = self.generations.directory(current);
+            let generation = self.generations.directory(Revision::new(current));
             let running = generation.join(crate::ZONES_DIR);
             let unlisted = |error: ConfigError| {
                 CommandError::Invalid(ConfigError::invalid(
@@ -1156,7 +1157,7 @@ impl ConfigManager {
                 _ => None,
             };
             let anchored = self
-                .chain_of_zone(id, parent.revision, marks, true, header)
+                .chain_of_zone(id, parent.revision.value(), marks, true, header)
                 .map_err(CommandError::from)?;
             if anchored.is_none() {
                 return Ok(Changes::Unbound);
@@ -1609,7 +1610,9 @@ mod held_tests {
         let (dir, manager, _id) = with_a_zone();
         let current = manager.generations.current().unwrap().unwrap();
         let none = crate::generation::FileSet::new();
-        manager.check_rollback(None, current, &none).unwrap();
+        manager
+            .check_rollback(None, current.value(), &none)
+            .unwrap();
 
         let zones = manager.generations.directory(current).join("zones");
         let empty = dir.path().join("empty");
@@ -1617,7 +1620,7 @@ mod held_tests {
         std::fs::rename(&zones, dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(&empty, &zones).unwrap();
         let error = manager
-            .check_rollback(None, current, &none)
+            .check_rollback(None, current.value(), &none)
             .expect_err("a link hid the zones")
             .to_string();
         assert!(error.contains("symbolic link"), "{error}");

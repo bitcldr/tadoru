@@ -434,7 +434,7 @@ impl ConfigManager {
                 published.revision
             )));
         }
-        let record = match self.recorded_generation(revision) {
+        let record = match self.recorded_generation(Revision::new(revision)) {
             Ok(Some(record)) => record,
             Ok(None) => {
                 return Err(again(format!(

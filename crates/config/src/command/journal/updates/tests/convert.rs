@@ -61,7 +61,7 @@ pub(super) fn primary() -> Target {
 /// files that the running revision records for it, as the route sends it.
 pub(super) fn convert_of(manager: &ConfigManager, target: Target, to: Option<&str>) -> Payload {
     let record = manager
-        .recorded_generation(running(manager))
+        .recorded_generation(Revision::new(running(manager)))
         .unwrap()
         .unwrap();
     let files = record

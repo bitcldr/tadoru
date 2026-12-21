@@ -183,7 +183,7 @@ impl ConfigManager {
                 ));
             }
         }
-        let files = self.current_files(Some(revision))?;
+        let files = self.current_files(Some(Revision::new(revision)))?;
         let root = &self.roots.config.path;
         let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
@@ -200,7 +200,7 @@ impl ConfigManager {
                 other => refused(self, zone, &other.to_string()),
             })?;
         let record = self
-            .recorded_generation(revision)?
+            .recorded_generation(Revision::new(revision))?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let reading = self
@@ -754,7 +754,7 @@ impl crate::command::Locked<'_> {
                 "its journal does not end in the freeze that the thaw follows",
             ));
         }
-        let held = self.current_files(current)?;
+        let held = self.current_files(current.map(Revision::new))?;
         let root = &self.roots.config.path;
         let at_freeze = settings::zones::one(
             root,
@@ -853,7 +853,7 @@ impl crate::command::Locked<'_> {
                     Head::At {
                         place,
                         history,
-                        revision: generation.revision,
+                        revision: generation.revision.value(),
                         header_base,
                     },
                 );
@@ -1031,7 +1031,7 @@ impl ConfigManager {
             return Ok(None);
         };
         Ok(self
-            .unheld_thaws(revision, &record)
+            .unheld_thaws(revision.value(), &record)
             .into_iter()
             .next()
             .map(|(zone, thaw, _)| {
@@ -1067,7 +1067,7 @@ impl StoppedHandle<'_> {
         revision: u64,
         here: &ConfigManager,
     ) -> Result<Vec<(zone::ZoneId, Option<u64>)>, CommandError> {
-        let Some(record) = self.manager.recorded_generation(revision)? else {
+        let Some(record) = self.manager.recorded_generation(Revision::new(revision))? else {
             return Ok(Vec::new());
         };
         Ok(self
@@ -1260,7 +1260,7 @@ impl ConfigManager {
         let Some(record) = self.recorded_generation(revision)? else {
             return Ok(false);
         };
-        let unheld = self.unheld_thaws(revision, &record);
+        let unheld = self.unheld_thaws(revision.value(), &record);
         Ok(!unheld.is_empty() && unheld.iter().all(|(zone, _, _)| !self.journal_here(zone)))
     }
 

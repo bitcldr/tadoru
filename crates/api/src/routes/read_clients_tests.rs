@@ -2,6 +2,7 @@
 //! damaged file, and who may read it.
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -95,7 +96,7 @@ fn read(method: &str, headers: &[(&str, &str)], local: bool) -> Request<Body> {
 const TEXT: (&str, &str) = ("accept", "text/plain");
 
 fn running(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) {
@@ -135,7 +136,7 @@ fn house(manager: &config::ConfigManager) {
 fn running_copy(manager: &config::ConfigManager) -> PathBuf {
     let copy = manager
         .generations()
-        .directory(running(manager))
+        .directory(Revision::new(running(manager)))
         .join("clients.toml");
     let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]
@@ -412,7 +413,9 @@ async fn a_generation_that_is_gone_fails_both_clients_answers() {
     if manager.file_of(running(&manager), &path).unwrap().is_some() {
         submit(&manager, "gone", config::Payload::DeleteFile { path });
     }
-    let directory = manager.generations().directory(running(&manager));
+    let directory = manager
+        .generations()
+        .directory(Revision::new(running(&manager)));
     let mut permissions = std::fs::metadata(&directory).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);

@@ -8,6 +8,7 @@ use super::copies::*;
 use super::copy_steps::one_zone;
 use super::*;
 use crate::command::copies::{CheckDone, CopyExpired, CopyLoaded, CopyTransfer, STOP_EXPIRED};
+use tadoru_core::Revision;
 use zone_store::secondary_copies::{Checked, checked_path, damaged_path, path};
 
 /// Stop the server of `manager`, and start it again over `dir` at `now`.
@@ -950,7 +951,7 @@ fn a_refused_target_leaves_out_the_copy_that_serves_it() {
 fn stored_meta(manager: &ConfigManager, revision: u64) -> std::path::PathBuf {
     manager
         .generations
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("zones/copy-test/zone.toml")
 }
 

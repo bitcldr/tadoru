@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tadoru_core::Revision;
 
 use tadoru_core::CommandState;
 
@@ -99,7 +100,10 @@ fn a_refused_change_is_judged_again_on_request() {
             revision: 5
         }
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(5));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(5))
+    );
     let rows = history(&manager);
     assert_eq!(
         rows[..3],

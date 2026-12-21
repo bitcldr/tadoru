@@ -1,5 +1,6 @@
 //! The tests of the encrypted primaries of a member that drive a manager.
 
+use tadoru_core::Revision;
 use tadoru_core::zone_folder::DIR;
 
 use settings::zones::META;
@@ -59,7 +60,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         .unwrap();
     let stored = manager
         .generations()
-        .directory(applied.revision)
+        .directory(Revision::new(applied.revision))
         .join(meta("shop"));
     let mode = std::fs::metadata(&stored).unwrap().permissions();
     let writable = std::os::unix::fs::PermissionsExt::from_mode(0o600);
@@ -85,7 +86,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         panic!("one refusal: {:?}", done.refused);
     };
     at_the_member(said.clone());
-    assert_eq!(current(&manager), Some(applied.revision));
+    assert_eq!(current(&manager), Some(Revision::new(applied.revision)));
     // The root fixed by hand: a start takes it in its pass, and the revision runs.
     by_hand(&format!("# plain again\n{plain}"));
     drop(manager);
@@ -95,6 +96,6 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         .unwrap();
     assert!(done.refused.is_empty(), "{:?}", done.refused);
     let running = current(&manager).unwrap();
-    assert!(running > applied.revision);
-    assert!(manager.snapshot_of(running).is_ok());
+    assert!(running > Revision::new(applied.revision));
+    assert!(manager.snapshot_of(running.value()).is_ok());
 }

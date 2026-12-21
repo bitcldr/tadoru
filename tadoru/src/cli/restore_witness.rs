@@ -171,8 +171,13 @@ fn put_back_revision(
         .map_err(|error| refused(error.to_string()))?
         .ok_or_else(|| refused(String::from("it names no active configuration")))?;
     let rows = |apex: &dns_proto::Name<'_>| preflight.witnessed(apex);
-    config::snapshot_in(&generations.directory(revision), roots, revision, &rows)
-        .map_err(|error| refused(error.to_string()))
+    config::snapshot_in(
+        &generations.directory(revision),
+        roots,
+        revision.value(),
+        &rows,
+    )
+    .map_err(|error| refused(error.to_string()))
 }
 
 /// The roots of a manager over the scratch copy of the ledger of the dry run, which reads the
@@ -839,5 +844,5 @@ fn no_manager() -> bool {
 /// The directory of the revision that `staged` puts back, as the restore stages it.
 pub(super) fn restored_directory(staged: &state::backup::Staged) -> PathBuf {
     config::Generations::new(&staged.directory.path().join("state"))
-        .directory(staged.manifest.revision.value())
+        .directory(staged.manifest.revision)
 }

@@ -389,9 +389,11 @@ impl ConfigManager {
         unserved: settings::Unserved,
         served: zone::Zone,
     ) -> Result<Read, JournalCommandError> {
-        let record = self.recorded_generation(revision)?.ok_or_else(|| {
-            JournalCommandError::Refused(format!("revision {revision} has no record"))
-        })?;
+        let record = self
+            .recorded_generation(Revision::new(revision))?
+            .ok_or_else(|| {
+                JournalCommandError::Refused(format!("revision {revision} has no record"))
+            })?;
         let marks = record
             .journals
             .iter()
@@ -541,9 +543,11 @@ impl ConfigManager {
         after: zone::Zone,
         work: Work,
     ) -> Result<(), JournalCommandError> {
-        let record = self.recorded_generation(read.revision)?.ok_or_else(|| {
-            JournalCommandError::Refused(format!("revision {} has no record", read.revision))
-        })?;
+        let record = self
+            .recorded_generation(Revision::new(read.revision))?
+            .ok_or_else(|| {
+                JournalCommandError::Refused(format!("revision {} has no record", read.revision))
+            })?;
         let id = after.id().clone();
         let mut replays = vec![after];
         let mut stops: Vec<(zone::ZoneId, std::sync::Arc<str>)> = Vec::new();

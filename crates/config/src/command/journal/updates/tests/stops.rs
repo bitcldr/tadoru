@@ -168,13 +168,7 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
             let zones = dir.path().join("state").join(crate::ZONES_DIR);
             manager
                 .control
-                .record_journal(
-                    header.id.octets(),
-                    "example-test",
-                    0,
-                    [0; 32],
-                    Revision::new(revision),
-                )
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
                 .unwrap();
             drop(Journal::create(&zones, &header).unwrap());
             manager.control.record_in_place(header.id.octets()).unwrap();
@@ -912,12 +906,12 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
                 let later = new_id().octets();
                 manager
                     .control
-                    .record_journal(later, "example-test", 0, [0; 32], Revision::new(revision))
+                    .record_journal(later, "example-test", 0, [0; 32], revision)
                     .unwrap();
                 let other = new_id().octets();
                 manager
                     .control
-                    .record_journal(other, "other-zone", 0, [0; 32], Revision::new(revision))
+                    .record_journal(other, "other-zone", 0, [0; 32], revision)
                     .unwrap();
                 manager.control.record_in_place(other).unwrap();
             }

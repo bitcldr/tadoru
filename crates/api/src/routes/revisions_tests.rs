@@ -26,7 +26,7 @@ async fn a_rollback_restores_an_older_revision() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 3, "a rollback moved a number backwards");
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(!text.contains("max_retries = 7"), "{text}");
@@ -67,7 +67,10 @@ async fn the_history_holds_a_refused_adoption_and_the_one_after_it() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let (_dir, state, manager, _, _writer) =
         crate::testing::served_holding(tadoru_core::Role::Admin, hold);
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
     let router = crate::testing::router(state, crate::Door::Socket);
 
     let (status, body) = call(&router, get("/api/revisions")).await;
@@ -829,13 +832,19 @@ async fn an_operator_can_roll_back_and_a_viewer_cannot() {
     };
     let (allowed, body) = call(&router, back()).await;
     assert_eq!(allowed, StatusCode::OK, "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
 
     let (_dir, state, manager, _) = crate::testing::served_as(Role::Viewer);
     let router = crate::testing::router(state, crate::Door::Socket);
     let (refused, body) = call(&router, back()).await;
     assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// Each row of the history writes its revision and its time as plain JSON numbers, in the text of

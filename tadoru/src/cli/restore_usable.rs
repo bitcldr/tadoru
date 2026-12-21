@@ -392,7 +392,7 @@ fn staged_record(staged_state: &Path) -> Result<config::ConfigGeneration, String
     let control =
         state::ControlStore::open(staged_state).map_err(|error| unread(error.to_string()))?;
     let recorded = control
-        .by_revision(tadoru_core::Revision::new(revision))
+        .by_revision(revision)
         .map_err(|error| unread(error.to_string()))?
         .and_then(|row| row.generation);
     let Some(bytes) = recorded else {

@@ -497,7 +497,7 @@ fn generation(manager: &ConfigManager, way: &str, path: &str) {
         "submit" => drop(manager.submit(note(), 130).unwrap()),
         "submit_on" => {
             let base = manager.generations.current().unwrap().unwrap();
-            drop(manager.submit_on(note(), base, false, 130).unwrap());
+            drop(manager.submit_on(note(), base.value(), false, 130).unwrap());
         }
         "submit_if_changed" => drop(manager.submit_if_changed(note(), 130).unwrap()),
         "apply_all" => {

@@ -2,6 +2,7 @@
 //! read it.
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -76,7 +77,7 @@ fn read(method: &str, headers: &[(&str, &str)], local: bool) -> Request<Body> {
 const TEXT: (&str, &str) = ("accept", "text/plain");
 
 fn running(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) {
@@ -247,7 +248,7 @@ async fn a_damaged_blocking_file_fails_the_text_and_not_the_json() {
 
     let copy = manager
         .generations()
-        .directory(running(&manager))
+        .directory(Revision::new(running(&manager)))
         .join("blocking.toml");
     let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]

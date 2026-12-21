@@ -324,12 +324,18 @@ mod tests {
             )
             .unwrap();
         drop(ledger);
-        assert!(state.config.zones().viewed_identity(revision).is_none());
+        assert!(
+            state
+                .config
+                .zones()
+                .viewed_identity(revision.value())
+                .is_none()
+        );
         for json in [false, true] {
             // The note of the last revision that did not read, so each form logs its line.
             UNTAGGED.store(0, Ordering::Relaxed);
             let (kept, guard) = crate::testing::capture_as(json);
-            assert_eq!(tag_of(&state, revision).await, None);
+            assert_eq!(tag_of(&state, revision.value()).await, None);
             drop(guard);
             let said = kept.text();
             assert!(
@@ -622,7 +628,7 @@ mod tests {
 
         let (_dir, router, manager) = four_zones_as(tadoru_core::Role::Admin);
         let current = manager.generations().current().unwrap().unwrap();
-        let stale = tag_of_for_tests(&manager, current - 1);
+        let stale = tag_of_for_tests(&manager, current.value() - 1);
         let master = "$TTL 300\n@ IN SOA ns admin ( 8 3600 600 604800 300 )\n@ IN NS ns\n\
                       ns IN A 192.0.2.1\n";
         let json = "application/json";
@@ -667,7 +673,7 @@ mod tests {
                 .body(axum::body::Body::from(body.to_owned()))
                 .unwrap()
         };
-        let running = tag_of_for_tests(&manager, current);
+        let running = tag_of_for_tests(&manager, current.value());
         let words = "an If-Match that is an empty list, which matches no revision";
         let stale_words = format!("If-Match {stale}");
         let forms = [
@@ -684,7 +690,7 @@ mod tests {
             assert_eq!(status, StatusCode::CONFLICT, "{at}: {answer}");
             let expected = without_sent(&answer, &stale_words);
             assert_eq!(expected["type"], "/problems/stale-revision", "{at}");
-            assert_eq!(expected["current_revision"], current, "{at}");
+            assert_eq!(expected["current_revision"], current.value(), "{at}");
             let (status, _, answer) = call(&router, send(route, &[""], None)).await;
             assert_eq!(status, StatusCode::CONFLICT, "{at}: {answer}");
             assert_eq!(without_sent(&answer, words), expected, "{at}");

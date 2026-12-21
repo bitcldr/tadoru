@@ -446,7 +446,7 @@ impl Server {
 
     /// The revision in force.
     pub(super) fn revision(&self) -> u64 {
-        self.manager().generations.current().unwrap().unwrap()
+        (self.manager().generations.current().unwrap().unwrap()).value()
     }
 
     /// The `zone.toml` of zone `id` in the revision in force, or `None`.
@@ -508,7 +508,7 @@ pub(super) fn start(
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

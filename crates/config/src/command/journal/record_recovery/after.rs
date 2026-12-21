@@ -3,6 +3,7 @@
 
 use state::JournalPlace;
 use tadoru_core::CommandId;
+use tadoru_core::Revision;
 
 use super::super::record_answer;
 use super::super::updates::{Head, Replayed};
@@ -107,7 +108,7 @@ impl crate::command::Locked<'_> {
             return stopped;
         }
         let now = self.wall_now();
-        let running = match self.recorded_generation(revision) {
+        let running = match self.recorded_generation(Revision::new(revision)) {
             Ok(Some(record)) => Some((revision, record)),
             Ok(None) | Err(_) => None,
         };

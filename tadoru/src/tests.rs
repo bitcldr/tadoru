@@ -3,6 +3,7 @@
 use super::*;
 use crate::host_name::host_name;
 use front::certificates;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// The start logs a damaged anchor file by its line alone, in each form of the log.
@@ -859,7 +860,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
     let landed = writer.join().unwrap().expect("the held change landed");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(landed.revision)
+        Some(Revision::new(landed.revision))
     );
     let refused = manager
         .submit(command("after", "# after\n"), 200)
@@ -3668,7 +3669,7 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
             .unwrap();
         let staged = manager
             .generations()
-            .stage(2, Some(1), &files, Vec::new())
+            .stage(Revision::new(2), Some(Revision::new(1)), &files, Vec::new())
             .unwrap();
         control
             .stage(&id, &staged.generation().to_bytes().unwrap())
@@ -3687,7 +3688,10 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
                 std::slice::from_ref(&id),
                 "{recovered:?}"
             );
-            assert_eq!(manager.generations().current().unwrap(), Some(2));
+            assert_eq!(
+                manager.generations().current().unwrap(),
+                Some(Revision::new(2))
+            );
             assert_eq!(row.state, tadoru_core::CommandState::Activated);
             continue;
         }
@@ -3706,7 +3710,10 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
         );
         assert_eq!(row.state, tadoru_core::CommandState::Failed);
         assert_eq!(row.problem.as_ref(), Some(problem));
-        assert_eq!(manager.generations().current().unwrap(), Some(1));
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(Revision::new(1))
+        );
     }
 }
 

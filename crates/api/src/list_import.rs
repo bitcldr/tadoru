@@ -416,7 +416,7 @@ fn running_text(manager: &config::ConfigManager, base: u64) -> Result<String, Un
             .map_err(|_| Unplanned::Broken(String::from("the file is not UTF-8"))),
         Ok(None) => Ok(String::new()),
         Err(error) => match manager.generations().current() {
-            Ok(current) if current != Some(base) => Err(Unplanned::Moved),
+            Ok(current) if current != Some(Revision::new(base)) => Err(Unplanned::Moved),
             _ => Err(Unplanned::Broken(error.logged().to_string())),
         },
     }

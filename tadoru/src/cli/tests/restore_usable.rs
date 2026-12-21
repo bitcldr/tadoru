@@ -484,7 +484,7 @@ fn a_restore_with_yes_puts_the_local_root_back() {
     crate::cli::restore::restore(&roots, &archive, None, true, "0.1.0").expect("the restore");
     let manager = ConfigManager::open(&roots).unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
-    let restored = manager.snapshot_of(revision).unwrap();
+    let restored = manager.snapshot_of(revision.value()).unwrap();
     assert_eq!(
         restored.local_root.as_ref().map(|root| root.id().as_str()),
         Some("root"),
@@ -498,7 +498,10 @@ fn a_restore_with_yes_puts_the_local_root_back() {
         .find(|row| row.id.as_str().starts_with("restore:"))
         .expect("the command of the restore");
     assert_eq!(recorded.state, tadoru_core::CommandState::Activated);
-    assert_eq!(recorded.revision.map(|at| at.value()), Some(revision));
+    assert_eq!(
+        recorded.revision.map(|at| at.value()),
+        Some(revision.value())
+    );
     assert_eq!(
         std::fs::read_to_string(place.join("zone.toml"))
             .ok()

@@ -89,7 +89,7 @@ fn patch(headers: &[(&str, &str)], body: &str, local: bool) -> Request<Body> {
 }
 
 pub(super) fn running(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The text of `blocking.toml` in the running generation, or `None` where it holds none.

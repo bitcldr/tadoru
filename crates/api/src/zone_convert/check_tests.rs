@@ -244,9 +244,9 @@ async fn a_failed_read_of_the_revision_keeps_the_refusal() {
     };
     for (judged, again) in [
         (Err(String::from("the pointer does not read")), false),
-        (Ok(Some(7)), false),
+        (Ok(Some(tadoru_core::Revision::new(7))), false),
         (Ok(None), false),
-        (Ok(Some(8)), true),
+        (Ok(Some(tadoru_core::Revision::new(8))), true),
     ] {
         let judged = super::Judged { base: 7, judged };
         let step =

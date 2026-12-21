@@ -7,6 +7,7 @@
 //! (`zone::journal::Outline::state`).
 
 use state::Outcome;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
@@ -287,7 +288,7 @@ impl ConfigManager {
             })?;
         // The journal as the next start reads it, its order and the serial of a freeze included.
         let record = self
-            .recorded_generation(revision)?
+            .recorded_generation(Revision::new(revision))?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let reading = self
@@ -599,7 +600,7 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         revision: u64,
     ) -> Result<zone::Zone, CommandError> {
-        let files = self.current_files(Some(revision))?;
+        let files = self.current_files(Some(Revision::new(revision)))?;
         let root = &self.roots.config.path;
         let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
@@ -633,7 +634,7 @@ impl ConfigManager {
         }
         let reading = self.journal_outline(zone)?;
         let record = self
-            .recorded_generation(revision)?
+            .recorded_generation(Revision::new(revision))?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
         self.changes_in(zone, &record, &reading)
     }
@@ -654,7 +655,7 @@ impl ConfigManager {
             .find(|marks| marks.zone == zone.as_str());
         let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
         let anchored = self
-            .chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
+            .chain_of_zone(zone, revision.value(), marks, listed, Some(&reading.header))
             .map_err(CommandError::from)?;
         let base = super::checkpoint::base_of(
             anchored.as_ref().map(|(chain, _)| chain),
@@ -942,7 +943,7 @@ impl<'m> Waiting<'m> {
         Self {
             manager,
             files,
-            directory: manager.generations.directory(revision),
+            directory: manager.generations.directory(Revision::new(revision)),
             held: std::collections::HashMap::new(),
             sources: None,
             new: std::collections::BTreeMap::new(),

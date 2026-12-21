@@ -3,6 +3,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use tadoru_core::Revision;
 use tadoru_core::Role;
 
 use crate::zones::tests::{call, four_zones_as};
@@ -32,7 +33,7 @@ fn file_of(manager: &config::ConfigManager, id: &str, name: &str) -> Option<Stri
     let revision = manager.generations().current().unwrap().unwrap();
     let path = std::path::PathBuf::from(format!("zones/{id}/{name}"));
     manager
-        .files_of(revision)
+        .files_of(revision.value())
         .unwrap()
         .get(&path)
         .map(|(bytes, _)| String::from_utf8(bytes.clone()).unwrap())
@@ -57,7 +58,7 @@ async fn an_import_with_a_name_makes_the_zone() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(applied["revision"], before + 1);
+    assert_eq!(applied["revision"], before.value() + 1);
     assert_eq!(
         file_of(&manager, "new-zone", "zone.toml").as_deref(),
         Some("name = \"new.test\"\nkind = \"primary\"\n")
@@ -294,7 +295,10 @@ async fn an_import_with_no_name_replaces_the_records() {
     let whole = text("split.test", 8, "host IN A 192.0.2.9\n");
     let (status, _, body) = call(&router, put("split-zone", "", &[], whole.clone())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     assert_eq!(
         file_of(&manager, "split-zone", "records.zone"),
         Some(whole.clone())
@@ -304,7 +308,10 @@ async fn an_import_with_no_name_replaces_the_records() {
     let rows = manager.audit(0, 1000).unwrap().len();
     let (status, _, body) = call(&router, put("split-zone", "", &[], whole)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     assert_eq!(manager.audit(0, 1000).unwrap().len(), rows, "no row");
 
     let (status, _, body) =
@@ -369,7 +376,7 @@ async fn an_import_keeps_the_rules_of_a_revision() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("freeze the zone first"), "{body}");
-    let stale = format!("\"{}\"", before - 1);
+    let stale = format!("\"{}\"", before.value() - 1);
     let (status, _, body) = call(
         &router,
         put(
@@ -642,7 +649,7 @@ async fn the_socket_proves_an_operator() {
 /// The tag of the running revision of `manager`, as a read gives it.
 fn tag(manager: &config::ConfigManager) -> String {
     let revision = manager.generations().current().unwrap().unwrap();
-    crate::entity_tag::tag_of_for_tests(manager, revision)
+    crate::entity_tag::tag_of_for_tests(manager, revision.value())
 }
 
 /// How many times the route read a text as the records of zone `id`, in this test binary.
@@ -745,7 +752,7 @@ async fn the_same_text_with_a_key_is_a_revision_of_its_own() {
     let (status, _, body) = call(&router, put("static-zone", "", &key, same.clone())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let landed = applied(&body);
-    assert_eq!(landed.0, before + 1);
+    assert_eq!(landed.0, before.value() + 1);
     assert_eq!(
         file_of(&manager, "static-zone", "records.zone"),
         Some(same.clone())
@@ -753,7 +760,10 @@ async fn the_same_text_with_a_key_is_a_revision_of_its_own() {
     let (status, _, body) = call(&router, put("static-zone", "", &key, same)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(applied(&body), landed);
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
 }
 
 /// The id of a stub zone: a make is a 409 and a replace a 404 that names the stub.
@@ -918,7 +928,7 @@ async fn a_pruned_generation_is_a_revision_that_moved() {
     }
     assert!(!manager.generations().directory(base).exists(), "pruned");
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
-    let listed = super::listed(&state, base, deadline).await;
+    let listed = super::listed(&state, base.value(), deadline).await;
     assert!(
         matches!(listed, super::Listed::Held(_) | super::Listed::Moved),
         "{listed:?}"

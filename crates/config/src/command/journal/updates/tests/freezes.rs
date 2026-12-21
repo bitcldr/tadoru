@@ -308,7 +308,7 @@ fn a_triggered_checkpoint_of_a_frozen_zone_is_refused() {
             tried.generation(),
             &example_test(),
             400,
-            current,
+            current.map(Revision::value),
             crate::command::zone_files::checkpoint::Asked::Trigger,
         )
         .expect_err("a trigger takes no frozen zone");
@@ -341,7 +341,7 @@ fn a_listed_zone_is_read_for_its_freeze() {
         generation_of_files(&manager, "note", note(), 250);
         drop(lost);
         let running = manager.generations.current().unwrap().unwrap();
-        assert!(marks_at(&manager, running).1, "the zone is listed");
+        assert!(marks_at(&manager, running.value()).1, "the zone is listed");
         drop(manager);
         let (_manager, live, replayed) = restarted(&dir);
         (example_served(&live), replayed)
@@ -795,7 +795,7 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
         .unwrap();
     let revision = manager.generations.current().unwrap();
     let meta = zone_file("static-test", "zone.toml");
-    let before = manager.files_of(revision.unwrap()).unwrap()[&meta].clone();
+    let before = manager.files_of(revision.unwrap().value()).unwrap()[&meta].clone();
     let unset = |setting: &str| Payload::Unset {
         path: meta.clone(),
         setting: setting.into(),
@@ -818,7 +818,7 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
         assert!(matches!(error, CommandError::Frozen(_)), "{name}: {error}");
         assert_eq!(manager.generations.current().unwrap(), revision, "{name}");
     }
-    let after = manager.files_of(revision.unwrap()).unwrap()[&meta].clone();
+    let after = manager.files_of(revision.unwrap().value()).unwrap()[&meta].clone();
     assert_eq!(after, before);
 }
 
@@ -972,7 +972,9 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
     generation(
         &manager,
         "back-note",
-        Payload::Rollback { to: edited - 1 },
+        Payload::Rollback {
+            to: edited.value() - 1,
+        },
         330,
     );
 
@@ -980,7 +982,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
     // files that run, so a rollback over a frozen zone is refused.
     let running = manager.generations.current().unwrap().unwrap();
     let mut broken = manager.recorded_generation(running).unwrap().unwrap();
-    broken.revision = 99;
+    broken.revision = Revision::new(99);
     manager.control.stage_again_for_tests(
         &crate::command::tests::id("back-note"),
         &broken.to_bytes().unwrap(),
@@ -1003,7 +1005,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
             "UPDATE commands SET generation = ?1 WHERE revision = ?2",
             (
                 b"not a generation".to_vec(),
-                i64::try_from(running).unwrap(),
+                i64::try_from(running.value()).unwrap(),
             ),
         )
         .unwrap();
@@ -1047,7 +1049,9 @@ fn a_rollback_leaves_a_frozen_zone_frozen() {
     generation(
         &manager,
         "back-note",
-        Payload::Rollback { to: edited - 1 },
+        Payload::Rollback {
+            to: edited.value() - 1,
+        },
         330,
     );
     let passed = manager.generations.current().unwrap().unwrap();
@@ -1083,7 +1087,7 @@ fn a_journal_that_does_not_say_whether_its_zone_is_frozen_refuses_an_edit() {
 fn blind_record(manager: &ConfigManager, name: &str) {
     let running = manager.generations.current().unwrap().unwrap();
     let mut broken = manager.recorded_generation(running).unwrap().unwrap();
-    broken.revision = 99;
+    broken.revision = Revision::new(99);
     manager.control.stage_again_for_tests(
         &crate::command::tests::id(name),
         &broken.to_bytes().unwrap(),
@@ -1126,7 +1130,7 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
         return;
     }
     let result = manager.submit(
-        crate::command::tests::command("blind", Payload::Rollback { to: before }),
+        crate::command::tests::command("blind", Payload::Rollback { to: before.value() }),
         400,
     );
     std::fs::set_permissions(&zones, mode(0o755)).unwrap();
@@ -1181,7 +1185,12 @@ fn a_blind_rollback_passes_a_frozen_journal_of_no_zone_that_runs() {
         manager.files_held(&id),
         crate::command::Held::Frozen(_)
     ));
-    generation(&manager, "blind", Payload::Rollback { to: before }, 400);
+    generation(
+        &manager,
+        "blind",
+        Payload::Rollback { to: before.value() },
+        400,
+    );
 }
 
 /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a

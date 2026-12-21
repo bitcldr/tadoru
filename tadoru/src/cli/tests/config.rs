@@ -18,7 +18,7 @@ fn an_offline_edit_says_that_the_record_does_not_read() {
     let (_dir, roots) = adopted();
     let manager = open(&roots).unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
-    assert!(super::read_against(&manager, revision).is_ok());
+    assert!(super::read_against(&manager, revision.value()).is_ok());
     state::state_file::testing::control(&roots.state.path)
         .unwrap()
         .lock_for_tests()
@@ -26,11 +26,12 @@ fn an_offline_edit_says_that_the_record_does_not_read() {
             "UPDATE commands SET generation = ?1 WHERE revision = ?2",
             (
                 b"not a generation".to_vec(),
-                i64::try_from(revision).unwrap(),
+                i64::try_from(revision.value()).unwrap(),
             ),
         )
         .unwrap();
-    let refused = super::read_against(&manager, revision).expect_err("a record that does not read");
+    let refused =
+        super::read_against(&manager, revision.value()).expect_err("a record that does not read");
     assert!(refused.contains("does not read"), "{refused}");
 }
 
@@ -342,7 +343,10 @@ fn two_offline_rollbacks_after_a_refusal_are_two_attempts() {
         ]
     );
     assert_ne!(rows[0].id, rows[1].id, "two runs share a name");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
 }
 
 /// A setting's value as `show` prints it.
@@ -410,7 +414,10 @@ fn apply_and_edit_refuse_a_name_the_walk_skips() {
     std::fs::write(&server, "# after\n").unwrap();
     apply(&roots, server.to_str().unwrap(), None).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// A file goes in as a command, so it gets a revision and an audit row with
@@ -488,7 +495,10 @@ fn applying_the_same_text_twice_makes_one_revision() {
     apply(&roots, file.to_str().unwrap(), None).unwrap();
 
     let manager = ConfigManager::open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// With the server stopped, `config apply` of a `clients.toml` that the running revision does
@@ -521,7 +531,7 @@ fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 3);
     let held = manager
-        .file_of(revision, Path::new("clients.toml"))
+        .file_of(revision.value(), Path::new("clients.toml"))
         .unwrap()
         .expect("the revision holds the file");
     assert_eq!(held, text.as_bytes());
@@ -563,7 +573,10 @@ fn edit_that_changes_nothing_makes_no_revision() {
     edit_with(&roots, "server.toml", editor.to_str().unwrap()).unwrap();
 
     let manager = ConfigManager::open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// The offline edit reads the running file as it was recorded, and refuses a damaged one
@@ -720,7 +733,10 @@ fn edit_that_stays_invalid_keeps_the_text_and_says_where() {
     );
 
     let manager = ConfigManager::open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// `config apply` of a `.zone` file checks the text before its own test of no change, so the
@@ -742,7 +758,10 @@ fn apply_of_the_running_text_that_ends_so_is_refused() {
     std::fs::write(&file, format!("{ZONE}note IN TXT a\\\\")).unwrap();
     apply(&roots, &file, as_file).expect("an escaped backslash");
     let manager = open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// `config apply` of a `.zone` file names the first line that ends in a backslash right before
@@ -768,5 +787,8 @@ fn apply_names_the_first_line_of_either_line_end() {
         "zones/home-arpa/records.zone, line 8: a backslash escapes the end of the line"
     );
     let manager = open(&roots).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }

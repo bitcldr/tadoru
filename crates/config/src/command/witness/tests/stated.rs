@@ -252,10 +252,15 @@ fn a_restore_after_a_freeze_does_not_take_a_statement_over_a_journal_that_read()
         generation(
             &manager,
             "restored",
-            Payload::Rollback { to: running - 1 },
+            Payload::Rollback {
+                to: running.value() - 1,
+            },
             NOW + 120,
         );
-        let record = manager.recorded_generation(running + 1).unwrap().unwrap();
+        let record = manager
+            .recorded_generation(Revision::new(running.value() + 1))
+            .unwrap()
+            .unwrap();
         assert!(record.unmarked.iter().any(|zone| zone == "example-test"));
         assert!(
             record

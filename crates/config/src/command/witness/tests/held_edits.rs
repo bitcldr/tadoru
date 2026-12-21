@@ -34,7 +34,7 @@ fn edit_lab(dir: &tempfile::TempDir) {
 /// Whether the running revision of `manager` holds the edit of [`edit_lab`].
 fn edit_running(manager: &ConfigManager) -> bool {
     let running = manager.generations.current().unwrap().unwrap();
-    let files = manager.files_of(running).unwrap();
+    let files = manager.files_of(running.value()).unwrap();
     let (records, _) = &files[std::path::Path::new("zones/lab-test/records.zone")];
     String::from_utf8_lossy(records).contains(EDITED)
 }
@@ -463,7 +463,7 @@ fn each_writer_of_the_files_waits_for_the_replay_of_the_start() {
         let (manager, live, _) = a_start(&dir, NOW);
         freeze(&manager, "lab-test", NOW + 10);
         super::thaws::thaw(&manager, "lab-test", NOW + 20, false).unwrap();
-        let before_lab = (1..manager.generations.current().unwrap().unwrap())
+        let before_lab = (1..manager.generations.current().unwrap().unwrap().value())
             .rev()
             .find(|revision| {
                 manager.files_of(*revision).is_ok_and(|files| {

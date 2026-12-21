@@ -1,6 +1,7 @@
 //! The states of the zones that the health report names.
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use zone::ZoneId;
 
@@ -33,7 +34,7 @@ impl ZonesHandle<'_> {
         // that does not read marks no zone at its head, the safe side.
         let read = self
             .manager
-            .recorded_generation(snapshot.revision)
+            .recorded_generation(Revision::new(snapshot.revision))
             .and_then(|record| {
                 record
                     .map(|record| {

@@ -60,7 +60,7 @@ fn holds(manager: &ConfigManager, revision: u64, name: &str) -> bool {
 }
 
 fn running(manager: &ConfigManager) -> u64 {
-    manager.generations.current().unwrap().unwrap()
+    (manager.generations.current().unwrap().unwrap()).value()
 }
 
 /// The file in the running generation, with its scope, and in the config root.

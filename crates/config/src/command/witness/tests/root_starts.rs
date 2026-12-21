@@ -516,7 +516,7 @@ fn start_root_between(
 ) -> (ConfigManager, Arc<Live>) {
     let (manager, live) = opened_with(dir, now, |manager| manager);
     let running = manager.generations.current().unwrap().unwrap();
-    let mut snapshot = manager.snapshot_of(running).unwrap();
+    let mut snapshot = manager.snapshot_of(running.value()).unwrap();
     between(&mut snapshot);
     manager
         .zones()

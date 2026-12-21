@@ -120,7 +120,7 @@ fn a_hand_edit_over_a_zone_that_does_not_read_is_refused() {
         .unwrap()
         .digest = [0; 32];
     let content = format!("{ZONE_RECORDS}host IN A 192.0.2.80\n");
-    let mut files = manager.files_of(revision).unwrap();
+    let mut files = manager.files_of(revision.value()).unwrap();
     let path = std::path::PathBuf::from("zones/example-test/records.zone");
     let scope = crate::command::scope_of(&path);
     files.insert(path.clone(), (content.clone().into_bytes(), scope));
@@ -220,7 +220,7 @@ fn an_unset_of_a_dynamic_zone_meets_the_rule_of_a_hand_edit() {
     generation(&manager, "set", set.clone(), 300);
     generation(&manager, "unset", unset.clone(), 310);
     let revision = manager.generations.current().unwrap().unwrap();
-    let text = manager.files_of(revision).unwrap()[&meta].0.clone();
+    let text = manager.files_of(revision.value()).unwrap()[&meta].0.clone();
     assert_eq!(String::from_utf8(text).unwrap(), ZONE_META);
     let id = zone::ZoneId::new("example-test").unwrap();
     let served = live.load();
@@ -234,7 +234,7 @@ fn an_unset_of_a_dynamic_zone_meets_the_rule_of_a_hand_edit() {
         .find(|entry| entry.path == meta)
         .unwrap()
         .digest = [0; 32];
-    let files = manager.files_of(revision).unwrap();
+    let files = manager.files_of(revision.value()).unwrap();
     for payload in [set, unset] {
         let error = manager.locked_for_tests(|locked| {
             locked

@@ -55,10 +55,10 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         let held = manager.hold_applying().unwrap();
         let locked = held.locked();
         let current = manager.generations.current().unwrap();
-        assert_eq!(current, Some(1));
+        assert_eq!(current, Some(Revision::new(1)));
         let mut next = locked.next_set(&dry, current, 200).unwrap();
         let judged = locked
-            .judge(&dry, 2, current, &mut next, 200, Run::Dry)
+            .judge(&dry, Revision::new(2), current, &mut next, 200, Run::Dry)
             .unwrap();
         manager.check_judged(&judged).unwrap();
         judged
@@ -66,8 +66,14 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
     assert_eq!(*checked.lock().unwrap(), vec![(2, 5)]);
     assert_eq!(judged.snapshot.revision, 2);
     assert_eq!(judged.snapshot.server.max_retries(), 5);
-    assert_eq!(manager.generations.current().unwrap(), Some(1));
-    assert!(!manager.generations.directory(2).exists(), "it staged");
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(1))
+    );
+    assert!(
+        !manager.generations.directory(Revision::new(2)).exists(),
+        "it staged"
+    );
     assert!(
         manager.control.get(&id("c2")).unwrap().is_none(),
         "it recorded"

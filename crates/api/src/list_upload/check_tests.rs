@@ -405,10 +405,11 @@ async fn an_allow_source_counts_its_allow_rules() {
 /// A revision of `blocking.toml` as `text` and of `blocklists/{id}.txt` as `body`.
 fn revise(manager: &config::ConfigManager, command: &str, id: &str, text: &str, body: &str) {
     let running = manager.generations().current().unwrap().unwrap();
-    let file = |path: PathBuf, content: String| match manager.file_of(running, &path).unwrap() {
-        Some(_) => config::Payload::ReplaceFile { path, content },
-        None => config::Payload::CreateFile { path, content },
-    };
+    let file =
+        |path: PathBuf, content: String| match manager.file_of(running.value(), &path).unwrap() {
+            Some(_) => config::Payload::ReplaceFile { path, content },
+            None => config::Payload::CreateFile { path, content },
+        };
     let payloads = vec![
         file(PathBuf::from("blocking.toml"), String::from(text)),
         file(

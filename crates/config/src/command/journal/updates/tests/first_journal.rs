@@ -177,13 +177,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
         if step >= 2 {
             manager
                 .control
-                .record_journal(
-                    header.id.octets(),
-                    "example-test",
-                    0,
-                    [0; 32],
-                    Revision::new(revision),
-                )
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
                 .unwrap();
         }
         if step >= 4 {
@@ -268,13 +262,7 @@ fn a_new_journal_of_an_earlier_revision_is_moved_aside() {
     Journal::write_new(&zones, &header).unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     generation(&manager, "n1", note_at("one"), 150);
     drop(manager);
@@ -341,7 +329,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                         "example-test",
                         0,
                         [0; 32],
-                        Revision::new(revision),
+                        revision,
                         state::Replacement::Remake {
                             from: Some(first.octets()),
                         },
@@ -388,13 +376,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                 let running = manager.generations.current().unwrap().unwrap();
                 manager
                     .control
-                    .record_journal(
-                        stray.id.octets(),
-                        "example-test",
-                        0,
-                        [0; 32],
-                        Revision::new(running),
-                    )
+                    .record_journal(stray.id.octets(), "example-test", 0, [0; 32], running)
                     .unwrap();
                 Journal::write_new(&zones, &stray).unwrap();
                 manager
@@ -527,13 +509,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
@@ -558,13 +534,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);

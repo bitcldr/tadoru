@@ -361,7 +361,7 @@ fn a_lost_remake_keeps_the_anchor_not_the_floor() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Remake {
                 from: Some(first.octets()),
             },
@@ -426,7 +426,7 @@ fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
                 "example-test",
                 0,
                 [0; 32],
-                Revision::new(revision),
+                revision,
                 state::Replacement::Remake {
                     from: Some(first.octets()),
                 },
@@ -532,13 +532,7 @@ fn a_remake_comes_only_after_its_check() {
         let revision = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(
-                header.id.octets(),
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(revision),
-            )
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
             .unwrap();
         let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -708,13 +702,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
         let revision = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(
-                header.id.octets(),
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(revision),
-            )
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
             .unwrap();
         let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -858,13 +846,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                 let revision = manager.generations.current().unwrap().unwrap();
                 manager
                     .control
-                    .record_journal(
-                        header.id.octets(),
-                        "example-test",
-                        0,
-                        [0; 32],
-                        Revision::new(revision),
-                    )
+                    .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
                     .unwrap();
                 let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 drop(Journal::create(&zones, &header).unwrap());
@@ -1103,13 +1085,7 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_remake() {
                 let revision = manager.generations.current().unwrap().unwrap();
                 manager
                     .control
-                    .record_journal(
-                        header.id.octets(),
-                        "example-test",
-                        0,
-                        [0; 32],
-                        Revision::new(revision),
-                    )
+                    .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
                     .unwrap();
                 let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 drop(Journal::create(&zones, &header).unwrap());
@@ -1191,7 +1167,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Cut { from: first, at: 2 },
             state::FreezeRead::Unread,
         )
@@ -1313,13 +1289,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     drop(Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
@@ -1456,13 +1426,7 @@ fn a_zone_with_no_anchor_replaces_its_last_journal() {
             // Made under the revision before the running one, so the zone has no anchor.
             manager
                 .control
-                .record_journal(
-                    journal_id,
-                    "example-test",
-                    0,
-                    [0; 32],
-                    Revision::new(made_under),
-                )
+                .record_journal(journal_id, "example-test", 0, [0; 32], made_under)
                 .unwrap();
             let zones = dir.path().join("state").join(crate::ZONES_DIR);
             drop(Journal::create(&zones, &header).unwrap());
@@ -1564,7 +1528,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
         if !matches!(case, "zero id" | "no row") {
             manager
                 .control
-                .record_journal(a.octets(), zone_of_a, 0, [0; 32], Revision::new(made_under))
+                .record_journal(a.octets(), zone_of_a, 0, [0; 32], made_under)
                 .unwrap();
         }
         if case == "linked" {
@@ -1575,7 +1539,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
                     "example-test",
                     0,
                     [0; 32],
-                    Revision::new(made_under),
+                    made_under,
                     state::Replacement::Remake {
                         from: Some(a.octets()),
                     },
@@ -1585,7 +1549,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
         } else {
             manager
                 .control
-                .record_journal(b, "example-test", 0, [0; 32], Revision::new(made_under))
+                .record_journal(b, "example-test", 0, [0; 32], made_under)
                 .unwrap();
         }
         let header = Header {
@@ -1989,13 +1953,7 @@ fn what_is_left_and_no_finished_remake_goes_on_to_the_decision() {
                 if case != "no anchor" {
                     manager
                         .control
-                        .record_journal(
-                            header.id.octets(),
-                            "example-test",
-                            0,
-                            [0; 32],
-                            Revision::new(revision),
-                        )
+                        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
                         .unwrap();
                 }
                 match case {
@@ -2056,13 +2014,7 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
@@ -2089,7 +2041,7 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(running),
+            running,
             state::Replacement::Remake {
                 from: Some(header.id.octets()),
             },
@@ -2293,7 +2245,14 @@ fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
             .unwrap();
     }
     generation(&manager, "note", note(), 210);
-    generation(&manager, "back", Payload::Rollback { to: listed_from }, 220);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: listed_from.value(),
+        },
+        220,
+    );
     let running = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.unmarked, ["other-test"]);

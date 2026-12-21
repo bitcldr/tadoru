@@ -609,13 +609,15 @@ impl RecordsRead {
     fn of(&mut self, manager: &ConfigManager, revision: u64) -> Option<&RecordRead> {
         self.read
             .entry(revision)
-            .or_insert_with(|| match manager.recorded_with_bytes(revision) {
-                Ok(Some((record, bytes))) => Some(RecordRead {
-                    identity: record.identity(&bytes),
-                    files: super::view::zone_files_of(&record),
-                }),
-                _ => None,
-            })
+            .or_insert_with(
+                || match manager.recorded_with_bytes(Revision::new(revision)) {
+                    Ok(Some((record, bytes))) => Some(RecordRead {
+                        identity: record.identity(&bytes),
+                        files: super::view::zone_files_of(&record),
+                    }),
+                    _ => None,
+                },
+            )
             .as_ref()
     }
 

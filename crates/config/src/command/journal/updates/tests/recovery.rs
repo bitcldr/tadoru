@@ -80,7 +80,10 @@ fn a_stopped_zone_fails_once_and_waits() {
         Some((_, Err(_)))
     ));
     let failed = manager.checkpoints.lock().unwrap().failed[&example_test()];
-    assert_eq!(failed.revision, manager.generations.current().unwrap());
+    assert_eq!(
+        failed.revision,
+        manager.generations.current().unwrap().map(Revision::value)
+    );
     assert!(
         manager
             .zones()
@@ -132,7 +135,7 @@ fn a_replaced_journal_put_back_keeps_the_wait() {
             "example-test",
             reading.header.base,
             reading.header.base_checksum,
-            Revision::new(revision),
+            revision,
             state::Replacement::Cut {
                 from: origin,
                 at: frozen.sequence,
@@ -160,7 +163,7 @@ fn a_replaced_journal_put_back_keeps_the_wait() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Remake { from: Some(cut) },
             state::FreezeRead::Unread,
         )
@@ -303,7 +306,7 @@ fn the_replay_starts_past_the_base_of_the_marks() {
                 marks: Some(&marks),
                 ..ZoneRecord::default()
             },
-            running,
+            running.value(),
             ReadFor::Start,
         )
         .unwrap();
@@ -796,7 +799,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
         };
         let staged = manager
             .generations
-            .stage_with_marks(revision.value(), Some(running), &files, Vec::new(), marks)
+            .stage_with_marks(revision, Some(running), &files, Vec::new(), marks)
             .unwrap();
         let bytes = staged.generation().to_bytes().unwrap();
         drop(staged);
@@ -805,7 +808,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
         let current = manager.generations.current().unwrap();
         if marked {
             assert_eq!(recovered.finished, [id("staged")]);
-            assert_eq!(current, Some(revision.value()));
+            assert_eq!(current, Some(Revision::new(revision.value())));
         } else {
             assert_eq!(recovered.unfinishable.len(), 1);
             assert!(
@@ -834,7 +837,12 @@ fn the_recovery_refuses_a_staged_set_that_breaks_a_rule_at_its_files() {
             std::path::PathBuf::from("zones/example-test/records.zone"),
             (records.into_bytes(), crate::generation::Scope::Shared),
         );
-        let revision = left_staged(&manager, running, &files, marks_of(&manager, running));
+        let revision = left_staged(
+            &manager,
+            running.value(),
+            &files,
+            marks_of(&manager, running.value()),
+        );
         drop(manager);
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
         let recovered = manager.recover(310).unwrap();
@@ -846,7 +854,7 @@ fn the_recovery_refuses_a_staged_set_that_breaks_a_rule_at_its_files() {
             assert_eq!(current, Some(running));
         } else {
             assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
-            assert_eq!(current, Some(revision));
+            assert_eq!(current, Some(Revision::new(revision)));
         }
     }
 }
@@ -893,7 +901,12 @@ fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
             !edits_records,
             "{path}"
         );
-        let revision = left_staged(&manager, running, &files, marks_of(&manager, running));
+        let revision = left_staged(
+            &manager,
+            running.value(),
+            &files,
+            marks_of(&manager, running.value()),
+        );
         drop(manager);
         let mut journal_bytes = std::fs::read(journal(&dir)).unwrap();
         let at = journal_bytes.len() - 40;
@@ -913,7 +926,7 @@ fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
             continue;
         }
         assert_eq!(recovered.finished, [id("staged")], "{path}: {recovered:?}");
-        assert_eq!(current, Some(revision));
+        assert_eq!(current, Some(Revision::new(revision)));
         drop(manager);
         let (_manager, _live, replayed) = restarted(&dir);
         assert_eq!(replayed.stopped.len(), 1);
@@ -938,7 +951,7 @@ fn an_update_waits_for_the_replay_of_the_start() {
         .with_live(Arc::clone(&live));
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     let (sent, done) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let manager = &manager;
@@ -1038,8 +1051,8 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
         .with_live(Arc::clone(&live));
     manager.recover(190).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    live.publish(crate::command::tests::served_of(&manager, running));
-    let snapshot = manager.snapshot_of(running).unwrap();
+    live.publish(crate::command::tests::served_of(&manager, running.value()));
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     let mx = update_in(OTHER, &mx_to(b"\x07example\x04test\x00"), b"\x02mx");
     manager
         .zones()
@@ -2058,13 +2071,7 @@ fn a_waiting_update_of_a_lost_zone_waits() {
         );
         manager
             .control
-            .record_journal(
-                header.id.octets(),
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(revision),
-            )
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
             .unwrap();
         let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -2343,13 +2350,7 @@ fn the_marks_alone_keep_a_command_waiting() {
         let served = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(
-                place.journal,
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(served),
-            )
+            .record_journal(place.journal, "example-test", 0, [0; 32], served)
             .unwrap();
         manager.control.record_in_place(place.journal).unwrap();
         manager
@@ -2473,7 +2474,7 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
         sequence,
         checksum,
     };
-    let mut files = manager.current_files(Some(1)).unwrap();
+    let mut files = manager.current_files(Some(Revision::new(1))).unwrap();
     files.insert(
         std::path::PathBuf::from("notes/a.md"),
         (b"x\n".to_vec(), crate::generation::Scope::Shared),
@@ -2491,7 +2492,13 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
     };
     let staged = manager
         .generations
-        .stage_with_marks(2, Some(1), &files, Vec::new(), marks)
+        .stage_with_marks(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &files,
+            Vec::new(),
+            marks,
+        )
         .unwrap();
     let generation = staged.generation().clone();
     drop(staged);
@@ -2683,7 +2690,7 @@ fn a_start_that_does_not_publish_keeps_the_base_of_the_ledger() {
     let (dir, journal) = pruned_before_the_ledger();
     let manager = stopped(&dir);
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     let failed = manager.zones().replay_and_publish(snapshot, |_| {
         // Any error, for a publish that fails.
         Err(crate::command::CommandError::Moved { base: 0 })

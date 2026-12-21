@@ -75,7 +75,7 @@ fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_r
         let applying = offline.hold_applying().unwrap();
         applying
             .locked()
-            .serve_without_writes(&live, revision)
+            .serve_without_writes(&live, revision.value())
             .unwrap();
     }
     assert_eq!(
@@ -481,7 +481,7 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
     // The same files under a narrow `node.toml`, as a build before the rule took them, refuse
     // the start.
     let running = manager.generations.current().unwrap().unwrap();
-    let mut narrow = manager.snapshot_of(running).unwrap();
+    let mut narrow = manager.snapshot_of(running.value()).unwrap();
     narrow.node = settings::node::Node::default();
     let refused = manager
         .zones()
@@ -631,7 +631,7 @@ fn a_kept_revision_behind_the_base_holds_it() {
 fn a_revision_that_never_ran_holds_no_base() {
     let (dir, manager, _live, _journal) = checkpointed_then(2);
     // Every revision before the one of the checkpoint, read as failed.
-    let marked: Vec<u64> = manager
+    let marked: Vec<Revision> = manager
         .generations
         .revisions()
         .iter()
@@ -651,11 +651,7 @@ fn a_revision_that_never_ran_holds_no_base() {
         .collect();
     assert!(!marked.is_empty());
     for revision in marked {
-        let row = manager
-            .control
-            .by_revision(Revision::new(revision))
-            .unwrap()
-            .unwrap();
+        let row = manager.control.by_revision(revision).unwrap().unwrap();
         manager
             .control
             .set_state(

@@ -418,7 +418,9 @@ fn a_freeze_of_a_zone_that_serves_its_files_is_refused() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: running - 1 },
+        Payload::Rollback {
+            to: running.value() - 1,
+        },
         NOW + 85,
     );
     drop(manager);

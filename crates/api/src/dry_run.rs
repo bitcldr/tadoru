@@ -740,7 +740,7 @@ pub(crate) async fn check_zone(
             Ok(checked) => checked,
             Err(error) => return task_ended(&error),
         };
-        if judged_elsewhere(&dry.outcome, after, base) {
+        if judged_elsewhere(&dry.outcome, after.map(Revision::value), base) {
             continue;
         }
         return answer(&state, &caller, dry);

@@ -161,7 +161,10 @@ async fn an_operator_cannot_change_who_exists() {
     );
     // The setting change was a revision. The refused account change was not one
     // at all, because an account is not configuration.
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// An administrator adds somebody. The new account has no password, and adding
@@ -199,7 +202,10 @@ async fn an_administrator_adds_somebody() {
     }
 
     // And no revision, because an account is not configuration.
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 
     // The change is in the accounts' own history instead.
     let (_, history) = call(&router, get("/api/accounts/history")).await;
@@ -226,7 +232,10 @@ async fn a_role_that_does_not_exist_is_refused() {
         body.contains("admin"),
         "the refusal lists the roles: {body}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// The last administrator who can log in cannot be demoted or removed, because

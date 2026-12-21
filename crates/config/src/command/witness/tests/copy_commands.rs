@@ -594,7 +594,7 @@ fn list_names_the_copy_of_each_row_of_a_secondary() {
 fn a_restore_names_each_secondary_that_transfers_again() {
     let (_dir, manager, _live) = secondary();
     let revision = manager.generations.current().unwrap().unwrap();
-    let restored = manager.snapshot_of(revision).unwrap();
+    let restored = manager.snapshot_of(revision.value()).unwrap();
     let lines: Vec<String> = RestoreJudgment::transfers_again(&restored)
         .iter()
         .map(RestoreJudgment::line)
@@ -670,7 +670,7 @@ fn a_reset_moves_a_directory_at_the_copy_aside() {
 fn the_judgment_of_a_restore_names_no_serial_of_a_secondary() {
     let (_dir, manager, _live) = secondary();
     let revision = manager.generations.current().unwrap().unwrap();
-    let restored = manager.snapshot_of(revision).unwrap();
+    let restored = manager.snapshot_of(revision.value()).unwrap();
     for with_row in [true, false] {
         let mut rows = std::collections::BTreeMap::new();
         if with_row {

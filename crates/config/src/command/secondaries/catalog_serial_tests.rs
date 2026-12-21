@@ -139,7 +139,7 @@ fn start_with(dir: &tempfile::TempDir, now: i64, lands: bool, lists: Lists) -> S
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     let replayed = manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| match lands {
@@ -601,7 +601,8 @@ fn a_restore_judges_a_catalog_from_the_whole_row() {
             dry_run: false,
         };
         let rows = |apex: &Name<'_>| preflight.witnessed(apex);
-        let restored = crate::command::snapshot_in(&directory, &roots, revision, &rows).unwrap();
+        let restored =
+            crate::command::snapshot_in(&directory, &roots, revision.value(), &rows).unwrap();
         let lines: Vec<String> = crate::command::restore_judgments(&restored, &preflight, NOW)
             .iter()
             .map(crate::command::RestoreJudgment::line)

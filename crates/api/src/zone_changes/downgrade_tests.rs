@@ -30,7 +30,7 @@ fn pinned() -> Served {
 fn ledger(served: &Served) -> (usize, u64) {
     let rows = served.manager.audit(0, 10_000).unwrap().len();
     let current = served.manager.generations().current().unwrap().unwrap();
-    (rows, current)
+    (rows, current.value())
 }
 
 /// The `ETag` of a read of the zone.

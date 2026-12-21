@@ -4,6 +4,7 @@
 
 #[cfg(debug_assertions)]
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 #[cfg(debug_assertions)]
 use dns_proto::{Name, Serial};
@@ -35,7 +36,9 @@ fn write(
     content: &str,
     now: i64,
 ) -> Result<u64, CommandError> {
-    let payload = match manager.files_of(manager.generations.current()?.unwrap_or(0)) {
+    let payload = match manager
+        .files_of((manager.generations.current()?.unwrap_or(Revision::new(0))).value())
+    {
         Ok(files) if files.contains_key(&meta()) => Payload::ReplaceFile {
             path: meta(),
             content: content.into(),
@@ -451,7 +454,7 @@ fn a_restored_revision_takes_the_rows_of_the_restore() {
     let (dir, manager) = manager();
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     let roots = crate::command::tests::roots_of(&dir);
-    let directory = manager.generations.directory(revision);
+    let directory = manager.generations.directory(Revision::new(revision));
     drop(manager);
     let row = crate::testing::row_at(9, crate::testing::BUILT_IN);
     let rows = |apex: &dns_proto::Name<'_>| row(apex);

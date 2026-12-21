@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use tadoru_core::Revision;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as Route, State};
@@ -193,7 +194,7 @@ const JSON: (&str, &str) = ("content-type", "application/json");
 const TEXT: (&str, &str) = ("content-type", "text/plain");
 
 fn running(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The text of `file` in the running generation, or `None` where it does not hold it.
@@ -646,7 +647,7 @@ async fn a_damaged_file_or_a_gone_generation_is_a_500_and_not_empty() {
             let directory = served
                 .manager
                 .generations()
-                .directory(running(&served.manager));
+                .directory(Revision::new(running(&served.manager)));
             let copy = directory.join(file.path());
             let read = call(&served.router, request("GET", route(file), &[], "")).await;
             assert_eq!(read.status, StatusCode::OK, "{damage}: {}", read.body);
@@ -701,7 +702,13 @@ async fn the_blocking_reads_answer_as_the_direct_ones() {
             }
             let revision = running(&served.manager);
             if case == "damaged" {
-                std::fs::remove_dir_all(served.manager.generations().directory(revision)).unwrap();
+                std::fs::remove_dir_all(
+                    served
+                        .manager
+                        .generations()
+                        .directory(Revision::new(revision)),
+                )
+                .unwrap();
             }
             let direct = crate::routes::running_bytes_of(&served.manager, file, revision);
             let blocking = crate::routes::running_bytes(&served.state, file, revision).await;

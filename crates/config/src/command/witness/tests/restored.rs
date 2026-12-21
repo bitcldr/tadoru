@@ -119,7 +119,11 @@ fn restored(
     );
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let put_back = manager.generations.current().unwrap().unwrap();
-    let judged = restore_judgments(&manager.snapshot_of(put_back).unwrap(), &preflight, now);
+    let judged = restore_judgments(
+        &manager.snapshot_of(put_back.value()).unwrap(),
+        &preflight,
+        now,
+    );
     if matches!(
         SerialWitness::look(&state_root(dir)),
         Ok(state::WitnessLook::Store { .. })

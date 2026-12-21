@@ -25,7 +25,7 @@ fn server(body: &str) -> axum::http::Request<axum::body::Body> {
 
 /// The revision that runs.
 fn revision(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The rules of zone `id` in the revision that runs: `None` where it takes those of `[zones]`, and

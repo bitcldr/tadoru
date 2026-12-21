@@ -401,8 +401,11 @@ fn a_blind_rollback_over_a_stub_with_a_trace_is_refused() {
             .execute_batch("UPDATE commands SET generation = x'00' WHERE revision = 2")
             .unwrap();
         assert!(
-            manager.recorded_generation(2).is_err()
-                || manager.recorded_generation(2).unwrap().is_none()
+            manager.recorded_generation(Revision::new(2)).is_err()
+                || manager
+                    .recorded_generation(Revision::new(2))
+                    .unwrap()
+                    .is_none()
         );
         let answer = submitted(&manager, "back", Payload::Rollback { to }, 200);
         match trace {

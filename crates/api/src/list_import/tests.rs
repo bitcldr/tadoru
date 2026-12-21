@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
@@ -87,7 +88,7 @@ fn from(uid: u32, mut request: Request<Body>) -> Request<Body> {
 }
 
 fn current(server: &Server) -> u64 {
-    server.manager.generations().current().unwrap().unwrap()
+    (server.manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn text_at(server: &Server, revision: u64) -> String {
@@ -493,7 +494,7 @@ async fn a_keyed_file_that_adds_nothing_records_its_command() {
     assert_eq!(after.body, repeat);
     assert_eq!(
         state.config.generations().current().unwrap(),
-        Some(base + 2)
+        Some(Revision::new(base + 2))
     );
 }
 

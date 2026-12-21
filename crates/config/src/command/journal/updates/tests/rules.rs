@@ -208,7 +208,7 @@ fn the_start_refuses_a_set_at_its_files_that_breaks_a_rule() {
             .with_live(Arc::clone(&live));
         manager.recover(250).unwrap();
         let running = manager.generations.current().unwrap().unwrap();
-        let mut unserved = manager.snapshot_of(running).unwrap();
+        let mut unserved = manager.snapshot_of(running.value()).unwrap();
         if broken {
             let text = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
             let apex = dns_proto::Name::from_text("example.test").unwrap();

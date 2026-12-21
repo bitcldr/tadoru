@@ -247,16 +247,25 @@ fn the_trigger_of_a_checkpoint_takes_a_place_as_a_journal_that_does_not_read() {
         manager = Some(back);
         is_due
     };
-    assert!(!noted(revision), "three updates are below the limits");
+    assert!(
+        !noted(revision.value()),
+        "three updates are below the limits"
+    );
     for place in PLACES {
         let _socket = put_at(&journal(&dir), place, &bytes);
-        assert!(noted(revision), "{place:?}: due, under a record");
-        assert!(noted(revision + 1_000), "{place:?}: due, with no record");
+        assert!(noted(revision.value()), "{place:?}: due, under a record");
+        assert!(
+            noted(revision.value() + 1_000),
+            "{place:?}: due, with no record"
+        );
     }
     std::fs::remove_file(journal(&dir)).unwrap();
-    assert!(!noted(revision + 1_000), "a journal that is gone is absent");
+    assert!(
+        !noted(revision.value() + 1_000),
+        "a journal that is gone is absent"
+    );
     std::fs::write(journal(&dir), &bytes).unwrap();
-    assert!(!noted(revision), "the journal back in its place");
+    assert!(!noted(revision.value()), "the journal back in its place");
 }
 
 /// The gauge of the journals counts a zone whose journal stands at a pipe, a link or a socket as

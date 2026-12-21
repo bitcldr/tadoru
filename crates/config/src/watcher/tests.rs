@@ -87,7 +87,7 @@ fn record(manager: &ConfigManager) -> Projection {
 /// Wait until this revision is the running one.
 fn wait_for(manager: &ConfigManager, revision: u64) {
     wait_until(&format!("revision {revision} to be running"), || {
-        manager.generations().current().unwrap() == Some(revision)
+        manager.generations().current().unwrap() == Some(Revision::new(revision))
     });
 }
 
@@ -161,9 +161,18 @@ fn an_edit_becomes_a_revision_with_origin_filesystem() {
     let done = reconciler.reconcile(200).unwrap();
 
     assert_eq!(done.applied.len(), 1, "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
     assert_eq!(
-        std::fs::read_to_string(manager.generations().directory(2).join("server.toml")).unwrap(),
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            manager
+                .generations()
+                .directory(Revision::new(2))
+                .join("server.toml")
+        )
+        .unwrap(),
         "# typed by hand\n"
     );
 
@@ -182,18 +191,27 @@ fn an_unchanged_file_makes_no_revision() {
 
     std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
     reconciler.reconcile(200).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 
     // Again, over a config root that now matches what is running.
     let done = reconciler.reconcile(300).unwrap();
     assert!(done.is_empty(), "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 
     // And again after writing the identical bytes back, which is what an
     // editor that saves without changing anything does.
     std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
     assert!(reconciler.reconcile(400).unwrap().is_empty());
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// A rename over the file is what `vim` and `sed -i` do, and it is the case
@@ -210,7 +228,10 @@ fn a_rename_over_the_file_is_picked_up() {
 
     let done = reconciler.reconcile(200).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// A damaged edit is refused, the reason is recorded, and what was running
@@ -227,7 +248,7 @@ fn a_damaged_edit_is_refused_and_the_old_configuration_keeps_serving() {
     assert!(done.refused[0].1.contains("server.toml"), "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "a damaged edit became a revision"
     );
 
@@ -317,7 +338,10 @@ fn a_refused_edit_is_judged_again_at_the_next_start() {
         said.contains("server.toml") && !said.contains("unknown"),
         "{said}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
     let rows = history(&manager);
     assert_eq!(
         (rows[0].0, rows[0].1),
@@ -355,7 +379,10 @@ fn an_edit_the_last_run_did_not_finish_is_judged_again() {
         .unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.refused.is_empty(), "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
 }
 
 /// An edit that stays refused is judged again at a start until it was refused
@@ -485,9 +512,18 @@ fn a_refused_edit_is_not_retried_until_it_changes() {
     std::fs::write(&target, "# fixed\n").unwrap();
     let done = reconciler.reconcile(400).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
     assert_eq!(
-        std::fs::read_to_string(manager.generations().directory(3).join("server.toml")).unwrap(),
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            manager
+                .generations()
+                .directory(Revision::new(3))
+                .join("server.toml")
+        )
+        .unwrap(),
         "# fixed\n"
     );
 }
@@ -1169,7 +1205,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 revision: None,
-                payload: Payload::Rollback { to: before },
+                payload: Payload::Rollback { to: before.value() },
             },
             300,
         )
@@ -1219,7 +1255,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 revision: None,
-                payload: Payload::Rollback { to: before },
+                payload: Payload::Rollback { to: before.value() },
             },
             300,
         )
@@ -1490,7 +1526,7 @@ fn frozen_with_history() -> (
             250,
         )
         .unwrap();
-    (dir, manager, reconciler, alone, home)
+    (dir, manager, reconciler, alone.value(), home)
 }
 
 /// A command that makes a zone while the directory of a frozen zone is gone is refused and
@@ -1542,7 +1578,9 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
             user: "test".into(),
         },
         revision: None,
-        payload: Payload::Rollback { to: with_lab },
+        payload: Payload::Rollback {
+            to: with_lab.value(),
+        },
     };
     std::fs::create_dir_all(&lab).unwrap();
     std::fs::write(lab.join("zone.toml"), "name = \"lab.arpa\"\n# by hand\n").unwrap();
@@ -1588,8 +1626,8 @@ fn a_pass_decides_a_vanished_directory_from_its_walk() {
     let (dir, manager, _reconciler, home) = frozen_beside_thawed();
     let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
     let revision = manager.generations().current().unwrap().unwrap();
-    let running = manager.recorded_digests(revision).unwrap();
-    let mut waiting = Waiting::new(&manager, &running, revision);
+    let running = manager.recorded_digests(revision.value()).unwrap();
+    let mut waiting = Waiting::new(&manager, &running, revision.value());
     crate::command::walk_set(&config(&dir), |path, contents, _| {
         waiting.saw(&path);
         waiting.note_new([(path.as_path(), contents.as_slice())]);
@@ -1665,8 +1703,8 @@ fn a_projection_that_cannot_look_at_a_frozen_directory_says_why() {
     std::fs::remove_dir_all(&zones).unwrap();
     std::fs::write(&zones, "not a directory\n").unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
-    let running = manager.recorded_digests(revision).unwrap();
-    let mut waiting = Waiting::new(&manager, &running, revision);
+    let running = manager.recorded_digests(revision.value()).unwrap();
+    let mut waiting = Waiting::new(&manager, &running, revision.value());
     let error = waiting.look_at_directories().expect_err("zones is a file");
     assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
 }
@@ -1921,7 +1959,9 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
                         user: "test".into(),
                     },
                     revision: None,
-                    payload: Payload::Rollback { to: added_at },
+                    payload: Payload::Rollback {
+                        to: added_at.value(),
+                    },
                 },
                 350,
             )
@@ -2327,7 +2367,7 @@ fn this_servers_own_unfinished_work_is_not_read_as_an_edit() {
     );
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "a revision was made from stale text"
     );
 }
@@ -2410,7 +2450,10 @@ fn editor_droppings_are_ignored() {
 
     let done = reconciler.reconcile(200).unwrap();
     assert!(done.is_empty(), "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// Two files edited together become two commands and two revisions. A batch
@@ -2426,7 +2469,10 @@ fn two_edits_become_two_revisions() {
 
     let done = reconciler.reconcile(200).unwrap();
     assert_eq!(done.applied.len(), 2, "{done:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
 }
 
 /// One bad file does not stop a good one in the same pass.
@@ -2474,7 +2520,13 @@ fn saving_the_same_content_again_later_is_a_new_edit() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 4, "one of the three saves was not applied");
     assert_eq!(
-        std::fs::read_to_string(manager.generations().directory(4).join("server.toml")).unwrap(),
+        std::fs::read_to_string(
+            manager
+                .generations()
+                .directory(Revision::new(4))
+                .join("server.toml")
+        )
+        .unwrap(),
         "# A\n",
         "the running configuration is not what the disk says"
     );
@@ -2511,7 +2563,10 @@ fn an_editors_lock_file_does_not_stop_the_pass() {
         1,
         "the lock file stopped the pass: {done:?}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// What this server wrote and did not finish writing is put back, rather
@@ -2560,7 +2615,10 @@ fn a_refused_deletion_is_put_back_from_what_is_running() {
     let mine = "forwarders = [\"9.9.9.9\"]\n";
     std::fs::write(config(&dir).join("server.toml"), mine).unwrap();
     manager.adopt(100).unwrap();
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 
     // Somebody deletes a file the server cannot start without.
     std::fs::remove_file(config(&dir).join("server.toml")).unwrap();
@@ -2576,7 +2634,10 @@ fn a_refused_deletion_is_put_back_from_what_is_running() {
     // And the next pass makes no revision out of what it just put back.
     let again = reconciler.reconcile(300).unwrap();
     assert!(again.applied.is_empty(), "{again:?}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A refused edit keeps the person's text, so they can fix it. Only a
@@ -2594,7 +2655,10 @@ fn a_refused_edit_keeps_the_text_that_was_refused() {
         "forwarders = \n",
         "it overwrote the text somebody was about to fix"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A config root that does not validate is refused, and correcting it is a
@@ -2685,7 +2749,10 @@ fn a_lost_record_is_rebuilt_when_the_config_root_is_what_is_running() {
     // And the next edit goes through, because the record is back.
     std::fs::write(config(&dir).join("server.toml"), "# after the rebuild\n").unwrap();
     assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// The pass compares the config root with the recorded manifest of what is running, not with
@@ -2698,7 +2765,10 @@ fn a_damaged_generation_file_is_not_what_is_running() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     let damaged = "# damaged on disk\n";
-    let generation = manager.generations().directory(1).join("server.toml");
+    let generation = manager
+        .generations()
+        .directory(Revision::new(1))
+        .join("server.toml");
     set_writable(&generation);
     std::fs::write(&generation, damaged).unwrap();
     std::fs::write(config(&dir).join("server.toml"), damaged).unwrap();
@@ -2712,7 +2782,10 @@ fn a_damaged_generation_file_is_not_what_is_running() {
         reason.contains("does not match what was recorded"),
         "{reason}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A damaged generation file is not put back into the config root. Where the record names the
@@ -2726,7 +2799,10 @@ fn a_damaged_generation_file_is_not_put_back() {
     for root_holds in ["# damaged on disk\n", "# written by this server\n"] {
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
-        let generation = manager.generations().directory(1).join("server.toml");
+        let generation = manager
+            .generations()
+            .directory(Revision::new(1))
+            .join("server.toml");
         set_writable(&generation);
         std::fs::write(&generation, "# damaged on disk\n").unwrap();
         let file = config(&dir).join("server.toml");
@@ -2759,7 +2835,10 @@ fn a_damaged_generation_file_is_not_put_back() {
 fn a_refused_deletion_is_not_put_back_from_a_damaged_generation() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
-    let generation = manager.generations().directory(1).join("server.toml");
+    let generation = manager
+        .generations()
+        .directory(Revision::new(1))
+        .join("server.toml");
     set_writable(&generation);
     std::fs::write(&generation, "# damaged on disk\n").unwrap();
     let file = config(&dir).join("server.toml");
@@ -2795,7 +2874,10 @@ fn an_edit_over_a_damaged_generation_file_is_left_and_the_rest_comes_back() {
     std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
     manager.adopt(100).unwrap();
     let file = leave_unfinished(&dir, &manager);
-    let generation = manager.generations().directory(1).join("notes/example.md");
+    let generation = manager
+        .generations()
+        .directory(Revision::new(1))
+        .join("notes/example.md");
     set_writable(&generation);
     std::fs::write(&generation, "# damaged on disk\n").unwrap();
     std::fs::write(notes.join("example.md"), "# my edit\n").unwrap();
@@ -2824,7 +2906,10 @@ fn a_link_in_place_of_a_generation_file_is_not_followed() {
     let file = leave_unfinished(&dir, &manager);
     let target = dir.path().join("elsewhere.toml");
     std::fs::write(&target, "# the beginning\n").unwrap();
-    let generation = manager.generations().directory(1).join("server.toml");
+    let generation = manager
+        .generations()
+        .directory(Revision::new(1))
+        .join("server.toml");
     std::fs::remove_file(&generation).unwrap();
     std::os::unix::fs::symlink(&target, &generation).unwrap();
 
@@ -2846,7 +2931,10 @@ fn a_pipe_in_place_of_a_generation_file_does_not_hold_the_pass() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     let file = leave_unfinished(&dir, &manager);
-    let generation = manager.generations().directory(1).join("server.toml");
+    let generation = manager
+        .generations()
+        .directory(Revision::new(1))
+        .join("server.toml");
     std::fs::remove_file(&generation).unwrap();
     let made = std::process::Command::new("mkfifo")
         .arg(&generation)
@@ -2887,7 +2975,10 @@ fn a_damaged_file_is_logged_once_per_revision() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     leave_unfinished(&dir, &manager);
-    let generation = manager.generations().directory(1).join("server.toml");
+    let generation = manager
+        .generations()
+        .directory(Revision::new(1))
+        .join("server.toml");
     set_writable(&generation);
     std::fs::write(&generation, "# damaged on disk\n").unwrap();
 
@@ -2953,7 +3044,7 @@ fn a_lost_record_judges_nothing_while_the_config_root_differs() {
     assert!(done.restored.is_empty(), "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the running configuration moved on a guess"
     );
     assert_eq!(
@@ -2986,7 +3077,7 @@ fn a_deletion_is_not_judged_while_the_record_is_lost() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert!(
         manager
-            .files_of(revision)
+            .files_of(revision.value())
             .unwrap()
             .contains_key(&PathBuf::from("notes/example.md")),
         "the deletion was applied on a guess"
@@ -3020,7 +3111,10 @@ fn an_unusable_record_says_so_rather_than_reading_as_empty() {
         panic!("an unusable record was not reported as one: {done:?}");
     };
     assert!(problem.contains(crate::projected::FILE), "{problem}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A record whose value is of the wrong type is named by its file and its line in the
@@ -3118,7 +3212,7 @@ fn a_running_watcher_picks_up_a_save() {
 
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "the watcher did not notice a save"
     );
     assert!(
@@ -3142,11 +3236,17 @@ fn an_edit_made_while_stopped_is_caught_when_it_starts() {
 
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "the pass at startup did not catch it"
     );
     assert_eq!(
-        std::fs::read_to_string(manager.generations().directory(2).join("server.toml")).unwrap(),
+        std::fs::read_to_string(
+            manager
+                .generations()
+                .directory(Revision::new(2))
+                .join("server.toml")
+        )
+        .unwrap(),
         "# typed while down\n"
     );
 }
@@ -3181,7 +3281,7 @@ fn a_file_written_in_two_halves_settles() {
     std::fs::write(&target, before).unwrap();
     let watcher = Watcher::start(Arc::clone(&manager), || 100);
     wait_until("the pass at startup to apply the edit it was given", || {
-        manager.generations().current().unwrap() == Some(2)
+        manager.generations().current().unwrap() == Some(Revision::new(2))
             && record(&manager).matches(Path::new("server.toml"), Some(before.as_bytes()))
     });
 
@@ -3194,11 +3294,17 @@ fn a_file_written_in_two_halves_settles() {
 
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(3),
+        Some(Revision::new(3)),
         "the two writes became more than one revision"
     );
     assert_eq!(
-        std::fs::read_to_string(manager.generations().directory(3).join("server.toml")).unwrap(),
+        std::fs::read_to_string(
+            manager
+                .generations()
+                .directory(Revision::new(3))
+                .join("server.toml")
+        )
+        .unwrap(),
         "# the whole of it\n",
         "it settled on half a file"
     );
@@ -3225,13 +3331,22 @@ fn a_half_read_by_one_pass_is_finished_by_the_next() {
     // at that moment, which is what a start does.
     std::fs::write(&target, "# half").unwrap();
     assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 
     // The editor finishes, and the next pass takes the whole of it.
     std::fs::write(&target, "# the whole of it\n").unwrap();
     assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
     assert_eq!(
-        std::fs::read_to_string(manager.generations().directory(3).join("server.toml")).unwrap(),
+        std::fs::read_to_string(
+            manager
+                .generations()
+                .directory(Revision::new(3))
+                .join("server.toml")
+        )
+        .unwrap(),
         "# the whole of it\n",
         "the rest of the file never became the configuration"
     );
@@ -3252,7 +3367,7 @@ fn dropping_the_watcher_stops_it() {
     std::thread::sleep(QUIET * 3);
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "it kept working after being dropped"
     );
 }
@@ -3332,7 +3447,7 @@ fn source(path: &str) -> String {
 /// The bytes of the file at `path` of the running revision.
 fn running_file(manager: &ConfigManager, path: &str) -> Option<Vec<u8>> {
     let revision = manager.generations().current().unwrap().unwrap();
-    manager.file_of(revision, Path::new(path)).unwrap()
+    manager.file_of(revision.value(), Path::new(path)).unwrap()
 }
 
 /// A list added by hand after the first revision, with a byte that is not UTF-8, enters a
@@ -3351,7 +3466,7 @@ fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
         LATIN
     );
     let revision = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(revision).unwrap();
+    let snapshot = manager.snapshot_of(revision.value()).unwrap();
     // The SHA-256 of `LATIN`, written out.
     let written: [u8; 32] = [
         0xd4, 0xe9, 0x48, 0x1c, 0xf7, 0x53, 0x2f, 0xb0, 0x3b, 0xf8, 0x52, 0x6c, 0x4c, 0xfd, 0xee,
@@ -3397,9 +3512,9 @@ fn a_source_and_its_list_that_is_not_text_enter_in_one_pass() {
         LATIN
     );
     let revision = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(revision).unwrap();
+    let snapshot = manager.snapshot_of(revision.value()).unwrap();
     assert!(snapshot.blocking.sources()[0].list_digest().is_some());
-    let first = revision - 1;
+    let first = revision.value() - 1;
     assert_eq!(
         manager.file_of(first, Path::new("blocking.toml")).unwrap(),
         Some(source("./blocklists/latin.txt").into_bytes())

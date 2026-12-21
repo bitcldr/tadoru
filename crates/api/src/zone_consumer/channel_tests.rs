@@ -30,7 +30,7 @@ async fn json_of(served: &Served, request: Request<Body>) -> (StatusCode, Value)
 }
 
 fn revision(served: &Served) -> u64 {
-    served.manager.generations().current().unwrap().unwrap()
+    (served.manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn meta_of(served: &Served) -> String {

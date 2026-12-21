@@ -37,7 +37,7 @@ impl ConfigManager {
     pub(super) fn running_record(&self) -> Option<(u64, crate::ConfigGeneration)> {
         let revision = self.generations.current().ok()??;
         let record = self.recorded_generation(revision).ok()??;
-        Some((revision, record))
+        Some((revision.value(), record))
     }
 
     /// Finish the `updates.jnl.new` that a cut or a remake left in each zone of a row of a change

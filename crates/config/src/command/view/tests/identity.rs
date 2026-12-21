@@ -16,26 +16,29 @@ fn the_identity_of_a_record_comes_from_the_view_or_the_ledger() {
         .recorded_identity(revision)
         .unwrap()
         .expect("a record");
-    assert_eq!(manager.record_identity(revision).unwrap(), Some(ledger));
+    assert_eq!(
+        manager.record_identity(revision.value()).unwrap(),
+        Some(ledger)
+    );
 
     let mut record = manager.recorded_generation(revision).unwrap().unwrap();
     record.nonce = Some([0x5a; 16]);
-    set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+    set_record(&manager, revision.value(), Some(record.to_bytes().unwrap()));
     assert_eq!(
-        manager.record_identity(revision).unwrap(),
+        manager.record_identity(revision.value()).unwrap(),
         Some(ledger),
         "the view answers for its revision"
     );
     manager.view.store(None);
     assert_ne!(
-        manager.record_identity(revision).unwrap(),
+        manager.record_identity(revision.value()).unwrap(),
         Some(ledger),
         "with no view, the ledger answers"
     );
     manager.locked_for_tests(|locked| locked.publish_view());
     assert!(manager.zones().zone_view().is_some());
     assert_eq!(
-        manager.record_identity(revision + 1).unwrap(),
+        manager.record_identity(revision.value() + 1).unwrap(),
         None,
         "the view answers for its own revision alone"
     );

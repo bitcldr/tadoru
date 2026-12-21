@@ -619,7 +619,7 @@ pub(super) fn archive_with_no_witness(roots: &Roots, archive: &Path) {
         carry: state::backup::Carry::Everything,
         telemetry: false,
         passphrase: None,
-        revision: Revision::new(revision),
+        revision,
         version: String::from("0.1.0"),
         witness: false,
     };

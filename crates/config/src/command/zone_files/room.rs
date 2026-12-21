@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use crate::command::journal::updates::Head;
 use crate::command::{ConfigManager, UpdateFailed};
@@ -380,7 +381,7 @@ impl ConfigManager {
     }
 
     fn record_of(&self, revision: u64) -> Result<ConfigGeneration, UpdateFailed> {
-        self.recorded_generation(revision)
+        self.recorded_generation(Revision::new(revision))
             .map_err(UpdateFailed::from)?
             .ok_or_else(|| {
                 UpdateFailed::failed(format!(

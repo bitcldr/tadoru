@@ -14,7 +14,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
-use tadoru_core::Revision;
 
 use zone::journal::Header;
 
@@ -593,7 +592,7 @@ impl crate::command::Locked<'_> {
                 })
                 .collect();
             let (plan, file_base) = self
-                .plan_of(&id, running, &kept, &states, &waiters)
+                .plan_of(&id, running.value(), &kept, &states, &waiters)
                 .map_err(|unread| unread.to_string())?;
             // The end that the zone serves, under this lock, is the whole end of the copy. A head
             // that is not at the journal of the plan gives the copy no end to reach.
@@ -692,11 +691,13 @@ impl ConfigManager {
             .map_err(|error| format!("the revisions on the disk do not read: {error}"))?;
         let mut records = Vec::new();
         for revision in revisions {
-            let row = match self.control.by_revision(Revision::new(revision)) {
+            let row = match self.control.by_revision(revision) {
                 Ok(Some(row)) => row,
                 Ok(None) => continue,
                 Err(_) => {
-                    records.push(Record::Unread { revision });
+                    records.push(Record::Unread {
+                        revision: revision.value(),
+                    });
                     continue;
                 }
             };
@@ -707,10 +708,12 @@ impl ConfigManager {
             }
             match self.recorded_generation(revision) {
                 Ok(Some(generation)) => records.push(Record::Read {
-                    revision,
+                    revision: revision.value(),
                     generation: Box::new(generation),
                 }),
-                Ok(None) | Err(_) => records.push(Record::Unread { revision }),
+                Ok(None) | Err(_) => records.push(Record::Unread {
+                    revision: revision.value(),
+                }),
             }
         }
         Ok(records)

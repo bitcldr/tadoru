@@ -83,7 +83,7 @@ pub(super) fn rows(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, S
 }
 
 pub(super) fn current(manager: &ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 pub(super) fn at(manager: &ConfigManager, revision: u64, path: &str) -> Option<Vec<u8>> {

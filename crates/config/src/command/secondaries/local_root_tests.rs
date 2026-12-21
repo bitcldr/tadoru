@@ -2,6 +2,7 @@
 //! revision.
 
 use tadoru_core::ChangeOrigin;
+use tadoru_core::Revision;
 
 use crate::command::tests::{id, manager};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
@@ -59,7 +60,10 @@ fn root_of(manager: &ConfigManager, revision: u64) -> (Option<String>, bool) {
 fn a_manager_takes_a_local_root_by_a_command() {
     let (_dir, manager) = manager();
     let revision = write(&manager, "add-root", "root", LOCAL_ROOT).expect("the kind is on");
-    assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(revision))
+    );
     assert_eq!(
         root_of(&manager, revision),
         (Some(String::from("root")), true)
@@ -98,7 +102,7 @@ fn the_watcher_takes_a_local_root_by_a_hand_edit() {
     let edited = manager.generations.current().unwrap().unwrap();
     assert_ne!(edited, first, "{done:?}");
     assert_eq!(
-        root_of(&manager, edited),
+        root_of(&manager, edited.value()),
         (Some(String::from("root")), true)
     );
 }
@@ -123,7 +127,7 @@ fn the_pass_of_a_start_takes_a_local_root_written_while_stopped() {
     let started = stopped.generations.current().unwrap().unwrap();
     assert_ne!(started, first, "{done:?}");
     assert_eq!(
-        root_of(&stopped, started),
+        root_of(&stopped, started.value()),
         (Some(String::from("root")), true)
     );
 }
@@ -154,7 +158,10 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
         .submit(back, NOW + 20)
         .expect("the rollback")
         .revision;
-    assert_eq!(manager.generations.current().unwrap(), Some(rolled));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(rolled))
+    );
     assert_eq!(
         root_of(&manager, rolled),
         (Some(String::from("root")), true)
@@ -177,7 +184,10 @@ fn a_manager_refuses_a_second_local_root() {
                 .contains("is \"local_root\" in zone the-root, and zone root is a local root too"),
         "{refused}"
     );
-    assert_eq!(manager.generations.current().unwrap(), Some(first));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(first))
+    );
 }
 
 /// A change of the settings of a running local root lands through the check of a hand edit, with

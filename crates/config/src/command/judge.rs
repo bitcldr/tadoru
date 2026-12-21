@@ -6,6 +6,7 @@ use crate::command::{
     validate, zone_files,
 };
 use settings::error::ConfigError;
+use tadoru_core::Revision;
 
 impl crate::command::Locked<'_> {
     /// The second step of a save: whether the set `next`, made from revision `current`, is one
@@ -21,8 +22,8 @@ impl crate::command::Locked<'_> {
     pub(in crate::command) fn judge(
         &self,
         command: &Command,
-        revision: u64,
-        current: Option<u64>,
+        revision: Revision,
+        current: Option<Revision>,
         next: &mut NextSet,
         now: i64,
         run: Run,
@@ -130,7 +131,7 @@ impl crate::command::Locked<'_> {
                 let parent = self.recorded_generation(current)?;
                 if parent.is_none() {
                     tracing::warn!(
-                        revision = current,
+                        revision = current.value(),
                         "the record of the running generation cannot be read, so the new one \
                          marks no journal"
                     );
@@ -202,7 +203,6 @@ impl crate::command::Locked<'_> {
                 })
                 .ok()
                 .flatten()
-                .map(tadoru_core::Revision::value)
         };
         // The chain of a zone under the parent, for `generation::marks::marks`: `None`
         // where the zone has no anchor, and the reason where the ledger cannot answer.
@@ -214,7 +214,7 @@ impl crate::command::Locked<'_> {
             use crate::generation::marks::ChainError;
             let revision = parent_revision.ok_or(ChainError::NoGeneration)?;
             let Some((chain, journals)) = self
-                .chain_of_zone(zone, revision, marks, listed, header)
+                .chain_of_zone(zone, revision.value(), marks, listed, header)
                 .map_err(ChainError::Chain)?
             else {
                 return Ok(None);
@@ -272,7 +272,12 @@ impl crate::command::Locked<'_> {
         // The thaw makes its own mark the base and the head of its zone, the zone is no longer
         // listed, and the generation commits the thaw.
         if let Payload::Thaw { zone, thaw, .. } = &command.payload {
-            self.check_thaw(zone, thaw, files, (current, &command.id))?;
+            self.check_thaw(
+                zone,
+                thaw,
+                files,
+                (current.map(Revision::value), &command.id),
+            )?;
             let journal = self.journal_outline(zone)?.header.id.octets();
             let mark = thaw.mark(journal).map_err(|error| {
                 CommandError::Invalid(ConfigError::invalid(
@@ -309,8 +314,12 @@ impl crate::command::Locked<'_> {
                 .unwrap_or(std::time::UNIX_EPOCH);
             gate.clock(wall, std::time::Instant::now())
         });
-        let expiring =
-            self.judge_expiry_turns(expiry_turns, (&snapshot, &marks), revision, (now, clock))?;
+        let expiring = self.judge_expiry_turns(
+            expiry_turns,
+            (&snapshot, &marks),
+            revision.value(),
+            (now, clock),
+        )?;
         // The serve gate of the generation: each zone that it brings to serving with new content,
         // judged against the row of its apex, before anything is staged.
         let gate = self.judge_generation(
@@ -331,7 +340,12 @@ impl crate::command::Locked<'_> {
             .extend(self.unprojected_moves(parent.as_ref(), files, &gate.moves));
         // The catalog record goes with the marks, so the bound below counts it as the stage writes
         // it, and a dry run refuses what the save refuses.
-        marks.catalogs = self.catalogs_for(command, current, parent.as_ref(), files)?;
+        marks.catalogs = self.catalogs_for(
+            command,
+            current.map(Revision::value),
+            parent.as_ref(),
+            files,
+        )?;
         // The witness says what a judged zone serves, and moves a zone that waits for it, so the
         // warning of a serial that stays is for a zone that it neither judged nor holds a wait of.
         let unmoved: Vec<_> = unmoved

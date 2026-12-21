@@ -56,10 +56,10 @@ impl Drop for ListingHook {
 }
 
 /// Run the step of [`BEFORE_POINTER`] with `revision`, where a test set one.
-pub(super) fn before_pointer(revision: u64) {
+pub(super) fn before_pointer(revision: tadoru_core::Revision) {
     BEFORE_POINTER.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
-            hook(revision);
+            hook(revision.value());
         }
     });
 }

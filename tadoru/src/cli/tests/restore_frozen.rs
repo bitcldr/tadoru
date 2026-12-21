@@ -679,7 +679,7 @@ fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<settings::Live>) {
     manager.witness().open_witness(now.value()).unwrap();
     manager.recover(now.value()).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -930,7 +930,7 @@ fn a_thaw_that_waits_is_judged_by_its_record_and_not_by_a_number() {
         .unwrap();
     let (other_dir, other) = adopted();
     let mut made = 1;
-    while made < running {
+    while made < running.value() {
         a_change(&other, &format!("other-{made}"));
         made += 1;
     }

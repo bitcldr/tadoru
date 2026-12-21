@@ -246,7 +246,7 @@ async fn a_stale_if_match_is_a_conflict() {
 
     assert_eq!(status, StatusCode::CONFLICT);
     let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(problem["current_revision"], running);
+    assert_eq!(problem["current_revision"], running.value());
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(running),
@@ -289,7 +289,10 @@ async fn a_tag_of_another_record_is_a_conflict() {
         assert!(body.contains("stale-revision"), "{body}");
         assert!(body.contains("written against If-Match"), "{body}");
     }
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
     let (status, body) = call(&router, patch_against(&tag, r#"{"max_retries":5}"#)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
@@ -326,7 +329,10 @@ async fn a_bare_revision_is_a_conflict() {
     // Without its quotes it is no entity tag at all, so it does not read.
     let (status, body) = call(&router, patch_against("1", r#"{"max_retries":5}"#)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A repeated idempotency key applies once, and the second answer is the
@@ -352,7 +358,7 @@ async fn a_repeated_idempotency_key_applies_once() {
     assert_eq!(first, second, "the retry got a different answer");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "it applied twice"
     );
 }
@@ -375,7 +381,7 @@ async fn the_same_change_twice_with_another_in_between_applies_three_times() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 4, "the third change was read as a repeat: {body}");
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("max_retries = 4"), "{text}");
@@ -405,14 +411,17 @@ async fn the_same_change_twice_makes_one_revision() {
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(revision, 2);
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("max_retries = 4"), "{text}");
 
     // A different change is a change, and it is the next revision.
     call(&router, patch(r#"{"max_retries":5}"#)).await;
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
 }
 
 /// With `If-Match`, a retry of a change that was applied gets the first
@@ -430,7 +439,10 @@ async fn with_if_match_a_retry_cannot_apply_twice() {
 
     assert_eq!((first, second), (StatusCode::OK, StatusCode::OK));
     assert_eq!(first_body, second_body, "the retry got a different answer");
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// A body this server cannot read answers with a problem document.
@@ -553,18 +565,27 @@ async fn a_keyed_change_is_recorded_even_when_it_changes_nothing() {
 
     let (first, first_body) = call(&router, keyed()).await;
     assert_eq!(first, StatusCode::OK);
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 
     // The same value again, under the same key: the first outcome, from the ledger.
     let (second, second_body) = call(&router, keyed()).await;
     assert_eq!(second, StatusCode::OK);
     assert_eq!(first_body, second_body, "the replay got a different answer");
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 
     // And again after the content moved away. The ledger still answers, because the
     // key is what the command is filed under.
     call(&router, patch(r#"{"max_retries":9}"#)).await;
-    assert_eq!(manager.generations().current().unwrap(), Some(3));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(3))
+    );
     let (third, third_body) = call(&router, keyed()).await;
     assert_eq!(third, StatusCode::OK);
     assert_eq!(
@@ -573,7 +594,7 @@ async fn a_keyed_change_is_recorded_even_when_it_changes_nothing() {
     );
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(3),
+        Some(Revision::new(3)),
         "the replay spent a revision"
     );
 }
@@ -600,7 +621,7 @@ async fn one_key_does_not_answer_for_another_change() {
 
     let revision = manager.generations().current().unwrap().unwrap();
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(
@@ -624,7 +645,10 @@ async fn an_empty_idempotency_key_is_refused() {
 
     let (status, _) = call(&router, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A read carries the revision it answered from, which is the value the client
@@ -753,7 +777,10 @@ async fn a_keyed_retry_gets_its_first_answer_whatever_its_tag() {
         let (status, body) = call(&router, keyed(retry)).await;
         assert_eq!((status, &body), (first, &first_body), "{retry}");
     }
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 }
 
 /// A read answers the change once it is applied, which is the whole promise of
@@ -985,7 +1012,10 @@ async fn a_replay_of_a_refused_change_says_it_was_refused() {
         problem["detail"].as_str().unwrap().contains("0 to 10"),
         "{body}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// Two clients sending the same change against the same revision at the same
@@ -1004,7 +1034,7 @@ async fn two_clients_asking_for_one_change_get_one_revision() {
     assert_eq!(right.0, StatusCode::OK, "{}", right.1);
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "one change became two revisions"
     );
 }
@@ -1054,7 +1084,10 @@ async fn a_request_without_credentials_is_refused() {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
         assert_eq!(call(&router, request).await.0, StatusCode::OK, "{path}");
     }
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A token that does not exist, or one whose account is gone, is not a way in.
@@ -1101,7 +1134,10 @@ async fn a_viewer_cannot_change_a_setting() {
         problem["detail"].as_str().unwrap().contains("viewer"),
         "{body}"
     );
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// Every protected row of `ROUTES` answers 401 through the real router with no credential,
@@ -1765,11 +1801,17 @@ async fn a_cookie_needs_the_forgery_token_to_change_anything() {
     assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
     // Still the adopted generation. Redeeming the token made an account and not a
     // revision, because an account is not configuration.
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 
     let (allowed, body) = call(&router, change(Some(&csrf))).await;
     assert_eq!(allowed, StatusCode::OK, "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(2))
+    );
 
     // Logging out ends it, and the cookie stops working at once.
     let out = Request::builder()

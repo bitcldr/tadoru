@@ -53,7 +53,7 @@ pub(super) fn submitted(
 }
 
 pub(super) fn running(manager: &ConfigManager) -> u64 {
-    manager.generations.current().unwrap().unwrap()
+    (manager.generations.current().unwrap().unwrap()).value()
 }
 
 /// A manager that serves to a live pointer, with no zone yet.

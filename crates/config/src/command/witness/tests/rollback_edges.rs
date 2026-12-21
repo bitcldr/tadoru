@@ -16,7 +16,7 @@ fn path_of(id: &str, name: &str) -> std::path::PathBuf {
 
 /// The revision that runs in `manager`.
 fn running_revision(manager: &ConfigManager) -> u64 {
-    manager.generations.current().unwrap().unwrap()
+    (manager.generations.current().unwrap().unwrap()).value()
 }
 
 /// Set the row of `apex`, in the store and in the memory of `manager`, to `change` of it, as the

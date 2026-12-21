@@ -4,6 +4,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use clap::Subcommand;
 use config::{ConfigManager, Owner, Payload, Roots};
@@ -238,7 +239,7 @@ fn running_node(manager: &ConfigManager, roots: &Roots) -> Result<settings::Node
         .map_err(|error| error.to_string())?;
     node_of(
         running,
-        current,
+        current.map(Revision::value),
         &roots.config.path.join(settings::node::FILE),
     )
 }
@@ -395,7 +396,7 @@ fn running_bytes(manager: &ConfigManager, name: &str) -> Result<Option<Vec<u8>>,
         return Ok(None);
     };
     manager
-        .file_of(revision, Path::new(name))
+        .file_of(revision.value(), Path::new(name))
         .map_err(|error| error.to_string())
 }
 

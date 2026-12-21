@@ -28,7 +28,7 @@ pub enum Lineage<'a> {
     Follow {
         parent: &'a ConfigGeneration,
         unchanged: &'a dyn Fn(&ZoneId) -> bool,
-        first_revision: &'a dyn Fn([u8; 16]) -> Option<u64>,
+        first_revision: &'a dyn Fn([u8; 16]) -> Option<tadoru_core::Revision>,
         chain_of: &'a ChainOf<'a>,
     },
     /// The files of another generation, put back by a rollback or a restore. The marks of the
@@ -597,7 +597,7 @@ pub fn marks(
                     tracing::warn!(
                         path = %path.display(),
                         ?first,
-                        parent = parent.revision,
+                        parent = parent.revision.value(),
                         "the ledger does not say that the journal of this zone was made while the \
                          parent of the new generation was served, so the new generation cannot \
                          mark it"
@@ -627,6 +627,7 @@ pub fn marks(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use tadoru_core::Revision;
     // The journal that a test writes by hand needs a hook of a build with debug assertions.
     #[cfg(debug_assertions)]
     use dns_proto::{Class, Name, RData, Record, Ttl};
@@ -749,7 +750,7 @@ mod tests {
         let same = |_: &ZoneId| true;
         let changed = |_: &ZoneId| false;
         let generation = |journals: Vec<ZoneMarks>, unmarked: Vec<String>| ConfigGeneration {
-            revision: 1,
+            revision: Revision::new(1),
             parent_revision: None,
             manifest: vec![crate::generation::FileEntry {
                 path: PathBuf::from("zones/home-arpa/zone.toml"),
@@ -768,7 +769,7 @@ mod tests {
         let empty_parent = generation(Vec::new(), Vec::new());
         let listed = generation(Vec::new(), vec!["home-arpa".into()]);
         // The revision the ledger says was served when the applier made the journal.
-        let first = std::cell::Cell::new(Some(1));
+        let first = std::cell::Cell::new(Some(Revision::new(1)));
         let known = |_: [u8; 16]| first.get();
         // The highest sequence the ledger knows of the journal, `None` for none. It ignores the id:
         // the tests in `command::journal::updates` hold that `marks` asks about the journal's own id.
@@ -845,7 +846,7 @@ mod tests {
         // first revision that is not the parent's list it. One made under the parent onto the same
         // records keeps its marks at the base.
         highest.set(Some(1));
-        first.set(Some(2));
+        first.set(Some(Revision::new(2)));
         for refused in [
             of(&empty_parent, &changed),
             put_back(&empty_parent),
@@ -857,7 +858,7 @@ mod tests {
             );
             assert_eq!(refused.unmarked, ["home-arpa"]);
         }
-        first.set(Some(1));
+        first.set(Some(Revision::new(1)));
         assert_eq!(
             of(&empty_parent, &same).zones,
             [zone_marks(base, base)],
@@ -901,7 +902,7 @@ mod tests {
         // The ledger decides whether it was made since: made under the parent's revision marks;
         // before it, after it, or not known, lists the zone.
         let later_parent = ConfigGeneration {
-            revision: 5,
+            revision: Revision::new(5),
             ..empty_parent.clone()
         };
         for (written, marked) in [
@@ -910,7 +911,7 @@ mod tests {
             (Some(5), true),
             (Some(6), false),
         ] {
-            first.set(written);
+            first.set(written.map(Revision::new));
             let new = of(&later_parent, &same);
             if marked {
                 assert_eq!(
@@ -923,7 +924,7 @@ mod tests {
                 assert_eq!(new.unmarked, ["home-arpa"], "made under {written:?}");
             }
         }
-        first.set(Some(1));
+        first.set(Some(Revision::new(1)));
         // History that cannot be marked.
         for unmarked in [
             of(&empty_parent, &changed),
@@ -1059,7 +1060,7 @@ mod tests {
         let one = std::slice::from_ref(&home);
         let same = |_: &ZoneId| true;
         let generation = |unmarked: Vec<String>| ConfigGeneration {
-            revision: 1,
+            revision: Revision::new(1),
             parent_revision: None,
             manifest: Vec::new(),
             deletions: Vec::new(),

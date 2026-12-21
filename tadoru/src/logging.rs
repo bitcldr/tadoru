@@ -851,6 +851,7 @@ pub(crate) fn logged_as(format: LogFormat, run: impl FnOnce()) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use tadoru_core::Revision;
 
     /// A capture holds a line that another thread met first, and not the line of that thread.
     /// The body runs in a child
@@ -970,7 +971,8 @@ mod tests {
             std::fs::write(dir.path().join("config/node.toml"), text).unwrap();
         }
         if let Some(text) = active {
-            let generation = config::Generations::new(&dir.path().join("state")).directory(3);
+            let generation =
+                config::Generations::new(&dir.path().join("state")).directory(Revision::new(3));
             std::fs::create_dir_all(&generation).unwrap();
             std::fs::write(generation.join("node.toml"), text).unwrap();
             std::fs::write(generation.parent().unwrap().join("current"), "3\n").unwrap();
@@ -1023,7 +1025,7 @@ mod tests {
     fn a_damaged_pointer_counts_as_no_generation() {
         let dir = roots(None, Some("log_format = \"json\"\n"));
         let pointer = config::Generations::new(&dir.path().join("state"))
-            .directory(3)
+            .directory(Revision::new(3))
             .parent()
             .unwrap()
             .join("current");

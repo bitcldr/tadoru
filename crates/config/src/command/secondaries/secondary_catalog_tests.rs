@@ -5,6 +5,7 @@
 
 #[cfg(debug_assertions)]
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use tadoru_core::ChangeOrigin;
 
@@ -70,7 +71,7 @@ fn a_revision_takes_a_secondary_catalog() {
         let (_dir, manager) = manager();
         let before = manager.generations.current().unwrap();
         let revision = write(&manager, "add", origin.clone(), CATALOG).expect("the kind is taken");
-        assert_ne!(Some(revision), before);
+        assert_ne!(Some(revision), before.map(Revision::value));
         let snapshot = manager.snapshot_of(revision).unwrap();
         let zones = snapshot.zones.clone().check().unwrap();
         let zone = zones
@@ -169,7 +170,7 @@ fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -290,7 +291,10 @@ fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
         said.contains("and this configuration holds no zone of that id"),
         "{said}"
     );
-    assert_eq!(manager.generations.current().unwrap(), Some(before));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(before))
+    );
     let edit = Payload::Batch(vec![
         gone("zones/catalog/zone.toml"),
         gone("zones/shop-a/zone.toml"),

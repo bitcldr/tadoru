@@ -62,7 +62,7 @@ fn export(query: &str, token: bool) -> Request<Body> {
 }
 
 fn running(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// Each list exports its own names, sorted, each note as `# ` lines above its name, and nothing

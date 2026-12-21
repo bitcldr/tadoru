@@ -205,7 +205,7 @@ fn seen(row: state::Recorded) -> Option<SyncSeen> {
 /// record that does not read, or that names no sync, gives the whole bound.
 fn new_names_of(revision: u64, row: state::Recorded) -> u32 {
     let whole = u32::try_from(zone::catalog::NEW_APEXES).unwrap_or(u32::MAX);
-    match ConfigManager::record_in(revision, row) {
+    match ConfigManager::record_in(Revision::new(revision), row) {
         Ok(Some((generation, _))) => generation
             .catalogs
             .sync

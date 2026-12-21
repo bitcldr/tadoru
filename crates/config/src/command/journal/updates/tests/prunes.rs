@@ -173,7 +173,7 @@ fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
     let oldest = manager.generations.revisions()[0];
     manager
         .submit(
-            crate::command::tests::command("back", Payload::Rollback { to: oldest }),
+            crate::command::tests::command("back", Payload::Rollback { to: oldest.value() }),
             700,
         )
         .unwrap();
@@ -886,7 +886,7 @@ fn a_held_lock_an_unread_ledger_or_a_broken_base_prunes_nothing() {
 #[test]
 fn a_revision_that_does_not_read_stops_the_prune() {
     let (dir, manager, _live, _journal) = checkpointed_then(2);
-    let before: Vec<u64> = manager
+    let before: Vec<Revision> = manager
         .generations
         .revisions()
         .into_iter()
@@ -905,14 +905,10 @@ fn a_revision_that_does_not_read_stops_the_prune() {
         .collect();
     let last = *before.last().expect("revisions before the checkpoint");
     for revision in &before {
-        let row = manager
-            .control
-            .by_revision(Revision::new(*revision))
-            .unwrap()
-            .unwrap();
+        let row = manager.control.by_revision(*revision).unwrap().unwrap();
         assert_ne!(row.state, CommandState::Failed);
     }
-    let hook = crate::generation::ListingHook::set(&crate::generation::FAIL_LISTING, last);
+    let hook = crate::generation::ListingHook::set(&crate::generation::FAIL_LISTING, last.value());
     let ran = prune_now(&manager);
     drop(hook);
     assert_eq!(ran, None);

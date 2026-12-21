@@ -61,7 +61,10 @@ fn a_checkpoint_moves_the_base_to_the_head() {
 
     generation(&manager, "note", note(), 320);
     let running = manager.generations.current().unwrap().unwrap();
-    assert_eq!(marks_at(&manager, running).0.unwrap().base, marks.head);
+    assert_eq!(
+        marks_at(&manager, running.value()).0.unwrap().base,
+        marks.head
+    );
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.replayed.is_empty() && replayed.stopped.is_empty());
@@ -91,7 +94,7 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
         .unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let size = |zone: &str| {
@@ -512,9 +515,17 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
             .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
     );
-    generation(&manager, "back", Payload::Rollback { to: before }, 310);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: before.value() },
+        310,
+    );
     let running = manager.generations.current().unwrap().unwrap();
-    assert!(marks_at(&manager, running).1, "the rollback lists the zone");
+    assert!(
+        marks_at(&manager, running.value()).1,
+        "the rollback lists the zone"
+    );
 
     let applied = made(manager.zones().checkpoint(
         &example_test(),
@@ -571,7 +582,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
                     "example-test",
                     header.base,
                     header.base_checksum,
-                    Revision::new(revision),
+                    revision,
                     state::Replacement::Cut { from: old, at: 1 },
                     state::FreezeRead::Unread,
                 )
@@ -623,7 +634,7 @@ fn a_checkpoint_binds_a_listed_zone() {
     generation_of_files(&manager, "note", note(), 250);
     drop(lost);
     let running = manager.generations.current().unwrap().unwrap();
-    assert!(marks_at(&manager, running).1, "the zone is listed");
+    assert!(marks_at(&manager, running.value()).1, "the zone is listed");
     // A start serves the files of the listed zone, and the health report names it.
     drop(manager);
     let (manager, live, _replayed) = restarted(&dir);
@@ -808,7 +819,7 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
 
     let (manager, _live) = stopped_manager(&dir);
     let running = manager.generations.current().unwrap().unwrap();
-    assert!(marks_at(&manager, running).1, "the zone is listed");
+    assert!(marks_at(&manager, running.value()).1, "the zone is listed");
     let frozen = manager
         .zones()
         .freeze(&example_test(), id("freeze-listed"), operator(), 280)
@@ -1507,7 +1518,7 @@ fn another_journal_retries_at_once_and_a_deleted_zone_is_no_longer_due() {
         crate::command::zone_files::checkpoint::Failed {
             place: place(1, 50),
             at: std::time::Instant::now(),
-            revision: manager.generations.current().unwrap(),
+            revision: manager.generations.current().unwrap().map(Revision::value),
             step: CHECKPOINT_RETRY_TRANSACTIONS,
         },
     );
@@ -1962,7 +1973,7 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
     generation_of_files(&manager, "note", note(), 250);
     drop(lost);
     let running = manager.generations.current().unwrap().unwrap();
-    assert!(marks_at(&manager, running).1, "the zone is listed");
+    assert!(marks_at(&manager, running.value()).1, "the zone is listed");
     drop(manager);
     let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
         crate::set_checkpoint_limits_for_tests(manager, 2, u64::MAX)
@@ -2219,7 +2230,7 @@ fn a_listed_zone_is_quiet_only_with_an_anchor() {
     without_policy(&manager, 250);
     drop(lost);
     let running = manager.generations.current().unwrap().unwrap();
-    assert!(marks_at(&manager, running).1, "the zone is listed");
+    assert!(marks_at(&manager, running.value()).1, "the zone is listed");
     assert!(!due(&manager), "after the generation");
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
@@ -2242,7 +2253,7 @@ fn a_listed_zone_is_quiet_only_with_an_anchor() {
     assert_eq!(running_record(&manager).1, ["example-test"], "still listed");
     assert!(!due(&manager), "a zone with a policy");
     let running = manager.generations.current().unwrap().unwrap();
-    manager.note_due_at_start(running, &[(example_test(), false)]);
+    manager.note_due_at_start(running.value(), &[(example_test(), false)]);
     let why = manager.checkpoints.lock().unwrap().due[&example_test()].why;
     assert_eq!(
         why,
@@ -2382,7 +2393,7 @@ fn a_journal_that_does_not_read_at_the_scan_is_read_again_at_the_tick() {
     std::fs::rename(&path, &away).unwrap();
     std::fs::create_dir(&path).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    manager.note_due_at_start(running, &[(example_test(), false)]);
+    manager.note_due_at_start(running.value(), &[(example_test(), false)]);
     assert!(due(&manager), "due now");
     let t0 = std::time::Instant::now();
     assert!(matches!(
@@ -2447,7 +2458,7 @@ fn a_journal_whose_metadata_does_not_read_is_noted_due() {
     manager.checkpoints.lock().unwrap().due.clear();
     let restore = journal_unreadable(&dir);
     let running = manager.generations.current().unwrap().unwrap();
-    manager.note_due_at_start(running, &[(example_test(), false)]);
+    manager.note_due_at_start(running.value(), &[(example_test(), false)]);
     restore();
     assert!(due(&manager));
 }
@@ -2464,7 +2475,7 @@ fn a_failed_tick_books_the_place_that_the_journal_holds() {
     manager.checkpoints.lock().unwrap().due.clear();
     let restore = journal_unreadable(&dir);
     let running = manager.generations.current().unwrap().unwrap();
-    manager.note_due_at_start(running, &[(example_test(), false)]);
+    manager.note_due_at_start(running.value(), &[(example_test(), false)]);
     restore();
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let t0 = std::time::Instant::now();

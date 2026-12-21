@@ -236,7 +236,7 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
     // The export after must fit the set too, with every other file of the revision.
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let path = std::path::PathBuf::from("zones/example-test/records.zone");
@@ -275,7 +275,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
     add_room_zone(&manager);
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
@@ -333,7 +333,7 @@ fn the_kept_bound_names_the_history_of_its_journal() {
 /// The real bytes of the files of the running revision.
 fn real_bytes(manager: &ConfigManager, live: &Live) -> u64 {
     let record = manager
-        .recorded_generation(live.load().revision)
+        .recorded_generation(Revision::new(live.load().revision))
         .unwrap()
         .unwrap();
     record.manifest.iter().map(|entry| entry.bytes).sum()
@@ -441,7 +441,7 @@ fn a_dry_run_says_what_the_save_says() {
     // The tag of the running revision with another record, as from before a restore.
     let current = manager.generations.current().unwrap().expect("a revision");
     let mut stale = set("stale", "4");
-    let mut other = crate::command::tests::against(&manager, current);
+    let mut other = crate::command::tests::against(&manager, current.value());
     other.tags[0].record[0] ^= 1;
     stale.revision = Some(other);
     for answer in [
@@ -459,7 +459,7 @@ fn a_dry_run_says_what_the_save_says() {
     let crate::CheckedChange::Passed { revision, .. } = checked else {
         panic!("the good change did not pass: {checked:?}");
     };
-    assert_eq!(revision, Some(current));
+    assert_eq!(revision, Some(current.value()));
     let workers = Payload::Set {
         path: std::path::PathBuf::from("node.toml"),
         setting: "udp_workers".into(),
@@ -477,12 +477,19 @@ fn a_dry_run_says_what_the_save_says() {
     // The three refused saves above spent numbers, so the save is not the revision after the
     // running one. The dry runs of the refusal of the hook and of the good change judged the
     // number that their saves got.
-    assert_eq!(applied.revision, current + 4);
+    assert_eq!(applied.revision, current.value() + 4);
     let judged = judged.lock().unwrap().clone();
-    assert_eq!(judged, [current + 2, current + 4, current + 4]);
+    assert_eq!(
+        judged,
+        [
+            current.value() + 2,
+            current.value() + 4,
+            current.value() + 4
+        ]
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(applied.revision)
+        Some(Revision::new(applied.revision))
     );
     let again = manager.check(&set("dry", "4"), true, 230).outcome.unwrap();
     assert!(
@@ -688,7 +695,7 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
     let current = manager.generations.current().unwrap().expect("a revision");
     let stale = || {
         let mut stale = set("stale", "5");
-        let mut other = crate::command::tests::against(&manager, current);
+        let mut other = crate::command::tests::against(&manager, current.value());
         other.tags[0].record[0] ^= 1;
         stale.revision = Some(other);
         stale
@@ -931,7 +938,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
     generation(&manager, "note", note(), 250);
     generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
     let record = manager
-        .recorded_generation(live.load().revision)
+        .recorded_generation(Revision::new(live.load().revision))
         .unwrap()
         .unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
@@ -1053,11 +1060,18 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) + 100);
     let warned = room_warnings();
-    generation(&manager, "back", Payload::Rollback { to: with_big }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: with_big.value(),
+        },
+        300,
+    );
     assert_eq!(room_warnings(), warned + 1, "one warning");
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(with_big + 2),
+        Some(Revision::new(with_big.value() + 2)),
         "activated"
     );
     let refused = manager.zones().submit_update(other_command("o1", 7), 310);
@@ -1115,7 +1129,12 @@ fn a_rollback_that_lowers_the_room_past_the_whole_still_warns() {
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) - 6000);
     let warned = room_warnings();
-    generation(&manager, "back", Payload::Rollback { to: first }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: first.value() },
+        300,
+    );
     assert_eq!(room_warnings(), warned + 1, "one warning");
 }
 
@@ -1166,7 +1185,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let size = |zone: &str| {
@@ -1223,7 +1242,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     // its file.
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let size = |zone: &str| {
@@ -1310,7 +1329,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
         let applying = offline.hold_applying().unwrap();
         applying
             .locked()
-            .serve_without_writes(&live, revision)
+            .serve_without_writes(&live, revision.value())
             .unwrap();
     }
     assert_eq!(

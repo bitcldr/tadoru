@@ -260,7 +260,10 @@ mod tests {
         generation(&manager, "note", note(), 250);
         generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
-        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        let record = manager
+            .recorded_generation(Revision::new(revision))
+            .unwrap()
+            .unwrap();
         assert_eq!(record.unmarked, ["example-test"]);
         let pinned = kept(&manager, 1, (journal, 0));
         let loose = kept(&manager, 2, ([7; 16], 2));
@@ -293,7 +296,10 @@ mod tests {
             )
             .unwrap();
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
-        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        let record = manager
+            .recorded_generation(Revision::new(revision))
+            .unwrap()
+            .unwrap();
         assert_eq!(record.unmarked, ["example-test"]);
         let pinned = kept(&manager, 1, (journal, 0));
         let loose = kept(&manager, 2, ([7; 16], 2));

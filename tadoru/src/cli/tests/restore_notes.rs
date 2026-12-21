@@ -36,7 +36,7 @@ fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
     manager.witness().open_witness(now.value()).unwrap();
     manager.recover(now.value()).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -132,7 +132,7 @@ fn archive_of(dir: &tempfile::TempDir, roots: &Roots, name: &str) -> PathBuf {
 fn records_of(roots: &Roots) -> String {
     let manager = ConfigManager::open(roots).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
-    let files = manager.files_of(running).unwrap();
+    let files = manager.files_of(running.value()).unwrap();
     let (octets, _) = files
         .get(Path::new("zones/home/records.zone"))
         .unwrap_or_else(|| panic!("revision {running} holds no records.zone of home"));

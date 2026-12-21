@@ -855,7 +855,13 @@ impl ConfigManager {
     pub fn snapshot_of(&self, revision: u64) -> Result<settings::Unserved, CommandError> {
         let files = self.files_of(revision)?;
         let running = settings::cross_file::Judged::Running;
-        validate(&files, &self.roots, revision, running, &self.rows())
+        validate(
+            &files,
+            &self.roots,
+            Revision::new(revision),
+            running,
+            &self.rows(),
+        )
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -945,9 +951,9 @@ impl ConfigManager {
         &self,
         revision: u64,
     ) -> Result<crate::generation::Digests, CommandError> {
-        let Some(generation) = self.recorded_generation(revision)? else {
+        let Some(generation) = self.recorded_generation(Revision::new(revision))? else {
             return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.generations.directory(revision),
+                &self.generations.directory(Revision::new(revision)),
                 "generation",
                 format!(
                     "there is no record of revision {revision} to compare the config root \
@@ -980,7 +986,10 @@ impl ConfigManager {
             .filter(|entry| crate::watcher::skipped(&entry.path).is_some())
             .map(|entry| entry.path.clone())
             .collect();
-        Ok((!paths.is_empty()).then_some(SkippedFiles { revision, paths }))
+        Ok((!paths.is_empty()).then_some(SkippedFiles {
+            revision: revision.value(),
+            paths,
+        }))
     }
 
     /// The refusal of a rollback to `revision` where its record names a file under a name that
@@ -1019,7 +1028,8 @@ impl ConfigManager {
 
     /// What one revision holds, as a file set.
     pub fn files_of(&self, revision: u64) -> Result<FileSet, CommandError> {
-        read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
+        read_set(&self.generations.directory(Revision::new(revision)))
+            .map_err(CommandError::Invalid)
     }
 
     /// One file of a revision, read alone, as the manifest recorded for the revision holds it.
@@ -1039,8 +1049,8 @@ impl ConfigManager {
         revision: u64,
         path: &std::path::Path,
     ) -> Result<Option<Vec<u8>>, CommandError> {
-        let directory = self.generations.directory(revision);
-        let Some(generation) = self.recorded_generation(revision)? else {
+        let directory = self.generations.directory(Revision::new(revision));
+        let Some(generation) = self.recorded_generation(Revision::new(revision))? else {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &directory.join(path),
                 "generation",
@@ -1226,7 +1236,7 @@ impl ConfigManager {
         if let Some(recorded) = self.control.answer_of(&command.id, again)? {
             return Err(repeat_answer(recorded));
         }
-        if self.generations.current().map_err(CommandError::Invalid)? != Some(base) {
+        if self.generations.current().map_err(CommandError::Invalid)? != Some(Revision::new(base)) {
             return Err(CommandError::Moved { base });
         }
         if if_changed && let Some(applied) = self.already_running(&command)? {
@@ -1277,7 +1287,7 @@ impl ConfigManager {
             return Err(repeat_answer(recorded));
         }
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        if current != Some(base) {
+        if current != Some(Revision::new(base)) {
             return Err(CommandError::Moved { base });
         }
         let stale = match against {
@@ -1350,6 +1360,7 @@ impl ConfigManager {
     pub fn kept(&self) -> Result<Vec<u64>, CommandError> {
         self.generations
             .try_revisions()
+            .map(|kept| kept.into_iter().map(Revision::value).collect())
             .map_err(CommandError::Invalid)
     }
 
@@ -1368,7 +1379,7 @@ impl ConfigManager {
         now: i64,
     ) -> Result<(Vec<CommandOutcome>, T), CommandError>
     where
-        F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
+        F: FnOnce(Revision) -> Result<(Vec<Command>, T), CommandError>,
         T: Default,
     {
         // The try of every owed result comes with the lock, before `decide` reads anything, and
@@ -1524,7 +1535,7 @@ impl ConfigManager {
             .iter()
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
-        let mut waiting = Waiting::new(self, &digests, revision);
+        let mut waiting = Waiting::new(self, &digests, revision.value());
         for entry in &generation.manifest {
             let path = &entry.path;
             if !wanted.contains(path) {
@@ -1645,7 +1656,7 @@ impl ConfigManager {
             return Ok(false);
         }
         for revision in on_disk {
-            match self.control.by_revision(Revision::new(revision))? {
+            match self.control.by_revision(revision)? {
                 Some(row) if row.state != CommandState::Activated => {}
                 _ => return Ok(false),
             }
@@ -1798,14 +1809,10 @@ impl ConfigManager {
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged = applying.locked().judge(
-            command,
-            revision.value(),
-            current,
-            &mut next,
-            now,
-            Run::Dry,
-        )?;
+        let judged =
+            applying
+                .locked()
+                .judge(command, revision, current, &mut next, now, Run::Dry)?;
         self.check_judged(&judged)?;
         let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
         // The revision that the change was judged against, taken under the lock. The list is
@@ -1814,7 +1821,7 @@ impl ConfigManager {
             .live
             .as_ref()
             .map(|live| live.snapshot())
-            .filter(|running| Some(running.revision) == current);
+            .filter(|running| Some(Revision::new(running.revision)) == current);
         drop(applying);
         let keys = self.live.as_ref().and_then(|live| live.tsig_keys());
         let warnings = settings::revision_warnings::answer_of(
@@ -1823,7 +1830,7 @@ impl ConfigManager {
             keys.as_deref(),
         );
         Ok(CheckedChange::Passed {
-            revision: current,
+            revision: current.map(Revision::value),
             node: Box::new(judged.snapshot.node),
             server: Box::new(judged.snapshot.server),
             grants,
@@ -1868,7 +1875,7 @@ impl ConfigManager {
         let applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
-            revision: current,
+            revision: current.map(Revision::value),
             grants: settings::grants::Grants::default(),
         };
         if self.control.answer_of(&command.id, again)?.is_some() {
@@ -1892,12 +1899,12 @@ impl ConfigManager {
         let Ok(judged) =
             applying
                 .locked()
-                .judge(command, revision.value(), current, &mut next, now, Run::Dry)
+                .judge(command, revision, current, &mut next, now, Run::Dry)
         else {
             return Ok(nothing);
         };
         Ok(Granting {
-            revision: current,
+            revision: current.map(Revision::value),
             grants: self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node),
         })
     }
@@ -1905,7 +1912,7 @@ impl ConfigManager {
     /// The blocking and node settings of revision `current`: the live snapshot where it is of that
     /// revision, else the record of the revision. `None` where none runs or the record does not
     /// read.
-    fn running_snapshot(&self, current: Option<u64>) -> Option<RunningSides> {
+    fn running_snapshot(&self, current: Option<Revision>) -> Option<RunningSides> {
         let revision = current?;
         if let Some(snapshot) = self
             .live
@@ -1918,7 +1925,7 @@ impl ConfigManager {
                 node: snapshot.node.clone(),
             });
         }
-        self.snapshot_of(revision)
+        self.snapshot_of(revision.value())
             .ok()
             .map(|unserved| RunningSides {
                 blocking: unserved.blocking,
@@ -1930,7 +1937,7 @@ impl ConfigManager {
     /// and does not read counts as none, so every grant is new: that fails closed.
     fn grants_between(
         &self,
-        current: Option<u64>,
+        current: Option<Revision>,
         blocking: &settings::Blocking,
         node: &settings::Node,
     ) -> settings::grants::Grants {
@@ -2010,7 +2017,7 @@ impl ConfigManager {
         }
         Ok(Some(Applied {
             id: command.id.clone(),
-            revision,
+            revision: revision.value(),
         }))
     }
 
@@ -2113,7 +2120,7 @@ impl ConfigManager {
         // already holds. Found by review.
         match tried
             .locked()
-            .stage_and_flip(&command, revision.value(), now, built)
+            .stage_and_flip(&command, revision, now, built)
         {
             Err(error) => {
                 let written = self.control.set_state(
@@ -2134,7 +2141,7 @@ impl ConfigManager {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(command.id.clone());
-                    match self.generations.discard(revision.value()) {
+                    match self.generations.discard(revision) {
                         Ok(()) => tracing::error!(
                             command = %command.id,
                             revision = revision.value(),
@@ -2282,7 +2289,7 @@ impl ConfigManager {
                 // ledger says from its row. Where the record of them cannot be used, its projection
                 // leaves every file that can be such a list.
                 let carried = match carried.files {
-                    None if self.owed_lists_held(generation.revision) => Carried {
+                    None if self.owed_lists_held(generation.revision.value()) => Carried {
                         held: true,
                         ..carried
                     },
@@ -2334,7 +2341,7 @@ impl crate::command::Locked<'_> {
     fn stage_and_flip(
         &self,
         command: &Command,
-        revision: u64,
+        revision: Revision,
         now: i64,
         built: downgrade::Built,
     ) -> Result<Flipped, CommandError> {
@@ -2446,7 +2453,7 @@ impl crate::command::Locked<'_> {
         // Before the publish, so a commit hook that panics cannot leave the old copy of a fresh
         // member in the book for the next revision to take.
         if syncing {
-            self.fresh_copies_dropped(revision);
+            self.fresh_copies_dropped(revision.value());
         }
         hooks::crash_before_in_tests(hooks::CrashBefore::UnmovedWarning);
         for (zone, before, after) in unmoved {
@@ -2548,7 +2555,7 @@ impl crate::command::Locked<'_> {
     fn next_set(
         &self,
         command: &Command,
-        current: Option<u64>,
+        current: Option<Revision>,
         now: i64,
     ) -> Result<NextSet, CommandError> {
         self.next_set_from(command, current, now, None)
@@ -2561,7 +2568,7 @@ impl crate::command::Locked<'_> {
     fn next_set_from(
         &self,
         command: &Command,
-        current: Option<u64>,
+        current: Option<Revision>,
         now: i64,
         built: downgrade::Built,
     ) -> Result<NextSet, CommandError> {
@@ -2577,7 +2584,7 @@ impl crate::command::Locked<'_> {
     fn build_set(
         &self,
         command: &Command,
-        current: Option<u64>,
+        current: Option<Revision>,
         now: i64,
     ) -> Result<NextSet, CommandError> {
         // 2. Build the new file set, check that it is a configuration this
@@ -2591,7 +2598,7 @@ impl crate::command::Locked<'_> {
         let mut converted = None;
         let (files, checkpoint, serial_notes, put_back_stops, base_node) = match &command.payload {
             Payload::Checkpoint { zone, head } => {
-                let built = self.checkpointed(zone, *head, current)?;
+                let built = self.checkpointed(zone, *head, current.map(Revision::value))?;
                 (
                     built.files,
                     Some((built.zone, built.head)),
@@ -2674,7 +2681,7 @@ impl ConfigManager {
     fn admit_files(
         &self,
         payload: &Payload,
-        current: Option<u64>,
+        current: Option<Revision>,
         files: &FileSet,
     ) -> Result<(), CommandError> {
         let count = files.len();
@@ -2851,7 +2858,11 @@ impl ConfigManager {
     }
 
     /// Refuse a command written against a configuration that has moved on.
-    fn check_not_stale(&self, command: &Command, current: Option<u64>) -> Result<(), CommandError> {
+    fn check_not_stale(
+        &self,
+        command: &Command,
+        current: Option<Revision>,
+    ) -> Result<(), CommandError> {
         match &command.revision {
             Some(against) => self.stale_against(against, current)?.map_or(Ok(()), Err),
             None => Ok(()),
@@ -2865,7 +2876,7 @@ impl ConfigManager {
     fn stale_against(
         &self,
         against: &Against,
-        current: Option<u64>,
+        current: Option<Revision>,
     ) -> Result<Option<CommandError>, CommandError> {
         let running = match current {
             Some(revision) if against.tags.iter().any(|tag| tag.revision == revision) => {
@@ -2892,7 +2903,7 @@ impl ConfigManager {
                         ),
                     })
                 })?;
-                Some(RecordTag::of(revision, &identity))
+                Some(RecordTag::of(revision.value(), &identity))
             }
             _ => None,
         };
@@ -2910,7 +2921,7 @@ impl ConfigManager {
     fn next_files(
         &self,
         command: &Command,
-        current: Option<u64>,
+        current: Option<Revision>,
         now: i64,
     ) -> Result<NextFiles, CommandError> {
         if let Payload::Rollback { to } = command.payload {
@@ -2921,7 +2932,7 @@ impl ConfigManager {
             // Read from that generation's directory and checked against what the
             // command log recorded for it, so a directory somebody edited by hand
             // cannot become the configuration by being rolled back to.
-            if Some(to) == current {
+            if Some(to) == current.map(Revision::value) {
                 return Err(CommandError::Invalid(ConfigError::invalid(
                     &self.roots.config.path,
                     "payload",
@@ -2937,7 +2948,11 @@ impl ConfigManager {
                 return Err(CommandError::Invalid(refused));
             }
             let files = self.files_of(to)?;
-            verify_against(&generation, &files, &self.generations.directory(to))?;
+            verify_against(
+                &generation,
+                &files,
+                &self.generations.directory(Revision::new(to)),
+            )?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
             if let Some(refused) = settings::blocking::rollback_refusal(&files, to) {
@@ -2945,7 +2960,8 @@ impl ConfigManager {
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
             // takes the zone that the rollback puts back.
-            let (files, notes, stops) = self.rollback_serials(files, current, now);
+            let (files, notes, stops) =
+                self.rollback_serials(files, current.map(Revision::value), now);
             return Ok((files, notes, stops, BaseNode::NotBuilt));
         }
 
@@ -3046,7 +3062,7 @@ impl ConfigManager {
     /// Two callers, one rule: a start checks the generation it is about to serve, and a
     /// command checks the one it builds on. It returns the record it checked, for a caller that
     /// reads the generation by it.
-    fn verified_base(&self, revision: u64) -> Result<ConfigGeneration, CommandError> {
+    fn verified_base(&self, revision: Revision) -> Result<ConfigGeneration, CommandError> {
         let directory = self.generations.directory(revision);
         let Some(generation) = self.recorded_generation(revision)? else {
             return Err(CommandError::Invalid(ConfigError::invalid(
@@ -3082,7 +3098,7 @@ impl ConfigManager {
     /// history is, which passes a listed forwarder under `onion` that an older build took with no
     /// warning: this reads the anchors and serves nothing. So a named forwarder under a SOCKS5
     /// proxy, and such an entry, keep the anchors of the generation.
-    fn running_anchors(&self, current: Option<u64>) -> tadoru_core::NegativeAnchors {
+    fn running_anchors(&self, current: Option<Revision>) -> tadoru_core::NegativeAnchors {
         let Some(revision) = current else {
             return tadoru_core::NegativeAnchors::default();
         };
@@ -3112,7 +3128,7 @@ impl ConfigManager {
     /// generation is the truth and the config root is a projection of it,
     /// and on a first boot there is no generation yet,
     /// so the projection is all there is.
-    fn current_files(&self, current: Option<u64>) -> Result<FileSet, CommandError> {
+    fn current_files(&self, current: Option<Revision>) -> Result<FileSet, CommandError> {
         let directory = match current {
             Some(revision) => self.generations.directory(revision),
             None => self.roots.config.path.clone(),
@@ -3240,7 +3256,7 @@ pub fn snapshot_in(
     let files = read_set(directory).map_err(CommandError::Invalid)?;
     // As the generation that runs, which the start after the restore reads it as.
     let running = settings::cross_file::Judged::Running;
-    validate(&files, roots, revision, running, rows)
+    validate(&files, roots, Revision::new(revision), running, rows)
 }
 
 /// Whether a restore may make `files` the active set, before it replaces anything. `name` is the
@@ -3333,8 +3349,8 @@ pub fn admit_restored(
         catalogs: crate::generation::Catalogs::default(),
     };
     let bound = crate::generation::record_bound(
-        u64::MAX,
-        Some(u64::MAX),
+        Revision::new(u64::MAX),
+        Some(Revision::new(u64::MAX)),
         crate::generation::manifest_of(files),
         &[],
         &marks,
@@ -3869,7 +3885,7 @@ struct Judged {
 fn validate(
     files: &FileSet,
     roots: &Roots,
-    revision: u64,
+    revision: Revision,
     judged: settings::cross_file::Judged,
     rows: settings::zones::Rows<'_>,
 ) -> Result<settings::Unserved, CommandError> {
@@ -4021,7 +4037,7 @@ fn validate(
     // of the snapshot.
     blocking.record_list_digests(files, &roots.config.path.join(settings::blocking::FILE))?;
     let mut config = settings::Unserved {
-        revision,
+        revision: revision.value(),
         node,
         server,
         blocking,
@@ -5452,7 +5468,7 @@ impl ConfigManager {
             // Found by review.
             if let Err(problem) = self.generations.verify(&generation) {
                 tracing::error!(
-                    revision,
+                    revision = revision.value(),
                     problem = %problem.logged(),
                     "the running generation does not match what was recorded for it, \
                      so the config root is left exactly as it is"
@@ -5500,7 +5516,7 @@ impl ConfigManager {
             return Ok(None);
         };
         self.verified_base(revision)?;
-        Ok(Some(revision))
+        Ok(Some(revision.value()))
     }
 
     /// Every revision on disk whose content is what was recorded for it.
@@ -5523,7 +5539,7 @@ impl ConfigManager {
                 continue;
             };
             if self.generations.verify(&recorded).is_ok() {
-                carried.push(revision);
+                carried.push(revision.value());
             }
         }
         Ok(carried)
@@ -5537,13 +5553,15 @@ impl ConfigManager {
     /// subset twice and take it for the whole thing. `None` where no record names that
     /// revision. Found by review.
     pub fn recorded_files(&self, revision: u64) -> Result<Option<Vec<PathBuf>>, CommandError> {
-        Ok(self.recorded_generation(revision)?.map(|generation| {
-            generation
-                .manifest
-                .into_iter()
-                .map(|entry| entry.path)
-                .collect()
-        }))
+        Ok(self
+            .recorded_generation(Revision::new(revision))?
+            .map(|generation| {
+                generation
+                    .manifest
+                    .into_iter()
+                    .map(|entry| entry.path)
+                    .collect()
+            }))
     }
 
     /// What a revision was recorded as holding, from the command that made it.
@@ -5555,7 +5573,10 @@ impl ConfigManager {
     /// otherwise check one directory and answer about another: a row for revision 8
     /// carrying revision 7's manifest verified directory 7 and reported 8 as intact.
     /// Found by review.
-    fn recorded_generation(&self, revision: u64) -> Result<Option<ConfigGeneration>, CommandError> {
+    fn recorded_generation(
+        &self,
+        revision: Revision,
+    ) -> Result<Option<ConfigGeneration>, CommandError> {
         Ok(self
             .recorded_with_bytes(revision)?
             .map(|(generation, _)| generation))
@@ -5573,14 +5594,14 @@ impl ConfigManager {
     pub fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
         match self.zones().viewed_identity(revision) {
             Some(identity) => Ok(Some(identity)),
-            None => self.recorded_identity(revision),
+            None => self.recorded_identity(Revision::new(revision)),
         }
     }
 
     /// What names the record of `revision`, read from the ledger ([`ConfigManager::record_identity`]).
     pub(super) fn recorded_identity(
         &self,
-        revision: u64,
+        revision: Revision,
     ) -> Result<Option<[u8; 32]>, CommandError> {
         Ok(self
             .recorded_with_bytes(revision)?
@@ -5591,9 +5612,9 @@ impl ConfigManager {
     /// [`ConfigManager::recorded_generation`] reads it.
     fn recorded_with_bytes(
         &self,
-        revision: u64,
+        revision: Revision,
     ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
-        match self.control.by_revision(Revision::new(revision))? {
+        match self.control.by_revision(revision)? {
             Some(row) => Self::record_in(revision, row),
             None => Ok(None),
         }
@@ -5611,7 +5632,7 @@ impl ConfigManager {
     /// crash interrupted, or one that ran and whose `activated` was not written, and recovery
     /// finishes or supersedes it, so it is read as before.
     fn rollback_target(&self, to: u64) -> Result<ConfigGeneration, CommandError> {
-        let directory = self.generations.directory(to);
+        let directory = self.generations.directory(Revision::new(to));
         let refused = |problem: String| {
             CommandError::Invalid(ConfigError::invalid(&directory, "payload", problem))
         };
@@ -5620,7 +5641,7 @@ impl ConfigManager {
             return Err(CommandError::Invalid(Self::failed_refusal(to)));
         }
         let record = match row {
-            Some(row) => Self::record_in(to, row)?,
+            Some(row) => Self::record_in(Revision::new(to), row)?,
             None => None,
         };
         record.map(|(generation, _)| generation).ok_or_else(|| {
@@ -5661,7 +5682,7 @@ impl ConfigManager {
     /// The record that `row` holds, where it reads and names `revision`, with its bytes
     /// ([`ConfigManager::recorded_generation`]).
     fn record_in(
-        revision: u64,
+        revision: Revision,
         row: Recorded,
     ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
         let Some(bytes) = row.generation else {
@@ -5670,8 +5691,8 @@ impl ConfigManager {
         let generation = ConfigGeneration::from_bytes(&bytes)?;
         if generation.revision != revision {
             tracing::error!(
-                revision,
-                recorded = generation.revision,
+                revision = revision.value(),
+                recorded = generation.revision.value(),
                 "the record of a revision names a different one, so it says nothing \
                  about that revision"
             );
@@ -5693,7 +5714,7 @@ impl ConfigManager {
     /// no wait, and skips this time where another holds it: the next change deletes them. A lock
     /// file that no start made is held by no backup, and only that answer lets the delete go on
     /// with no lock.
-    fn prune(&self, active: u64) {
+    fn prune(&self, active: Revision) {
         let _held = match state::prune_lock::PruneLock::try_take_if_made(&self.roots.state.path) {
             Ok(state::prune_lock::Taken::Held(held)) => Some(held),
             Ok(state::prune_lock::Taken::Busy) => {
@@ -5716,7 +5737,7 @@ impl ConfigManager {
                 }
             }
             Ok(Chain::Broken) => tracing::warn!(
-                revision = active,
+                revision = active.value(),
                 "the parent chain of the running generation stops before it reaches \
                  the first revision, so which generations a rollback can reach is \
                  unknown and none was deleted"
@@ -5750,7 +5771,7 @@ impl ConfigManager {
     /// and taking it as broken is also what makes the walk end. A record naming a
     /// smaller revision that is not the real parent reads like a right one, and this
     /// follows it: the record is the only thing that says what a generation came from.
-    fn ancestors(&self, active: u64) -> Result<Chain, CommandError> {
+    fn ancestors(&self, active: Revision) -> Result<Chain, CommandError> {
         let mut chain = BTreeSet::new();
         let mut at = active;
         loop {
@@ -5912,7 +5933,11 @@ impl crate::command::Locked<'_> {
         // again, so the start deletes it again before the flip. A start that the flip outlives
         // finds the pointer on the revision, and deletes nothing more.
         if catalog_sync::is_sync_summary(&command.summary) {
-            self.staged_fresh_removed(generation.parent_revision, &files, &snapshot)?;
+            self.staged_fresh_removed(
+                generation.parent_revision.map(Revision::value),
+                &files,
+                &snapshot,
+            )?;
         }
 
         self.generations.activate(staged)?;
@@ -5930,7 +5955,7 @@ impl crate::command::Locked<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Chain {
     /// Every ancestor back to the first revision, or the newest `KEEP` of them.
-    Whole(BTreeSet<u64>),
+    Whole(BTreeSet<Revision>),
     /// The walk stopped at a record this server cannot use.
     Broken,
 }
@@ -6050,7 +6075,7 @@ impl ConfigManager {
     /// revision has no record.
     pub(crate) fn bound_at(
         &self,
-        revision: u64,
+        revision: Revision,
         record: &crate::projected::Projection,
     ) -> Result<BoundWrites, CommandError> {
         Ok(self
@@ -6360,7 +6385,7 @@ impl ConfigManager {
             .iter()
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
-        let mut waiting = Waiting::new(self, &digests, generation.revision);
+        let mut waiting = Waiting::new(self, &digests, generation.revision.value());
         let mut wanted = BTreeSet::new();
         let mut edits = Vec::new();
         for entry in &generation.manifest {
@@ -6481,7 +6506,7 @@ impl ConfigManager {
             .iter()
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
-        let mut waiting = Waiting::new(self, &digests, generation.revision);
+        let mut waiting = Waiting::new(self, &digests, generation.revision.value());
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
 

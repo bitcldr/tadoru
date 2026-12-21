@@ -163,7 +163,7 @@ fn the_preview_of_a_restore_names_the_local_root() {
     let dir = root_dir();
     let manager = stopped(&dir);
     let revision = manager.generations.current().unwrap().unwrap();
-    let restored = manager.snapshot_of(revision).unwrap();
+    let restored = manager.snapshot_of(revision.value()).unwrap();
     let lines: Vec<String> = RestoreJudgment::transfers_again(&restored)
         .iter()
         .map(RestoreJudgment::line)

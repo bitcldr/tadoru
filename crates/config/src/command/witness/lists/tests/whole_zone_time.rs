@@ -49,7 +49,7 @@ fn start(dir: &tempfile::TempDir, now: i64) -> (Arc<ConfigManager>, Arc<Live>, S
         .reconcile_at_start(now)
         .unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     let logs = logged_debug(|| {
         manager
             .zones()

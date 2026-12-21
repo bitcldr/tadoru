@@ -2,6 +2,7 @@
 //! that escapes nothing, and a backslash right before a CRLF line end.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use super::super::tests::{command, manager, replace, roots_of};
 use super::super::{
@@ -181,7 +182,10 @@ fn the_watcher_refuses_such_a_file_of_the_config_root() {
     assert_eq!(done.refused.len(), 1, "{done:?}");
     let said = format!("{}, line 2: {REFUSAL}", spare.display());
     assert_eq!(done.refused[0].1, said, "{done:?}");
-    assert_eq!(manager.generations.current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(1))
+    );
     std::fs::write(&spare, "spare IN A 192.0.2.8\n").unwrap();
     let done = reconciler.reconcile(210).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
@@ -206,7 +210,10 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
     refused_at(&manager, dry, "records.zone", 5);
     let keyed = manager.check(&same("same-4"), false, 200).outcome;
     refused_at(&manager, keyed, "records.zone", 5);
-    assert_eq!(manager.generations.current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(1))
+    );
 
     let meta = |name: &str| command(name, replace(&zone_file("zone.toml"), META));
     assert!(matches!(
@@ -394,7 +401,7 @@ fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     assert!(crashed.is_err(), "the crash came");
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "staged, not active"
     );
     drop(manager);
@@ -404,7 +411,7 @@ fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     let active = manager.generations.current().unwrap().expect("a revision");
     assert_ne!(active, 1, "the recovery activated the staged revision");
     assert_eq!(
-        warned(&manager, active),
+        warned(&manager, active.value()),
         [(String::from("records.zone"), 5)]
     );
 }
@@ -501,7 +508,7 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
         let written = std::fs::read_to_string(&path).unwrap();
         let current = manager.generations.current().unwrap().expect("a revision");
         let warned = manager
-            .snapshot_of(current)
+            .snapshot_of(current.value())
             .unwrap()
             .zones
             .iter()
@@ -705,7 +712,10 @@ fn the_same_text_with_a_backslash_before_a_crlf_line_end_is_refused_again() {
     refused_with(&manager, dry, at, CRLF_REFUSAL);
     let keyed = manager.check(&same("same-4"), false, 200).outcome;
     refused_with(&manager, keyed, at, CRLF_REFUSAL);
-    assert_eq!(manager.generations.current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A file with such a backslash that the zone already reads and that the command does not write
@@ -779,7 +789,7 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
     let active = manager.generations.current().unwrap().expect("a revision");
     assert_ne!(active, 1, "the recovery activated the staged revision");
     assert_eq!(
-        warned_crlf(&manager, active),
+        warned_crlf(&manager, active.value()),
         [(String::from("records.zone"), 5, 1)]
     );
     let mend = replace(
@@ -790,7 +800,10 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
         .submit(command("mend", mend), 400)
         .expect("the mended file");
     let back = manager
-        .submit(command("back", Payload::Rollback { to: active }), 410)
+        .submit(
+            command("back", Payload::Rollback { to: active.value() }),
+            410,
+        )
         .expect("a rollback to such a file");
     assert_eq!(
         warned_crlf(&manager, back.revision),

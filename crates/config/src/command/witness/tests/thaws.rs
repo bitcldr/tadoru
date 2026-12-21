@@ -666,7 +666,7 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
     freeze(&manager, "lab-test", NOW + 10);
     raise_row(&manager, "lab.test", 5);
     drop(live);
-    let revision = manager.generations.current().unwrap().unwrap() + 1;
+    let revision = (manager.generations.current().unwrap().unwrap()).value() + 1;
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         thaw(&manager, "lab-test", NOW + 20, true)
@@ -703,7 +703,7 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
     freeze(&manager, "lab-test", NOW + 10);
     raise_row(&manager, "lab.test", H + (1 << 31) - 2);
     drop(live);
-    let revision = manager.generations.current().unwrap().unwrap() + 1;
+    let revision = (manager.generations.current().unwrap().unwrap()).value() + 1;
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         thaw(&manager, "lab-test", NOW + 20, true)

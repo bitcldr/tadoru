@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -29,7 +30,7 @@ fn list(id: &str) -> String {
 }
 
 fn current(server: &Server) -> u64 {
-    server.manager.generations().current().unwrap().unwrap()
+    (server.manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The status, the headers and the bytes of the answer of `request`.
@@ -359,7 +360,7 @@ async fn a_read_past_its_deadline_is_its_own_503_and_keeps_the_place_until_it_en
 async fn a_file_that_went_is_409_where_its_revision_moved_and_500_where_it_runs() {
     let server = serving("pruned", "ads.example.com\n");
     let named = current(&server);
-    let generation = server.manager.generations().directory(named);
+    let generation = server.manager.generations().directory(Revision::new(named));
     let (heard, release) = hooks::hold(Step::File, "pruned");
     let router = server.router.clone();
     let asked = tokio::spawn(async move { call(&router, get(&list("pruned"))).await });
@@ -380,7 +381,10 @@ async fn a_file_that_went_is_409_where_its_revision_moved_and_500_where_it_runs(
     assert_eq!(body["type"], "/problems/stale-revision", "{body}");
     names_no_root(&server, &body);
 
-    let running = server.manager.generations().directory(current(&server));
+    let running = server
+        .manager
+        .generations()
+        .directory(Revision::new(current(&server)));
     std::fs::remove_file(running.join("blocklists/pruned.txt")).unwrap();
     let (status, body) = call(&server.router, get(&list("pruned"))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");

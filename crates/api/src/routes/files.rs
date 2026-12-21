@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use axum::Json;
 use axum::extract::State;
@@ -131,7 +132,7 @@ pub(crate) fn running_bytes_of(
         // file is gone with the rest of the revision, and that is damage. Review found the empty
         // answer hiding it.
         Ok(None) if file.optional() => {
-            let directory = config.generations().directory(revision);
+            let directory = config.generations().directory(Revision::new(revision));
             match std::fs::symlink_metadata(&directory) {
                 Ok(metadata) if metadata.is_dir() => Ok(Some(Vec::new())),
                 Ok(_) => Err(String::from(": its generation is not a directory.")),

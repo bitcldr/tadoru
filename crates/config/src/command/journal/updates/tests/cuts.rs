@@ -337,7 +337,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 1,
@@ -422,7 +422,7 @@ fn a_cut_short_of_its_point_keeps_the_marks() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 2,
@@ -474,7 +474,7 @@ fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 1,
@@ -586,7 +586,7 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
             "example-test",
             0,
             [0; 32],
-            Revision::new(revision),
+            revision,
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 2,
@@ -989,7 +989,7 @@ fn a_cut_is_decided_at_the_last_whole_frame_and_counts_what_it_drops() {
                 cut.base(),
                 cut.base_checksum()
             ),
-            (example_test(), revision, first, 0, [0; 32]),
+            (example_test(), revision.value(), first, 0, [0; 32]),
             "{case}"
         );
         assert_eq!((cut.at(), cut.gone()), (point, gone), "{case}");
@@ -1074,13 +1074,7 @@ fn a_cut_is_refused_where_its_journal_or_its_point_cannot_take_it() {
                     let journal_id = made.id.octets();
                     manager
                         .control
-                        .record_journal(
-                            journal_id,
-                            "example-test",
-                            row.0,
-                            row.1,
-                            Revision::new(revision),
-                        )
+                        .record_journal(journal_id, "example-test", row.0, row.1, revision)
                         .unwrap();
                     let zones = dir.path().join("state").join(crate::ZONES_DIR);
                     drop(Journal::create(&zones, &made).unwrap());
@@ -1222,7 +1216,7 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
                 "example-test",
                 0,
                 [0; 32],
-                Revision::new(revision),
+                revision,
                 state::Replacement::Cut { from: first, at },
                 state::FreezeRead::Unread,
             )
@@ -2092,13 +2086,7 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     let served = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(served),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], served)
         .unwrap();
     manager.control.record_in_place(header.id.octets()).unwrap();
     generation(&manager, "note", note(), 250);

@@ -269,8 +269,13 @@ fn keyed_then_off(manager: &ConfigManager, marked: &str) -> u64 {
         150,
     );
     let keyed = manager.generations.current().unwrap().unwrap();
-    generation(manager, "back-off", Payload::Rollback { to: off }, 200);
-    keyed
+    generation(
+        manager,
+        "back-off",
+        Payload::Rollback { to: off.value() },
+        200,
+    );
+    keyed.value()
 }
 
 /// A rollback to a revision with the key, after a revision without it, is a revision that turns
@@ -655,7 +660,12 @@ fn a_rollback_that_turns_the_key_off_clears_every_expiry_time() {
     let (manager, live, _) = restarted(&dir);
     assert_eq!(www_in(&live).0, Some(1_900_000_000));
 
-    generation(&manager, "back", Payload::Rollback { to: plain }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: plain.value() },
+        300,
+    );
     let held = (
         None,
         Some(String::from("expires=2030-01-01T00:00:00Z the web")),

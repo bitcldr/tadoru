@@ -2,6 +2,7 @@
 //! check, with a listed entry under `onion`.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use tadoru_core::{Addresses, Bypass, Forwarder, Proxy, ProxyKind, RequestKind, Routes};
 
@@ -105,7 +106,7 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
             .current()
             .unwrap()
             .expect("a generation");
-        let snapshot = manager.snapshot_of(current).unwrap();
+        let snapshot = manager.snapshot_of(current.value()).unwrap();
         assert!(named_in(&snapshot.server), "{server}");
 
         // The node without its proxy, beside the named entry: refused, and the generation stays.
@@ -145,7 +146,7 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
         .expect("a generation");
 
     let mut started = None;
-    let logged = crate::testing::logged(|| started = Some(manager.snapshot_of(running)));
+    let logged = crate::testing::logged(|| started = Some(manager.snapshot_of(running.value())));
     let snapshot = started.unwrap().expect("the running generation starts");
     let [Forwarder::Encrypted(entry)] = snapshot.server.forwarders() else {
         panic!("{:?}", snapshot.server.forwarders());
@@ -179,7 +180,12 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     // A rollback to the generation that held it is refused.
     let back = manager
         .submit(
-            command("back", crate::command::Payload::Rollback { to: running }),
+            command(
+                "back",
+                crate::command::Payload::Rollback {
+                    to: running.value(),
+                },
+            ),
             400,
         )
         .expect_err("a rollback to the entry");
@@ -306,7 +312,7 @@ fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
             revision,
             settings: Some(_),
             ..
-        }) => assert_eq!(Some(revision), running),
+        }) => assert_eq!(Some(revision), running.map(Revision::value)),
         other => panic!("{other:?}"),
     }
     assert!(!logged.contains("served as before"), "{logged}");

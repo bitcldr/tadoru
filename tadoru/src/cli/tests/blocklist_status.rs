@@ -427,7 +427,7 @@ fn the_status_and_a_start_judge_a_damaged_list_file_alike() {
     assert_eq!(manager.verified_current().unwrap(), Some(revision));
     let file = manager
         .generations()
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("blocklists/ours.txt");
     drop(manager);
     std::fs::remove_file(&file).unwrap();

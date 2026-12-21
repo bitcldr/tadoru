@@ -215,7 +215,11 @@ async fn the_difference_is_what_the_rollback_does() {
         "{server}"
     );
     let current = manager.generations().current().unwrap().unwrap();
-    let files: BTreeSet<PathBuf> = manager.files_of(current).unwrap().into_keys().collect();
+    let files: BTreeSet<PathBuf> = manager
+        .files_of(current.value())
+        .unwrap()
+        .into_keys()
+        .collect();
     assert!(files.contains(Path::new("zones/a/zone.toml")), "{files:?}");
     assert!(!files.contains(Path::new("zones/b/zone.toml")), "{files:?}");
 }
@@ -283,7 +287,7 @@ async fn each_row_that_a_rollback_refuses_the_difference_refuses() {
 
     // Control: revision 1 reads before its directory goes.
     difference_of(&router, 1, "").await;
-    std::fs::remove_dir_all(manager.generations().directory(1)).unwrap();
+    std::fs::remove_dir_all(manager.generations().directory(Revision::new(1))).unwrap();
     let (status, _, body) = call(&router, get("/api/revisions/1/difference")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("revision 1 is not kept"), "{body}");
@@ -591,7 +595,7 @@ async fn a_damaged_file_answers_500_with_its_name() {
         difference_of(&router, 2, "").await;
         let file = manager
             .generations()
-            .directory(revision)
+            .directory(Revision::new(revision))
             .join("server.toml");
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, "max_retries = 9\n").unwrap();
@@ -642,11 +646,11 @@ fn a_prune_between_the_listing_and_the_read_is_not_damage() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
     let pair_of_kept = pair();
-    std::fs::remove_dir_all(manager.generations().directory(3)).unwrap();
+    std::fs::remove_dir_all(manager.generations().directory(Revision::new(3))).unwrap();
     let problem = after_a_failed_read(&manager, &pair_of_kept, failed(3));
     let response = problem.into_response();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    std::fs::remove_dir_all(manager.generations().directory(2)).unwrap();
+    std::fs::remove_dir_all(manager.generations().directory(Revision::new(2))).unwrap();
     assert_eq!(
         status(after_a_failed_read(&manager, &pair_of_kept, failed(2))),
         StatusCode::NOT_FOUND
@@ -713,7 +717,10 @@ async fn a_revision_with_a_skipped_name_is_refused_alike_by_the_list_the_differe
     // refuses for a reason of its own: the reason of the name still comes first, in both.
     for damaged in [false, true] {
         if damaged {
-            let extra = manager.generations().directory(legacy).join("extra.toml");
+            let extra = manager
+                .generations()
+                .directory(Revision::new(legacy))
+                .join("extra.toml");
             std::fs::write(extra, "# extra\n").unwrap();
             // A change in between, so the rollback is a command of its own rather than a retry
             // that the first refusal answers.

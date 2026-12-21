@@ -8,7 +8,7 @@ use super::*;
 fn rewrite_zone_toml(manager: &ConfigManager, revision: u64) {
     let meta = manager
         .generations
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("zones/example-test/zone.toml");
     std::fs::remove_file(&meta).unwrap();
     std::fs::write(&meta, format!("{ZONE_META}# rewritten\n")).unwrap();
@@ -40,7 +40,12 @@ fn a_rollback_to_the_mx_is_refused_while_it_lists_the_zone() {
     let with_mx = manager.generations.current().unwrap().unwrap();
     generation(&manager, "note", note(), 310);
     let before = manager.generations.current().unwrap().unwrap();
-    let rollback = crate::command::tests::command("back", Payload::Rollback { to: with_mx });
+    let rollback = crate::command::tests::command(
+        "back",
+        Payload::Rollback {
+            to: with_mx.value(),
+        },
+    );
     let error = manager
         .submit(rollback, 320)
         .expect_err("the rollback lists other.test");
@@ -67,8 +72,13 @@ fn a_staged_generation_beside_a_rewritten_zone_toml_finishes() {
         std::path::PathBuf::from("server.toml"),
         (b"# staged\n".to_vec(), crate::generation::Scope::Shared),
     );
-    left_staged(&manager, running, &files, marks_of(&manager, running));
-    rewrite_zone_toml(&manager, running);
+    left_staged(
+        &manager,
+        running.value(),
+        &files,
+        marks_of(&manager, running.value()),
+    );
+    rewrite_zone_toml(&manager, running.value());
     let toml = crate::command::tests::replace("server.toml", "# refused\n");
     let error = manager
         .submit(crate::command::tests::command("refused", toml), 305)
@@ -102,22 +112,25 @@ fn a_rollback_off_a_rewritten_zone_toml_activates() {
         let policy = crate::command::tests::replace("zones/example-test/zone.toml", &policy_meta());
         generation(&manager, "policy", policy, 150);
         let running = manager.generations.current().unwrap().unwrap();
-        rewrite_zone_toml(&manager, running);
+        rewrite_zone_toml(&manager, running.value());
         if live {
-            let back = Payload::Rollback { to: before };
+            let back = Payload::Rollback { to: before.value() };
             manager
                 .submit(crate::command::tests::command("back", back), 160)
                 .unwrap();
             assert_ne!(manager.generations.current().unwrap(), Some(running));
             continue;
         }
-        let files = manager.files_of(before).unwrap();
-        let revision = left_staged(&manager, running, &files, Default::default());
+        let files = manager.files_of(before.value()).unwrap();
+        let revision = left_staged(&manager, running.value(), &files, Default::default());
         drop(manager);
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
         let recovered = manager.recover(170).unwrap();
         assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
-        assert_eq!(manager.generations.current().unwrap(), Some(revision));
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(Revision::new(revision))
+        );
     }
 }
 
@@ -147,8 +160,13 @@ fn a_staged_policy_edit_over_a_rewritten_zone_toml_counts_as_a_change() {
             std::path::PathBuf::from("zones/example-test/zone.toml"),
             (policy_meta().into_bytes(), crate::generation::Scope::Shared),
         );
-        let revision = left_staged(&manager, running, &files, marks_of(&manager, running));
-        rewrite_zone_toml(&manager, running);
+        let revision = left_staged(
+            &manager,
+            running.value(),
+            &files,
+            marks_of(&manager, running.value()),
+        );
+        rewrite_zone_toml(&manager, running.value());
         drop(manager);
         if damaged {
             let mut bytes = std::fs::read(journal(&dir)).unwrap();
@@ -166,7 +184,7 @@ fn a_staged_policy_edit_over_a_rewritten_zone_toml_counts_as_a_change() {
             assert_eq!(current, Some(running));
         } else {
             assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
-            assert_eq!(current, Some(revision));
+            assert_eq!(current, Some(Revision::new(revision)));
         }
     }
 }
@@ -182,7 +200,7 @@ fn a_rollback_that_lists_the_zone_of_such_a_forward_is_refused() {
     generation(&manager, "no-forward", toml, 270);
     let error = manager
         .submit(
-            crate::command::tests::command("back", Payload::Rollback { to }),
+            crate::command::tests::command("back", Payload::Rollback { to: to.value() }),
             280,
         )
         .expect_err("the files of the zone hold no cut");

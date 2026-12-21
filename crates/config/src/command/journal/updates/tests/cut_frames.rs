@@ -259,7 +259,7 @@ fn a_new_journal_that_no_row_names_goes_aside_unread() {
     let revision = manager.generations.current().unwrap().unwrap();
     assert_eq!(
         manager
-            .finish_journal(&example_test(), revision)
+            .finish_journal(&example_test(), revision.value())
             .map_err(|error| error.to_string()),
         Ok(None)
     );

@@ -6,6 +6,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use base64::Engine as _;
 use config::{Decided, Source as RootSource};
@@ -922,7 +923,7 @@ fn a_generation_that_does_not_read_refuses_the_remove() {
             .is_ok()
     );
     let meta = config::Generations::new(&roots.state.path)
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("zones/home/zone.toml");
     let mut permissions = std::fs::metadata(&meta).unwrap().permissions();
     permissions.set_mode(0o600);
@@ -975,7 +976,7 @@ fn a_generation_that_does_not_read_fails_the_list_with_no_key_file() {
     let (_dir, roots) = stopped();
     let revision = adopted_naming(&roots);
     let meta = config::Generations::new(&roots.state.path)
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("zones/home/zone.toml");
     let mut permissions = std::fs::metadata(&meta).unwrap().permissions();
     permissions.set_mode(0o600);

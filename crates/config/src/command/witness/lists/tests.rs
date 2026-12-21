@@ -761,7 +761,7 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
         .with_difference_lists(DifferenceLists::Kept);
     manager.recover(300).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     let logs = logged_debug(|| {
         manager
             .zones()
@@ -983,7 +983,12 @@ fn a_rollback_adds_one_difference_over_every_owner() {
         "the control"
     );
     let edited = zone_of(&live, "example-test");
-    generation(&manager, "back", Payload::Rollback { to: first }, 120);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: first.value() },
+        120,
+    );
     let back = zone_of(&live, "example-test");
     assert!(
         back.soa().serial.is_ahead_of(Serial::new(3)),

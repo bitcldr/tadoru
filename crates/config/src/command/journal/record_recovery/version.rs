@@ -2,6 +2,7 @@
 //! `applied`: the files of the revision of its row, and its own journal up to its place.
 
 use state::JournalPlace;
+use tadoru_core::Revision;
 use zone::journal::{Header, JournalId, Replacement};
 
 use super::reading::FileOf;
@@ -25,7 +26,7 @@ impl ConfigManager {
         place: JournalPlace,
         file: &FileOf,
     ) -> Result<Option<String>, String> {
-        let read = self.recorded_generation(revision);
+        let read = self.recorded_generation(Revision::new(revision));
         #[cfg(test)]
         let read = match RECORD_FAILS.with(|fails| fails.replace(false)) {
             true => Err(CommandError::Storage(state::StoreError::Refused {

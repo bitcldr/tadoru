@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use axum::http::StatusCode;
 use blocklist::SourceId;
@@ -40,7 +41,7 @@ fn list(manager: &ConfigManager, body: &str) -> Payload {
     let running = manager.generations().current().unwrap().unwrap();
     let path = PathBuf::from(LIST);
     let content = String::from(body);
-    match manager.file_of(running, &path).unwrap() {
+    match manager.file_of(running.value(), &path).unwrap() {
         Some(_) => Payload::ReplaceFile { path, content },
         None => Payload::CreateFile { path, content },
     }
@@ -66,7 +67,7 @@ fn other_change(manager: &ConfigManager, name: &str) -> u64 {
 }
 
 fn current(manager: &ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn landed_of(answer: Result<Landed, Problem>) -> Landed {
@@ -352,7 +353,10 @@ async fn a_damaged_generation_is_never_unchanged() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     other_change(&manager, "home");
     let base = current(&manager);
-    let copy = manager.generations().directory(base).join(LIST);
+    let copy = manager
+        .generations()
+        .directory(Revision::new(base))
+        .join(LIST);
     let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);

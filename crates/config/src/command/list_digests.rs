@@ -65,7 +65,10 @@ fn a_set_with_the_list_file_gives_its_digest_and_one_without_it_none() {
         0xbc, 0x40,
     ];
     assert_eq!(source.list_digest(), Some(written));
-    let generation = manager.recorded_generation(with).unwrap().unwrap();
+    let generation = manager
+        .recorded_generation(Revision::new(with))
+        .unwrap()
+        .unwrap();
     let recorded = generation
         .manifest
         .iter()
@@ -309,8 +312,8 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
         .reconcile(300)
         .unwrap();
     let renamed = manager.generations.current().unwrap().unwrap();
-    assert!(renamed > edited);
-    assert!(source_of(&manager, renamed).list_digest().is_some());
+    assert!(renamed > Revision::new(edited));
+    assert!(source_of(&manager, renamed.value()).list_digest().is_some());
 }
 
 /// A rollback to a revision of the build before, whose source names `.local-list`, is refused with

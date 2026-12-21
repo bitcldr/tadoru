@@ -619,13 +619,15 @@ impl ConfigManager {
     /// The zones that the record of `revision` lists at their files, or why it does not read. The
     /// record is read once, for the listing, the marks at the heads, the identity and the inputs.
     fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, ZonesUnread> {
-        let read = self.recorded_with_bytes(revision).and_then(|read| {
-            read.map(|(record, bytes)| {
-                let zones = self.listed_in(&record, revision, true)?;
-                Ok((zones, record, bytes))
-            })
-            .transpose()
-        });
+        let read = self
+            .recorded_with_bytes(Revision::new(revision))
+            .and_then(|read| {
+                read.map(|(record, bytes)| {
+                    let zones = self.listed_in(&record, revision, true)?;
+                    Ok((zones, record, bytes))
+                })
+                .transpose()
+            });
         match read {
             Ok(Some((zones, record, bytes))) => Ok(Listed {
                 revision,

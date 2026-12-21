@@ -2003,7 +2003,8 @@ mod tests {
         let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
             .await
             .unwrap();
-        let running = &manager.files_of(revision).unwrap()[std::path::Path::new("server.toml")].0;
+        let running =
+            &manager.files_of(revision.value()).unwrap()[std::path::Path::new("server.toml")].0;
         assert_eq!(&body[..], &running[..]);
 
         let damage = |name: &str| {
@@ -2118,7 +2119,7 @@ mod tests {
             .unwrap()
         };
         let before = running();
-        let shipped = text_of(before);
+        let shipped = text_of(before.value());
 
         let answer = patch(state.clone(), "{\"zones\":{\"default_ttl\":600}}")
             .await
@@ -2130,18 +2131,18 @@ mod tests {
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("zones.default_ttl"), "{text}");
         assert_eq!(running(), before, "the refused object made a revision");
-        assert_eq!(text_of(before), shipped);
+        assert_eq!(text_of(before.value()), shipped);
 
         let answer = patch(state.clone(), "{\"zones.default_ttl\":600}")
             .await
             .unwrap();
         assert_eq!(answer.status(), 200);
-        assert_eq!(running(), before + 1);
+        assert_eq!(running(), before.value() + 1);
         assert_eq!(
             state.live.snapshot().server.zone_defaults().default_ttl(),
             600
         );
-        let written = text_of(before + 1);
+        let written = text_of(before.value() + 1);
         assert_eq!(
             written.lines().next(),
             shipped.lines().next(),
@@ -2219,7 +2220,7 @@ mod tests {
             assert_eq!(status, 200, "{body}: {}", String::from_utf8_lossy(&text));
             assert_eq!(
                 manager.generations().current().unwrap().unwrap(),
-                before + 1,
+                before.value() + 1,
                 "{body}"
             );
             let snapshot = state.live.snapshot();

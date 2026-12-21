@@ -51,7 +51,7 @@ fn delete(id: &str, extra: &[(&str, &str)]) -> Request<Body> {
 }
 
 fn current(server: &Server) -> u64 {
-    server.manager.generations().current().unwrap().unwrap()
+    (server.manager.generations().current().unwrap().unwrap()).value()
 }
 
 fn bytes_at(server: &Server, revision: u64, path: &str) -> Option<Vec<u8>> {

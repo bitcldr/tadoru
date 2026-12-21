@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use zone::ZoneId;
 
@@ -175,7 +176,7 @@ impl ConfigManager {
         let Some(current) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(None);
         };
-        let running = self.running_strengths(current);
+        let running = self.running_strengths(current.value());
         if running.as_ref().is_some_and(BTreeMap::is_empty) {
             return Ok(None);
         }
@@ -207,8 +208,11 @@ impl ConfigManager {
         {
             return Some(strengths_in(&snapshot.encrypted_secondaries));
         }
-        let generation = self.recorded_generation(current).ok().flatten()?;
-        let source = self.generations.directory(current);
+        let generation = self
+            .recorded_generation(Revision::new(current))
+            .ok()
+            .flatten()?;
+        let source = self.generations.directory(Revision::new(current));
         let mut metas = FileSet::new();
         for entry in &generation.manifest {
             let path: PathBuf = entry.path.components().collect();

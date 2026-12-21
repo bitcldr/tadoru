@@ -417,7 +417,10 @@ fn an_older_set_past_the_count_still_starts() {
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(200).unwrap();
-    assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(revision))
+    );
     manager
         .snapshot_of(revision)
         .expect("and again after a stop");
@@ -654,7 +657,10 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(300).unwrap();
-    assert_eq!(manager.generations.current().unwrap(), Some(back));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(back))
+    );
     manager.snapshot_of(back).expect("the start reads it");
 }
 
@@ -698,7 +704,7 @@ fn bound_of(manager: &ConfigManager, files: &FileSet, deletions: &[PathBuf]) -> 
     let current = manager.generations.current().unwrap();
     let next = manager.control.next_revision().unwrap();
     record_bound(
-        next.value(),
+        next,
         current,
         manifest_of(files),
         deletions,
@@ -726,7 +732,7 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
             })
             .collect(),
     );
-    let mut files = manager.files_of(before.unwrap()).unwrap();
+    let mut files = manager.files_of(before.unwrap().value()).unwrap();
     for at in 0..200 {
         files.insert(escaped_path(at), (b"x\n".to_vec(), Scope::Shared));
     }
@@ -756,7 +762,7 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
         listed.iter().all(|name| !name.starts_with(".staging.")),
         "{listed:?}"
     );
-    let next = before.unwrap() + 1;
+    let next = before.unwrap().value() + 1;
     assert!(!generations.join(next.to_string()).exists());
     let row = manager
         .control
@@ -841,14 +847,14 @@ fn a_stage_refuses_a_record_past_the_bound() {
         .submit(command("first", notes("a", 0, 1)), 100)
         .unwrap();
     let current = manager.generations.current().unwrap();
-    let mut files = manager.files_of(current.unwrap()).unwrap();
+    let mut files = manager.files_of(current.unwrap().value()).unwrap();
     for at in 0..200 {
         files.insert(escaped_path(at), (b"x\n".to_vec(), Scope::Shared));
     }
     assert!(bound_of(&manager, &files, &[]) > state::MAX_GENERATION_BYTES);
     let error = manager
         .generations
-        .stage(90, current, &files, Vec::new())
+        .stage(Revision::new(90), current, &files, Vec::new())
         .unwrap_err();
     assert!(
         error.to_string().contains("would need a record of"),
@@ -917,7 +923,14 @@ fn the_longest_record_of_short_paths_fits_the_ledger() {
             .collect(),
         catalogs: Default::default(),
     };
-    let bound = record_bound(u64::MAX, Some(u64::MAX), manifest, &deletions, &marks).unwrap();
+    let bound = record_bound(
+        Revision::new(u64::MAX),
+        Some(Revision::new(u64::MAX)),
+        manifest,
+        &deletions,
+        &marks,
+    )
+    .unwrap();
     assert!(bound <= state::MAX_GENERATION_BYTES, "{bound}");
 }
 
@@ -950,7 +963,7 @@ fn a_restored_set_holds_the_count_and_the_record() {
     // A set that the record of the archive names, as an older build left it, at the count of a set
     // already recorded. A record that leaves out one file of the set holds no room.
     let record = |files: &FileSet| ConfigGeneration {
-        revision: 7,
+        revision: Revision::new(7),
         parent_revision: None,
         manifest: manifest_of(files),
         deletions: Vec::new(),
@@ -1007,8 +1020,8 @@ fn a_restore_counts_the_marks_of_each_zone() {
         files.insert(path(at), (b"x\n".to_vec(), Scope::Shared));
     }
     let alone = record_bound(
-        u64::MAX,
-        Some(u64::MAX),
+        Revision::new(u64::MAX),
+        Some(Revision::new(u64::MAX)),
         manifest_of(&files),
         &[],
         &Marks::default(),
@@ -1051,8 +1064,8 @@ fn a_restore_counts_the_moves_that_its_record_carries() {
         })
         .collect();
     let mut record = ConfigGeneration {
-        revision: 7,
-        parent_revision: Some(6),
+        revision: Revision::new(7),
+        parent_revision: Some(Revision::new(6)),
         manifest: manifest_of(&files),
         deletions: Vec::new(),
         journals: Vec::new(),

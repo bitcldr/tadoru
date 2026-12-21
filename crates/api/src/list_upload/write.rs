@@ -9,6 +9,7 @@
 //! task id alone, never with the text of its panic.
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use axum::http::{HeaderMap, StatusCode};
 use config::{Command, ConfigManager, Payload};
@@ -150,7 +151,7 @@ pub async fn held_at(
     let listing = tokio::task::spawn_blocking(move || match manager.recorded_digests(base) {
         Ok(held) => Ok(held),
         Err(error) => match manager.generations().current() {
-            Ok(current) if current != Some(base) => Err(None),
+            Ok(current) if current != Some(Revision::new(base)) => Err(None),
             _ => Err(Some(error.to_string())),
         },
     });

@@ -27,7 +27,7 @@ fn server(body: &str) -> axum::http::Request<axum::body::Body> {
 
 /// The revision that runs.
 fn revision(manager: &config::ConfigManager) -> u64 {
-    manager.generations().current().unwrap().unwrap()
+    (manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// `path` read through `router`, as JSON.

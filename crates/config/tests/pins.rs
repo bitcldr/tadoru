@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 
 use config::generation::{JournalMark, Scope, ZoneMarks};
 use config::{
@@ -87,8 +88,8 @@ fn record(nonce: Option<[u8; 16]>) -> ConfigGeneration {
         checksum: [byte; 32],
     };
     ConfigGeneration {
-        revision: 12,
-        parent_revision: Some(11),
+        revision: Revision::new(12),
+        parent_revision: Some(Revision::new(11)),
         manifest: vec![FileEntry {
             path: PathBuf::from("server.toml"),
             bytes: 42,

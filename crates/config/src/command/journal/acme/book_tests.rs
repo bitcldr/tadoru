@@ -2,6 +2,7 @@
 
 use super::tests::*;
 use super::*;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 use tadoru_core::acme::acme_id;
 
@@ -55,7 +56,7 @@ fn an_add_past_a_held_zone_names_it_and_its_way_out() {
             .stop_for_tests(other.clone(), std::sync::Arc::from("held for the test"))
     });
     let record = manager
-        .recorded_generation(live.load().revision)
+        .recorded_generation(Revision::new(live.load().revision))
         .unwrap()
         .unwrap();
     let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();

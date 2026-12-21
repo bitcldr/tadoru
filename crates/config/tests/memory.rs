@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 
@@ -96,7 +97,9 @@ fn the_check_of_a_generation_holds_one_file_at_a_time() {
             (contents, Scope::Shared),
         );
     }
-    let staged = store.stage(1, None, &set, Vec::new()).unwrap();
+    let staged = store
+        .stage(Revision::new(1), None, &set, Vec::new())
+        .unwrap();
     let generation = staged.generation().clone();
     assert_eq!(store.activate(staged).unwrap(), 1);
     drop(set);

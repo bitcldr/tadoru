@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use tadoru_core::{Again, ChangeOrigin, CommandId};
 use zone::ZoneId;
@@ -255,7 +256,7 @@ impl Reconciler {
         let manager = Arc::clone(&self.manager);
 
         let (outcomes, pass) = self.manager.apply_all_with(
-            |revision| decide(&manager, &root, revision),
+            |revision| decide(&manager, &root, revision.value()),
             again,
             now,
         )?;
@@ -601,7 +602,7 @@ fn decide(
     // The edit that a bumped thaw or a moved serial of the running generation took is this
     // server's to write over while its projection has not landed, so it is stale, not an edit
     // (`bound_by_writes`).
-    let bound = manager.bound_at(revision, &record)?;
+    let bound = manager.bound_at(Revision::new(revision), &record)?;
     let lists = || running_lists(manager, revision);
     let spent = |path: &Path, digest: &[u8; 32]| manager.list_spent(path, digest);
     let changes = changes(
@@ -685,7 +686,7 @@ pub(crate) fn edit_waits(
         return Ok(None);
     };
     let mut waiting = Waiting::new(manager, &running, revision);
-    let bound = manager.bound_at(revision, &record)?;
+    let bound = manager.bound_at(Revision::new(revision), &record)?;
     let lists = || running_lists(manager, revision);
     let spent = |path: &Path, digest: &[u8; 32]| manager.list_spent(path, digest);
     let changes = changes(

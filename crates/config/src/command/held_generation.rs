@@ -42,8 +42,14 @@ fn with_a_note_and_a_zone() -> (tempfile::TempDir, ConfigManager, u64) {
 #[test]
 fn a_generation_file_swapped_for_a_pipe_is_refused_without_waiting() {
     let (dir, manager, revision) = with_a_note_and_a_zone();
-    let generation = manager.recorded_generation(revision).unwrap().unwrap();
-    let notes = manager.generations().directory(revision).join("notes");
+    let generation = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
+    let notes = manager
+        .generations()
+        .directory(Revision::new(revision))
+        .join("notes");
     let (sent, got) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut once = true;
@@ -80,13 +86,16 @@ fn a_generation_file_swapped_for_a_pipe_is_refused_without_waiting() {
 #[test]
 fn a_zone_directory_of_a_generation_swapped_for_a_link_is_refused() {
     let (dir, manager, revision) = with_a_note_and_a_zone();
-    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     let id = zone::ZoneId::new("home-arpa").unwrap();
     assert_eq!(manager.zone_files_in(&record, &id).unwrap().len(), 2);
 
     let at = manager
         .generations()
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("zones/home-arpa");
     let moved = dir.path().join("moved");
     let _hooked = {
@@ -129,10 +138,16 @@ fn replace_with_other_bytes(at: &std::path::Path, moved: &std::path::Path) {
 #[test]
 fn a_generation_directory_replaced_while_it_is_checked_does_not_verify() {
     let (dir, manager, revision) = with_a_note_and_a_zone();
-    let generation = manager.recorded_generation(revision).unwrap().unwrap();
+    let generation = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     manager.generations().verify(&generation).unwrap();
 
-    let notes = manager.generations().directory(revision).join("notes");
+    let notes = manager
+        .generations()
+        .directory(Revision::new(revision))
+        .join("notes");
     let moved = dir.path().join("moved");
     let _hooked = {
         let notes = notes.clone();
@@ -161,11 +176,14 @@ fn a_generation_directory_replaced_while_it_is_checked_does_not_verify() {
 #[test]
 fn the_files_of_a_zone_whose_directory_is_replaced_after_its_open_are_refused() {
     let (dir, manager, revision) = with_a_note_and_a_zone();
-    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(revision))
+        .unwrap()
+        .unwrap();
     let id = zone::ZoneId::new("home-arpa").unwrap();
     let zone = manager
         .generations()
-        .directory(revision)
+        .directory(Revision::new(revision))
         .join("zones/home-arpa");
     let moved = dir.path().join("moved");
     let _hooked = {
@@ -214,12 +232,14 @@ fn a_generation_changed_before_its_skipped_names_are_read_does_not_verify() {
         .unwrap();
     crate::older_build_for_tests(&manager, false);
     let generation = manager
-        .recorded_generation(applied.revision)
+        .recorded_generation(Revision::new(applied.revision))
         .unwrap()
         .unwrap();
     manager.generations().verify(&generation).unwrap();
 
-    let directory = manager.generations().directory(applied.revision);
+    let directory = manager
+        .generations()
+        .directory(Revision::new(applied.revision));
     let _hooked = {
         let directory = directory.clone();
         let mut once = true;

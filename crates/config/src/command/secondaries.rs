@@ -132,7 +132,7 @@ impl ConfigManager {
         let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
-        let Some(bytes) = self.file_of(revision, &meta)? else {
+        let Some(bytes) = self.file_of(revision.value(), &meta)? else {
             return Ok(None);
         };
         match std::str::from_utf8(&bytes) {

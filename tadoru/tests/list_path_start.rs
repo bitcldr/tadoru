@@ -14,6 +14,7 @@ use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use tadoru_core::Revision;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -208,9 +209,9 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
         .current()
         .expect("the pointer reads")
         .expect("a revision runs");
-    assert!(running > before, "revision {running}");
+    assert!(running > Revision::new(before), "revision {running}");
     let list = manager
-        .file_of(running, Path::new("blocklists/local.txt"))
+        .file_of(running.value(), Path::new("blocklists/local.txt"))
         .expect("the file reads")
         .expect("the running revision holds the renamed file");
     assert_eq!(list, b"ads.example.com\n");

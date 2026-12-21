@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dns_proto::{Name, Serial};
-use tadoru_core::{Again, ChangeOrigin};
+use tadoru_core::{Again, ChangeOrigin, Revision};
 use zone::ZoneId;
 use zone::catalog::{
     Broken, Budget, Catalog, CatalogPlan, Held, InForce, Inputs, Label, MemberChange, NewMember,
@@ -558,7 +558,7 @@ impl Locked<'_> {
         };
         let staged = standing(files).map_err(CommandError::Invalid)?;
         let parent = parent
-            .and_then(|revision| self.generations.files(revision).ok())
+            .and_then(|revision| self.generations.files(Revision::new(revision)).ok())
             .and_then(|files| standing(&files).ok());
         let held: Vec<_> = parent
             .iter()
@@ -631,7 +631,7 @@ impl Locked<'_> {
         // of the base. A record that does not decode refuses, and is no hold.
         let (catalogs, base) = match self.recorded_with_bytes(revision)? {
             Some((generation, bytes)) => {
-                let base = RecordTag::of(revision, &generation.identity(&bytes));
+                let base = RecordTag::of(revision.value(), &generation.identity(&bytes));
                 (generation.catalogs, Some(base))
             }
             None => (Catalogs::default(), None),
@@ -758,7 +758,7 @@ impl Locked<'_> {
     /// and each fresh member with its apex, in the order of the module documentation.
     fn member_files(
         &self,
-        revision: u64,
+        revision: Revision,
         catalog: &ZoneId,
         planned: &Planned,
     ) -> Result<(Payload, Vec<(ZoneId, Name<'static>)>), CommandError> {
@@ -826,7 +826,7 @@ impl Locked<'_> {
                 ))
             };
             let bytes = self
-                .file_of(revision, &meta)?
+                .file_of(revision.value(), &meta)?
                 .ok_or_else(|| unread("it is not there"))?;
             let text = String::from_utf8(bytes).map_err(|error| unread(&error.to_string()))?;
             let content = changed_text(&file, &text, change).map_err(CommandError::Invalid)?;

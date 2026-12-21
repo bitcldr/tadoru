@@ -571,7 +571,7 @@ fn an_offline_edit_adds_a_clients_file_the_revision_does_not_hold() {
     let manager = ConfigManager::open(&roots).unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
     let held = manager
-        .file_of(revision, Path::new("clients.toml"))
+        .file_of(revision.value(), Path::new("clients.toml"))
         .unwrap()
         .expect("the revision holds the file");
     assert_eq!(held, text.as_bytes());
@@ -605,7 +605,7 @@ fn delete(roots: &Roots, name: &str) {
     let manager = ConfigManager::open(roots).unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
     if manager
-        .file_of(revision, Path::new(name))
+        .file_of(revision.value(), Path::new(name))
         .unwrap()
         .is_none()
     {

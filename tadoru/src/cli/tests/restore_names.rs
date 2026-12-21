@@ -304,7 +304,7 @@ fn archived_with_a_pair_in_the_older_revision() -> (tempfile::TempDir, Roots, Pa
         }
     });
     drop(archive);
-    (dir, roots, crafted, older)
+    (dir, roots, crafted, older.value())
 }
 
 /// Without the flag, a restore of an archive whose older revision holds a pair refuses, and its

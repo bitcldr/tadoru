@@ -117,13 +117,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());

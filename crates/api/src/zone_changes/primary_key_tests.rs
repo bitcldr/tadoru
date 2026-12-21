@@ -20,7 +20,7 @@ const MEMBER: &str = "name = \"shop.partner.example\"\nkind = \"secondary\"\nmem
 
 /// The revision that runs.
 fn revision(served: &Served) -> u64 {
-    served.manager.generations().current().unwrap().unwrap()
+    (served.manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The `zone.toml` of `id`.

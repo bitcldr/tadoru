@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use dns_proto::Serial;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tadoru_core::Revision;
 
 // The set of files, its digests and the scope of a file, which the checks of a set read too.
 pub(crate) use settings::file_set::digest_of;
@@ -94,9 +95,9 @@ pub struct FileEntry {
 /// Everything one revision of the configuration is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigGeneration {
-    pub revision: u64,
+    pub revision: Revision,
     /// What this was derived from, so the chain can be walked back.
-    pub parent_revision: Option<u64>,
+    pub parent_revision: Option<Revision>,
     /// Every file, not the ones that changed. Reading the running
     /// configuration is then reading one directory, and a generation means
     /// something on its own rather than only as a difference.
@@ -336,7 +337,7 @@ pub struct Staged {
 }
 
 impl Staged {
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.generation.revision
     }
 
@@ -384,7 +385,21 @@ impl Generations {
     /// the manager to read. Opening it creates directories and migrates a
     /// database, which is more than `tadoru config show` should do.
     /// Found by review.
-    pub fn files(&self, revision: u64) -> Result<FileSet, ConfigError> {
+    ///
+    /// A bare number is no revision:
+    ///
+    /// ```compile_fail
+    /// let store = config::Generations::new(std::path::Path::new("state"));
+    /// let _ = store.files(12_u64);
+    /// ```
+    ///
+    /// The same lines with a revision build:
+    ///
+    /// ```
+    /// let store = config::Generations::new(std::path::Path::new("state"));
+    /// let _ = store.files(tadoru_core::Revision::new(12));
+    /// ```
+    pub fn files(&self, revision: Revision) -> Result<FileSet, ConfigError> {
         crate::command::read_set(&self.directory(revision))
     }
 
@@ -394,24 +409,27 @@ impl Generations {
     /// never activated must not become active because its number sorts last,
     /// and after a rollback the newest directory is deliberately not the
     /// running one.
-    pub fn current(&self) -> Result<Option<u64>, ConfigError> {
+    pub fn current(&self) -> Result<Option<Revision>, ConfigError> {
         let path = self.root.join(POINTER);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ConfigError::unreadable(&path, &error)),
         };
-        text.trim().parse().map(Some).map_err(|_| {
-            ConfigError::invalid(
-                &path,
-                "generation",
-                format!("holds {:?}, which is not a revision number", text.trim()),
-            )
-        })
+        text.trim()
+            .parse()
+            .map(|number| Some(Revision::new(number)))
+            .map_err(|_| {
+                ConfigError::invalid(
+                    &path,
+                    "generation",
+                    format!("holds {:?}, which is not a revision number", text.trim()),
+                )
+            })
     }
 
     /// Where a revision's files live.
-    pub fn directory(&self, revision: u64) -> PathBuf {
+    pub fn directory(&self, revision: Revision) -> PathBuf {
         self.root.join(revision.to_string())
     }
 
@@ -423,8 +441,8 @@ impl Generations {
     /// backwards after a restore, so this takes the number from whoever allocated it.
     pub fn stage(
         &self,
-        revision: u64,
-        parent: Option<u64>,
+        revision: Revision,
+        parent: Option<Revision>,
         files: &FileSet,
         deletions: Vec<PathBuf>,
     ) -> Result<Staged, ConfigError> {
@@ -435,8 +453,8 @@ impl Generations {
     /// command applier reads when it makes a generation ([`marks::marks`]).
     pub fn stage_with_marks(
         &self,
-        revision: u64,
-        parent: Option<u64>,
+        revision: Revision,
+        parent: Option<Revision>,
         files: &FileSet,
         deletions: Vec<PathBuf>,
         marks: Marks,
@@ -549,7 +567,7 @@ impl Generations {
     /// every file the rollback was supposed to remove. Found by review.
     pub fn rollback(
         &self,
-        revision: u64,
+        revision: Revision,
         parent: &ConfigGeneration,
         restoring: &ConfigGeneration,
     ) -> Result<Staged, ConfigError> {
@@ -677,7 +695,7 @@ impl Generations {
     /// still matches what was recorded. `stage` read them back already, and
     /// this covers the gap between the two calls. It costs a re-read of a few
     /// kilobytes, at the one moment worth paying for it.
-    pub fn activate(&self, staged: Staged) -> Result<u64, ConfigError> {
+    pub fn activate(&self, staged: Staged) -> Result<Revision, ConfigError> {
         if staged.store != self.root {
             return Err(ConfigError::invalid(
                 &staged.directory,
@@ -720,7 +738,7 @@ impl Generations {
     /// entry under that prefix. A deletion straight from the name of the revision could leave part
     /// of the tree there after a power failure, and the next start could then finish the change.
     /// Found by review.
-    pub(crate) fn discard(&self, revision: u64) -> Result<(), ConfigError> {
+    pub(crate) fn discard(&self, revision: Revision) -> Result<(), ConfigError> {
         let path = self.directory(revision);
         if matches!(self.current(), Ok(Some(running)) if running == revision) {
             return Err(ConfigError::invalid(
@@ -863,7 +881,7 @@ impl Generations {
     /// read. For the prune of a journal, which keeps what every revision on the disk needs, so a
     /// revision that it cannot see deletes nothing. Review found the errors of the listing passed
     /// over, and the floor of the revision behind them lost with them.
-    pub fn revisions_strict(&self) -> Result<Vec<u64>, ConfigError> {
+    pub fn revisions_strict(&self) -> Result<Vec<Revision>, ConfigError> {
         match std::fs::read_dir(&self.root) {
             Ok(entries) => self.revisions_in(entries, Vanished::Fails),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -877,7 +895,7 @@ impl Generations {
     /// so a store that is not there is a loss, and it must not read as "nothing kept". It reads
     /// outside the lock of the applier, so an entry that a prune deletes between the read of the
     /// directory and the read of its metadata is not kept, and not an error.
-    pub fn try_revisions(&self) -> Result<Vec<u64>, ConfigError> {
+    pub fn try_revisions(&self) -> Result<Vec<Revision>, ConfigError> {
         let entries = std::fs::read_dir(&self.root)
             .map_err(|error| ConfigError::unreadable(&self.root, &error))?;
         self.revisions_in(entries, Vanished::Absent)
@@ -890,7 +908,7 @@ impl Generations {
         &self,
         entries: std::fs::ReadDir,
         vanished: Vanished,
-    ) -> Result<Vec<u64>, ConfigError> {
+    ) -> Result<Vec<Revision>, ConfigError> {
         let unreadable = |error: &std::io::Error| ConfigError::unreadable(&self.root, error);
         let mut revisions = Vec::new();
         let mut skipped = false;
@@ -917,7 +935,7 @@ impl Generations {
                 meta => meta.map_err(|error| unreadable(&error))?,
             };
             if meta.is_dir() {
-                revisions.push(revision);
+                revisions.push(Revision::new(revision));
             }
         }
         // An entry that went is a prune only where the store is still there. A store that went
@@ -936,11 +954,11 @@ impl Generations {
     }
 
     /// Every revision on disk, smallest first.
-    pub fn revisions(&self) -> Vec<u64> {
+    pub fn revisions(&self) -> Vec<Revision> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Vec::new();
         };
-        let mut revisions: Vec<u64> = entries
+        let mut revisions: Vec<Revision> = entries
             .flatten()
             // `symlink_metadata`, so a link named like a revision is not
             // followed and counted. `prune` deletes by rebuilding the path from
@@ -953,7 +971,7 @@ impl Generations {
                 // `010` parses as 10 and is not the name `prune` would delete,
                 // so it would be counted as a revision and left behind, and
                 // the count would push a real revision past the cutoff.
-                (revision.to_string() == name).then_some(revision)
+                (revision.to_string() == name).then_some(Revision::new(revision))
             })
             .collect();
         revisions.sort_unstable();
@@ -979,7 +997,7 @@ impl Generations {
     ///
     /// A revision named here that is not on disk costs nothing, so the caller
     /// walks the chain without checking the directories.
-    pub fn prune(&self, ancestors: &BTreeSet<u64>) -> Result<(), ConfigError> {
+    pub fn prune(&self, ancestors: &BTreeSet<Revision>) -> Result<(), ConfigError> {
         // Not `unwrap_or(None)`. A pointer that cannot be read means the active
         // revision is unknown, and pruning without knowing it can delete what is
         // running. Found by review.
@@ -1342,8 +1360,8 @@ pub(crate) fn manifest_of(files: &FileSet) -> Vec<FileEntry> {
 ///
 /// A record that TOML cannot write, such as one of a path that is not text.
 pub(crate) fn record_bound(
-    revision: u64,
-    parent: Option<u64>,
+    revision: Revision,
+    parent: Option<Revision>,
     manifest: Vec<FileEntry>,
     deletions: &[PathBuf],
     marks: &Marks,
@@ -1566,7 +1584,7 @@ mod hooks {
     use settings::error::ConfigError;
 
     #[inline(always)]
-    pub(super) fn before_pointer(_: u64) {}
+    pub(super) fn before_pointer(_: tadoru_core::Revision) {}
 
     #[inline(always)]
     pub(super) fn discard_fails(_: &Path) -> Option<ConfigError> {

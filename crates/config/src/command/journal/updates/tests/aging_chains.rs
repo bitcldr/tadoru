@@ -260,7 +260,7 @@ fn timed_journal(damaged: bool) -> (tempfile::TempDir, u64) {
         alone(5, 3, host("www", 80, 600), None),
     ];
     rewrite(&dir, &frames, damaged);
-    (dir, marked)
+    (dir, marked.value())
 }
 
 /// A start replays the five frames and gives the times of the last. Break: drop the time change
@@ -416,7 +416,12 @@ fn a_rollback_takes_the_times_of_its_files() {
         before,
         "a rollback of marks alone moves no serial"
     );
-    generation(&manager, "forth", Payload::Rollback { to: other }, 450);
+    generation(
+        &manager,
+        "forth",
+        Payload::Rollback { to: other.value() },
+        450,
+    );
     assert_eq!(times_in(&live), [format!("www.example.test. 60 {DAY_4}")]);
     drop(manager);
     let (_manager, live, _) = restarted(&dir);

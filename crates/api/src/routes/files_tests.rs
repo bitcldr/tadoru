@@ -19,7 +19,7 @@ async fn a_patch_changes_one_setting_and_keeps_the_comments() {
 
     let revision = manager.generations().current().unwrap().unwrap();
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("max_retries = 6"), "{text}");
@@ -43,7 +43,7 @@ async fn a_value_the_server_refuses_names_the_setting() {
     );
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "a refused change became a revision"
     );
 }
@@ -96,7 +96,10 @@ async fn a_negative_number_names_its_setting_on_both_routes() {
     let (_, body) = call(&router, request).await;
     let table: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(table["setting"], "zones.default_ttl", "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// A `PUT` is the file's text, and it replaces the whole file. So what the
@@ -119,7 +122,7 @@ async fn a_put_replaces_the_whole_file() {
 
     let revision = manager.generations().current().unwrap().unwrap();
     let text = String::from_utf8_lossy(
-        &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
     )
     .into_owned();
     assert!(text.contains("latency_alpha = 30"), "{text}");
@@ -144,7 +147,10 @@ async fn a_put_of_text_that_is_not_a_config_file_is_refused() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(problem["line"].is_number(), "{body}");
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// `name` of `node.toml` has no default in the file, so a read answers null for it, as for
@@ -260,14 +266,19 @@ async fn a_body_that_is_not_settings_is_refused() {
             "{body} was accepted: {answer}"
         );
     }
-    assert_eq!(manager.generations().current().unwrap(), Some(1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(1))
+    );
 }
 
 /// The text of `server.toml` in the revision that runs.
 fn server_text(manager: &config::ConfigManager) -> String {
     let revision = manager.generations().current().unwrap().unwrap();
-    String::from_utf8_lossy(&manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0)
-        .into_owned()
+    String::from_utf8_lossy(
+        &manager.files_of(revision.value()).unwrap()[&PathBuf::from("server.toml")].0,
+    )
+    .into_owned()
 }
 
 /// `null` takes a setting out of `server.toml`, a key of `[zones]` too, and puts back the
@@ -315,7 +326,10 @@ async fn a_null_beside_comments_that_do_not_read_puts_the_default_back() {
     let (status, body) = call(&router, patch(r#"{"max_retries": null}"#)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(server_text(&manager), comments);
-    assert_eq!(manager.generations().current().unwrap(), Some(held + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(held.value() + 1))
+    );
     let (_, body) = call(&router, get("/api/server")).await;
     let read: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(read["max_retries"], 2, "{body}");
@@ -365,7 +379,11 @@ async fn a_null_and_a_value_are_one_revision() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
     let revision = manager.generations().current().unwrap();
-    assert_eq!(applied["revision"].as_u64(), revision, "{body}");
+    assert_eq!(
+        applied["revision"].as_u64(),
+        revision.map(Revision::value),
+        "{body}"
+    );
     let text = server_text(&manager);
     // Both changes in the one revision after the one that held `minimum_ttl = 60`.
     assert_eq!(
@@ -428,7 +446,10 @@ async fn a_list_of_forwards_replaces_the_blocks() {
     let before = manager.generations().current().unwrap().unwrap();
     let (status, answer) = call(&router, patch(one)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(Revision::new(before.value() + 1))
+    );
     assert_eq!(
         server_text(&manager),
         "max_retries = 5\n\n# first\n[[forward]]\nsuffix = \"e.lan\"\nto = [\"192.0.2.5\"]\n"

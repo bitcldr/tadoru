@@ -48,7 +48,7 @@ fn with_stubs(manager: &config::ConfigManager) {
 /// The revision that runs, and the count of the rows of the audit.
 fn seen(manager: &config::ConfigManager) -> (u64, usize) {
     (
-        manager.generations().current().unwrap().unwrap(),
+        (manager.generations().current().unwrap().unwrap()).value(),
         manager.audit(0, 10_000).unwrap().len(),
     )
 }

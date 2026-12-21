@@ -114,7 +114,7 @@ impl ConfigManager {
         now: i64,
     ) -> Result<(Vec<CommandOutcome>, T), CommandError>
     where
-        F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
+        F: FnOnce(tadoru_core::Revision) -> Result<(Vec<Command>, T), CommandError>,
         T: Default,
     {
         self.apply_all_with(decide, Again::Never, now)

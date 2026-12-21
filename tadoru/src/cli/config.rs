@@ -775,7 +775,7 @@ pub(super) fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), S
     // text and the `ReplaceFile` that follows adds the file, as the edit with the server running
     // does. Every other file that is not there is refused.
     let contents = match manager
-        .file_of(revision, Path::new(name))
+        .file_of(revision.value(), Path::new(name))
         .map_err(|error| error.to_string())?
     {
         Some(contents) => contents,
@@ -827,7 +827,7 @@ pub(super) fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), S
     // The revision the copy came from. The claim is held for the whole session, so nothing should
     // have moved it; carrying it means a change that somehow arrived anyway is refused rather than
     // overwritten. Review found it missing.
-    match submit_against(&manager, name, text, Some(revision)) {
+    match submit_against(&manager, name, text, Some(revision.value())) {
         Ok(applied) => {
             let _ = std::fs::remove_file(&scratch);
             drop(claim);
@@ -988,7 +988,7 @@ fn attempt_salt(manager: &ConfigManager) -> u64 {
     let moment = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos() as u64);
-    revision.rotate_left(32) ^ moment
+    revision.value().rotate_left(32) ^ moment
 }
 
 #[cfg(test)]

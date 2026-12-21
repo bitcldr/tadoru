@@ -151,7 +151,7 @@ fn a_journal_back_from_before_the_parent_is_not_marked() {
     let (header, _) = Header::read(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         manager.control.first_revision(header.id.octets()).unwrap(),
-        Some(Revision::new(served))
+        Some(served)
     );
 
     let aside = path.with_extension("aside");
@@ -244,7 +244,10 @@ fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
     }));
     assert!(edited.is_err());
     assert_eq!(live.revision(), 1);
-    assert_eq!(manager.generations.current().unwrap(), Some(2));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(Revision::new(2))
+    );
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
@@ -276,7 +279,7 @@ fn the_gauge_does_not_count_a_marked_journal_that_is_missing() {
     generation(&manager, "note", note(), 250);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(
-        marks_at(&manager, running).0.is_some(),
+        marks_at(&manager, running.value()).0.is_some(),
         "the record marks the zone"
     );
     assert_eq!(count(), Some(Count(2)));
@@ -329,7 +332,9 @@ fn each_mark_rebuilds_one_state() {
     generation(
         &manager,
         "back-to-freeze",
-        Payload::Rollback { to: at_freeze },
+        Payload::Rollback {
+            to: at_freeze.value(),
+        },
         500,
     );
     assert!(!holds_new(&live), "the records before the edit");
@@ -659,13 +664,7 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
         };
         manager
             .control
-            .record_journal(
-                header.id.octets(),
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(revision),
-            )
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
             .unwrap();
         let mut made = Journal::create(&zones, &header).unwrap();
         if case == "damaged" {
@@ -989,19 +988,16 @@ fn a_missing_marked_journal_that_is_not_lost_is_remade() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(
-            header.id.octets(),
-            "example-test",
-            0,
-            [0; 32],
-            Revision::new(revision),
-        )
+        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     generation(&manager, "note", note(), 250);
-    let marked = manager.recorded_generation(2).unwrap().unwrap();
+    let marked = manager
+        .recorded_generation(Revision::new(2))
+        .unwrap()
+        .unwrap();
     assert_eq!(marked.journals.len(), 1, "the empty journal is marked");
     drop(manager);
     std::fs::remove_file(journal(&dir)).unwrap();
@@ -1373,7 +1369,7 @@ fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
     generation(&manager, "note", note(), 250);
     let snapshot = live.snapshot();
     let record = manager
-        .recorded_generation(snapshot.revision)
+        .recorded_generation(Revision::new(snapshot.revision))
         .unwrap()
         .unwrap();
     let named = |record: &crate::ConfigGeneration| {
@@ -1834,13 +1830,7 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
         let journal_id = header.id.octets();
         manager
             .control
-            .record_journal(
-                journal_id,
-                "example-test",
-                0,
-                [0; 32],
-                Revision::new(made_under),
-            )
+            .record_journal(journal_id, "example-test", 0, [0; 32], made_under)
             .unwrap();
         let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let mut file = Journal::create(&zones, &header).unwrap();

@@ -7,6 +7,7 @@ use super::{
 };
 #[cfg(test)]
 use super::{after_the_opens, after_the_routes};
+use tadoru_core::Revision;
 
 /// One source, as either path reports it.
 ///
@@ -307,7 +308,7 @@ fn offline_rows(roots: &Roots) -> Result<(Vec<Reported>, Vec<String>), String> {
         .current()
         .map_err(|error| error.to_string())?;
     // The list files of the running revision, judged by the rule of a start.
-    let mut files = revision.map(tadoru_core::Revision::new).map(|revision| {
+    let mut files = revision.map(|revision| {
         blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(&manager), revision)
     });
     say_unreadable(roots);
@@ -480,7 +481,7 @@ pub(super) fn configured_in(
         return settings::blocking::Blocking::read(&file).map_err(|error| error.to_string());
     };
     match manager
-        .file_of(revision, Path::new(settings::blocking::FILE))
+        .file_of(revision.value(), Path::new(settings::blocking::FILE))
         .map_err(|error| error.to_string())?
     {
         // Checked against the generation it came from, not the checkout. The check of a `path`
@@ -609,7 +610,7 @@ fn pass_over_held(
         ));
     }
     let said = running.map_or_else(Vec::new, |revision| {
-        edits_waiting(&manager, tadoru_core::Revision::new(revision), source)
+        edits_waiting(&manager, revision, source)
     });
     for line in &said {
         eprintln!("{line}");
@@ -624,14 +625,14 @@ fn pass_over_held(
         (None, false) => settings::Node::default(),
         _ => node_of(
             running_bytes(&manager, settings::node::FILE)?,
-            running,
+            running.map(Revision::value),
             &file,
         )?,
     };
     #[cfg(test)]
     after_the_routes();
     let live = std::sync::Arc::new(settings::Live::new(settings::Snapshot::new(
-        running.unwrap_or_default(),
+        running.unwrap_or_default().value(),
         node,
         settings::Server::default(),
         blocking,

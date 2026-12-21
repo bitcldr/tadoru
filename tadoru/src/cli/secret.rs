@@ -23,6 +23,7 @@
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use tadoru_core::Revision;
 
 use clap::Subcommand;
 use config::Roots;
@@ -391,7 +392,7 @@ pub(super) struct Bound {
 /// A reader of the generations of a held state root ([`Bound::active_reader`]), and its active
 /// revision. `None` before the first, which needs no reader.
 pub(super) struct Active {
-    pub(super) active: Option<(config::ConfigManager, u64)>,
+    pub(super) active: Option<(config::ConfigManager, Revision)>,
     /// The path of the descriptor that the reader reads through, and the path of the state root
     /// that the words name in its place.
     through: String,
@@ -540,7 +541,7 @@ impl Bound {
         let revision = *revision;
         let unread = |problem: String| unread(active.shown(&problem));
         let bytes = manager
-            .file_of(revision, Path::new(settings::node::FILE))
+            .file_of(revision.value(), Path::new(settings::node::FILE))
             .map_err(|error| unread(error.to_string()))?
             .ok_or_else(|| {
                 unread(format!(

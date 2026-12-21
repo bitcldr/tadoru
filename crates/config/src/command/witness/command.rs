@@ -891,7 +891,7 @@ impl ConfigManager {
             return Ok(None);
         };
         let unserved = self
-            .snapshot_of(revision)
+            .snapshot_of(revision.value())
             .map_err(|error| refused(error.to_string()))?;
         // The local root is in no set of zones: its copy is at the root.
         if let Some(root) = unserved
@@ -1217,7 +1217,7 @@ impl ConfigManager {
             return Ok(None);
         };
         self.verified_base(revision).map_err(refused)?;
-        let unserved = self.snapshot_of(revision).map_err(refused)?;
+        let unserved = self.snapshot_of(revision.value()).map_err(refused)?;
         let (snapshot, replayed) = self
             .replay_journals_as(
                 unserved,
@@ -1358,7 +1358,7 @@ impl ConfigManager {
             return Ok(false);
         };
         let snapshot = self
-            .snapshot_of(revision)
+            .snapshot_of(revision.value())
             .map_err(|error| WitnessCommandError::Refused(error.to_string()))?;
         Ok(snapshot
             .zones

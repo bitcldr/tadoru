@@ -46,7 +46,7 @@ fn a_link_at_the_copies_writes_nothing_outside_and_keeps_the_edit() {
         .unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(applied.revision)
+        Some(Revision::new(applied.revision))
     );
     assert!(names_in(&outside).is_empty(), "a copy went outside");
     assert_eq!(
@@ -212,7 +212,7 @@ fn a_copy_whose_directories_cannot_be_flushed_keeps_the_edit() {
             .unwrap();
         assert_eq!(
             manager.generations().current().unwrap(),
-            Some(applied.revision)
+            Some(Revision::new(applied.revision))
         );
         let there = std::fs::read_to_string(dir.path().join("config/server.toml")).unwrap();
         let wanted = if failing.is_some() {
@@ -276,7 +276,10 @@ fn at_the_bound_the_save_stays_and_the_next_pass_takes_it() {
             );
         } else {
             assert_eq!(done.applied.len(), 1, "{done:?}");
-            assert_eq!(manager.generations().current().unwrap(), Some(running + 1));
+            assert_eq!(
+                manager.generations().current().unwrap(),
+                Some(Revision::new(running.value() + 1))
+            );
             assert_eq!(server, "# my save\n");
         }
     }

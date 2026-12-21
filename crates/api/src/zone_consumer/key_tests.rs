@@ -52,7 +52,7 @@ fn meta_of(served: &Served) -> String {
 }
 
 fn revision(served: &Served) -> u64 {
-    served.manager.generations().current().unwrap().unwrap()
+    (served.manager.generations().current().unwrap().unwrap()).value()
 }
 
 /// The status and the answer of a `PATCH` of `body`, and whether the file and the revision stayed.

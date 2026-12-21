@@ -6,6 +6,7 @@ use super::{
     Answer, ConfigManager, Outcome, Path, PathBuf, Roots, answering, asking, node_of, problem_type,
     running_bytes,
 };
+use tadoru_core::Revision;
 
 /// Which file a name or a path means.
 ///
@@ -221,7 +222,7 @@ pub(super) fn node_in_force(
         (None, false) => Ok(settings::Node::default()),
         _ => node_of(
             running_bytes(manager, settings::node::FILE)?,
-            current,
+            current.map(Revision::value),
             &file,
         ),
     }

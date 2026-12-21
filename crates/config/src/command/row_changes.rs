@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use super::{Command, CommandError, ConfigManager, Payload, read_recorded, touched_paths};
 use crate::generation::{FileEntry, FileSet, digest_of};
 use settings::changes::{Changes, Side, changes_between};
+use tadoru_core::Revision;
 
 impl ConfigManager {
     /// What the set `files` of `command`, made from revision `current`, changes, for the row of
@@ -23,7 +24,7 @@ impl ConfigManager {
     pub(super) fn changes_for(
         &self,
         command: &Command,
-        current: Option<u64>,
+        current: Option<Revision>,
         files: &FileSet,
         moved: &[PathBuf],
     ) -> Option<Changes> {
@@ -108,7 +109,7 @@ impl ConfigManager {
     /// that record (`verified_base`). `None` hashes every file.
     fn changes_of(
         &self,
-        current: Option<u64>,
+        current: Option<Revision>,
         files: &FileSet,
         rewritten: Option<&BTreeSet<PathBuf>>,
     ) -> Option<Changes> {
@@ -119,7 +120,7 @@ impl ConfigManager {
             Ok(Some(generation)) => generation,
             Ok(None) => {
                 tracing::warn!(
-                    revision,
+                    revision = revision.value(),
                     "the record of the running generation cannot be read, so the row of this \
                      change does not say what it changes"
                 );
@@ -127,7 +128,7 @@ impl ConfigManager {
             }
             Err(error) => {
                 tracing::warn!(
-                    revision,
+                    revision = revision.value(),
                     error = %error.logged(),
                     "the record of the running generation cannot be read, so the row of this \
                      change does not say what it changes"
@@ -494,7 +495,10 @@ mod tests {
             settings(&["max_retries"])
         );
 
-        let running = manager.generations.directory(3).join("server.toml");
+        let running = manager
+            .generations
+            .directory(Revision::new(3))
+            .join("server.toml");
         std::fs::remove_file(&running).unwrap();
         std::fs::write(&running, "max_retries = 9\n").unwrap();
         let applied = rollback("over", 2, 130);
@@ -561,7 +565,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manager.generations.current().unwrap(),
-            Some(applied.revision)
+            Some(Revision::new(applied.revision))
         );
         assert_eq!(changed(&manager, "c3"), None);
     }

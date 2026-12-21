@@ -7,6 +7,7 @@
 //! replayed onto the files.
 
 use std::time::{Duration, Instant};
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 pub use zone_store::journal::prune::{
     CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
@@ -311,7 +312,7 @@ impl StoppedHandle<'_> {
         };
         let record = self
             .manager
-            .recorded_generation(revision)?
+            .recorded_generation(Revision::new(revision))?
             .ok_or_else(|| refused(self.manager, zone, "the running revision has no record"))?;
         let edits = self.manager.edits_in_root(&record)?;
         if let Some(first) = edits.first() {
@@ -468,7 +469,7 @@ impl ConfigManager {
         // A person who names a zone hears first that the revision does not hold it, or turns it
         // off, rather than why its journal does not read.
         if asked == Asked::Hand {
-            let files = self.current_files(Some(revision))?;
+            let files = self.current_files(Some(Revision::new(revision)))?;
             let parts = settings::zones::parts_in_set(&self.roots.config.path, &files, zone)?;
             if parts.meta.is_none() {
                 return Err(refused(
@@ -500,7 +501,7 @@ impl ConfigManager {
             ));
         }
         let head = self.journal_head(zone)?;
-        if let Some(record) = self.recorded_generation(revision)?
+        if let Some(record) = self.recorded_generation(Revision::new(revision))?
             && !record.unmarked.iter().any(|listed| listed == zone.as_str())
             && record.journals.iter().any(|marks| {
                 marks.zone == zone.as_str() && marks.base == head && marks.head == head
@@ -805,9 +806,9 @@ impl crate::command::Locked<'_> {
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
-        self.verified_base(revision)?;
+        self.verified_base(Revision::new(revision))?;
         let record = self
-            .recorded_generation(revision)?
+            .recorded_generation(Revision::new(revision))?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
         self.settled(zone)?;
         let decoded = self.journal_decoded(zone)?;
@@ -819,7 +820,7 @@ impl crate::command::Locked<'_> {
                 "its journal moved since the checkpoint was asked for",
             ));
         }
-        let mut files = self.current_files(Some(revision))?;
+        let mut files = self.current_files(Some(Revision::new(revision)))?;
         let root = &self.roots.config.path;
         let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
@@ -1261,7 +1262,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(failed) = checkpoints.failed.get(zone)
-            && !failed.retry(place, revision, at)
+            && !failed.retry(place, revision.map(Revision::value), at)
         {
             return;
         }
@@ -1315,7 +1316,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(failed) = checkpoints.failed.get(zone)
-            && !failed.retry(place, revision, at)
+            && !failed.retry(place, revision.map(Revision::value), at)
         {
             return;
         }
@@ -1345,7 +1346,10 @@ impl ConfigManager {
         revision: u64,
         zones: &[(zone::ZoneId, bool)],
     ) {
-        let record = self.recorded_generation(revision).ok().flatten();
+        let record = self
+            .recorded_generation(Revision::new(revision))
+            .ok()
+            .flatten();
         let (now, at) = self.clocks();
         for (zone, policy) in zones {
             self.note_reading(record.as_ref(), zone, revision, *policy, now, at);
@@ -1367,7 +1371,10 @@ impl ConfigManager {
         if removed.is_empty() {
             return;
         }
-        let record = self.recorded_generation(after.revision).ok().flatten();
+        let record = self
+            .recorded_generation(Revision::new(after.revision))
+            .ok()
+            .flatten();
         let (now, at) = self.clocks();
         for zone in &removed {
             self.note_reading(record.as_ref(), zone, after.revision, false, now, at);
@@ -1558,7 +1565,7 @@ impl ConfigManager {
     fn trigger_reading(&self, zone: &zone::ZoneId, revision: u64, policy: bool) -> Trigger {
         #[cfg(test)]
         TRIGGER_READS.with(|reads| reads.set(reads.get() + 1));
-        let Ok(Some(record)) = self.recorded_generation(revision) else {
+        let Ok(Some(record)) = self.recorded_generation(Revision::new(revision)) else {
             return Trigger::Unread;
         };
         self.trigger_reading_in(&record, zone, revision, policy)
@@ -1759,7 +1766,12 @@ impl ConfigManager {
     ) -> (JournalCount, Option<GaugeEntry>) {
         let mut record_of = |manager: &Self| -> Option<ConfigGeneration> {
             record
-                .get_or_insert_with(|| manager.recorded_generation(revision).ok().flatten())
+                .get_or_insert_with(|| {
+                    manager
+                        .recorded_generation(Revision::new(revision))
+                        .ok()
+                        .flatten()
+                })
                 .clone()
         };
         let started = std::time::SystemTime::now();
@@ -1931,7 +1943,7 @@ impl ZonesHandle<'_> {
                     self.manager.owed_barrier(zone).is_none()
                         && !checkpoints.due.contains_key(*zone)
                         && (at.saturating_duration_since(failed.at) >= retry_wait()
-                            || failed.revision != running)
+                            || failed.revision != running.map(Revision::value))
                 })
                 .map(|(zone, failed)| (zone.clone(), failed.place))
                 .collect();
@@ -1971,7 +1983,7 @@ impl ZonesHandle<'_> {
                     let waits = busy && at.saturating_duration_since(due.since) < give_way();
                     self.manager.owed_barrier(zone).is_some()
                         || !waits
-                        || self.manager.pressing(zone, running)
+                        || self.manager.pressing(zone, running.map(Revision::value))
                 })?;
                 self.manager
                     .checkpoints
@@ -2009,10 +2021,11 @@ impl ZonesHandle<'_> {
             let Some(revision) = running else {
                 break (zone, due, None);
             };
-            match self
-                .manager
-                .trigger_reading(&zone, revision, self.manager.has_policy(&zone))
-            {
+            match self.manager.trigger_reading(
+                &zone,
+                revision.value(),
+                self.manager.has_policy(&zone),
+            ) {
                 // The room of the set is full, and this checkpoint gives back the room past the
                 // file of the zone, whatever its limits say. A listed zone takes no checkpoint of
                 // a trigger, as below.
@@ -2069,7 +2082,7 @@ impl ZonesHandle<'_> {
                     tried.generation(),
                     &zone,
                     now,
-                    running,
+                    running.map(Revision::value),
                     Asked::Trigger,
                 );
                 guard.zone = None;
@@ -2103,7 +2116,7 @@ impl ZonesHandle<'_> {
                 let failed = Failed {
                     place,
                     at,
-                    revision: running,
+                    revision: running.map(Revision::value),
                     step,
                 };
                 let again = checkpoints
@@ -2178,7 +2191,7 @@ impl ConfigManager {
                 Failed {
                     place: due.place,
                     at,
-                    revision: running,
+                    revision: running.map(Revision::value),
                     step,
                 },
             )

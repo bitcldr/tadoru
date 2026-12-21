@@ -9,6 +9,7 @@
 //! the words of a `ConfigError`, which name them.
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -233,7 +234,7 @@ pub(crate) async fn read_list_file(
             .into_response();
         }
     };
-    let moved = running != Some(revision);
+    let moved = running != Some(Revision::new(revision));
     match found {
         Found::File(held, kind, identity) => {
             #[cfg(test)]
@@ -327,7 +328,11 @@ async fn size_of(
     path: &std::path::Path,
     deadline: tokio::time::Instant,
 ) -> Result<Option<u64>, Problem> {
-    let at = state.config.generations().directory(revision).join(path);
+    let at = state
+        .config
+        .generations()
+        .directory(Revision::new(revision))
+        .join(path);
     let looking = tokio::task::spawn_blocking(move || {
         std::fs::symlink_metadata(&at)
             .ok()

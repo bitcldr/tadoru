@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 
@@ -177,7 +178,9 @@ fn a_rollback_to_a_secondary_notes_no_serial() {
 fn notes_of(manager: &super::ConfigManager, to: u64, now: i64) -> Vec<SerialNote> {
     let current = manager.generations.current().unwrap();
     let files = manager.files_of(to).unwrap();
-    manager.rollback_serials(files, current, now).1
+    manager
+        .rollback_serials(files, current.map(Revision::value), now)
+        .1
 }
 
 /// A rollback of `manager` to `to` at 300, and the `records.zone` that it writes.
@@ -196,7 +199,10 @@ fn a_rollback_moves_the_serial_forward_from_the_served_one() {
     let (_dir, manager) = manager();
     let (made, edited) = two_revisions(&manager, META, (7, OLD), (500, NEW));
     std::fs::write(
-        manager.generations.directory(edited).join("server.toml"),
+        manager
+            .generations
+            .directory(Revision::new(edited))
+            .join("server.toml"),
         "# not what was recorded\n",
     )
     .unwrap();
@@ -270,7 +276,10 @@ fn a_journal_of_an_unmarked_or_unknown_zone_holds_no_serial() {
     let running = manager.generations.current().unwrap().unwrap();
     let mut record = manager.recorded_generation(running).unwrap().unwrap();
     record.unmarked.push(example().as_str().to_string());
-    let unmarked = (record.to_bytes().unwrap(), i64::try_from(running).unwrap());
+    let unmarked = (
+        record.to_bytes().unwrap(),
+        i64::try_from(running.value()).unwrap(),
+    );
     let sql = "UPDATE commands SET generation = ?1 WHERE revision = ?2";
     manager
         .control
@@ -416,7 +425,11 @@ fn a_rollback_of_a_split_zone_writes_it_whole() {
     // An export past the bound of one file is not written, and the serial stays. Review found
     // the export of a zone that its includes split taking the set past its bounds.
     let current = manager.generations.current().unwrap();
-    let (moved, ..) = manager.rollback_serials(manager.files_of(made).unwrap(), current, 300);
+    let (moved, ..) = manager.rollback_serials(
+        manager.files_of(made).unwrap(),
+        current.map(Revision::value),
+        300,
+    );
     let export = u64::try_from(moved[&zone_file("records.zone")].0.len()).unwrap();
     super::LOWERED.with(|lowered| lowered.set(Some((export - 1, u64::MAX))));
     let notes = notes_of(&manager, made, 300);
@@ -496,7 +509,7 @@ fn a_rollback_over_another_apex_with_damaged_records_keeps_the_serial() {
     let running = submit(&manager, "renamed", renamed, 220);
     let records = manager
         .generations
-        .directory(running)
+        .directory(Revision::new(running))
         .join(zone_file("records.zone"));
     // A new file, rather than new bytes in the file that a generation can share as a link.
     std::fs::remove_file(&records).unwrap();
@@ -552,7 +565,10 @@ fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
     };
     let running = submit(&manager, "note", note, 300);
     let at_files = example_serial(&manager, &manager.files_of(running).unwrap());
-    let record = manager.recorded_generation(running).unwrap().unwrap();
+    let record = manager
+        .recorded_generation(Revision::new(running))
+        .unwrap()
+        .unwrap();
     let head = manager.marked_head(&record, &example()).expect("a journal");
     // The files are at serial 1 and each update moves the serial by one, so the head is the
     // serial after the third update, and not the serial before it.
@@ -564,7 +580,7 @@ fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
     drop(manager);
     let manager = super::ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
     manager.recover(310).unwrap();
-    (dir, manager, made, at_files, head.value())
+    (dir, manager, made.value(), at_files, head.value())
 }
 
 /// The head that a rollback reads of a journal, read held: a pipe, a link or a socket at the
@@ -615,7 +631,12 @@ fn example_serial(manager: &super::ConfigManager, files: &crate::generation::Fil
 fn serial_back(manager: &super::ConfigManager, to: u64) -> u32 {
     let current = manager.generations.current().unwrap();
     let files = manager.files_of(to).unwrap();
-    example_serial(manager, &manager.rollback_serials(files, current, 400).0)
+    example_serial(
+        manager,
+        &manager
+            .rollback_serials(files, current.map(Revision::value), 400)
+            .0,
+    )
 }
 
 /// With no server, a dynamic zone is read at its files and at the head of its journal: after
@@ -661,7 +682,10 @@ fn a_journal_that_the_running_revision_does_not_mark_holds_no_serial() {
     for marks in &mut record.journals {
         marks.head.journal = [7; 16];
     }
-    let record = (record.to_bytes().unwrap(), i64::try_from(running).unwrap());
+    let record = (
+        record.to_bytes().unwrap(),
+        i64::try_from(running.value()).unwrap(),
+    );
     let sql = "UPDATE commands SET generation = ?1 WHERE revision = ?2";
     manager
         .control

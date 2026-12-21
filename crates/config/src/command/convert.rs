@@ -20,6 +20,7 @@ use super::{CommandError, ConfigManager, Payload};
 use crate::command::journal::book::ZoneBook;
 use settings::edit::{set_in_text, unset_in_text};
 use settings::error::{ConfigError, Rule};
+use tadoru_core::Revision;
 
 /// A change of the kind of zone `zone`, or of the source of a stub, as `POST
 /// /api/zones/{id}/convert` asks for it.
@@ -249,7 +250,7 @@ impl ConfigManager {
     pub(super) fn convert_step(
         &self,
         convert: &ConvertZone,
-        current: Option<u64>,
+        current: Option<Revision>,
         book: &ZoneBook,
     ) -> Result<(Payload, ConvertLists), CommandError> {
         let id = &convert.zone;
@@ -286,7 +287,7 @@ impl ConfigManager {
                 ),
             )
         };
-        let bytes = match self.file_of(revision, &meta) {
+        let bytes = match self.file_of(revision.value(), &meta) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Err(unread_meta("the record names it and it is not there")),
             Err(error) => return Err(unread_meta(&error.to_string())),
