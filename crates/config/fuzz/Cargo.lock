@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "blocklist"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "dns-proto",
@@ -192,7 +192,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "config"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror",
 ]
@@ -370,7 +370,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "file-io"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "query-log"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "dns-proto",
  "metrics",
@@ -1085,7 +1085,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "sqlite-base"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "state"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "argon2",
  "blake3",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "argon2",
  "dns-proto",
@@ -1650,7 +1650,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zone"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "dns-proto",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "zone-store"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arc-swap",
  "blake3",
