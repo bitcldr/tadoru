@@ -304,11 +304,7 @@ Do not let the script update a build whose version has `-dev.` in it, such as `0
 accounts and its query log in files that a release never reads. The release then starts with no account and an empty
 query log, and
 [A state root an older build wrote](../../manual/server/troubleshooting.md#a-state-root-an-older-build-wrote) says what
-to do about the accounts. If the old files are in the state root, this command lists them:
-
-```bash
-sudo sh -c 'ls /var/lib/tadoru/auth.sqlite /var/lib/tadoru/telemetry.sqlite'
-```
+to do about the accounts.
 
 If you build and install Tadoru yourself, the file `installed` still names the last version that the script installed.
 Write the version that runs into it, so that the name of the next backup is right:
