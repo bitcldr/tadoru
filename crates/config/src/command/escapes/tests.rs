@@ -543,7 +543,12 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
         }
         match manager
             .zones()
-            .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+            .freeze(
+                &zone,
+                super::super::tests::id("freeze"),
+                origin(),
+                UnixSeconds::new(300),
+            )
             .unwrap()
         {
             super::super::Freeze::Made(_) => {}
@@ -599,7 +604,12 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
     };
     let frozen = match manager
         .zones()
-        .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+        .freeze(
+            &zone,
+            super::super::tests::id("freeze"),
+            origin(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     {
         super::super::Freeze::Made(frozen) => frozen,
@@ -620,7 +630,7 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
             &zone,
             super::super::tests::id(name),
             origin(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
     };
@@ -646,7 +656,12 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
     };
     let frozen = match manager
         .zones()
-        .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+        .freeze(
+            &zone,
+            super::super::tests::id("freeze"),
+            origin(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     {
         super::super::Freeze::Made(frozen) => frozen,
@@ -667,7 +682,7 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
             &zone,
             super::super::tests::id(name),
             origin(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
     };
@@ -944,7 +959,12 @@ fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() 
     };
     let frozen = match manager
         .zones()
-        .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+        .freeze(
+            &zone,
+            super::super::tests::id("freeze"),
+            origin(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     {
         super::super::Freeze::Made(frozen) => frozen,
@@ -960,9 +980,13 @@ fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() 
     };
     let path = dir.path().join("config/zones/example-test/records.zone");
     let thaw = |name: &str, serial| {
-        manager
-            .zones()
-            .thaw(&zone, super::super::tests::id(name), origin(), 400, serial)
+        manager.zones().thaw(
+            &zone,
+            super::super::tests::id(name),
+            origin(),
+            UnixSeconds::new(400),
+            serial,
+        )
     };
     for (name, serial, how) in [
         ("thaw-1", frozen.serial, crate::ThawSerial::Bump),

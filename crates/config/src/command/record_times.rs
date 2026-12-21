@@ -30,11 +30,17 @@ pub struct TimedRows {
     pub deleted: Vec<[u8; 32]>,
 }
 
+/// The time of a frame of a journal, which it holds as a `u64` of seconds, as a time of the wall
+/// clock. A time past `i64::MAX` seconds is `i64::MAX`.
+fn frame_time(time: u64) -> UnixSeconds {
+    UnixSeconds::new(i64::try_from(time).unwrap_or(i64::MAX))
+}
+
 impl TimedRows {
     /// The rows of `change` at `at`, in seconds since 1970. Where `at` is 0 or past the range of
     /// `Refreshed`, as a clock before 1970 gives, the change writes no time: each identity that it
     /// sets is deleted, so its record shows no time rather than the time before the change.
-    pub fn at(change: &RecordTimesChange, at: u64) -> Self {
+    pub fn at(change: &RecordTimesChange, at: UnixSeconds) -> Self {
         let mut rows = Self {
             set: Vec::with_capacity(change.set().len()),
             deleted: change
@@ -43,7 +49,6 @@ impl TimedRows {
                 .map(|identity| identity.octets())
                 .collect(),
         };
-        let at = UnixSeconds::new(i64::try_from(at).unwrap_or(i64::MAX));
         for set in change.set() {
             match Timed::new(set.ttl.seconds(), Switch::from_off(set.off), at) {
                 Some(timed) => rows.set.push((set.identity.octets(), timed)),
@@ -91,11 +96,12 @@ impl KnownTimes {
         identity: zone::RecordIdentity,
         ttl: dns_proto::Ttl,
         off: bool,
-    ) -> Option<u64> {
+    ) -> Option<UnixSeconds> {
         let timed = self.rows.get(&identity.octets())?;
+        // A time before 1970 gives none, as a time that a reader cannot show.
         (timed.ttl() == ttl.seconds() && timed.off() == off)
-            .then(|| u64::try_from(timed.at().value()).ok())
-            .flatten()
+            .then(|| timed.at())
+            .filter(|at| at.value() >= 0)
     }
 }
 
@@ -311,13 +317,18 @@ impl crate::command::Locked<'_> {
             }
             [] => Pending::Kept(id.clone()),
             [frame] => match before.record_times_change(after, frame) {
-                Ok(change) => Pending::Rows(id.clone(), TimedRows::at(&change, frame.time)),
+                Ok(change) => {
+                    Pending::Rows(id.clone(), TimedRows::at(&change, frame_time(frame.time)))
+                }
                 Err(_) => Pending::Unknown(id.clone()),
             },
             [first, rest @ ..] if rest.iter().all(|frame| frame.time == first.time) => {
                 Pending::Rows(
                     id.clone(),
-                    TimedRows::at(&before.record_times_difference(after), first.time),
+                    TimedRows::at(
+                        &before.record_times_difference(after),
+                        frame_time(first.time),
+                    ),
                 )
             }
             _ => Pending::Unknown(id.clone()),
@@ -345,7 +356,8 @@ impl crate::command::Locked<'_> {
         if !self.times_ready() {
             return;
         }
-        let at = u64::try_from(at).unwrap_or(0);
+        // A time before 1970 is 0, which writes no time.
+        let at = UnixSeconds::new(at.max(0));
         fn operator(snapshot: &settings::live::Snapshot) -> BTreeMap<zone::ZoneId, &zone::Zone> {
             snapshot
                 .zones
@@ -953,34 +965,37 @@ mod tests {
         )
     }
 
+    /// The time of a frame past `i64::MAX` seconds is the largest time, as the rows took it before
+    /// they took a typed time. Break: a wrap to a negative time.
+    #[test]
+    fn a_frame_time_past_the_range_saturates() {
+        assert_eq!(super::frame_time(u64::MAX), UnixSeconds::new(i64::MAX));
+        assert_eq!(super::frame_time(7), UnixSeconds::new(7));
+    }
+
     /// The first and the last second of the range of `Refreshed` set the row with its lifetime, its
-    /// off flag and its time. 0, the second past the range and the largest number give no time:
-    /// the row that the change sets is deleted, after the deletions of the change. Breaks: keep the
-    /// row out of range with no time; drop the deletions of the change.
+    /// off flag and its time. A time before 1970, 0, the second past the range and the largest
+    /// number give no time: the row that the change sets is deleted, after the deletions of the
+    /// change. Breaks: keep the row out of range with no time; drop the deletions of the change.
     #[test]
     fn a_time_outside_the_range_of_refreshed_gives_no_time() {
         for at in [1, 253_402_300_799] {
-            let rows = TimedRows::at(&change(), at);
+            let rows = TimedRows::at(&change(), UnixSeconds::new(at));
             assert_eq!(
                 rows,
                 TimedRows {
                     set: vec![(
                         identity("set.example").octets(),
-                        Timed::new(
-                            300,
-                            Switch::Off,
-                            UnixSeconds::new(i64::try_from(at).unwrap())
-                        )
-                        .unwrap()
+                        Timed::new(300, Switch::Off, UnixSeconds::new(at)).unwrap()
                     )],
                     deleted: vec![identity("gone.example").octets()],
                 },
                 "{at}"
             );
         }
-        for at in [0, 253_402_300_800, u64::MAX] {
+        for at in [-1, 0, 253_402_300_800, i64::MAX] {
             assert_eq!(
-                TimedRows::at(&change(), at),
+                TimedRows::at(&change(), UnixSeconds::new(at)),
                 TimedRows {
                     set: vec![],
                     deleted: vec![
@@ -996,7 +1011,7 @@ mod tests {
     /// The write is a delta of these rows.
     #[test]
     fn the_write_is_a_delta_of_the_rows() {
-        let rows = TimedRows::at(&change(), 1_000);
+        let rows = TimedRows::at(&change(), UnixSeconds::new(1_000));
         let TimesWrite::Delta { set, deleted } = rows.write() else {
             panic!("not a delta");
         };

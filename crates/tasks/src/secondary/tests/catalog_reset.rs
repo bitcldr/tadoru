@@ -127,7 +127,7 @@ fn list(running: &Running, from: SocketAddr, serial: u32, label: &str) {
     running
         .manager
         .zones()
-        .load_copy(load, wall_seconds(running))
+        .load_copy(load, UnixSeconds::new(wall_seconds(running)))
         .unwrap();
 }
 

@@ -581,7 +581,12 @@ fn frozen_serving() -> (
     update_n(&manager, 0, 200);
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -659,7 +664,7 @@ fn thaw_crashing(manager: ConfigManager, at: crate::command::CrashBefore) {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
     }));
@@ -2102,11 +2107,11 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
             .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
     manager
         .zones()
         .submit_update(command("u4", add("d", 4)), UnixSeconds::new(310))
@@ -2137,11 +2142,11 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
             .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
     manager
         .zones()
         .submit_update(command("u4", add("d", 4)), UnixSeconds::new(310))
@@ -2198,11 +2203,11 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
             .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
     generation(&manager, "note-0", note(), 310);
     for turn in 1..after {
         generation(

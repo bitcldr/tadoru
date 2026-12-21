@@ -333,7 +333,7 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
     let keyed = |at: i64| {
         let answer = manager
             .zones()
-            .checkpoint_keyed(&zone, id("cp-key"), origin.clone(), at)
+            .checkpoint_keyed(&zone, id("cp-key"), origin.clone(), UnixSeconds::new(at))
             .map(|done| done.checkpointed);
         format!("{answer:?}")
     };
@@ -388,7 +388,9 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
         again.starts_with("Err(AlreadyFailed") && again.contains("it has no journal"),
         "{again}"
     );
-    let answer = manager.zones().checkpoint(&zone, origin.clone(), 140);
+    let answer = manager
+        .zones()
+        .checkpoint(&zone, origin.clone(), UnixSeconds::new(140));
     assert_eq!(
         std::fs::read(&new).ok().as_deref(),
         Some(&b"a journal that a writer left"[..]),

@@ -73,7 +73,7 @@ fn a_check_moves_the_cell_that_the_set_reads() {
             a_week_after(NOW + 400),
             primary(),
         ),
-        NOW + 400,
+        UnixSeconds::new(NOW + 400),
     );
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     assert!(Arc::ptr_eq(&before.zones, &live.snapshot().zones));
@@ -160,7 +160,7 @@ fn a_copy_that_serves_again_answers_by_the_cell_of_the_book() {
             a_week_after(NOW + 400),
             primary(),
         ),
-        NOW + 400,
+        UnixSeconds::new(NOW + 400),
     );
     assert!(matches!(checked, Ok(CheckDone::ServesAgain)), "{checked:?}");
     let served = cell_in(&live.snapshot()).unwrap();

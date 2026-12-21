@@ -415,7 +415,10 @@ impl Synced {
             };
             manager
                 .zones()
-                .load_copy(load, crate::secondary::seconds(transferred))
+                .load_copy(
+                    load,
+                    UnixSeconds::new(crate::secondary::seconds(transferred)),
+                )
                 .unwrap();
         }
     }

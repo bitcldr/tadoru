@@ -125,7 +125,7 @@ fn a_checkpoint_keeps_every_row_across_a_restart() {
         .unwrap();
     manager
         .zones()
-        .checkpoint(&example(), by_hand(), 300)
+        .checkpoint(&example(), by_hand(), UnixSeconds::new(300))
         .unwrap();
     let point = known(&manager).expect("known").point.unwrap();
     assert_eq!(
@@ -176,7 +176,7 @@ fn a_thaw_is_one_change_at_its_time() {
     assert!(matches!(
         manager
             .zones()
-            .freeze(&example(), id("freeze-1"), by_hand(), 300),
+            .freeze(&example(), id("freeze-1"), by_hand(), UnixSeconds::new(300)),
         Ok(crate::command::Freeze::Made(_))
     ));
     let path = dir.path().join("config/zones/example-test/records.zone");
@@ -188,7 +188,7 @@ fn a_thaw_is_one_change_at_its_time() {
         &example(),
         id("thaw-1"),
         by_hand(),
-        310,
+        UnixSeconds::new(310),
         crate::ThawSerial::Bump,
     );
     assert!(

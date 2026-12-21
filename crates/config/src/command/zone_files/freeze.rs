@@ -62,9 +62,9 @@ impl ZonesHandle<'_> {
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Freeze, CommandError> {
-        self.manager.freeze_as(zone, id, origin, now, false)
+        self.manager.freeze_as(zone, id, origin, now.value(), false)
     }
 
     /// [`ZonesHandle::freeze`] of a request that carries a key, so `id` names every try of it.
@@ -75,9 +75,9 @@ impl ZonesHandle<'_> {
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Freeze, CommandError> {
-        self.manager.freeze_as(zone, id, origin, now, true)
+        self.manager.freeze_as(zone, id, origin, now.value(), true)
     }
 }
 

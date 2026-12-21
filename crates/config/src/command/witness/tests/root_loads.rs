@@ -157,7 +157,7 @@ pub(super) fn load_root(
     let load = root_load_from(manager, live, copy, source(), now);
     manager
         .zones()
-        .load_root(load, now)
+        .load_root(load, UnixSeconds::new(now))
         .map(|committed| *committed.done())
 }
 
@@ -262,7 +262,7 @@ fn a_load_with_the_digest_of_other_records_fails_a_test_build() {
     let (_dir, manager, live) = rooted();
     let mut load = root_load_from(&manager, &live, root_of(5, ""), source(), NOW + 200);
     load.digest = root_of(5, &root_lines(1)).digest();
-    let _refused = manager.zones().load_root(load, NOW + 200);
+    let _refused = manager.zones().load_root(load, UnixSeconds::new(NOW + 200));
 }
 
 /// A copy behind the row of `.` is refused as `Behind`, and the files, the row, the book, the

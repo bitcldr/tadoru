@@ -196,7 +196,11 @@ fn a_checkpoint_refuses_a_journal_place_that_is_not_read() {
         within_deadline("the checkpoint", move || {
             let made = manager
                 .zones()
-                .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+                .checkpoint(
+                    &example_test(),
+                    crate::command::tests::by_hand(),
+                    UnixSeconds::new(300),
+                )
                 .map(|_| ())
                 .map_err(|error| error.to_string());
             (manager, made)
@@ -520,7 +524,11 @@ fn the_finish_of_a_new_journal_refuses_a_place_that_is_not_read() {
                 Ok(()) => Ok(()),
                 Err(_) => taken
                     .zones()
-                    .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
+                    .checkpoint(
+                        &example_test(),
+                        crate::command::tests::by_hand(),
+                        UnixSeconds::new(310),
+                    )
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
             };

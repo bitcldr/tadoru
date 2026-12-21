@@ -324,7 +324,7 @@ fn each_mark_rebuilds_one_state() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap()
@@ -339,7 +339,11 @@ fn each_mark_rebuilds_one_state() {
     assert!(matches!(
         manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 420)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(420)
+            )
             .unwrap(),
         crate::command::Checkpointed::Made(_)
     ));
@@ -1379,7 +1383,11 @@ fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
         .unwrap();
     manager
         .zones()
-        .checkpoint(&example_test(), ChangeOrigin::Filesystem, 210)
+        .checkpoint(
+            &example_test(),
+            ChangeOrigin::Filesystem,
+            UnixSeconds::new(210),
+        )
         .unwrap();
     generation(&manager, "note", note(), 250);
     let snapshot = live.snapshot();

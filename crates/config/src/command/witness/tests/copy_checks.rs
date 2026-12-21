@@ -35,10 +35,11 @@ fn a_check_of_a_zone_that_serves_raises_the_expire_of_the_row() {
     let row = held_row(&manager).unwrap();
     lower_expire(&manager, 100);
     assert_eq!(held_row(&manager).unwrap().max_expire, Some(100));
-    let checked =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 400, primary()), NOW + 400);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 400, primary()),
+        UnixSeconds::new(NOW + 400),
+    );
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     let raised = held_row(&manager).unwrap();
     assert_eq!(raised.max_expire, Some(WEEK));
@@ -56,10 +57,11 @@ fn a_check_after_a_revision_that_keeps_the_copy_publishes_nothing() {
     let (_dir, manager, live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let published = live.snapshot();
-    let served =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 250, primary()), NOW + 250);
+    let served = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 250, primary()),
+        UnixSeconds::new(NOW + 250),
+    );
     assert!(matches!(served, Ok(CheckDone::Checked)), "{served:?}");
     assert!(Arc::ptr_eq(&published.zones, &live.snapshot().zones));
     generation(
@@ -70,10 +72,11 @@ fn a_check_after_a_revision_that_keeps_the_copy_publishes_nothing() {
     );
     assert_eq!(stop_in(&live, "copy-test"), Some(None));
     let published = live.snapshot();
-    let again =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let again = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(matches!(again, Ok(CheckDone::Checked)), "{again:?}");
     assert!(Arc::ptr_eq(&published.zones, &live.snapshot().zones));
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
@@ -106,9 +109,11 @@ fn a_check_from_a_primary_that_left_writes_nothing() {
             .at(),
     );
     let before = standing(&manager, &live);
-    let left = manager
-        .zones()
-        .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let left = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(
         matches!(
             &left,
@@ -122,9 +127,11 @@ fn a_check_from_a_primary_that_left_writes_nothing() {
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     assert_eq!(held.deadline().at(), deadline);
     let named = "192.0.2.54:53".parse().unwrap();
-    let served = manager
-        .zones()
-        .checked(&copy_id(), &check_from(5, NOW + 400, named), NOW + 400);
+    let served = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 400, named),
+        UnixSeconds::new(NOW + 400),
+    );
     assert!(matches!(served, Ok(CheckDone::Checked)), "{served:?}");
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
 }
@@ -192,10 +199,11 @@ fn a_check_whose_copy_the_set_refuses_writes_nothing() {
         Some(Some(String::from(STOP_EXPIRED)))
     );
     let (text, before) = (check_on_disk(&manager), standing(&manager, &live));
-    let refused =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let refused = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(
         matches!(
             &refused,
@@ -220,10 +228,11 @@ fn a_check_whose_copy_the_set_refuses_writes_nothing() {
         },
         NOW + 350,
     );
-    let served =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 400, primary()), NOW + 400);
+    let served = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 400, primary()),
+        UnixSeconds::new(NOW + 400),
+    );
     assert!(matches!(served, Ok(CheckDone::ServesAgain)), "{served:?}");
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
 }
@@ -240,10 +249,11 @@ fn a_check_of_a_zone_that_serves_other_records_at_its_serial_is_refused() {
     let other = copy_of(5, "other.copy.test. 300 IN A 192.0.2.12\n").into_zone();
     live.publish_zones(Arc::new(published.zones.with_zone(other).unwrap()), |_| {});
     let text = check_on_disk(&manager);
-    let refused =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let refused = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(
         matches!(
             &refused,
@@ -253,10 +263,11 @@ fn a_check_of_a_zone_that_serves_other_records_at_its_serial_is_refused() {
     );
     assert_eq!(check_on_disk(&manager), text);
     live.publish_zones(Arc::clone(&published.zones), |_| {});
-    let taken =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 400, primary()), NOW + 400);
+    let taken = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 400, primary()),
+        UnixSeconds::new(NOW + 400),
+    );
     assert!(matches!(taken, Ok(CheckDone::Checked)), "{taken:?}");
 }
 
@@ -296,9 +307,11 @@ fn an_expired_copy_serves_again_after_a_check_that_works() {
             primary(),
         )
     };
-    let other = manager
-        .zones()
-        .checked(&copy_id(), &check(6, NOW + 300), NOW + 300);
+    let other = manager.zones().checked(
+        &copy_id(),
+        &check(6, NOW + 300),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(
         matches!(other, Err(CheckRefused::NotHeld { .. })),
         "{other:?}"
@@ -307,18 +320,22 @@ fn an_expired_copy_serves_again_after_a_check_that_works() {
         stop_in(&live, "copy-test"),
         Some(Some(String::from(STOP_EXPIRED)))
     );
-    let again = manager
-        .zones()
-        .checked(&copy_id(), &check(5, NOW + 400), NOW + 400);
+    let again = manager.zones().checked(
+        &copy_id(),
+        &check(5, NOW + 400),
+        UnixSeconds::new(NOW + 400),
+    );
     assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
     let text = check_on_disk(&manager).unwrap();
     assert!(text.contains("checked = 2026-10-07T12:06:40Z\n"), "{text}");
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     assert_eq!(held.deadline().at(), at(NOW + 400 + i64::from(WEEK)));
-    let later = manager
-        .zones()
-        .checked(&copy_id(), &check(5, NOW + 500), NOW + 500);
+    let later = manager.zones().checked(
+        &copy_id(),
+        &check(5, NOW + 500),
+        UnixSeconds::new(NOW + 500),
+    );
     assert!(matches!(later, Ok(CheckDone::Checked)), "{later:?}");
     assert_eq!(
         manager.zones().expire_copy(&copy_id(), deadline),
@@ -356,7 +373,9 @@ fn a_check_whose_row_fails_writes_nothing_more() {
         let before = standing(&manager, &live);
         super::copies::fail_next_row(&manager);
         let check = check_from(5, NOW + 300, primary());
-        let failed = manager.zones().checked(&copy_id(), &check, NOW + 300);
+        let failed = manager
+            .zones()
+            .checked(&copy_id(), &check, UnixSeconds::new(NOW + 300));
         assert!(
             matches!(failed, Err(CheckRefused::Row(_))),
             "{raised}: {failed:?}"
@@ -367,7 +386,9 @@ fn a_check_whose_row_fails_writes_nothing_more() {
         assert_eq!(held.deadline().at(), deadline, "{raised}");
         assert_eq!(held.stamp().checked(), last_check, "{raised}");
         assert_eq!(standing(&manager, &live), before, "{raised}");
-        let taken = manager.zones().checked(&copy_id(), &check, NOW + 400);
+        let taken = manager
+            .zones()
+            .checked(&copy_id(), &check, UnixSeconds::new(NOW + 400));
         assert!(taken.is_ok(), "{raised}: {taken:?}");
         assert_ne!(check_on_disk(&manager), text, "{raised}");
     }
@@ -384,10 +405,11 @@ fn a_check_reads_the_digest_of_the_zone_in_force_before_the_lock() {
     let (_dir, manager, _live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let before = hooks::digests_under_lock();
-    let taken =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let taken = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(matches!(taken, Ok(CheckDone::Checked)), "{taken:?}");
     assert_eq!(hooks::digests_under_lock(), before);
     hooks::before_next_lock(|manager| {
@@ -396,10 +418,11 @@ fn a_check_reads_the_digest_of_the_zone_in_force_before_the_lock() {
         let other = copy_of(5, "other.copy.test. 300 IN A 192.0.2.12\n").into_zone();
         live.publish_zones(Arc::new(published.zones.with_zone(other).unwrap()), |_| {});
     });
-    let refused =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 400, primary()), NOW + 400);
+    let refused = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 400, primary()),
+        UnixSeconds::new(NOW + 400),
+    );
     assert!(
         matches!(
             &refused,
@@ -418,10 +441,11 @@ fn the_set_and_the_book_hold_one_zone_after_a_check() {
     let (_dir, manager, live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let loaded = manager.zones().held_copy(&copy_id()).unwrap();
-    let checked =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 250, primary()), NOW + 250);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 250, primary()),
+        UnixSeconds::new(NOW + 250),
+    );
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     assert!(super::copy_steps::one_zone(&manager, &live));
     generation(
@@ -431,10 +455,11 @@ fn the_set_and_the_book_hold_one_zone_after_a_check() {
         NOW + 270,
     );
     assert!(super::copy_steps::one_zone(&manager, &live));
-    let again =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let again = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(matches!(again, Ok(CheckDone::Checked)), "{again:?}");
     assert!(super::copy_steps::one_zone(&manager, &live));
     let held = manager.zones().held_copy(&copy_id()).unwrap();
@@ -470,10 +495,11 @@ fn a_revision_that_changes_a_value_gives_the_served_zone_the_new_value() {
     );
     assert_eq!(query_from(&live), Some(vec![String::from("192.0.2.0/24")]));
     assert!(super::copy_steps::one_zone(&manager, &live));
-    let again =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    let again = manager.zones().checked(
+        &copy_id(),
+        &check_from(5, NOW + 300, primary()),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(matches!(again, Ok(CheckDone::Checked)), "{again:?}");
     assert_eq!(query_from(&live), Some(vec![String::from("192.0.2.0/24")]));
     assert_eq!(standing(&manager, &live).0, Some((5, None)));

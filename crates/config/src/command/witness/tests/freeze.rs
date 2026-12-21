@@ -35,7 +35,7 @@ fn checkpointed(manager: &ConfigManager) {
         .checkpoint(
             &super::waits::example(),
             crate::command::tests::by_hand(),
-            205,
+            UnixSeconds::new(205),
         )
         .unwrap();
 }

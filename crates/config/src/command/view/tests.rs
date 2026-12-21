@@ -147,7 +147,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
         .checkpoint(
             &zone::ZoneId::new("other-test").unwrap(),
             crate::command::tests::by_hand(),
-            220,
+            UnixSeconds::new(220),
         )
         .unwrap();
     assert_eq!(note(&manager), start, "a checkpoint of another zone");
@@ -170,7 +170,11 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
     );
     manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250),
+        )
         .unwrap();
     let checkpointed = note(&manager);
     assert_ne!(checkpointed, updated, "a checkpoint of the zone");
@@ -321,7 +325,11 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
         .unwrap();
     manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 210)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(210),
+        )
         .unwrap();
     let checkpointed = read_now(&manager).expect("a version");
     drop(manager);
@@ -335,7 +343,12 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
     let by_hand = crate::command::tests::by_hand();
     manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), by_hand.clone(), 310)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            by_hand.clone(),
+            UnixSeconds::new(310),
+        )
         .unwrap();
     manager
         .zones()
@@ -343,7 +356,7 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
             &example_test(),
             id("thaw-1"),
             by_hand,
-            320,
+            UnixSeconds::new(320),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -666,7 +679,7 @@ fn one_version_names_one_set_of_records() {
                     running.zones().checkpoint(
                         &example_test(),
                         crate::command::tests::by_hand(),
-                        now
+                        UnixSeconds::new(now)
                     ),
                     Ok(crate::Checkpointed::Made(_))
                 ),
@@ -693,7 +706,12 @@ fn one_version_names_one_set_of_records() {
                     let by_hand = crate::command::tests::by_hand();
                     let frozen = running
                         .zones()
-                        .freeze(&example_test(), id(&name("f")), by_hand.clone(), now)
+                        .freeze(
+                            &example_test(),
+                            id(&name("f")),
+                            by_hand.clone(),
+                            UnixSeconds::new(now),
+                        )
                         .is_ok();
                     let thawed = running
                         .zones()
@@ -701,7 +719,7 @@ fn one_version_names_one_set_of_records() {
                             &example_test(),
                             id(&name("t")),
                             by_hand,
-                            now + 1,
+                            UnixSeconds::new(now + 1),
                             crate::ThawSerial::AsWritten,
                         )
                         .is_ok();

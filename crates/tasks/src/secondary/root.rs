@@ -29,6 +29,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use config::{AskHolds, CheckRefused, CopyTransfer, LoadRefused, RootCheck, RootLoad, RootLoaded};
 use dns_proto::transfer::{Difference, TransferError, Transferred};
@@ -564,7 +565,9 @@ impl<'a> With<'a> {
                 expire,
                 holds,
             };
-            manager.zones().checked_root(&id, &check, seconds(at))
+            manager
+                .zones()
+                .checked_root(&id, &check, UnixSeconds::new(seconds(at)))
         })
         .await
         .map_err(|why| (Stop::End(why), Ended::Local))?;
@@ -640,7 +643,9 @@ impl<'a> With<'a> {
                 expire,
                 holds,
             };
-            let loaded = manager.zones().load_root(load, seconds(now));
+            let loaded = manager
+                .zones()
+                .load_root(load, UnixSeconds::new(seconds(now)));
             #[cfg(test)]
             shared.hooks.after_commit(loaded.is_ok());
             #[cfg(test)]

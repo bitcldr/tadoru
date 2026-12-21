@@ -21,7 +21,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     let (marks, listed) = marks_at(&manager, applied.revision.value());
     let marks = marks.expect("the checkpoint marks the zone");
@@ -40,7 +40,11 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     assert_eq!(
         manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(310)
+            )
             .unwrap(),
         crate::command::Checkpointed::Already {
             revision: applied.revision
@@ -124,9 +128,11 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "{refused:?}"
     );
-    let ran = manager
-        .zones()
-        .run_one_due_checkpoint(300, std::time::Instant::now(), false);
+    let ran = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(300),
+        std::time::Instant::now(),
+        false,
+    );
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == other),
         "{ran:?}"
@@ -150,11 +156,11 @@ fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
     manager.live = None;
     manager.set_room_for_tests(u64::MAX, 1);
     let warned = room_warnings();
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
     assert_eq!(room_warnings(), warned, "not counted");
 }
 
@@ -188,7 +194,7 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
         let applied = made(manager.zones().checkpoint(
             &example_test(),
             crate::command::tests::by_hand(),
-            300,
+            UnixSeconds::new(300),
         ));
         let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
@@ -231,7 +237,7 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
@@ -251,7 +257,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .zones()
         .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
-    let applied = made(manager.zones().checkpoint(&example_test(), by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        by_hand(),
+        UnixSeconds::new(300),
+    ));
     let row = manager.control.get(&applied.id).unwrap().unwrap();
     assert_eq!(row.origin, by_hand());
 
@@ -275,7 +285,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     let before = manager.generations.current().unwrap();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), by_hand(), 330)
+        .checkpoint(&example_test(), by_hand(), UnixSeconds::new(330))
         .unwrap_err();
     assert!(
         matches!(error, crate::CommandError::Unfinished { .. }),
@@ -288,7 +298,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     assert_ne!(manager.generations.current().unwrap(), before, "activated");
 
     // The zone at its files, so the next checkpoint takes the fast path.
-    made(manager.zones().checkpoint(&example_test(), by_hand(), 345));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), by_hand(), UnixSeconds::new(345)),
+    );
     let revision = manager.generations.current().unwrap().unwrap();
     let file = manager
         .generations
@@ -299,7 +313,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     std::fs::write(&file, text).unwrap();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), by_hand(), 350)
+        .checkpoint(&example_test(), by_hand(), UnixSeconds::new(350))
         .unwrap_err()
         .to_string();
     assert!(error.contains("zone.toml"), "{error}");
@@ -323,7 +337,11 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     });
     let error = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300),
+        )
         .unwrap_err();
     assert!(
         matches!(error, crate::CommandError::ZoneState(_)),
@@ -332,11 +350,20 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     manager.locked_for_tests(|locked| locked.zone_book().clear_stops_for_tests());
     manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 310)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(310),
+        )
         .unwrap();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 320)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(320),
+        )
         .unwrap_err();
     assert!(matches!(error, crate::CommandError::Frozen(_)), "{error}");
 }
@@ -351,7 +378,11 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     let refusal = |manager: &ConfigManager, words: &str| {
         let error = manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(300),
+            )
             .expect_err(words);
         assert!(error.to_string().contains(words), "{words}: {error}");
     };
@@ -400,9 +431,11 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     // Once a generation marks the empty journal at its base, the checkpoint is done already.
     generation(&manager, "note", note(), 250);
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300)
+        ),
         Ok(crate::command::Checkpointed::Already { .. })
     ));
 
@@ -460,7 +493,11 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     assert!(
         manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(310)
+            )
             .is_ok()
     );
 }
@@ -486,18 +523,22 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
         .unwrap();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300),
+        )
         .unwrap_err();
     assert!(error.to_string().contains("fails once"), "{error}");
     assert!(
         !fail.load(std::sync::atomic::Ordering::SeqCst),
         "the row was written"
     );
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 310),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(310),
+    ));
 }
 
 /// A rollback to the generation before a checkpoint lists the zone again at the same head, and
@@ -512,11 +553,11 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
         .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let before = manager.generations.current().unwrap().unwrap();
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
     generation(&manager, "back", Payload::Rollback { to: before }, 310);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(
@@ -527,7 +568,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        320,
+        UnixSeconds::new(320),
     ));
     let (marks, listed) = marks_at(&manager, applied.revision.value());
     assert!(!listed);
@@ -595,7 +636,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
         let applied = made(manager.zones().checkpoint(
             &example_test(),
             crate::command::tests::by_hand(),
-            300,
+            UnixSeconds::new(300),
         ));
         let marks = marks_at(&manager, applied.revision.value())
             .0
@@ -642,7 +683,7 @@ fn a_checkpoint_binds_a_listed_zone() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let (marks, listed) = marks_at(&manager, applied.revision.value());
@@ -668,7 +709,7 @@ fn stopped_checkpoint(
     manager.stopped().checkpoint_with_server_stopped(
         &example_test(),
         crate::command::tests::by_hand(),
-        now,
+        UnixSeconds::new(now),
     )
 }
 
@@ -723,9 +764,11 @@ fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     let kept = std::fs::read(&pointer).unwrap();
     std::fs::write(&pointer, b"not a revision").unwrap();
     assert!(manager.generations.current().is_err());
-    let ticked = manager
-        .zones()
-        .run_one_due_checkpoint(300, std::time::Instant::now(), false);
+    let ticked = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(300),
+        std::time::Instant::now(),
+        false,
+    );
     assert!(
         matches!(&ticked, Some((zone, Err(error))) if zone == &example_test()
             && error.to_string().contains("owes the result")),
@@ -736,7 +779,7 @@ fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(400, later, false)
+            .run_one_due_checkpoint(UnixSeconds::new(400), later, false)
             .is_none()
     );
     let checkpoints = manager.checkpoints.lock().unwrap();
@@ -776,11 +819,11 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
             assert!(done.layout_kept);
             made(Ok(done.checkpointed))
         } else {
-            made(
-                manager
-                    .zones()
-                    .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-            )
+            made(manager.zones().checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(300),
+            ))
         };
         let row = manager.control.get(&applied.id).unwrap().unwrap();
         assert_eq!(row.origin, crate::command::tests::by_hand());
@@ -821,7 +864,12 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
     assert!(marks_at(&manager, running.value()).1, "the zone is listed");
     let frozen = manager
         .zones()
-        .freeze(&example_test(), id("freeze-listed"), operator(), 280)
+        .freeze(
+            &example_test(),
+            id("freeze-listed"),
+            operator(),
+            UnixSeconds::new(280),
+        )
         .unwrap_err()
         .to_string();
     assert!(
@@ -907,7 +955,11 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
     // with the server stopped is not its way out.
     let online = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300),
+        )
         .unwrap_err()
         .to_string();
     assert!(online.contains("recovery has not settled it"), "{online}");
@@ -1044,7 +1096,7 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     });
     let ran = manager
         .zones()
-        .run_one_due_checkpoint(300, at(t0, 300), false);
+        .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 300), false);
     assert!(
         matches!(&ran, Some((zone, Ok(_))) if *zone == example_test()),
         "{ran:?}"
@@ -1052,7 +1104,7 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(310, at(t0, 310), false)
+            .run_one_due_checkpoint(UnixSeconds::new(310), at(t0, 310), false)
             .is_none()
     );
     assert!(serves(&live, "h3"));
@@ -1065,7 +1117,7 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     assert!(matches!(
         manager
             .zones()
-            .run_one_due_checkpoint(330, at(t0, 330), false),
+            .run_one_due_checkpoint(UnixSeconds::new(330), at(t0, 330), false),
         Some((_, Ok(_)))
     ));
 
@@ -1104,7 +1156,7 @@ fn a_zone_past_its_limit_of_bytes_is_due_and_counts_from_its_checkpoint() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(250, at(t0, 250), false)
+            .run_one_due_checkpoint(UnixSeconds::new(250), at(t0, 250), false)
             .is_some()
     );
     update_n(&manager, 2, 260);
@@ -1150,9 +1202,11 @@ fn a_zone_past_its_limit_of_replay_is_due() {
     assert!(due(&manager), "at the start");
     quiet_ran(
         &manager,
-        manager
-            .zones()
-            .run_one_due_checkpoint(300, std::time::Instant::now(), false),
+        manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(300),
+            std::time::Instant::now(),
+            false,
+        ),
     );
 }
 
@@ -1168,7 +1222,7 @@ fn a_zone_past_twice_its_limit_of_replay_gives_way_no_longer() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 60), true)
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 60), true)
             .is_none(),
         "a work of 49 gives way"
     );
@@ -1179,7 +1233,7 @@ fn a_zone_past_twice_its_limit_of_replay_gives_way_no_longer() {
         &manager,
         manager
             .zones()
-            .run_one_due_checkpoint(310, at(t0, 70), true),
+            .run_one_due_checkpoint(UnixSeconds::new(310), at(t0, 70), true),
     );
 }
 
@@ -1225,9 +1279,11 @@ fn a_pressing_zone_behind_one_that_gives_way_is_checkpointed() {
             .submit_update(change, UnixSeconds::new(200))
             .unwrap();
     }
-    let ran = manager
-        .zones()
-        .run_one_due_checkpoint(300, std::time::Instant::now(), true);
+    let ran = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(300),
+        std::time::Instant::now(),
+        true,
+    );
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == other),
         "{ran:?}"
@@ -1249,7 +1305,7 @@ fn a_failed_large_zone_is_tried_again_after_fewer_transactions() {
     assert!(matches!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 60), false),
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 60), false),
         Some((_, Err(_)))
     ));
     assert_eq!(
@@ -1309,12 +1365,12 @@ fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 300), true)
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 300), true)
             .is_none(),
         "updates wait"
     );
     let first = manager.zones().run_one_due_checkpoint(
-        200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap(),
+        UnixSeconds::new(200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap()),
         at(t0, 200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap()),
         true,
     );
@@ -1329,7 +1385,7 @@ fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
     );
     let second = manager
         .zones()
-        .run_one_due_checkpoint(900, at(t0, 900), false);
+        .run_one_due_checkpoint(UnixSeconds::new(900), at(t0, 900), false);
     assert!(
         matches!(&second, Some((zone, Ok(_))) if *zone == example_test()),
         "{second:?}"
@@ -1363,7 +1419,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 300), false)
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 300), false)
             .is_none()
     );
     assert_eq!(revisions(&manager), before, "no checkpoint");
@@ -1380,7 +1436,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     assert!(matches!(
         manager
             .zones()
-            .run_one_due_checkpoint(200, at(t0, 200), false),
+            .run_one_due_checkpoint(UnixSeconds::new(200), at(t0, 200), false),
         Some((_, Err(_)))
     ));
     fail.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1389,7 +1445,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(260, at(t0, 260), false)
+            .run_one_due_checkpoint(UnixSeconds::new(260), at(t0, 260), false)
             .is_none()
     );
     assert_eq!(
@@ -1407,7 +1463,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 300), false)
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 300), false)
             .is_none()
     );
     assert_eq!(entries(&manager), 0, "the stale entry is gone");
@@ -1433,7 +1489,7 @@ fn a_tick_that_panics_leaves_its_zone_due() {
     let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 300), false)
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 300), false)
     }));
     assert!(ticked.is_err());
     assert!(due(&manager), "the zone is due again");
@@ -1454,14 +1510,14 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     assert!(matches!(
         manager
             .zones()
-            .run_one_due_checkpoint(200, at(t0, 200), false),
+            .run_one_due_checkpoint(UnixSeconds::new(200), at(t0, 200), false),
         Some((_, Err(_)))
     ));
     assert_eq!(failed_checkpoints(&manager), 1);
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(260, at(t0, 260), false)
+            .run_one_due_checkpoint(UnixSeconds::new(260), at(t0, 260), false)
             .is_none(),
         "no try within the interval"
     );
@@ -1470,7 +1526,7 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(later, at(t0, later), false)
+            .run_one_due_checkpoint(UnixSeconds::new(later), at(t0, later), false)
             .is_some()
     );
     assert_eq!(failed_checkpoints(&manager), 2);
@@ -1481,7 +1537,7 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(later + 20, at(t0, later + 20), false)
+            .run_one_due_checkpoint(UnixSeconds::new(later + 20), at(t0, later + 20), false)
             .is_some()
     );
     assert_eq!(failed_checkpoints(&manager), 3);
@@ -1491,7 +1547,7 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
         update_n(&manager, n, then);
         manager
             .zones()
-            .run_one_due_checkpoint(then, at(t0, then), false);
+            .run_one_due_checkpoint(UnixSeconds::new(then), at(t0, then), false);
     }
     assert_eq!(
         failed_checkpoints(&manager),
@@ -1505,7 +1561,7 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     );
     manager
         .zones()
-        .run_one_due_checkpoint(then, at(t0, then), false);
+        .run_one_due_checkpoint(UnixSeconds::new(then), at(t0, then), false);
     assert_eq!(failed_checkpoints(&manager), 4, "the hundredth adds one");
 }
 
@@ -1581,9 +1637,11 @@ fn a_checkpoint_at_the_head_takes_the_zone_served() {
     update_n(&manager, 1, 200);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 0, "no replay");
@@ -1602,9 +1660,11 @@ fn a_checkpoint_under_a_head_of_an_earlier_revision_replays() {
     generation_of_files(&manager, "note", note(), 210);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 1);
@@ -1645,7 +1705,11 @@ fn a_head_whose_history_differs_is_not_taken() {
     checkpoint_counts_from_zero();
     let refused = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250),
+        )
         .unwrap_err()
         .to_string();
     assert!(
@@ -1673,9 +1737,11 @@ fn a_checkpoint_builds_its_files_once() {
     update_n(&manager, 0, 200);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(
@@ -1692,9 +1758,11 @@ fn a_checkpoint_that_panics_keeps_no_build() {
     update_n(&manager, 0, 200);
     crate::command::zone_files::checkpoint::PANIC_BEFORE_STAGING.with(|panic| panic.set(true));
     let checkpointed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250),
+        )
     }));
     assert!(checkpointed.is_err());
     assert!(manager.checkpoints.lock().unwrap().prepared.is_none());
@@ -1708,9 +1776,11 @@ fn a_checkpoint_of_a_tick_takes_the_zone_served() {
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 200);
     checkpoint_counts_from_zero();
-    let ran = manager
-        .zones()
-        .run_one_due_checkpoint(300, std::time::Instant::now(), false);
+    let ran = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(300),
+        std::time::Instant::now(),
+        false,
+    );
     assert!(
         matches!(&ran, Some((_, Ok(crate::command::Checkpointed::Made(_))))),
         "{ran:?}"
@@ -1730,9 +1800,11 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
     generation(&manager, "note", note(), 210);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 0, "after a generation");
@@ -1746,9 +1818,11 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
     let (manager, _live, _replayed) = restarted(&dir);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 0, "after a start");
@@ -1768,9 +1842,11 @@ fn a_live_snapshot_of_another_revision_is_not_taken() {
     live.publish(other);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 1);
@@ -1867,7 +1943,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
@@ -1887,7 +1963,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        320,
+        UnixSeconds::new(320),
     ));
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
@@ -1929,7 +2005,11 @@ fn a_hand_edit_in_the_quiet_minutes_is_refused() {
     );
     manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 220)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(220),
+        )
         .unwrap();
     generation(&manager, "late", edit("late"), 230);
 
@@ -2064,13 +2144,15 @@ fn a_zone_without_a_policy_is_checkpointed_five_minutes_after_its_last_change() 
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(499, ready - second, false)
+            .run_one_due_checkpoint(UnixSeconds::new(499), ready - second, false)
             .is_none(),
         "not sooner"
     );
     quiet_ran(
         &manager,
-        manager.zones().run_one_due_checkpoint(500, ready, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(500), ready, false),
     );
     assert!(serves(&live, "h1") && !due(&manager));
 
@@ -2084,7 +2166,9 @@ fn a_zone_without_a_policy_is_checkpointed_five_minutes_after_its_last_change() 
     assert!(before <= ready && ready <= after, "due at once");
     quiet_ran(
         &manager,
-        manager.zones().run_one_due_checkpoint(1_210, after, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(1_210), after, false),
     );
 }
 
@@ -2110,12 +2194,18 @@ fn a_quiet_checkpoint_survives_a_restart() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(499, ready - std::time::Duration::from_secs(1), false)
+            .run_one_due_checkpoint(
+                UnixSeconds::new(499),
+                ready - std::time::Duration::from_secs(1),
+                false
+            )
             .is_none()
     );
     quiet_ran(
         &manager,
-        manager.zones().run_one_due_checkpoint(500, ready, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(500), ready, false),
     );
 }
 
@@ -2140,7 +2230,7 @@ fn a_zone_with_a_policy_takes_no_quiet_checkpoint() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(2_000, at(t0, 2_000), false)
+            .run_one_due_checkpoint(UnixSeconds::new(2_000), at(t0, 2_000), false)
             .is_none()
     );
     assert!(!due(&manager), "the entry is gone");
@@ -2177,10 +2267,10 @@ fn a_newer_change_moves_the_quiet_moment_and_a_limit_stays() {
     let tick = |seconds| {
         manager
             .zones()
-            .run_one_due_checkpoint(seconds, at(t0, seconds), false)
+            .run_one_due_checkpoint(seconds, at(t0, seconds.value()), false)
     };
-    assert!(tick(450).is_none());
-    quiet_ran(&manager, tick(510));
+    assert!(tick(UnixSeconds::new(450)).is_none());
+    quiet_ran(&manager, tick(UnixSeconds::new(510)));
 
     let t0 = std::time::Instant::now();
     let (_dir, manager, _live) = serving();
@@ -2192,7 +2282,7 @@ fn a_newer_change_moves_the_quiet_moment_and_a_limit_stays() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 100), false)
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 100), false)
             .is_some(),
         "due past a limit"
     );
@@ -2279,16 +2369,18 @@ fn a_quiet_zone_gives_way_and_fails_as_a_zone_past_a_limit() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(1_300, at(t0, 100), true)
+            .run_one_due_checkpoint(UnixSeconds::new(1_300), at(t0, 100), true)
             .is_none(),
         "updates wait"
     );
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let bound = 100 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap();
     assert!(matches!(
-        manager
-            .zones()
-            .run_one_due_checkpoint(1_200 + bound, at(t0, bound), true),
+        manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(1_200 + bound),
+            at(t0, bound),
+            true
+        ),
         Some((_, Err(_)))
     ));
     assert_eq!(failed_checkpoints(&manager), 1);
@@ -2297,9 +2389,11 @@ fn a_quiet_zone_gives_way_and_fails_as_a_zone_past_a_limit() {
     assert!(!due(&manager), "the same place within the hour");
     let later = bound + i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
     assert!(matches!(
-        manager
-            .zones()
-            .run_one_due_checkpoint(1_200 + later, at(t0, later), false),
+        manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(1_200 + later),
+            at(t0, later),
+            false
+        ),
         Some((_, Err(_)))
     ));
     assert_eq!(
@@ -2326,7 +2420,9 @@ fn an_unrelated_generation_leaves_a_quiet_entry_as_it_is() {
     let bound = first + std::time::Duration::from_secs(CHECKPOINT_WAIT_SECONDS);
     quiet_ran(
         &manager,
-        manager.zones().run_one_due_checkpoint(2_000, bound, true),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(2_000), bound, true),
     );
 
     let (_dir, manager, _live) = serving();
@@ -2349,9 +2445,11 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     update_n(&manager, 1, 200);
     assert!(due(&manager));
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(250)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert!(!due(&manager), "the checkpoint by hand drops its entry");
@@ -2369,7 +2467,7 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(599, ready - second, false)
+            .run_one_due_checkpoint(UnixSeconds::new(599), ready - second, false)
             .is_none(),
         "one second before five minutes after the change"
     );
@@ -2380,7 +2478,9 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     );
     quiet_ran(
         &manager,
-        manager.zones().run_one_due_checkpoint(600, ready, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(600), ready, false),
     );
 }
 
@@ -2402,7 +2502,9 @@ fn a_journal_that_does_not_read_at_the_scan_is_read_again_at_the_tick() {
     assert!(due(&manager), "due now");
     let t0 = std::time::Instant::now();
     assert!(matches!(
-        manager.zones().run_one_due_checkpoint(2_000, t0, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(2_000), t0, false),
         Some((_, Err(_)))
     ));
     assert!(
@@ -2418,9 +2520,11 @@ fn a_journal_that_does_not_read_at_the_scan_is_read_again_at_the_tick() {
     let later = i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
     quiet_ran(
         &manager,
-        manager
-            .zones()
-            .run_one_due_checkpoint(2_000 + later, at(t0, later), false),
+        manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(2_000 + later),
+            at(t0, later),
+            false,
+        ),
     );
 }
 
@@ -2448,7 +2552,9 @@ fn a_ripe_quiet_entry_runs_after_the_clock_steps_back() {
     let after = std::time::Instant::now();
     quiet_ran(
         &manager,
-        manager.zones().run_one_due_checkpoint(100, after, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(100), after, false),
     );
 }
 
@@ -2485,7 +2591,9 @@ fn a_failed_tick_books_the_place_that_the_journal_holds() {
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let t0 = std::time::Instant::now();
     assert!(matches!(
-        manager.zones().run_one_due_checkpoint(1_300, t0, false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(UnixSeconds::new(1_300), t0, false),
         Some((_, Err(_)))
     ));
     let head = manager.journal_head(&example_test()).unwrap();
@@ -2550,9 +2658,11 @@ fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
     );
     quiet_ran(
         &manager,
-        manager
-            .zones()
-            .run_one_due_checkpoint(1_300, std::time::Instant::now(), false),
+        manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(1_300),
+            std::time::Instant::now(),
+            false,
+        ),
     );
     assert!(!manager.checkpoints.lock().unwrap().due.contains_key(&other));
 }
@@ -2580,9 +2690,11 @@ fn a_remade_journal_past_a_real_checkpoint_is_lost_past_its_floor() {
     let (dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
     assert!(matches!(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 210),
+        manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(210)
+        ),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     update_n(&manager, 1, 220);
@@ -2629,9 +2741,11 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
         .zones()
         .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
-    let ran = manager
-        .zones()
-        .run_one_due_checkpoint(210, std::time::Instant::now(), false);
+    let ran = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(210),
+        std::time::Instant::now(),
+        false,
+    );
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == example_test()),
         "{ran:?}"
@@ -2688,10 +2802,11 @@ fn measure_a_checkpoint() {
     let checkpoint = |million: &mut Million| {
         let now = million.tick();
         let (took, done) = timed(|| {
-            million
-                .manager
-                .zones()
-                .checkpoint(&id0, crate::command::tests::by_hand(), now)
+            million.manager.zones().checkpoint(
+                &id0,
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(now),
+            )
         });
         let done = done.expect("the checkpoint");
         assert!(

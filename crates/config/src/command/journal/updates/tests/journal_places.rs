@@ -106,7 +106,12 @@ fn a_waiting_thaw_over_a_place_that_cannot_be_read_is_not_appended() {
     }
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -123,7 +128,7 @@ fn a_waiting_thaw_over_a_place_that_cannot_be_read_is_not_appended() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();

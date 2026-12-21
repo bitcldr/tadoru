@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use tadoru_core::UnixSeconds;
 
 use config::{
     AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
@@ -999,7 +1000,9 @@ impl With<'_> {
                 ask,
                 zonemd,
             };
-            let done = manager.zones().checked_asked(&id, &checked, seconds(at));
+            let done = manager
+                .zones()
+                .checked_asked(&id, &checked, UnixSeconds::new(seconds(at)));
             #[cfg(test)]
             if let Some(place) = shared.hooks.place_refused(&id) {
                 return Err(CheckRefused::Write(place));
@@ -1200,7 +1203,10 @@ impl With<'_> {
                 deadline,
                 zonemd,
             };
-            let loaded = manager.zones().load_copy_asked(load, &ask, seconds(now));
+            let loaded =
+                manager
+                    .zones()
+                    .load_copy_asked(load, &ask, UnixSeconds::new(seconds(now)));
             #[cfg(test)]
             shared.hooks.after_commit(loaded.is_ok());
             #[cfg(test)]

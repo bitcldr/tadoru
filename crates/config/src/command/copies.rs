@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::transfer::Difference;
 use dns_proto::{Name, Serial};
@@ -399,8 +400,8 @@ impl ZonesHandle<'_> {
     /// # Errors
     ///
     /// The step that refused or failed. Each leaves the zone serving the copy before the load.
-    pub fn load_copy(self, load: CopyLoad, now: i64) -> Result<CopyLoaded, LoadRefused> {
-        match self.manager.load_copy_ended(load, now) {
+    pub fn load_copy(self, load: CopyLoad, now: UnixSeconds) -> Result<CopyLoaded, LoadRefused> {
+        match self.manager.load_copy_ended(load, now.value()) {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
             #[cfg(test)]

@@ -52,7 +52,11 @@ fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
     assert!(text.contains("five minutes"), "{text}");
     manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 620)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(620),
+        )
         .unwrap();
     generation(&manager, "late", edit("late"), 630);
 }
@@ -142,7 +146,12 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     assert!(replayed.at_files[0].1.contains("made while"), "control");
     let refused = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a zone at its files takes no freeze")
         .to_string();
     assert!(
@@ -178,9 +187,12 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example_test(), id("freeze-2"), operator(), 330),
+        manager.zones().freeze(
+            &example_test(),
+            id("freeze-2"),
+            operator(),
+            UnixSeconds::new(330)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -209,7 +221,12 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     let refused = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a zone at its files takes no freeze")
         .to_string();
     assert!(
@@ -223,7 +240,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     assert!(!refused.contains("zone checkpoint"), "{refused}");
     let checkpoint = manager
         .zones()
-        .checkpoint(&example_test(), operator(), 305)
+        .checkpoint(&example_test(), operator(), UnixSeconds::new(305))
         .map(drop)
         .expect_err("control: a checkpoint refuses a zone with no journal")
         .to_string();
@@ -249,9 +266,12 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example_test(), id("freeze-2"), operator(), 320),
+        manager.zones().freeze(
+            &example_test(),
+            id("freeze-2"),
+            operator(),
+            UnixSeconds::new(320)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
 }

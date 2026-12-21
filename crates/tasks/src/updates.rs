@@ -117,7 +117,7 @@ async fn checkpoints_every(
         let checkpointing = Arc::clone(&manager);
         let ran = tokio::task::spawn_blocking(move || {
             checkpointing.zones().run_one_due_checkpoint(
-                crate::unix_time(),
+                tadoru_core::UnixSeconds::new(crate::unix_time()),
                 std::time::Instant::now(),
                 busy_now,
             );
@@ -555,7 +555,7 @@ mod tests {
                 &id,
                 config::CommandId::new("freeze").unwrap(),
                 config::ChangeOrigin::Filesystem,
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         let before = transactions(&dir);
@@ -626,7 +626,7 @@ mod tests {
                     &zone::ZoneId::new("home-arpa").unwrap(),
                     config::CommandId::new("freeze").unwrap(),
                     config::ChangeOrigin::Filesystem,
-                    300,
+                    UnixSeconds::new(300),
                 )
             }
         });

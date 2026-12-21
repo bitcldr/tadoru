@@ -225,7 +225,7 @@ impl Served {
                     deadline: Instant::now() + Duration::from_secs(600),
                     zonemd,
                 },
-                i64::try_from(now_seconds()).unwrap(),
+                UnixSeconds::new(i64::try_from(now_seconds()).unwrap()),
             )
             .unwrap()
     }

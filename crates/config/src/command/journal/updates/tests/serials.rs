@@ -13,7 +13,12 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
         update_n(&manager, 0, 200);
         manager
             .zones()
-            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .freeze(
+                &example_test(),
+                id("freeze-1"),
+                operator(),
+                UnixSeconds::new(300),
+            )
             .unwrap();
         let serial = example_served(&live).soa().serial;
         let edit = records_at(serial.value(), "new IN A 192.0.2.9\n");
@@ -27,7 +32,7 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
                 &example_test(),
                 id("thaw-1"),
                 operator(),
-                NOON,
+                UnixSeconds::new(NOON),
                 crate::ThawSerial::Bump,
             )
             .unwrap();
@@ -93,7 +98,7 @@ fn a_serial_bump_of_a_split_file_is_refused() {
     let inc = zone::ZoneId::new("inc-test").unwrap();
     manager
         .zones()
-        .freeze(&inc, id("freeze-inc"), operator(), 200)
+        .freeze(&inc, id("freeze-inc"), operator(), UnixSeconds::new(200))
         .unwrap();
     std::fs::write(
         dir.path().join("config/zones/inc-test/extra.zone"),
@@ -106,7 +111,7 @@ fn a_serial_bump_of_a_split_file_is_refused() {
             &inc,
             id("thaw-inc"),
             operator(),
-            300,
+            UnixSeconds::new(300),
             crate::ThawSerial::Bump,
         )
         .expect_err("a split file takes no bump");

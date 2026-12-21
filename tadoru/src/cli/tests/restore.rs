@@ -1440,7 +1440,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
                 config::ChangeOrigin::Api {
                     user: "operator".to_string(),
                 },
-                400,
+                UnixSeconds::new(400),
             )
             .unwrap();
     }

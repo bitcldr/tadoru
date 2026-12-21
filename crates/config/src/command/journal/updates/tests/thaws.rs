@@ -19,7 +19,7 @@ fn a_thaw_past_the_room_of_the_set_is_refused() {
         &example_test(),
         id("thaw-1"),
         operator(),
-        400,
+        UnixSeconds::new(400),
         crate::ThawSerial::AsWritten,
     );
     let Err(CommandError::Invalid(error)) = refused else {
@@ -68,7 +68,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
             &example_test(),
             tadoru_core::CommandId::new("f1").unwrap(),
             crate::command::tests::by_hand(),
-            210,
+            UnixSeconds::new(210),
         ),
         Ok(crate::command::zone_files::freeze::Freeze::Made(_))
     ));
@@ -79,7 +79,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
             &example_test(),
             tadoru_core::CommandId::new("t1").unwrap(),
             crate::command::tests::by_hand(),
-            250,
+            UnixSeconds::new(250),
             crate::command::zone_files::thaw::ThawSerial::AsWritten,
         )
         .unwrap_err()
@@ -287,7 +287,7 @@ fn a_thaw_names_no_zone_of_a_tree_behind_a_link() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .map(|_| ())
@@ -471,7 +471,12 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
     );
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-max"), operator(), 200)
+        .freeze(
+            &example_test(),
+            id("freeze-max"),
+            operator(),
+            UnixSeconds::new(200),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -589,7 +594,7 @@ fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap()
@@ -654,7 +659,7 @@ fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .expect_err("the serial did not move");
@@ -681,7 +686,7 @@ fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
             &example_test(),
             id("thaw-2"),
             operator(),
-            410,
+            UnixSeconds::new(410),
             crate::ThawSerial::AsWritten,
         )
         .expect("no change needs no new serial");
@@ -705,7 +710,7 @@ fn a_thaw_whose_append_fails_says_that_the_start_finishes_it() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap()
@@ -764,7 +769,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap()
@@ -795,7 +800,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap()
@@ -868,7 +873,12 @@ fn frozen_static() -> (
     let id = zone::ZoneId::new("static-test").unwrap();
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&id, id_of("freeze-static"), operator(), 320)
+        .freeze(
+            &id,
+            id_of("freeze-static"),
+            operator(),
+            UnixSeconds::new(320),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -944,7 +954,7 @@ fn a_crash_past_the_flip_of_a_bumped_thaw_of_a_static_zone_keeps_the_bump() {
             &zone::ZoneId::new("static-test").unwrap(),
             id_of("thaw-static"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
     }));
@@ -974,7 +984,7 @@ fn a_bumped_thaw_whose_projection_fails_is_not_imported_back() {
             &zone::ZoneId::new("static-test").unwrap(),
             id_of("thaw-static"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap()
@@ -1001,7 +1011,7 @@ fn the_old_text_after_the_projection_of_a_bumped_thaw_is_an_edit() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap()
@@ -1120,7 +1130,7 @@ fn a_crash_before_the_record_of_a_bumped_thaw_writes_nothing() {
             &example_test(),
             id("thaw-2"),
             operator(),
-            410,
+            UnixSeconds::new(410),
             crate::ThawSerial::Bump,
         )
         .unwrap()
@@ -1148,7 +1158,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap()
@@ -1191,7 +1201,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap();
@@ -1207,7 +1217,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap();
@@ -1228,7 +1238,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
         .unwrap();
@@ -1257,7 +1267,7 @@ fn an_aname_alone_is_a_change_of_the_records() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .expect_err("an ANAME is a change");
@@ -1269,7 +1279,7 @@ fn an_aname_alone_is_a_change_of_the_records() {
             &example_test(),
             id("thaw-2"),
             operator(),
-            410,
+            UnixSeconds::new(410),
             crate::ThawSerial::Bump,
         )
         .unwrap();
@@ -1298,7 +1308,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
             &zone,
             id("thaw-k"),
             operator(),
-            300,
+            UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -1306,11 +1316,11 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(failed("thaw-k").contains("not frozen"));
     manager
         .zones()
-        .freeze(&zone, id("freeze-1"), operator(), 310)
+        .freeze(&zone, id("freeze-1"), operator(), UnixSeconds::new(310))
         .unwrap();
     let again = manager
         .zones()
-        .freeze_keyed(&zone, id("freeze-k"), operator(), 320)
+        .freeze_keyed(&zone, id("freeze-k"), operator(), UnixSeconds::new(320))
         .unwrap();
     assert!(
         matches!(again, crate::command::Freeze::Already(_)),
@@ -1319,7 +1329,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(failed("freeze-k").contains("frozen already"));
     let plain = manager
         .zones()
-        .freeze(&zone, id("freeze-p"), operator(), 330)
+        .freeze(&zone, id("freeze-p"), operator(), UnixSeconds::new(330))
         .unwrap();
     assert!(
         matches!(plain, crate::command::Freeze::Already(_)),
@@ -1337,19 +1347,19 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
             &zone,
             id("thaw-s"),
             operator(),
-            340,
+            UnixSeconds::new(340),
             crate::ThawSerial::AsWritten,
         )
         .expect_err("a stopped zone");
     assert!(failed("thaw-s").contains("stopped"), "{error}");
     manager
         .zones()
-        .freeze_keyed(&zone, id("freeze-s"), operator(), 350)
+        .freeze_keyed(&zone, id("freeze-s"), operator(), UnixSeconds::new(350))
         .expect_err("a stopped zone");
     assert!(failed("freeze-s").contains("stopped"));
     manager
         .zones()
-        .freeze(&zone, id("freeze-q"), operator(), 360)
+        .freeze(&zone, id("freeze-q"), operator(), UnixSeconds::new(360))
         .expect_err("a stopped zone");
     assert!(manager.control.get(&id("freeze-q")).unwrap().is_none());
 }
@@ -1398,7 +1408,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -1448,7 +1458,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            300,
+            UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
         .expect("an answer");
@@ -1482,7 +1492,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
                 &example_test(),
                 id("thaw-1"),
                 operator(),
-                400,
+                UnixSeconds::new(400),
                 crate::ThawSerial::AsWritten,
             )
             .expect_err(says);
@@ -1502,7 +1512,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
             &example_test(),
             id("freeze-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .expect_err("a repeated id");
@@ -1517,7 +1527,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
                 &example_test(),
                 id("thaw-9"),
                 operator(),
-                400,
+                UnixSeconds::new(400),
                 crate::ThawSerial::AsWritten,
             )
             .expect_err(says);
@@ -1627,7 +1637,7 @@ fn a_thaw_takes_a_new_apex_with_its_records() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -1669,7 +1679,7 @@ fn a_static_zone_with_an_include_freezes_and_thaws() {
     let inc = zone::ZoneId::new("inc-test").unwrap();
     manager
         .zones()
-        .freeze(&inc, id("freeze-inc"), operator(), 200)
+        .freeze(&inc, id("freeze-inc"), operator(), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 210);
     let root = dir.path().join("config/zones/inc-test");
@@ -1685,7 +1695,7 @@ fn a_static_zone_with_an_include_freezes_and_thaws() {
             &inc,
             id("thaw-inc"),
             operator(),
-            300,
+            UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -1724,7 +1734,12 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
     held_back(&manager, 500);
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-2"), operator(), 510)
+        .freeze(
+            &example_test(),
+            id("freeze-2"),
+            operator(),
+            UnixSeconds::new(510),
+        )
         .expect_err("a thaw waits");
     assert!(error.to_string().contains("waits for the start"), "{error}");
     let error = manager
@@ -1733,7 +1748,7 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
             &example_test(),
             id("thaw-2"),
             operator(),
-            520,
+            UnixSeconds::new(520),
             crate::ThawSerial::AsWritten,
         )
         .expect_err("a thaw waits");
@@ -2022,7 +2037,12 @@ fn append_freeze_by_hand(dir: &tempfile::TempDir) {
 fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
     let refused = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a zone at its files takes no freeze")
         .to_string();
     assert!(
@@ -2035,15 +2055,18 @@ fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
             &example_test(),
             id("thaw-1"),
             operator(),
-            310,
+            UnixSeconds::new(310),
             crate::ThawSerial::AsWritten,
         ),
         Ok(crate::command::Thaw::Made(_))
     ));
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example_test(), id("freeze-2"), operator(), 320),
+        manager.zones().freeze(
+            &example_test(),
+            id("freeze-2"),
+            operator(),
+            UnixSeconds::new(320)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -2070,7 +2093,7 @@ fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
     assert!(replayed.at_files[0].1.contains("unmarked"), "control");
     let checkpoint = manager
         .zones()
-        .checkpoint(&example_test(), operator(), 305)
+        .checkpoint(&example_test(), operator(), UnixSeconds::new(305))
         .map(drop)
         .expect_err("control: a frozen zone takes no checkpoint")
         .to_string();

@@ -1164,7 +1164,11 @@ fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
         }
         let refused = manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 540)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(540),
+            )
             .unwrap_err()
             .to_string();
         assert!(!refused.contains("next start"), "{first}: {refused}");

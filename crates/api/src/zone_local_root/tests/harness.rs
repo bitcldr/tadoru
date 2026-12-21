@@ -249,7 +249,7 @@ impl Rooted {
         };
         self.manager
             .zones()
-            .load_root(load, i64::try_from(now).unwrap())
+            .load_root(load, UnixSeconds::new(i64::try_from(now).unwrap()))
             .unwrap();
         from.to_string()
     }

@@ -205,7 +205,7 @@ fn measure_a_start_and_an_update() {
             made(manager.zones().checkpoint(
                 &example_test(),
                 crate::command::tests::by_hand(),
-                300,
+                UnixSeconds::new(300),
             ));
             let running = manager.generations.current().unwrap().unwrap();
             let record = manager.recorded_generation(running).unwrap().unwrap();

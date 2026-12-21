@@ -82,7 +82,10 @@ fn reset_names_the_read_over_tls() {
         CopyTransfer::Whole,
         NOW + 200,
     );
-    manager.zones().load_copy(load, NOW + 200).unwrap();
+    manager
+        .zones()
+        .load_copy(load, UnixSeconds::new(NOW + 200))
+        .unwrap();
     drop(manager);
     state::testing::witness_dropped(&state_root(&dir)).unwrap();
     let (manager, _live) = start(&dir, NOW + 300);

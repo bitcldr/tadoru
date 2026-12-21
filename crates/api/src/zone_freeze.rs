@@ -136,9 +136,11 @@ async fn froze(
         if asked.keyed {
             config
                 .zones()
-                .freeze_keyed(&zone, command, origin, now_seconds())
+                .freeze_keyed(&zone, command, origin, UnixSeconds::new(now_seconds()))
         } else {
-            config.zones().freeze(&zone, command, origin, now_seconds())
+            config
+                .zones()
+                .freeze(&zone, command, origin, UnixSeconds::new(now_seconds()))
         }
     })
     .await;
@@ -246,13 +248,21 @@ async fn thawed(
     let deadline = asked.deadline;
     let done = run(state, deadline, move |config| {
         if asked.keyed {
-            config
-                .zones()
-                .thaw_keyed(&zone, command, origin, now_seconds(), serial)
+            config.zones().thaw_keyed(
+                &zone,
+                command,
+                origin,
+                UnixSeconds::new(now_seconds()),
+                serial,
+            )
         } else {
-            config
-                .zones()
-                .thaw(&zone, command, origin, now_seconds(), serial)
+            config.zones().thaw(
+                &zone,
+                command,
+                origin,
+                UnixSeconds::new(now_seconds()),
+                serial,
+            )
         }
     })
     .await;
@@ -1136,7 +1146,12 @@ mod tests {
         };
         let config::Freeze::Made(frozen) = manager
             .zones()
-            .freeze_keyed(&zone, asked("k-freeze").command, origin(), 400)
+            .freeze_keyed(
+                &zone,
+                asked("k-freeze").command,
+                origin(),
+                UnixSeconds::new(400),
+            )
             .unwrap()
         else {
             panic!("the first try freezes");
@@ -1155,7 +1170,7 @@ mod tests {
                 &zone,
                 asked("k-thaw").command,
                 origin(),
-                410,
+                UnixSeconds::new(410),
                 config::ThawSerial::AsWritten,
             )
             .unwrap()
@@ -1199,7 +1214,7 @@ mod tests {
                 &zone,
                 command.clone(),
                 origin(),
-                400,
+                UnixSeconds::new(400),
                 config::ThawSerial::AsWritten,
             )
             .unwrap();

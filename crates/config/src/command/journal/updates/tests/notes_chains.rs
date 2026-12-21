@@ -203,7 +203,7 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     let text = checkpointed_text(&manager, &applied);
     let kept = NOTED
@@ -326,7 +326,11 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
 
     let refused = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300),
+        )
         .unwrap_err();
     assert!(
         refused

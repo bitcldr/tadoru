@@ -168,7 +168,10 @@ fn a_load_of_a_zone_off_idle_gone_or_from_another_source_is_refused() {
     let stranger: std::net::SocketAddr = "192.0.2.99:53".parse().unwrap();
     let before = root_standing(&manager, &live);
     let load = root_load_from(&manager, &live, root_of(6, ""), stranger, NOW + 250);
-    let refused = manager.zones().load_root(load, NOW + 250).map(|_| ());
+    let refused = manager
+        .zones()
+        .load_root(load, UnixSeconds::new(NOW + 250))
+        .map(|_| ());
     assert!(
         matches!(&refused, Err(LoadRefused::Gone(CopyGone::Primary { from, .. })) if *from == stranger),
         "{refused:?}"
@@ -179,7 +182,10 @@ fn a_load_of_a_zone_off_idle_gone_or_from_another_source_is_refused() {
     let records = root_of(6, "").received().cloned().collect();
     let copy = zone::copy::RootRecords::whole(elsewhere.clone(), records).unwrap();
     let load = root_load_from(&manager, &live, copy, source(), NOW + 260);
-    let refused = manager.zones().load_root(load, NOW + 260).map(|_| ());
+    let refused = manager
+        .zones()
+        .load_root(load, UnixSeconds::new(NOW + 260))
+        .map(|_| ());
     assert!(
         matches!(&refused, Err(LoadRefused::Gone(CopyGone::LocalRoot(id))) if *id == elsewhere),
         "{refused:?}"
@@ -228,7 +234,10 @@ fn a_stale_load_and_a_stale_check_are_refused_after_a_recreate() {
     let load = root_load_from(&manager, &live, root_of(6, ""), source(), NOW + 300);
     let since = load.since;
     hooks::before_next_lock(recreate("load", NOW + 300));
-    let refused = manager.zones().load_root(load, NOW + 310).map(|_| ());
+    let refused = manager
+        .zones()
+        .load_root(load, UnixSeconds::new(NOW + 310))
+        .map(|_| ());
     assert!(matches!(refused, Err(LoadRefused::Left)), "{refused:?}");
     assert_ne!(live.local_root().since(), since);
     assert!(live.local_root().copy().is_none());
@@ -240,7 +249,7 @@ fn a_stale_load_and_a_stale_check_are_refused_after_a_recreate() {
     hooks::before_next_lock(recreate("check", NOW + 500));
     let refused = manager
         .zones()
-        .checked_root(&root_id(), &check, NOW + 510)
+        .checked_root(&root_id(), &check, UnixSeconds::new(NOW + 510))
         .map(|_| ());
     assert!(
         matches!(refused, Err(CheckRefused::Refused(LoadRefused::Left))),
@@ -290,7 +299,7 @@ fn a_check_at_the_serial_of_the_copy_moves_its_deadline_and_raises_its_row() {
     let check = root_check(&live, 5, source(), NOW + 400);
     let held = manager
         .zones()
-        .checked_root(&root_id(), &check, NOW + 400)
+        .checked_root(&root_id(), &check, UnixSeconds::new(NOW + 400))
         .unwrap();
     let raised = root_row(&manager).unwrap();
     assert_eq!(raised.max_expire, Some(WEEK));
@@ -320,7 +329,11 @@ fn a_check_that_the_revision_refuses_writes_nothing() {
 
     let refused = manager
         .zones()
-        .checked_root(&id, &root_check(&live, 6, source(), NOW + 300), NOW + 300)
+        .checked_root(
+            &id,
+            &root_check(&live, 6, source(), NOW + 300),
+            UnixSeconds::new(NOW + 300),
+        )
         .map(|_| ());
     assert!(
         matches!(refused, Err(CheckRefused::NotHeld { .. })),
@@ -329,7 +342,11 @@ fn a_check_that_the_revision_refuses_writes_nothing() {
     let stranger: std::net::SocketAddr = "192.0.2.99:53".parse().unwrap();
     let refused = manager
         .zones()
-        .checked_root(&id, &root_check(&live, 5, stranger, NOW + 310), NOW + 310)
+        .checked_root(
+            &id,
+            &root_check(&live, 5, stranger, NOW + 310),
+            UnixSeconds::new(NOW + 310),
+        )
         .map(|_| ());
     assert!(
         matches!(
@@ -345,7 +362,11 @@ fn a_check_that_the_revision_refuses_writes_nothing() {
     edit_root(&manager, "root-off", "enabled = false\n", NOW + 400);
     let refused = manager
         .zones()
-        .checked_root(&id, &root_check(&live, 5, source(), NOW + 410), NOW + 410)
+        .checked_root(
+            &id,
+            &root_check(&live, 5, source(), NOW + 410),
+            UnixSeconds::new(NOW + 410),
+        )
         .map(|_| ());
     assert!(
         matches!(refused, Err(CheckRefused::Refused(LoadRefused::Off))),
@@ -358,7 +379,11 @@ fn a_check_that_the_revision_refuses_writes_nothing() {
     generation(&manager, "blind", blind, NOW + 510);
     let refused = manager
         .zones()
-        .checked_root(&id, &root_check(&live, 5, source(), NOW + 520), NOW + 520)
+        .checked_root(
+            &id,
+            &root_check(&live, 5, source(), NOW + 520),
+            UnixSeconds::new(NOW + 520),
+        )
         .map(|_| ());
     assert!(
         matches!(
@@ -386,7 +411,7 @@ fn the_watch_of_the_local_root_moves_at_a_load_and_at_each_revision() {
     let check = root_check(&live, 5, source(), NOW + 300);
     manager
         .zones()
-        .checked_root(&root_id(), &check, NOW + 300)
+        .checked_root(&root_id(), &check, UnixSeconds::new(NOW + 300))
         .unwrap();
     assert!(!changed.has_changed().unwrap());
     generation(

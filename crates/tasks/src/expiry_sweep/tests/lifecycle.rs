@@ -1,6 +1,7 @@
 //! What the task publishes, from its start to its end: the report, the gauge of each zone and the
 //! counter of removed records, and the warnings once a day.
 
+use tadoru_core::UnixSeconds;
 use tadoru_core::{ExpiryBlocked, ExpiryReport, ExpiryTask};
 
 use super::tasks::{
@@ -18,7 +19,7 @@ fn freeze(manager: &config::ConfigManager) {
             &id("example-test"),
             tadoru_core::CommandId::new("freeze").unwrap(),
             tadoru_core::ChangeOrigin::Filesystem,
-            160,
+            UnixSeconds::new(160),
         )
         .unwrap();
 }

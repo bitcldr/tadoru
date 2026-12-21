@@ -213,9 +213,11 @@ fn a_revision_keeps_a_stopped_copy_stopped() {
         standing(&manager, &live).0,
         Some((5, Some(String::from(STOP_EXPIRED))))
     );
-    let again = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 300), NOW + 300);
+    let again = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 300),
+        UnixSeconds::new(NOW + 300),
+    );
     assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
     let snapshot = live.snapshot();
     let served = snapshot
@@ -244,9 +246,11 @@ fn a_copy_past_its_deadline_starts_expired() {
     );
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     assert_eq!(held.deadline().at(), at(NOW + 1_200));
-    let again = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 1_400), NOW + 1_400);
+    let again = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 1_400),
+        UnixSeconds::new(NOW + 1_400),
+    );
     assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
 }
@@ -264,12 +268,17 @@ fn a_restart_keeps_the_deadline_of_a_load_that_took_edns_expire() {
         CopyTransfer::Whole,
         (NOW + 200, NOW + 3_800),
     );
-    manager.zones().load_copy(staged, NOW + 200).unwrap();
+    manager
+        .zones()
+        .load_copy(staged, UnixSeconds::new(NOW + 200))
+        .unwrap();
     let (manager, _live) = restart(&dir, manager, NOW + 300);
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     assert_eq!(held.deadline().at(), at(NOW + 3_800));
     let check = Checked::new(Serial::new(5), at(NOW + 400), at(NOW + 5_000), primary());
-    let checked = manager.zones().checked(&copy_id(), &check, NOW + 400);
+    let checked = manager
+        .zones()
+        .checked(&copy_id(), &check, UnixSeconds::new(NOW + 400));
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     let (manager, _live) = restart(&dir, manager, NOW + 500);
     let held = manager.zones().held_copy(&copy_id()).unwrap();
@@ -307,7 +316,10 @@ fn an_ixfr_after_a_restart_applies_to_the_lifetimes_as_received() {
     let next = held.copy().apply([&difference]).unwrap();
     let transfer = CopyTransfer::incremental([&difference]);
     let staged = load_from(&manager, next, primary(), transfer, NOW + 400);
-    let loaded = manager.zones().load_copy(staged, NOW + 400).unwrap();
+    let loaded = manager
+        .zones()
+        .load_copy(staged, UnixSeconds::new(NOW + 400))
+        .unwrap();
     assert!(matches!(loaded, CopyLoaded::Served { .. }), "{loaded:?}");
     assert_eq!(lifetimes(&live, "a.copy.test."), [600]);
 }
@@ -720,9 +732,11 @@ fn a_stop_of_the_start_holds_the_copy() {
         Some((5, Some(String::from("a test stops every zone"))))
     );
     assert!(manager.zones().held_copy(&copy_id()).is_some());
-    let checked = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 500), NOW + 500);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 500),
+        UnixSeconds::new(NOW + 500),
+    );
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     assert_eq!(
         standing(&manager, &live).0,
@@ -998,9 +1012,11 @@ fn a_copy_whose_settings_do_not_read_at_a_start_stays_stopped() {
         assert_eq!(held_row(&manager), Some(row), "{case}");
         if let Some((path, bytes)) = kept {
             std::fs::write(path, bytes).unwrap();
-            let again = manager
-                .zones()
-                .checked(&copy_id(), &check_at(5, NOW + 500), NOW + 500);
+            let again = manager.zones().checked(
+                &copy_id(),
+                &check_at(5, NOW + 500),
+                UnixSeconds::new(NOW + 500),
+            );
             assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
             assert_eq!(standing(&manager, &live).0, Some((5, None)));
         }

@@ -206,7 +206,7 @@ fn a_freeze_keeps_every_row_and_writes_none() {
     assert!(matches!(
         manager
             .zones()
-            .freeze(&example(), id("freeze-1"), by_hand(), 300),
+            .freeze(&example(), id("freeze-1"), by_hand(), UnixSeconds::new(300)),
         Ok(crate::command::Freeze::Made(_))
     ));
     let after = known(&manager).expect("the zone stays known");

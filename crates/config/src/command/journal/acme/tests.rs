@@ -411,7 +411,7 @@ fn a_change_is_refused_for_now_or_for_good() {
     let origin = ChangeOrigin::Filesystem;
     manager
         .zones()
-        .freeze(&example_test(), id("freeze"), origin, 300)
+        .freeze(&example_test(), id("freeze"), origin, UnixSeconds::new(300))
         .unwrap();
     let record = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
     for record in [record, removal(VALUE, &add)] {
@@ -444,7 +444,7 @@ fn a_change_is_refused_for_now_or_for_good() {
             &example_test(),
             id("thaw"),
             origin,
-            330,
+            UnixSeconds::new(330),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -667,7 +667,11 @@ fn a_removal_is_proved_past_a_checkpoint() {
     let add = added(&manager, &live, VALUE);
     manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     assert!(held(&manager, &add));
     let outcome =
@@ -820,7 +824,11 @@ fn a_removal_follows_the_lifetime_and_the_apex_of_the_zone() {
         change(&manager, name, payload);
         manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(300),
+            )
             .unwrap();
         let snapshot = live.load();
         let zone = snapshot

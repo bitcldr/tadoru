@@ -366,7 +366,7 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     assert_eq!(
         checkpointed_text(&manager, &applied),

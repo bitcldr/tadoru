@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::{Name, Serial};
 use zone::copy::{CopyDeadline, CopyStamp, CopyTimers, RootRecords};
@@ -92,7 +93,7 @@ impl ZonesHandle<'_> {
     pub fn load_root(
         self,
         load: RootLoad,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Committed<RootLoaded, HeldRoot>, LoadRefused> {
         // The caller takes the digest before the lock. A test build holds it to the records, with
         // that pass outside the lock.
@@ -101,7 +102,7 @@ impl ZonesHandle<'_> {
             load.records.digest(),
             "the digest of a load of the root is not the digest of its records"
         );
-        match self.manager.load_root_ended(load, now) {
+        match self.manager.load_root_ended(load, now.value()) {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
             #[cfg(test)]
@@ -123,7 +124,7 @@ impl ZonesHandle<'_> {
         self,
         id: &ZoneId,
         check: &RootCheck,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<HeldRoot, CheckRefused> {
         let manager = self.manager;
         #[cfg(test)]
@@ -157,7 +158,12 @@ impl ZonesHandle<'_> {
         let expires = timers.after_check(check.at, check.expire, held.deadline().at());
         let expire = expire_seconds(&timers).max(super::super::seconds_until(check.at, expires));
         let judged = locked
-            .judge_copy_at(root_at(id, check.serial), held.digest(), expire, now)
+            .judge_copy_at(
+                root_at(id, check.serial),
+                held.digest(),
+                expire,
+                now.value(),
+            )
             .map_err(CheckRefused::Refused)?;
         let row = match judged {
             CopyJudged::Unjudged | CopyJudged::Same { expire: None } => None,

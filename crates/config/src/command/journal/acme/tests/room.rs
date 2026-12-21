@@ -114,7 +114,11 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
     );
     manager
         .zones()
-        .checkpoint(&other, crate::command::tests::by_hand(), 210)
+        .checkpoint(
+            &other,
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(210),
+        )
         .unwrap();
     let outcome = manager
         .zones()

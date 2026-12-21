@@ -439,7 +439,10 @@ fn a_coo_taken_back_moves_nothing() {
     );
     BEFORE_SYNC_LOCK.with(|step| {
         *step.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
-            manager.zones().load_copy(load, now).unwrap();
+            manager
+                .zones()
+                .load_copy(load, UnixSeconds::new(now))
+                .unwrap();
         }));
     });
     let late = empty(server.sync_as("late"));

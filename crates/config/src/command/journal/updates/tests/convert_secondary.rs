@@ -240,7 +240,12 @@ fn frozen_secondary() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     );
     donor
         .zones()
-        .freeze(&example_test(), id("freeze"), operator(), 110)
+        .freeze(
+            &example_test(),
+            id("freeze"),
+            operator(),
+            UnixSeconds::new(110),
+        )
         .unwrap();
     let journal = manager.journal_path(&example_test());
     std::fs::create_dir_all(journal.parent().unwrap()).unwrap();

@@ -10,6 +10,7 @@
 
 use std::net::SocketAddr;
 use std::time::SystemTime;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use zone::ZoneId;
@@ -214,9 +215,12 @@ impl ZonesHandle<'_> {
         self,
         load: CopyLoad,
         ask: &CopyAsk,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Committed<CopyLoaded>, LoadRefused> {
-        match self.manager.load_copy_ended_with(load, Some(ask), now) {
+        match self
+            .manager
+            .load_copy_ended_with(load, Some(ask), now.value())
+        {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
             #[cfg(test)]
@@ -241,11 +245,11 @@ impl ZonesHandle<'_> {
         self,
         id: &ZoneId,
         ask: &CheckAsk,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Committed<CheckDone>, CheckRefused> {
         let (serial, at, from, expire) = (ask.serial, ask.at, ask.from, ask.ask.expire);
         let asked = Some((&ask.ask, ask.zonemd));
-        self.checked_by(id, serial, from, asked, now, |held, secondary| {
+        self.checked_by(id, serial, from, asked, now.value(), |held, secondary| {
             let timers = CopyTimers::of(held.copy.zone().soa(), secondary.bounds());
             let expires = timers.after_check(at, expire, held.deadline.at());
             Checked::new(serial, at, expires, from)

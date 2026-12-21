@@ -202,7 +202,7 @@ fn an_archive_holds_the_notes_of_the_files_alone() {
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
                 tadoru_core::ChangeOrigin::Filesystem,
-                state::backup::now().value(),
+                state::backup::now(),
             )
             .unwrap();
     }
@@ -326,7 +326,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
                 tadoru_core::ChangeOrigin::Filesystem,
-                state::backup::now().value(),
+                state::backup::now(),
             )
             .unwrap();
     }
@@ -355,7 +355,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     let checkpoint = manager.zones().checkpoint(
         &id,
         tadoru_core::ChangeOrigin::Filesystem,
-        state::backup::now().value(),
+        state::backup::now(),
     );
     assert!(
         checkpoint

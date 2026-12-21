@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
@@ -65,10 +66,11 @@ impl ZonesHandle<'_> {
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        self.manager.thaw_as(zone, id, origin, now, serial, false)
+        self.manager
+            .thaw_as(zone, id, origin, now.value(), serial, false)
     }
 
     /// [`ZonesHandle::thaw`] of a request that carries a key, so `id` names every try of it. A
@@ -79,10 +81,11 @@ impl ZonesHandle<'_> {
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        self.manager.thaw_as(zone, id, origin, now, serial, true)
+        self.manager
+            .thaw_as(zone, id, origin, now.value(), serial, true)
     }
 }
 

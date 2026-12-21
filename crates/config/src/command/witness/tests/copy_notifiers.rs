@@ -138,7 +138,7 @@ fn a_stopped_copy_takes_its_new_notifiers_and_serves_again_with_them() {
     let again = manager.zones().checked(
         &copy_id(),
         &check_at(5, "192.0.2.54:53", NOW + 300),
-        NOW + 300,
+        UnixSeconds::new(NOW + 300),
     );
     assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
     assert_eq!(standing(&manager, &live).0, Some((5, None)));

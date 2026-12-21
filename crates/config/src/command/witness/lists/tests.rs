@@ -919,7 +919,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
                 &example(),
                 id("freeze-1"),
                 crate::command::tests::by_hand(),
-                120,
+                UnixSeconds::new(120),
             )
             .unwrap();
         let frozen = zone_of(&live, "example-test");
@@ -947,7 +947,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
             &example(),
             id("thaw-1"),
             crate::command::tests::by_hand(),
-            130,
+            UnixSeconds::new(130),
             serial,
         );
         assert!(
@@ -1040,9 +1040,11 @@ fn a_checkpoint_keeps_the_list() {
     let list = list_at(&live.load().zones, "example-test").expect("a list");
     let held = serials(&live, "example-test").unwrap().len();
     let logs = logged_debug(|| {
-        let done = manager
-            .zones()
-            .checkpoint(&example(), crate::command::tests::by_hand(), 300);
+        let done = manager.zones().checkpoint(
+            &example(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(300),
+        );
         assert!(matches!(done, Ok(crate::Checkpointed::Made(_))), "{done:?}");
     });
     assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
@@ -1082,7 +1084,7 @@ fn a_freeze_keeps_the_list() {
             &example(),
             id("freeze-1"),
             crate::command::tests::by_hand(),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert!(zone_of(&live, "example-test").frozen().is_some());

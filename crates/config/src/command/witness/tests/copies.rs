@@ -283,7 +283,7 @@ pub(super) fn load(
     now: i64,
 ) -> Result<CopyLoaded, LoadRefused> {
     let load = load_from(manager, copy, primary(), CopyTransfer::Whole, now);
-    manager.zones().load_copy(load, now)
+    manager.zones().load_copy(load, UnixSeconds::new(now))
 }
 
 /// The serial of the `secondary.zone` on the disk, or `None`.
@@ -926,7 +926,10 @@ fn the_row_of_a_load_covers_its_deadline() {
         CopyTransfer::Whole,
         (NOW + 200, NOW + 1_200),
     );
-    manager.zones().load_copy(soon, NOW + 200).unwrap();
+    manager
+        .zones()
+        .load_copy(soon, UnixSeconds::new(NOW + 200))
+        .unwrap();
     assert_eq!(held_row(&manager).unwrap().max_expire, Some(4_200));
     let late = load_until(
         &manager,
@@ -935,7 +938,10 @@ fn the_row_of_a_load_covers_its_deadline() {
         CopyTransfer::Whole,
         (NOW + 300, NOW + 300 + i64::from(WEEK)),
     );
-    manager.zones().load_copy(late, NOW + 300).unwrap();
+    manager
+        .zones()
+        .load_copy(late, UnixSeconds::new(NOW + 300))
+        .unwrap();
     assert_eq!(held_row(&manager).unwrap().max_expire, Some(WEEK));
 }
 
@@ -1046,7 +1052,10 @@ pub(super) fn load_soon(manager: &ConfigManager, copy: Copy, now: i64) {
         CopyTransfer::Whole,
         (now, now + 1_000),
     );
-    manager.zones().load_copy(load, now).unwrap();
+    manager
+        .zones()
+        .load_copy(load, UnixSeconds::new(now))
+        .unwrap();
 }
 
 /// The secondary of one id reads its `zone.toml` alone: its primaries and the bounds in force,

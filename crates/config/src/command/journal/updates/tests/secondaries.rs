@@ -579,11 +579,11 @@ fn a_primary_made_where_a_secondary_stopped_over_a_journal_reads_its_doubt() {
 fn the_judge_alone_refuses_a_primary_with_no_policy_turned_into_a_secondary() {
     let (dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 220),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(220),
+    ));
     assert!(journal(&dir).exists(), "the checkpoint keeps the journal");
     without_policy(&manager, 250);
     for hand in [false, true] {

@@ -120,7 +120,7 @@ fn a_stated_gone_journal_takes_a_freeze_once_an_update_makes_it_again() {
             &super::waits::example(),
             crate::command::tests::id(name),
             crate::command::tests::by_hand(),
-            now,
+            UnixSeconds::new(now),
         )
     };
     let refused = freeze("freeze-gone", NOW + 110).unwrap_err().to_string();

@@ -2149,7 +2149,7 @@ mod landing {
                     &id(),
                     CommandId::new("freeze-1").unwrap(),
                     crate::command::tests::by_hand(),
-                    400,
+                    UnixSeconds::new(400),
                 )
                 .expect_err("the zone owes a result");
             assert!(
@@ -2158,7 +2158,11 @@ mod landing {
             );
             let checkpoint = manager
                 .zones()
-                .checkpoint(&id(), crate::command::tests::by_hand(), 410)
+                .checkpoint(
+                    &id(),
+                    crate::command::tests::by_hand(),
+                    UnixSeconds::new(410),
+                )
                 .expect_err("the zone owes a result");
             assert!(
                 checkpoint.to_string().contains("owes the result"),

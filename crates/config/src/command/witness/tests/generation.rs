@@ -800,7 +800,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
             &id,
             crate::command::tests::id("freeze"),
             crate::command::tests::by_hand(),
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         )
         .unwrap();
     std::fs::write(
@@ -814,7 +814,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
             &id,
             crate::command::tests::id("thaw"),
             crate::command::tests::by_hand(),
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
             crate::command::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -1012,7 +1012,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
                 &id,
                 crate::command::tests::id("freeze"),
                 crate::command::tests::by_hand(),
-                NOW + 10,
+                UnixSeconds::new(NOW + 10),
             )
             .unwrap();
         std::fs::write(
@@ -1034,7 +1034,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
             &id,
             crate::command::tests::id("thaw"),
             crate::command::tests::by_hand(),
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
             crate::command::ThawSerial::AsWritten,
         );
         match raised {
@@ -1587,7 +1587,7 @@ fn a_zone_served_frozen_before_is_not_checked_again() {
             &id,
             crate::command::tests::id("freeze"),
             crate::command::tests::by_hand(),
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         )
         .unwrap();
     {

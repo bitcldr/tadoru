@@ -200,13 +200,19 @@ pub async fn checkpoint(
         Some((&command, is_keyed)),
         move |config| {
             if is_keyed {
-                config
-                    .zones()
-                    .checkpoint_keyed(&zone, named, origin, now_seconds())
+                config.zones().checkpoint_keyed(
+                    &zone,
+                    named,
+                    origin,
+                    tadoru_core::UnixSeconds::new(now_seconds()),
+                )
             } else {
-                config
-                    .zones()
-                    .checkpoint_named(&zone, named, origin, now_seconds())
+                config.zones().checkpoint_named(
+                    &zone,
+                    named,
+                    origin,
+                    tadoru_core::UnixSeconds::new(now_seconds()),
+                )
             }
         },
     )

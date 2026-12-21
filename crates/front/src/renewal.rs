@@ -573,7 +573,12 @@ mod tests {
         let freeze = CommandId::new("freeze").unwrap();
         manager
             .zones()
-            .freeze(&zone, freeze, ChangeOrigin::Filesystem, 300)
+            .freeze(
+                &zone,
+                freeze,
+                ChangeOrigin::Filesystem,
+                UnixSeconds::new(300),
+            )
             .unwrap();
         let placed = place(Arc::clone(&live))
             .place("example.test", VALUE)
@@ -884,7 +889,7 @@ mod tests {
                 &zone,
                 CommandId::new("freeze").unwrap(),
                 origin.clone(),
-                300,
+                UnixSeconds::new(300),
             )
             .unwrap();
         let sinks = sinks_of(&manager, &live);
@@ -900,7 +905,7 @@ mod tests {
                 &zone,
                 CommandId::new("thaw").unwrap(),
                 origin,
-                310,
+                UnixSeconds::new(310),
                 config::ThawSerial::AsWritten,
             )
             .unwrap();

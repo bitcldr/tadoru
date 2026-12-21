@@ -52,7 +52,11 @@ impl Served {
         );
         self.manager
             .zones()
-            .checked(&copy_id(), &checked, i64::try_from(now_seconds()).unwrap())
+            .checked(
+                &copy_id(),
+                &checked,
+                UnixSeconds::new(i64::try_from(now_seconds()).unwrap()),
+            )
             .unwrap()
     }
 

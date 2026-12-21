@@ -176,7 +176,10 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 other => Err(format!("{other:?}")),
             }
         }
-        "checkpoint" => match manager.zones().checkpoint(id, by_hand(), 130) {
+        "checkpoint" => match manager
+            .zones()
+            .checkpoint(id, by_hand(), UnixSeconds::new(130))
+        {
             Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)) => Ok(()),
             Ok(other) => Err(format!("{other:?}")),
             Err(error) => Err(words(&error)),
@@ -185,7 +188,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             id,
             tadoru_core::CommandId::new("f7").unwrap(),
             by_hand(),
-            130,
+            UnixSeconds::new(130),
         ) {
             Ok(crate::command::zone_files::freeze::Freeze::Made(_)) => Ok(()),
             Ok(other) => Err(format!("{other:?}")),
@@ -198,7 +201,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 id,
                 tadoru_core::CommandId::new("t7").unwrap(),
                 by_hand(),
-                130,
+                UnixSeconds::new(130),
                 crate::command::zone_files::thaw::ThawSerial::AsWritten,
             )
             .map(drop)
@@ -322,7 +325,11 @@ fn the_checkpoint_with_the_server_stopped_settles_nothing() {
     LEDGER_CALLS.with(|calls| calls.set(0));
     let refused = stopped
         .stopped()
-        .checkpoint_with_server_stopped(&example(), crate::command::tests::by_hand(), 130)
+        .checkpoint_with_server_stopped(
+            &example(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(130),
+        )
         .expect_err("the zone owes a result");
     assert!(refused.to_string().contains("owes the result"), "{refused}");
     assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0);
@@ -373,7 +380,7 @@ fn a_freeze_tries_again_at_its_second_lock() {
             &example(),
             tadoru_core::CommandId::new("f1").unwrap(),
             crate::command::tests::by_hand(),
-            200,
+            UnixSeconds::new(200),
         );
         match settles {
             true => {
@@ -450,14 +457,14 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
             owing
                 .manager
                 .zones()
-                .checkpoint_keyed(&example(), id("cp-9"), by_hand(), 130)
+                .checkpoint_keyed(&example(), id("cp-9"), by_hand(), UnixSeconds::new(130))
                 .map(drop)
         }),
         ("f-9", &|| {
             owing
                 .manager
                 .zones()
-                .freeze_keyed(&example(), id("f-9"), by_hand(), 130)
+                .freeze_keyed(&example(), id("f-9"), by_hand(), UnixSeconds::new(130))
                 .map(drop)
         }),
         ("t-9", &|| {
@@ -468,7 +475,7 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
                     &example(),
                     id("t-9"),
                     by_hand(),
-                    130,
+                    UnixSeconds::new(130),
                     crate::command::zone_files::thaw::ThawSerial::AsWritten,
                 )
                 .map(drop)
@@ -742,9 +749,11 @@ fn the_tick_tries_every_owed_result_right_after_its_lock() {
     let key = manager.owe_refused_change_for_tests(&other, "k1");
     due_for_room(&manager, &example());
     due_for_room(&manager, &other);
-    let ticked = manager
-        .zones()
-        .run_one_due_checkpoint(130, std::time::Instant::now(), false);
+    let ticked = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(130),
+        std::time::Instant::now(),
+        false,
+    );
     assert!(
         matches!(&ticked, Some((zone, Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)))) if *zone == example()),
         "{ticked:?}"
@@ -806,7 +815,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
             stopped.stopped().checkpoint_with_server_stopped(
                 &zone::ZoneId::new("other-test").unwrap(),
                 crate::command::tests::by_hand(),
-                130,
+                UnixSeconds::new(130),
             )
         });
         barrier.wait();
@@ -832,11 +841,11 @@ fn the_tick_reads_nothing_of_a_zone_that_its_try_stops() {
     let owing = owing(true);
     due_for_room(&owing.manager, &example());
     crate::command::zone_files::checkpoint::TRIGGER_READS.with(|reads| reads.set(0));
-    let ticked =
-        owing
-            .manager
-            .zones()
-            .run_one_due_checkpoint(130, std::time::Instant::now(), false);
+    let ticked = owing.manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(130),
+        std::time::Instant::now(),
+        false,
+    );
     let Some((zone, Err(error))) = &ticked else {
         panic!("{ticked:?}");
     };

@@ -518,7 +518,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     match manager.zones().checkpoint(
         &zone::ZoneId::new("example-test").unwrap(),
         super::tests::by_hand(),
-        220,
+        UnixSeconds::new(220),
     ) {
         Ok(Checkpointed::Made(_)) => {}
         other => panic!("a checkpoint is made at 125 files: {other:?}"),

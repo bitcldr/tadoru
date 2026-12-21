@@ -185,19 +185,25 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
     kind_refusal(
         manager
             .zones()
-            .freeze(&zone, id("freeze"), by_hand(), 200)
+            .freeze(&zone, id("freeze"), by_hand(), UnixSeconds::new(200))
             .expect_err("a freeze of a catalog"),
     );
     kind_refusal(
         manager
             .zones()
-            .thaw(&zone, id("thaw"), by_hand(), 210, ThawSerial::AsWritten)
+            .thaw(
+                &zone,
+                id("thaw"),
+                by_hand(),
+                UnixSeconds::new(210),
+                ThawSerial::AsWritten,
+            )
             .expect_err("a thaw of a catalog"),
     );
     kind_refusal(
         manager
             .zones()
-            .checkpoint(&zone, by_hand(), 220)
+            .checkpoint(&zone, by_hand(), UnixSeconds::new(220))
             .expect_err("a checkpoint of a catalog"),
     );
     no_journal(&dir);

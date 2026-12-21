@@ -417,7 +417,11 @@ async fn a_settled_merge_answers_its_retry_whatever_the_apex_now() {
     };
     manager
         .zones()
-        .checkpoint(&zone::ZoneId::new("static-zone").unwrap(), origin, 290)
+        .checkpoint(
+            &zone::ZoneId::new("static-zone").unwrap(),
+            origin,
+            UnixSeconds::new(290),
+        )
         .unwrap();
     manager
         .submit(

@@ -36,7 +36,7 @@ pub(super) fn freeze(manager: &ConfigManager, id: &str, now: i64) {
             &zone::ZoneId::new(id).unwrap(),
             crate::command::tests::id(&format!("freeze-{now}")),
             crate::command::tests::by_hand(),
-            now,
+            UnixSeconds::new(now),
         )
         .unwrap();
 }
@@ -52,7 +52,7 @@ pub(super) fn thaw(
         &zone::ZoneId::new(id).unwrap(),
         crate::command::tests::id(&format!("thaw-{now}")),
         crate::command::tests::by_hand(),
-        now,
+        UnixSeconds::new(now),
         match bump {
             true => crate::command::ThawSerial::Bump,
             false => crate::command::ThawSerial::AsWritten,
@@ -750,7 +750,11 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     let running = manager.generations.current().unwrap();
     let refusal = manager
         .zones()
-        .checkpoint(&id, crate::command::tests::by_hand(), NOW + 110)
+        .checkpoint(
+            &id,
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(NOW + 110),
+        )
         .unwrap_err()
         .to_string();
     assert!(
@@ -777,7 +781,9 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
         std::time::Instant::now(),
     );
     let at = std::time::Instant::now();
-    let ticked = manager.zones().run_one_due_checkpoint(NOW + 120, at, false);
+    let ticked = manager
+        .zones()
+        .run_one_due_checkpoint(UnixSeconds::new(NOW + 120), at, false);
     assert!(
         matches!(&ticked, Some((zone, Ok(_))) if *zone == lab),
         "{ticked:?}"
@@ -800,13 +806,17 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(NOW + 140, later, false)
+            .run_one_due_checkpoint(UnixSeconds::new(NOW + 140), later, false)
             .is_none()
     );
     assert!(!manager.checkpoints.lock().unwrap().due.contains_key(&id));
     let made = manager
         .zones()
-        .checkpoint(&id, crate::command::tests::by_hand(), NOW + 150)
+        .checkpoint(
+            &id,
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(NOW + 150),
+        )
         .unwrap();
     assert!(
         matches!(made, crate::command::Checkpointed::Made(_)),

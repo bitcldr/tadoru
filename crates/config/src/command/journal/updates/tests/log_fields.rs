@@ -56,9 +56,11 @@ fn the_event_of_a_checkpoint_writes_the_revision_as_a_number() {
     }
     let mut ran = None;
     let lines = json_lines(|| {
-        ran = manager
-            .zones()
-            .run_one_due_checkpoint(300, std::time::Instant::now(), false);
+        ran = manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(300),
+            std::time::Instant::now(),
+            false,
+        );
     });
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == example_test()),

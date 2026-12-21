@@ -589,7 +589,7 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
                     &zone::ZoneId::new("new-test").unwrap(),
                     crate::command::tests::id("freeze-new"),
                     crate::command::tests::by_hand(),
-                    NOW + 10,
+                    UnixSeconds::new(NOW + 10),
                 )
                 .unwrap();
         }

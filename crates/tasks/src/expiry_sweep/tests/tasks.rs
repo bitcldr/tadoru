@@ -215,7 +215,7 @@ async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_
             &id("example-test"),
             tadoru_core::CommandId::new("freeze").unwrap(),
             tadoru_core::ChangeOrigin::Filesystem,
-            160,
+            UnixSeconds::new(160),
         )
         .unwrap();
     let clock_dir = tempfile::tempdir().unwrap();
@@ -242,7 +242,7 @@ async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_
             &id("example-test"),
             tadoru_core::CommandId::new("thaw").unwrap(),
             tadoru_core::ChangeOrigin::Filesystem,
-            170,
+            UnixSeconds::new(170),
             config::ThawSerial::AsWritten,
         )
         .unwrap();

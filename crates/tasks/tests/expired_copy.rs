@@ -220,7 +220,7 @@ fn a_copy_past_its_deadline_answers_expired_while_the_applier_is_held() {
         .zones()
         .load_copy(
             load_of(&dir, now + Duration::from_secs(1_000)),
-            seconds(now),
+            UnixSeconds::new(seconds(now)),
         )
         .unwrap();
     assert!(matches!(loaded, CopyLoaded::Served { .. }), "{loaded:?}");
@@ -249,7 +249,7 @@ fn a_copy_past_its_deadline_answers_expired_while_the_applier_is_held() {
         .zones()
         .load_copy(
             load_of(&dir, later + Duration::from_secs(1_000)),
-            seconds(later),
+            UnixSeconds::new(seconds(later)),
         )
         .unwrap();
     assert!(matches!(checked, CopyLoaded::Current { .. }), "{checked:?}");

@@ -1947,7 +1947,7 @@ impl Line<'_> {
             LineOf::Aname(..) => (None, None),
         };
         RecordLine {
-            modified_at: modified_at.map(unsigned_seconds),
+            modified_at,
             refreshed_at: refreshed_at.map(unsigned_seconds),
             comment,
             expires_at: expires_at.map(unsigned_seconds),

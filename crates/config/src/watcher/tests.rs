@@ -913,7 +913,7 @@ fn frozen_beside_thawed() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler,
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            250,
+            UnixSeconds::new(250),
         )
         .unwrap();
     (dir, manager, reconciler, home)
@@ -1228,7 +1228,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            250,
+            UnixSeconds::new(250),
         )
         .unwrap();
     manager
@@ -1284,7 +1284,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            250,
+            UnixSeconds::new(250),
         )
         .unwrap();
     std::fs::remove_file(home.join("extra.zone")).unwrap();
@@ -1523,7 +1523,7 @@ fn a_thaw_of_a_renamed_frozen_zone_names_the_move_back() {
             &home_arpa(),
             CommandId::new(name).unwrap(),
             origin(),
-            now,
+            UnixSeconds::new(now),
             crate::ThawSerial::AsWritten,
         )
     };
@@ -1585,7 +1585,7 @@ fn frozen_with_history() -> (
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            250,
+            UnixSeconds::new(250),
         )
         .unwrap();
     (dir, manager, reconciler, alone.value(), home)
@@ -1809,7 +1809,7 @@ fn a_new_zone_is_named_again_for_a_second_vanished_directory() {
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            260,
+            UnixSeconds::new(260),
         )
         .unwrap();
     renamed(&dir, &home, "new-arpa", "new.arpa");
@@ -1859,7 +1859,7 @@ fn a_thaw_reads_only_a_missing_directory_as_moved() {
                 ChangeOrigin::Api {
                     user: "test".into(),
                 },
-                300,
+                UnixSeconds::new(300),
                 crate::ThawSerial::AsWritten,
             )
             .expect_err("the thaw is refused")
@@ -2153,7 +2153,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
             &home_arpa(),
             CommandId::new("freeze").unwrap(),
             origin(),
-            800,
+            UnixSeconds::new(800),
         )
         .unwrap();
     std::fs::write(
@@ -2168,7 +2168,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
                 &home_arpa(),
                 CommandId::new("thaw").unwrap(),
                 origin(),
-                900,
+                UnixSeconds::new(900),
                 crate::ThawSerial::AsWritten,
             )
             .unwrap();
@@ -2376,7 +2376,7 @@ fn before_the_replay_a_journal_that_does_not_say_holds_the_files() {
                     ChangeOrigin::Api {
                         user: "test".into(),
                     },
-                    260,
+                    UnixSeconds::new(260),
                 )
                 .unwrap();
             let lab = journal

@@ -68,7 +68,10 @@ fn a_closed_manager_writes_nothing() {
     stopping("recover", manager.recover(UnixSeconds::new(200)).map(drop));
     stopping(
         "checkpoint",
-        manager.zones().checkpoint(&zone, by_hand(), 200).map(drop),
+        manager
+            .zones()
+            .checkpoint(&zone, by_hand(), UnixSeconds::new(200))
+            .map(drop),
     );
     stopping(
         "replay_and_publish",
@@ -94,7 +97,7 @@ fn a_closed_manager_writes_nothing() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(200, std::time::Instant::now(), false)
+            .run_one_due_checkpoint(UnixSeconds::new(200), std::time::Instant::now(), false)
             .is_none()
     );
 

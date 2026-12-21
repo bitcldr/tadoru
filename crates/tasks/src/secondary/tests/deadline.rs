@@ -628,11 +628,11 @@ async fn a_publish_that_merges_with_another_gives_the_newest_cell() {
     let near = load_of(&running, primary.address, 12, now + Duration::from_secs(20));
     let zones = running.manager.zones();
     assert!(matches!(
-        zones.load_copy(far, seconds(now)),
+        zones.load_copy(far, UnixSeconds::new(seconds(now))),
         Ok(config::CopyLoaded::Served { .. })
     ));
     assert!(matches!(
-        zones.load_copy(near, seconds(now)),
+        zones.load_copy(near, UnixSeconds::new(seconds(now))),
         Ok(config::CopyLoaded::Served { .. })
     ));
     settle(Duration::from_millis(50)).await;
@@ -874,7 +874,11 @@ async fn a_publish_after_the_snapshot_opens_the_gate() {
     let loaded = Arc::new(std::sync::Mutex::new(None));
     let kept = Arc::clone(&loaded);
     *running.shared.hooks.after_snapshot.0.lock().unwrap() = Some(Box::new(move || {
-        *kept.lock().unwrap() = Some(manager.zones().load_copy(near, seconds(now)));
+        *kept.lock().unwrap() = Some(
+            manager
+                .zones()
+                .load_copy(near, UnixSeconds::new(seconds(now))),
+        );
     }));
     answers(&running).await;
     let left = first.duration_since(wall(&running)).unwrap();

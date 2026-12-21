@@ -198,7 +198,7 @@ fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
         let applied = made(manager.zones().checkpoint(
             &example_test(),
             crate::command::tests::by_hand(),
-            300,
+            UnixSeconds::new(300),
         ));
         let text = records_of(&manager, &applied);
         let line = |address: &str| {
@@ -253,7 +253,7 @@ fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     let text = records_of(&manager, &applied);
     // The layout of the file, its own spacing and its `( ... )` SOA, with the mark of `www` gone.
@@ -407,9 +407,12 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
         user: String::from("operator"),
     };
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example_test(), id("freeze-1"), operator(), 200),
+        manager.zones().freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(200)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
     let edited = MARKED.replace(
@@ -427,7 +430,7 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            300,
+            UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();

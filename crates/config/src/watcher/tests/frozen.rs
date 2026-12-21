@@ -17,7 +17,7 @@ fn after_the_thaw_the_files_of_the_zone_take_changes_again() {
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            300,
+            UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -50,7 +50,7 @@ fn a_new_zone_with_the_apex_of_a_frozen_zone_waits_for_that_zone() {
             ChangeOrigin::Api {
                 user: "test".into(),
             },
-            260,
+            UnixSeconds::new(260),
         )
         .unwrap();
     renamed(&dir, &home, "new-arpa", "new.arpa");

@@ -392,16 +392,16 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
             )
             .unwrap();
     }
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
-    made(
-        manager
-            .zones()
-            .checkpoint(&other_test(), crate::command::tests::by_hand(), 301),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
+    made(manager.zones().checkpoint(
+        &other_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(301),
+    ));
     generation(&manager, "note-0", note(), 310);
     for turn in 1..11_i64 {
         generation(

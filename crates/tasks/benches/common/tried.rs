@@ -429,7 +429,7 @@ impl Server {
         let (loaded, held) = self
             .manager
             .zones()
-            .load_root(load, seconds(now))
+            .load_root(load, UnixSeconds::new(seconds(now)))
             .expect("the load of the copy")
             .into_parts();
         assert_eq!(loaded, RootLoaded::Served { serial });

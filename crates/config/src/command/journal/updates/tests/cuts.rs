@@ -121,7 +121,7 @@ fn a_cut_at_the_freeze_brings_a_damaged_frozen_zone_back() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            600,
+            UnixSeconds::new(600),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -146,7 +146,7 @@ fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap()
@@ -293,7 +293,12 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     assert!(
@@ -1913,7 +1918,11 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
     assert!(matches!(
         manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(300)
+            )
             .unwrap(),
         crate::Checkpointed::Made(_)
     ));

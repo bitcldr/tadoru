@@ -453,9 +453,11 @@ fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
             .submit_update(update(name, add(label, last)), UnixSeconds::new(100))
             .unwrap();
     }
-    let checkpointed = manager
-        .zones()
-        .checkpoint(&id(), crate::command::tests::by_hand(), 150);
+    let checkpointed = manager.zones().checkpoint(
+        &id(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(150),
+    );
     assert!(
         matches!(checkpointed, Ok(crate::command::Checkpointed::Made(_))),
         "{checkpointed:?}"

@@ -187,7 +187,7 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
                     &zone::ZoneId::new("lab-test").unwrap(),
                     crate::command::tests::id("freeze-1"),
                     crate::command::tests::by_hand(),
-                    NOW + 50,
+                    UnixSeconds::new(NOW + 50),
                 )
                 .unwrap();
         }
@@ -269,7 +269,7 @@ fn a_freeze_refuses_a_zone_that_waits() {
             &id,
             crate::command::tests::id("freeze-2"),
             crate::command::tests::by_hand(),
-            NOW + 150,
+            UnixSeconds::new(NOW + 150),
         )
         .unwrap_err();
     assert!(
@@ -285,7 +285,7 @@ fn a_freeze_refuses_a_zone_that_waits() {
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id("freeze-3"),
             crate::command::tests::by_hand(),
-            NOW + 160,
+            UnixSeconds::new(NOW + 160),
         )
         .unwrap();
 }

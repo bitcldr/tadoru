@@ -313,7 +313,9 @@ impl Server {
     pub(super) fn load(&self, id: &ZoneId, copy: Copy) -> Result<CopyLoaded, LoadRefused> {
         let now = self.now();
         let load = self.copy_load(id, copy, now);
-        self.manager().zones().load_copy(load, now)
+        self.manager()
+            .zones()
+            .load_copy(load, UnixSeconds::new(now))
     }
 
     /// Load `copy` of zone `id` from the primary now, with a deadline `seconds` after now, and
@@ -323,7 +325,10 @@ impl Server {
         let mut load = self.copy_load(id, copy, now);
         load.expires = at(now + seconds);
         load.staged.set_expires(load.expires).unwrap();
-        self.manager().zones().load_copy(load, now).unwrap();
+        self.manager()
+            .zones()
+            .load_copy(load, UnixSeconds::new(now))
+            .unwrap();
         now
     }
 
@@ -346,7 +351,7 @@ impl Server {
         };
         self.manager()
             .zones()
-            .load_copy_asked(load, &ask, now)
+            .load_copy_asked(load, &ask, UnixSeconds::new(now))
             .map(|committed| committed.done().clone())
     }
 
@@ -386,7 +391,7 @@ impl Server {
         };
         self.manager()
             .zones()
-            .load_copy_asked(load, &ask, now)
+            .load_copy_asked(load, &ask, UnixSeconds::new(now))
             .map(|committed| committed.done().clone())
     }
 

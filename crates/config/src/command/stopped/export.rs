@@ -273,7 +273,12 @@ mod tests {
         };
         let crate::command::Freeze::Made(frozen) = manager
             .zones()
-            .freeze(&ours(), crate::command::tests::id("freeze-1"), origin, 300)
+            .freeze(
+                &ours(),
+                crate::command::tests::id("freeze-1"),
+                origin,
+                UnixSeconds::new(300),
+            )
             .unwrap()
         else {
             panic!("a freeze is made");

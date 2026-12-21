@@ -19,7 +19,7 @@ fn a_freeze_of_a_zone_whose_journal_differs_stops_it() {
             &example_test(),
             tadoru_core::CommandId::new("f1").unwrap(),
             crate::command::tests::by_hand(),
-            250,
+            UnixSeconds::new(250),
         )
         .unwrap_err()
         .to_string();
@@ -503,7 +503,7 @@ fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, std::time::Instant::now(), false)
+            .run_one_due_checkpoint(UnixSeconds::new(300), std::time::Instant::now(), false)
             .is_none()
     );
     assert!(!due(&manager), "the tick drops it");
@@ -520,9 +520,11 @@ fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
     });
     assert!(due(&manager), "the control is due at the start");
     assert!(matches!(
-        manager
-            .zones()
-            .run_one_due_checkpoint(300, std::time::Instant::now(), false),
+        manager.zones().run_one_due_checkpoint(
+            UnixSeconds::new(300),
+            std::time::Instant::now(),
+            false
+        ),
         Some((_, Ok(crate::command::Checkpointed::Made(_))))
     ));
 }
@@ -670,7 +672,7 @@ fn a_command_that_changes_a_file_of_a_frozen_zone_is_refused() {
             &id,
             crate::command::tests::id("freeze-static"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     let frozen = "zone static-test is frozen: edit the files in the configuration root, then \
@@ -747,7 +749,7 @@ fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
             &id,
             crate::command::tests::id("freeze-static"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     let set = Payload::Set {
@@ -801,7 +803,12 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
         .zones()
-        .freeze(&id, crate::command::tests::id("freeze"), operator(), 320)
+        .freeze(
+            &id,
+            crate::command::tests::id("freeze"),
+            operator(),
+            UnixSeconds::new(320),
+        )
         .unwrap();
     let revision = manager.generations.current().unwrap();
     let meta = zone_file("static-test", "zone.toml");
@@ -880,7 +887,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
             &id,
             crate::command::tests::id("freeze-waits"),
             operator(),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert!(
@@ -899,7 +906,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
             &id,
             crate::command::tests::id("freeze-again"),
             operator(),
-            310,
+            UnixSeconds::new(310),
         )
         .unwrap();
     assert!(
@@ -920,7 +927,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
             &id,
             crate::command::tests::id("freeze-stopped"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .expect_err("a stopped zone");
     assert!(error.to_string().contains("stopped"), "{error}");
@@ -943,7 +950,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
             &id,
             crate::command::tests::id("freeze-bound"),
             operator(),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert!(
@@ -974,7 +981,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
             &id,
             crate::command::tests::id("freeze-static"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     let text = refused_edit(
@@ -1063,7 +1070,7 @@ fn a_rollback_leaves_a_frozen_zone_frozen() {
             &id,
             crate::command::tests::id("freeze-static"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     let journal = std::fs::read(manager.journal_path(&id)).unwrap();
@@ -1148,7 +1155,7 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
             &id,
             crate::command::tests::id("freeze-static"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     blind_record(&manager, "static-edit");
@@ -1189,7 +1196,7 @@ fn a_blind_rollback_passes_a_frozen_journal_of_no_zone_that_runs() {
             &id,
             crate::command::tests::id("freeze-static"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     // The frozen zone goes, by a path that the check would refuse, and its journal stays.
@@ -1234,7 +1241,12 @@ fn a_freeze_checkpoints_appends_and_publishes() {
     let serial = last_serial(&dir);
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -1280,7 +1292,12 @@ fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() 
     let revision = manager.generations.current().unwrap();
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -1298,7 +1315,12 @@ fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() 
     assert_eq!(
         manager
             .zones()
-            .freeze(&example_test(), id("freeze-2"), operator(), 310)
+            .freeze(
+                &example_test(),
+                id("freeze-2"),
+                operator(),
+                UnixSeconds::new(310)
+            )
             .unwrap(),
         crate::command::Freeze::Already(frozen)
     );
@@ -1319,7 +1341,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
         |manager: &ConfigManager, dir: &tempfile::TempDir, zone: &zone::ZoneId, why: &str| {
             let error = manager
                 .zones()
-                .freeze(zone, id("freeze"), operator(), 300)
+                .freeze(zone, id("freeze"), operator(), UnixSeconds::new(300))
                 .expect_err("the freeze is refused");
             assert!(error.to_string().contains("takes no freeze"), "{error}");
             assert!(error.to_string().contains(why), "{error}");
@@ -1431,7 +1453,12 @@ fn a_freeze_under_a_live_snapshot_of_another_revision_is_refused() {
     live.publish(other);
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("two revisions");
     assert!(error.to_string().contains("settles them first"), "{error}");
     assert!(!journal(&dir).exists());
@@ -1452,7 +1479,12 @@ fn a_freeze_of_a_zone_at_its_files_is_refused() {
     let journal_bytes = std::fs::read(journal(&dir)).unwrap();
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a zone at its files takes no freeze");
     assert!(error.to_string().contains("serves its files"), "{error}");
     assert_eq!(
@@ -1480,7 +1512,12 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
 
     let refused = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a zone at its files takes no freeze")
         .to_string();
     assert!(
@@ -1522,9 +1559,12 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
         "the update makes the journal again as a remake"
     );
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example_test(), id("freeze-2"), operator(), 320),
+        manager.zones().freeze(
+            &example_test(),
+            id("freeze-2"),
+            operator(),
+            UnixSeconds::new(320)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -1552,14 +1592,24 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
     );
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("the freeze is at another serial");
     assert!(error.to_string().contains("stops it"), "{error}");
 
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     generation(
         &manager,
@@ -1572,7 +1622,12 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
     );
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-2"), operator(), 320)
+        .freeze(
+            &example_test(),
+            id("freeze-2"),
+            operator(),
+            UnixSeconds::new(320),
+        )
         .expect_err("a zone turned off");
     assert!(error.to_string().contains("turns it off"), "{error}");
     generation(
@@ -1591,7 +1646,12 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
     assert!(journal(&dir).exists(), "the journal is kept");
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-3"), operator(), 340)
+        .freeze(
+            &example_test(),
+            id("freeze-3"),
+            operator(),
+            UnixSeconds::new(340),
+        )
         .expect_err("a zone that is gone");
     assert!(error.to_string().contains("holds no such zone"), "{error}");
 }
@@ -1605,14 +1665,23 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
     assert!(matches!(
         manager
             .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+            .checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(250)
+            )
             .unwrap(),
         crate::command::Checkpointed::Made(_)
     ));
     let revision = manager.generations.current().unwrap();
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -1646,7 +1715,12 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .unwrap();
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a repeated id");
     assert!(error.to_string().contains("recorded before"), "{error}");
     assert!(!journal(&dir2).exists(), "nothing written");
@@ -1679,7 +1753,12 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
     let bytes = std::fs::read(journal(&dir3)).unwrap();
     let error = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .expect_err("a repeated id");
     assert!(error.to_string().contains("recorded before"), "{error}");
     assert_eq!(
@@ -1704,9 +1783,12 @@ fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
     }));
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let froze = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager
-            .zones()
-            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        manager.zones().freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
     }));
     assert!(froze.is_err());
     assert!(matches!(
@@ -1740,7 +1822,12 @@ fn a_freeze_whose_row_the_ledger_does_not_finish_is_witnessed_by_its_place() {
     refuse_inserts(&manager, "journal_places");
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a freeze is made");
@@ -1777,7 +1864,12 @@ fn a_lost_journal_of_a_frozen_zone_stops_it() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     drop(manager);
     std::fs::remove_file(journal(&dir)).unwrap();
@@ -1801,7 +1893,12 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
     update_n(&manager, 0, 200);
     manager
         .zones()
-        .freeze(&example_test(), id("freeze-1"), operator(), 300)
+        .freeze(
+            &example_test(),
+            id("freeze-1"),
+            operator(),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let refused = manager
@@ -1819,7 +1916,11 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
     let (_dir, manager, _live, _replayed, _serial) = frozen_start();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), crate::command::tests::by_hand(), 400)
+        .checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            UnixSeconds::new(400),
+        )
         .expect_err("a frozen zone takes no checkpoint by hand");
     assert!(error.to_string().contains("frozen"), "{error}");
 }
@@ -2036,7 +2137,7 @@ fn a_rollback_over_a_frozen_zone_that_runs_is_refused_in_each_timing() {
                 &static_test,
                 crate::command::tests::id("freeze-static"),
                 operator(),
-                320,
+                UnixSeconds::new(320),
             )
             .unwrap();
         match when {

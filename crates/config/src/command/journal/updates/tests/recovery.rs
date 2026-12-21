@@ -79,7 +79,7 @@ fn a_stopped_zone_fails_once_and_waits() {
     assert!(matches!(
         manager
             .zones()
-            .run_one_due_checkpoint(300, at(t0, 300), false),
+            .run_one_due_checkpoint(UnixSeconds::new(300), at(t0, 300), false),
         Some((_, Err(_)))
     ));
     let failed = manager.checkpoints.lock().unwrap().failed[&example_test()];
@@ -90,7 +90,7 @@ fn a_stopped_zone_fails_once_and_waits() {
     assert!(
         manager
             .zones()
-            .run_one_due_checkpoint(360, at(t0, 360), false)
+            .run_one_due_checkpoint(UnixSeconds::new(360), at(t0, 360), false)
             .is_none()
     );
 }
@@ -2668,11 +2668,11 @@ fn a_raised_file_with_another_head_leaves_the_command_waiting() {
             .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(300),
+    ));
     manager
         .zones()
         .submit_update(command("u4", add("d", 4)), UnixSeconds::new(310))
@@ -2754,11 +2754,11 @@ fn a_raised_file_whose_replay_breaks_a_check_across_files_keeps_the_base() {
         .zones()
         .submit_update(command("u0", add("a", 1)), UnixSeconds::new(190))
         .unwrap();
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 195),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(195),
+    ));
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     manager
         .zones()

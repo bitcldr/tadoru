@@ -29,7 +29,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
     assert_eq!(reads(), before, "an idle sample reads no journal");
     manager
         .zones()
-        .checkpoint(&id, crate::command::tests::by_hand(), 300)
+        .checkpoint(&id, crate::command::tests::by_hand(), UnixSeconds::new(300))
         .unwrap();
     assert_eq!(count(), Some(Count(0)), "a checkpoint moves the base");
     assert_eq!(
@@ -45,7 +45,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
             &id,
             crate::command::tests::id("freeze-count"),
             operator(),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap();
     assert_eq!(count(), Some(Count(1)), "the freeze after its checkpoint");
@@ -55,7 +55,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
             &id,
             crate::command::tests::id("thaw-count"),
             operator(),
-            330,
+            UnixSeconds::new(330),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();

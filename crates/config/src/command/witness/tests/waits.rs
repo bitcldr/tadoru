@@ -127,7 +127,11 @@ pub(super) fn example_waiting_with(
     if checkpointed {
         manager
             .zones()
-            .checkpoint(&example(), crate::command::tests::by_hand(), 220)
+            .checkpoint(
+                &example(),
+                crate::command::tests::by_hand(),
+                UnixSeconds::new(220),
+            )
             .unwrap();
     }
     if frozen {
@@ -137,7 +141,7 @@ pub(super) fn example_waiting_with(
                 &zone::ZoneId::new("example-test").unwrap(),
                 crate::command::tests::id("freeze-1"),
                 crate::command::tests::by_hand(),
-                250,
+                UnixSeconds::new(250),
             )
             .unwrap();
     }

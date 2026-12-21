@@ -129,7 +129,7 @@ pub(crate) fn four_zones_state(
             &zone::ZoneId::new("frozen-zone").unwrap(),
             config::CommandId::new("freeze").unwrap(),
             origin,
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     (dir, state, manager)

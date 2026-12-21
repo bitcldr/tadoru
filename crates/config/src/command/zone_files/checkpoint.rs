@@ -107,10 +107,10 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Checkpointed, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, None, false, origin, now)
+            .checkpoint_by_hand(zone, None, false, origin, now.value())
             .map(|done| done.checkpointed)
     }
 
@@ -121,10 +121,10 @@ impl ZonesHandle<'_> {
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<HandCheckpoint, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, Some(id), false, origin, now)
+            .checkpoint_by_hand(zone, Some(id), false, origin, now.value())
     }
 
     /// [`ZonesHandle::checkpoint_named`] of a request that carries a key, so `id` names every try
@@ -137,10 +137,10 @@ impl ZonesHandle<'_> {
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<HandCheckpoint, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, Some(id), true, origin, now)
+            .checkpoint_by_hand(zone, Some(id), true, origin, now.value())
     }
 }
 
@@ -280,7 +280,7 @@ impl StoppedHandle<'_> {
         self,
         zone: &zone::ZoneId,
         origin: ChangeOrigin,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<StoppedCheckpoint, CommandError> {
         let stopped = |reason: &str| {
             CommandError::Invalid(ConfigError::invalid(
@@ -380,7 +380,7 @@ impl StoppedHandle<'_> {
         let (checkpointed, layout_kept) = self.manager.checkpoint_kept(
             tried.generation(),
             zone,
-            now,
+            now.value(),
             current.map(Revision::value),
             Asked::Hand,
             origin,
@@ -1935,7 +1935,7 @@ impl ZonesHandle<'_> {
     /// is passed over: its entry goes back one retry wait ahead, and no failure is kept.
     pub fn run_one_due_checkpoint(
         self,
-        now: i64,
+        now: UnixSeconds,
         at: Instant,
         busy: bool,
     ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
@@ -2075,7 +2075,7 @@ impl ZonesHandle<'_> {
                     break (zone, due, None);
                 }
                 Trigger::Quiet { place, time } => {
-                    let ready = quiet_moment(time, now, at);
+                    let ready = quiet_moment(time, now.value(), at);
                     if ready <= at {
                         break (zone, due, None);
                     }
@@ -2109,7 +2109,7 @@ impl ZonesHandle<'_> {
                 let outcome = self.manager.checkpoint_locked(
                     tried.generation(),
                     &zone,
-                    now,
+                    now.value(),
                     running.map(Revision::value),
                     Asked::Trigger,
                 );

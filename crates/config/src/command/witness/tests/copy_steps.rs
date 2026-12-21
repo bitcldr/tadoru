@@ -140,7 +140,7 @@ fn a_load_that_takes_the_lock_past_its_deadline_is_late() {
         NOW + 300,
     );
     late.deadline = Instant::now();
-    let refused = manager.zones().load_copy(late, NOW + 300);
+    let refused = manager.zones().load_copy(late, UnixSeconds::new(NOW + 300));
     assert!(matches!(refused, Err(LoadRefused::Late)), "{refused:?}");
     assert_eq!(standing(&manager, &live), before);
     assert_eq!(temporaries(&manager), Vec::<String>::new());
@@ -185,7 +185,10 @@ fn a_revision_during_a_load_drops_a_copy_that_it_no_longer_asks_for() {
         CopyTransfer::Whole,
         NOW + 350,
     );
-    manager.zones().load_copy(load_named, NOW + 350).unwrap();
+    manager
+        .zones()
+        .load_copy(load_named, UnixSeconds::new(NOW + 350))
+        .unwrap();
     assert_eq!(standing(&manager, &live).0, Some((6, None)));
 
     generation(
@@ -203,7 +206,7 @@ fn a_revision_during_a_load_drops_a_copy_that_it_no_longer_asks_for() {
             CopyTransfer::Whole,
             NOW + 500,
         ),
-        NOW + 500,
+        UnixSeconds::new(NOW + 500),
     );
     assert!(
         matches!(&gone, Err(LoadRefused::Gone(CopyGone::Zone(id))) if *id == copy_id()),
@@ -284,7 +287,10 @@ fn an_incremental_load_gives_the_differences_of_its_transfer_out() {
     assert_eq!(next.zone().digest(), after.zone().digest());
     let transfer = CopyTransfer::incremental([&difference]);
     let load = load_from(&manager, next, primary(), transfer, NOW + 300);
-    manager.zones().load_copy(load, NOW + 300).unwrap();
+    manager
+        .zones()
+        .load_copy(load, UnixSeconds::new(NOW + 300))
+        .unwrap();
     assert_eq!(owners_built(), built + 1);
     let (len, _, run) = list().unwrap();
     assert_eq!(len, 1);

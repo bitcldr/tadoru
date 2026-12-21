@@ -603,7 +603,7 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
         let applied = made(manager.zones().checkpoint(
             &example_test(),
             crate::command::tests::by_hand(),
-            300,
+            UnixSeconds::new(300),
         ));
         let text = checkpointed_text(&manager, &applied);
         assert!(text.contains(line), "{label}: {text}");
@@ -635,7 +635,7 @@ fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {
     let applied = made(manager.zones().checkpoint(
         &example_test(),
         crate::command::tests::by_hand(),
-        300,
+        UnixSeconds::new(300),
     ));
     let text = checkpointed_text(&manager, &applied);
     assert!(!text.contains(";refreshed="), "{text}");

@@ -51,7 +51,10 @@ fn load_asked(
 ) -> Committed<CopyLoaded> {
     let load = load_from(manager, copy, primary(), CopyTransfer::Whole, now);
     let ask = ask_of(manager, live, None);
-    manager.zones().load_copy_asked(load, &ask, now).unwrap()
+    manager
+        .zones()
+        .load_copy_asked(load, &ask, UnixSeconds::new(now))
+        .unwrap()
 }
 
 /// The check of serial `serial` at `now`, as the refresh task asks it.
@@ -70,7 +73,7 @@ fn check_asked(
     };
     manager
         .zones()
-        .checked_asked(&copy_id(), &ask, now)
+        .checked_asked(&copy_id(), &ask, UnixSeconds::new(now))
         .unwrap()
 }
 
@@ -190,7 +193,10 @@ fn a_commit_that_brings_a_deadline_earlier_moves_the_count() {
         CopyTransfer::Whole,
         (NOW + 300, NOW + 1_000),
     );
-    let current = manager.zones().load_copy(earlier, NOW + 300).unwrap();
+    let current = manager
+        .zones()
+        .load_copy(earlier, UnixSeconds::new(NOW + 300))
+        .unwrap();
     assert!(matches!(current, CopyLoaded::Current { .. }));
     assert!(Arc::ptr_eq(&zones, &live.snapshot().zones), "no publish");
     assert_eq!(published(&live).1.unwrap().at(), at(NOW + 1_000));
@@ -204,7 +210,10 @@ fn a_commit_that_brings_a_deadline_earlier_moves_the_count() {
         CopyTransfer::Whole,
         (NOW + 400, NOW + 2_000),
     );
-    manager.zones().load_copy(later, NOW + 400).unwrap();
+    manager
+        .zones()
+        .load_copy(later, UnixSeconds::new(NOW + 400))
+        .unwrap();
     assert_eq!(published(&live).1.unwrap().at(), at(NOW + 2_000));
     assert_eq!(count(&live), before, "a later deadline of a load");
 
@@ -213,7 +222,7 @@ fn a_commit_that_brings_a_deadline_earlier_moves_the_count() {
     let checked = manager.zones().checked(
         &copy_id(),
         &check_until(5, NOW + 500, at(NOW + 1_500)),
-        NOW + 500,
+        UnixSeconds::new(NOW + 500),
     );
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     assert!(Arc::ptr_eq(&zones, &live.snapshot().zones), "no publish");
@@ -224,7 +233,7 @@ fn a_commit_that_brings_a_deadline_earlier_moves_the_count() {
     let checked = manager.zones().checked(
         &copy_id(),
         &check_until(5, NOW + 600, at(NOW + 3_000)),
-        NOW + 600,
+        UnixSeconds::new(NOW + 600),
     );
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     assert_eq!(published(&live).1.unwrap().at(), at(NOW + 3_000));

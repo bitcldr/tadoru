@@ -209,7 +209,7 @@ fn an_acme_add_retried_with_its_id_answers_from_its_row() {
             ChangeOrigin::Api {
                 user: String::from("operator"),
             },
-            200,
+            UnixSeconds::new(200),
         );
         assert!(freeze.is_ok(), "{label}: {freeze:?}");
         let refused = acme_id();
@@ -245,7 +245,7 @@ fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
         ChangeOrigin::Api {
             user: String::from("operator"),
         },
-        behind + DAY,
+        UnixSeconds::new(behind + DAY),
     );
     assert!(freeze.is_ok(), "{freeze:?}");
     let refused = acme_id();

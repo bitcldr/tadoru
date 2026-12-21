@@ -51,9 +51,11 @@ fn the_book_and_the_set_share_one_stamp() {
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let loaded = (primary(), at(NOW + 200), at(NOW + 200));
     assert_eq!(shared(&manager, &live), loaded);
-    let checked = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 300), NOW + 300);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 300),
+        UnixSeconds::new(NOW + 300),
+    );
     assert_eq!(checked.unwrap(), CheckDone::Checked);
     assert_eq!(
         shared(&manager, &live),
@@ -77,9 +79,11 @@ fn a_start_with_a_check_that_counts_for_nothing_takes_the_transfer() {
     let (dir, manager, live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let transferred = (primary(), at(NOW + 200), at(NOW + 200));
-    let checked = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 100), NOW + 100);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 100),
+        UnixSeconds::new(NOW + 100),
+    );
     assert_eq!(checked.unwrap(), CheckDone::Checked);
     assert_eq!(
         shared(&manager, &live),
@@ -93,9 +97,11 @@ fn a_start_with_a_check_that_counts_for_nothing_takes_the_transfer() {
         transferred,
         "a check before the transfer"
     );
-    let checked = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 450), NOW + 450);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 450),
+        UnixSeconds::new(NOW + 450),
+    );
     assert_eq!(checked.unwrap(), CheckDone::Checked);
     let path = checked_path(&manager.roots.state.path, &copy_id());
     drop(manager);
@@ -115,9 +121,11 @@ fn a_check_after_a_transfer_at_the_same_serial_clamps_to_that_transfer() {
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let loaded = load(&manager, copy_of(5, ""), NOW + 240).unwrap();
     assert!(matches!(loaded, CopyLoaded::Current { .. }), "{loaded:?}");
-    let checked = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 220), NOW + 220);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 220),
+        UnixSeconds::new(NOW + 220),
+    );
     assert_eq!(checked.unwrap(), CheckDone::Checked);
     let in_memory = shared(&manager, &live);
     assert_eq!(in_memory, (primary(), at(NOW + 200), at(NOW + 240)));
@@ -145,9 +153,11 @@ fn a_stop_keeps_the_stamp_and_a_check_moves_it() {
         shared(&manager, &live),
         (primary(), at(NOW + 200), at(NOW + 200))
     );
-    let checked = manager
-        .zones()
-        .checked(&copy_id(), &check_at(5, NOW + 500), NOW + 500);
+    let checked = manager.zones().checked(
+        &copy_id(),
+        &check_at(5, NOW + 500),
+        UnixSeconds::new(NOW + 500),
+    );
     assert_eq!(checked.unwrap(), CheckDone::Checked);
     assert_eq!(standing(&manager, &live).0, stopped);
     assert_eq!(

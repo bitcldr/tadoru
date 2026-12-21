@@ -434,7 +434,12 @@ pub(super) fn frozen_stub() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     );
     manager
         .zones()
-        .freeze(&example_test(), id("freeze"), operator(), 130)
+        .freeze(
+            &example_test(),
+            id("freeze"),
+            operator(),
+            UnixSeconds::new(130),
+        )
         .unwrap();
     std::thread::scope(|scope| {
         scope

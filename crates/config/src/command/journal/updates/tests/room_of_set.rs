@@ -84,11 +84,11 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
         .zones()
         .submit_update(command("u4", add("h4", 1)), UnixSeconds::new(220))
         .unwrap();
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), crate::command::tests::by_hand(), 230),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(230),
+    ));
     manager
         .zones()
         .submit_update(command("u5", add("h5", 1)), UnixSeconds::new(240))
@@ -643,7 +643,7 @@ fn a_dry_run_says_what_the_save_says() {
             &example_test(),
             id("thaw-1"),
             operator(),
-            400,
+            UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
@@ -1373,7 +1373,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     made(manager.zones().checkpoint(
         &zone::ZoneId::new("other-test").unwrap(),
         crate::command::tests::by_hand(),
-        230,
+        UnixSeconds::new(230),
     ));
     manager
         .zones()
@@ -1394,11 +1394,11 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
         .zones()
         .submit_update(other_command("o1", 1), UnixSeconds::new(200))
         .unwrap();
-    made(
-        manager
-            .zones()
-            .checkpoint(&other_test(), crate::command::tests::by_hand(), 210),
-    );
+    made(manager.zones().checkpoint(
+        &other_test(),
+        crate::command::tests::by_hand(),
+        UnixSeconds::new(210),
+    ));
     manager
         .zones()
         .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(220))

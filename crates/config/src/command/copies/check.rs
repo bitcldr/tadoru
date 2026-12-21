@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::time::SystemTime;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use zone::copy::{Copy, CopyDeadline};
@@ -80,11 +81,16 @@ impl ZonesHandle<'_> {
         self,
         id: &ZoneId,
         checked: &Checked,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<CheckDone, CheckRefused> {
-        self.checked_by(id, checked.serial(), checked.from(), None, now, |_, _| {
-            checked.clone()
-        })
+        self.checked_by(
+            id,
+            checked.serial(),
+            checked.from(),
+            None,
+            now.value(),
+            |_, _| checked.clone(),
+        )
         .map(|committed| committed.into_parts().0)
     }
 
